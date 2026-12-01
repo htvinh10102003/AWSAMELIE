@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useLocation } from 'react-router-dom';
 import { supabase } from '../lib/supabase';
-import { getMaintenanceMode, setMaintenanceMode, isOwnerUser, MAINTENANCE_KEY } from '../lib/maintenance';
+import { getMaintenanceMode, setMaintenanceMode, isOwnerUser, MAINTENANCE_KEY, hasValidRecovery, clearRecovery } from '../lib/maintenance';
 import Maintenance404 from './Maintenance404';
 import MaintenanceMobile from './MaintenanceMobile';
 import BootSplash from './BootSplash';
@@ -53,6 +53,9 @@ export default function MaintenanceGate({ children }) {
 
     const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
       setUser(session?.user || null);
+      // Mã khôi phục chỉ để mở đường tới trang đăng nhập; đăng nhập xong
+      // là hết nhiệm vụ, xóa cờ để lần sau không còn tác dụng.
+      if (session?.user) clearRecovery();
     });
 
     const channel = supabase
@@ -91,6 +94,13 @@ export default function MaintenanceGate({ children }) {
   }
 
   if (maintenance && !isOwnerUser(user)) {
+    // Owner lỡ đăng xuất trong lúc bảo trì: nhập đúng mã khôi phục
+    // (Google Authenticator) ở trang 404 thì được qua tới trang đăng nhập.
+    // Chỉ khi chưa đăng nhập và cờ còn hạn; vào được trang đăng nhập vẫn
+    // phải nhập đúng mật khẩu mới vào app.
+    if (!user && hasValidRecovery()) {
+      return children;
+    }
     // Giao dien mobile (/mobile) co man hinh bao tri rieng, khong dung
     // man hinh xam 404 cua ban may tinh.
     if (location.pathname.startsWith('/mobile')) {

@@ -7,7 +7,7 @@ import {
   Settings, DownloadCloud, Loader2, CheckCircle2, AlertCircle, PackageSearch,
   Users, UserPlus, UserX, Eye, EyeOff, KeyRound, Pencil, X, Zap, Lock, RefreshCcw, User, ShieldAlert,
   Database, HardDrive, Trash2, AlertTriangle, Info, Copy, Check, ExternalLink,
-  BellRing, Megaphone, MonitorPlay, Ban, History, LogOut, Printer, PartyPopper
+  BellRing, Megaphone, MonitorPlay, Ban, History, LogOut, Printer, PartyPopper, TreePine
 } from 'lucide-react';
 import { shortDeviceName } from '../lib/presence';
 import { TET_DEFAULTS } from '../lib/tetConfig';
@@ -16,6 +16,7 @@ import ProfileAvatarSection from '../components/ProfileAvatarSection';
 import UserAvatar from '../components/UserAvatar';
 import AvatarUploader from '../components/AvatarUploader';
 import { uploadAvatarBlob } from '../lib/avatar';
+import QRCode from 'qrcode';
 
 // --- UTILS ---
 const formatBytes = (bytes, decimals = 2) => {
@@ -183,6 +184,14 @@ export default function Admin() {
   const [maintenanceOn, setMaintenanceOn] = useState(false);
   const [maintenanceLoading, setMaintenanceLoading] = useState(false);
   const [maintenanceMessage, setMaintenanceMessage] = useState('');
+  // Mã khôi phục bảo trì (Google Authenticator): secret chỉ trả về 1 lần
+  // lúc tạo để quét QR, không lưu trong state lâu dài ngoài phiên này.
+  const [totpConfigured, setTotpConfigured] = useState(null);
+  const [totpSecret, setTotpSecret] = useState('');
+  const [totpQr, setTotpQr] = useState('');
+  const [totpLoading, setTotpLoading] = useState(false);
+  const [totpMsg, setTotpMsg] = useState('');
+  const [totpCopied, setTotpCopied] = useState(false);
 
   // --- GIAO DIEN TET 2027 (chi Owner bat/tat) ---
   const [tetEnabled, setTetEnabled] = useState(false);
@@ -190,6 +199,11 @@ export default function Admin() {
   const [tetMessage, setTetMessage] = useState('');
   // Cài đặt Tết: ngày mùng 1 / năm / can chi — sang năm mới chỉ đổi 3 ô này.
   const [tetDate, setTetDate] = useState(TET_DEFAULTS.date);
+  // Giao diện Giáng sinh 2026: chỉ bật/tắt (không có cài đặt ngày —
+  // mốc đếm ngược cố định 25/12/2026 trong lib/christmasConfig).
+  const [christmasEnabled, setChristmasEnabled] = useState(false);
+  const [christmasLoading, setChristmasLoading] = useState(false);
+  const [christmasMessage, setChristmasMessage] = useState('');
   const [tetYearLabel, setTetYearLabel] = useState(TET_DEFAULTS.yearLabel);
   const [tetCanChi, setTetCanChi] = useState(TET_DEFAULTS.canChi);
   const [tetSettingsLoading, setTetSettingsLoading] = useState(false);
@@ -288,6 +302,7 @@ export default function Admin() {
       configs.forEach(item => configMap[item.key] = item.value);
       setMaintenanceOn(configMap['maintenance_mode'] === 'true');
       setTetEnabled(configMap['tet_theme_enabled'] === 'true');
+      setChristmasEnabled(configMap['christmas_theme_enabled'] === 'true');
       if (configMap['tet_date']) setTetDate(configMap['tet_date']);
       if (configMap['tet_year_label']) setTetYearLabel(configMap['tet_year_label']);
       if (configMap['tet_can_chi']) setTetCanChi(configMap['tet_can_chi']);
@@ -962,8 +977,75 @@ export default function Admin() {
     }
   };
 
+  const handleToggleChristmas = async (next) => {
+    if (!isOwner) {
+      setChristmasMessage('Chỉ Chủ sở hữu (Owner) mới được bật/tắt giao diện Giáng sinh.');
+      return;
+    }
+    setChristmasLoading(true);
+    setChristmasMessage('');
+    try {
+      const { error } = await supabase.from('system_configs').upsert(
+        { key: 'christmas_theme_enabled', value: String(next) },
+        { onConflict: 'key' }
+      );
+      if (error) throw error;
+      setChristmasEnabled(next);
+      setChristmasMessage(next
+        ? 'Đã bật giao diện Giáng sinh: tuyết rơi, mũ Noel, banner Merry Christmas, đếm ngược tới 25/12 và nút bật nhạc.'
+        : 'Đã tắt giao diện Giáng sinh: app trở về giao diện thường.');
+    } catch (err) {
+      setChristmasMessage('Lỗi: ' + (err.message || err));
+    } finally {
+      setChristmasLoading(false);
+    }
+  };
+
   // Lưu cài đặt Tết (ngày mùng 1 / năm / can chi): đếm ngược + nhãn Tết
   // trên toàn app đổi ngay theo realtime, không cần F5, không cần sửa code.
+  const loadTotpStatus = async () => {
+    try {
+      const { data, error } = await supabase.functions.invoke('maintenance-recovery', { body: { action: 'status' } });
+      if (error) throw error;
+      setTotpConfigured(data?.configured === true);
+    } catch {
+      setTotpConfigured(false);
+    }
+  };
+
+  useEffect(() => { if (isOwner) loadTotpStatus(); }, [isOwner]);
+
+  const handleSetupTotp = async () => {
+    if (!isOwner) {
+      setTotpMsg('Chỉ Chủ sở hữu (Owner) mới được tạo mã khôi phục.');
+      return;
+    }
+    setTotpLoading(true);
+    setTotpMsg('');
+    try {
+      const { data, error } = await supabase.functions.invoke('maintenance-recovery', { body: { action: 'setup' } });
+      if (error) throw error;
+      if (!data?.success) throw new Error(data?.message || 'Không tạo được mã khôi phục.');
+      const qr = await QRCode.toDataURL(data.otpauthUrl, { width: 320, margin: 1 });
+      setTotpSecret(data.secret);
+      setTotpQr(qr);
+      setTotpConfigured(true);
+      setTotpMsg('Đã tạo mã khôi phục mới — quét QR ngay, mã cũ hết hiệu lực.');
+    } catch (err) {
+      setTotpMsg('Lỗi: ' + (err.message || err));
+    } finally {
+      setTotpLoading(false);
+    }
+  };
+
+  const handleCopyTotpSecret = async () => {
+    try {
+      await navigator.clipboard.writeText(totpSecret || '');
+      setTotpCopied(true);
+      setTimeout(() => setTotpCopied(false), 3000);
+    } catch { setTotpMsg('Không copy được — thử chọn tay.'); }
+  };
+
   const handleSaveTetSettings = async () => {
     if (!isOwner) {
       setTetMessage('Chỉ Chủ sở hữu (Owner) mới được đổi cài đặt Tết.');
@@ -1810,6 +1892,31 @@ export default function Admin() {
           </div>
           )}
 
+          {/* SECTION: GIAO DIỆN GIÁNG SINH (CHỈ OWNER) */}
+          {isOwner && (
+          <div className="bg-white p-6 sm:p-8 rounded-2xl shadow-sm border-2 border-[#14532d]/50 mt-8">
+            <h2 className="text-xl font-bold mb-1 text-slate-900 flex items-center gap-2">
+              <TreePine size={22} className="text-[#0B3D2E]" /> Giao diện Giáng sinh 2026
+            </h2>
+            <p className="text-sm text-slate-500 mb-4 font-medium max-w-3xl leading-relaxed">
+              Bật để toàn bộ app khoác áo Giáng sinh (xanh lá đậm – đỏ – vàng kim): tuyết rơi khắp màn hình, mũ Noel trên avatar, banner "Merry Christmas", widget đếm ngược tới 25/12/2026 ở góc dưới phải, và nút bật/tắt nhạc không lời ở góc dưới trái. Tắt thì app về giao diện thường ngay, không cần F5. Chỉ Owner bật/tắt được. Nếu Tết và Giáng sinh cùng bật thì Giáng sinh ưu tiên.
+            </p>
+            {christmasMessage && (
+              <div className="p-4 mb-6 rounded-xl font-bold text-sm bg-slate-50 border border-slate-200 text-slate-700">
+                {christmasMessage}
+              </div>
+            )}
+            <div className="flex flex-col sm:flex-row items-start sm:items-center gap-4">
+              <span className={`px-3 py-1.5 rounded-lg text-xs font-bold uppercase tracking-wider ${christmasEnabled ? 'bg-[#F0FDF4] text-[#0B3D2E] border border-[#14532d]' : 'bg-emerald-50 text-emerald-700 border border-emerald-200'}`}>
+                {christmasEnabled ? 'Đang bật giao diện Giáng sinh' : 'Đang tắt giao diện Giáng sinh'}
+              </span>
+              <div className={christmasLoading ? 'opacity-50 pointer-events-none' : ''}>
+                <ToggleSwitch checked={christmasEnabled} onChange={handleToggleChristmas} color="bg-[#0B3D2E]" />
+              </div>
+            </div>
+          </div>
+          )}
+
           {/* SECTION: CÀI ĐẶT BÁO CÁO CHECK HÀNG GIỤC VỀ (CHỈ OWNER) */}
           {isOwner && (
           <div className="bg-white p-6 sm:p-8 rounded-2xl shadow-sm border border-slate-200/80 mt-8">
@@ -1929,7 +2036,7 @@ export default function Admin() {
               Khi bật, tất cả mọi người trừ Owner sẽ chỉ thấy màn hình xám 404 Not Found, kể cả trang đăng nhập. Owner vẫn vào web bình thường để tắt lại, và sẽ thấy banner cảnh báo ở trên cùng.
             </p>
             <p className="text-xs font-bold text-red-600 mb-6 border-b border-slate-200 pb-6">
-              Lưu ý: nếu Owner đăng xuất trong lúc đang bật bảo trì thì không đăng nhập lại được bằng web, phải tắt bằng Supabase SQL Editor: update system_configs set value = 'false' where key = 'maintenance_mode';
+              Lưu ý: nếu Owner đăng xuất trong lúc đang bật bảo trì thì nhập mã khôi phục 6 số từ Google Authenticator ở trang 404 để vào lại trang đăng nhập (xem mục Mã khôi phục bên dưới).
             </p>
             {maintenanceMessage && (
               <div className="p-4 mb-6 rounded-xl font-bold text-sm bg-slate-50 border border-slate-200 text-slate-700">
@@ -1947,6 +2054,40 @@ export default function Admin() {
                 >
                   {maintenanceLoading ? 'Đang xử lý...' : maintenanceOn ? 'Tắt bảo trì' : 'Bật bảo trì (hiện 404)'}
                 </button>
+              </div>
+              <div className="mt-6 pt-5 border-t border-slate-200">
+                <div className="text-sm font-bold text-slate-900 mb-1">Mã khôi phục bảo trì (Google Authenticator)</div>
+                <p className="text-xs text-slate-500 mb-4 max-w-3xl leading-relaxed">
+                  Nếu Owner lỡ đăng xuất trong lúc đang bật bảo trì, nhập mã 6 số từ Google Authenticator ở trang 404 để vào lại trang đăng nhập (mã có hiệu lực 10 phút, vẫn cần mật khẩu mới vào được app). Tạo mã mới làm mã cũ hết hiệu lực ngay. Chỉ Owner xem được mục này.
+                </p>
+                {totpMsg && (
+                  <div className="p-4 mb-4 rounded-xl font-bold text-sm bg-slate-50 border border-slate-200 text-slate-700">
+                    {totpMsg}
+                  </div>
+                )}
+                <div className="flex flex-wrap items-center gap-3">
+                  <span className={`px-3 py-1.5 rounded-lg text-xs font-bold uppercase tracking-wider ${totpConfigured ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-amber-50 text-amber-700 border border-amber-200'}`}>
+                    {totpConfigured === null ? 'Đang kiểm tra...' : totpConfigured ? 'Đã cài mã khôi phục' : 'Chưa cài mã khôi phục'}
+                  </span>
+                  <button onClick={handleSetupTotp} disabled={totpLoading} className="px-4 py-2 rounded-lg bg-slate-900 text-white text-sm font-bold hover:bg-slate-800 disabled:opacity-50">
+                    {totpLoading ? 'Đang tạo...' : totpConfigured ? 'Tạo mã khôi phục mới' : 'Tạo mã khôi phục'}
+                  </button>
+                </div>
+                {totpQr && (
+                  <div className="mt-4 flex flex-col sm:flex-row items-start gap-4">
+                    <img src={totpQr} alt="Mã QR thêm Google Authenticator" className="w-40 h-40 border border-slate-200 rounded-xl bg-white" />
+                    <div className="text-sm">
+                      <div className="font-bold text-slate-900 mb-1">Quét mã này bằng Google Authenticator</div>
+                      <p className="text-xs text-slate-500 mb-2">Không quét được thì nhập tay mã dưới đây vào app (tài khoản AWSAMELIE:Owner).</p>
+                      <div className="flex items-center gap-2">
+                        <code className="px-2 py-1 bg-slate-100 border border-slate-200 rounded-lg text-xs font-bold tracking-wider break-all">{totpSecret}</code>
+                        <button onClick={handleCopyTotpSecret} className="px-3 py-1.5 bg-white border border-slate-300 text-slate-700 text-xs font-bold rounded-lg hover:bg-slate-50 flex items-center gap-1">
+                          <Copy size={13} /> {totpCopied ? 'Đã copy' : 'Copy'}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )}
               </div>
           </div>
           )}

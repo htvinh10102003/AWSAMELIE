@@ -1,0 +1,64 @@
+/* Giao diện Giáng sinh 2026 — mọi style nằm dưới .christmas-2026
+   (giống cách theme Tết scope dưới .tet-2027). */
+
+/* Dải banner "Merry Christmas" trên đầu khu vực làm việc. */
+.christmas-2026 .christmas-banner {
+  background: linear-gradient(135deg, #0b3d2e 0%, #14532d 45%, #c1272d 100%);
+  border: 1px solid #f0c75e;
+  box-shadow: inset 0 0 0 2px rgba(240, 199, 94, 0.35), 0 4px 14px rgba(11, 61, 46, 0.25);
+  border-radius: 1rem;
+  padding: 0.75rem 1rem;
+  text-align: center;
+}
+.christmas-2026 .christmas-banner-title {
+  font-size: 1.35rem;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+  color: #fff8ea;
+  text-transform: uppercase;
+  line-height: 1.2;
+}
+.christmas-2026 .christmas-banner-sub {
+  font-size: 0.75rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: #f0c75e;
+  margin-top: 0.2rem;
+}
+
+/* Widget đếm ngược Giáng sinh (góc dưới phải, giống TetCountdown). */
+.christmas-2026 .christmas-countdown {
+  background: linear-gradient(rgba(11, 61, 46, 0.85), rgba(11, 61, 46, 0.92));
+  border: 1px solid #f0c75e;
+}
+.christmas-2026 .christmas-count-cell {
+  background: rgba(255, 255, 255, 0.1);
+  border: 1px solid rgba(240, 199, 94, 0.5);
+}
+
+/* Câu đối / dải chữ Giáng sinh dưới header mobile. */
+.christmas-2026 .christmas-couplet {
+  background: linear-gradient(rgba(11, 61, 46, 0.85), rgba(11, 61, 46, 0.92));
+  border-bottom: 1px solid rgba(240, 199, 94, 0.6);
+}
+
+/* Bông tuyết rơi: chấm tròn trắng, animation rơi + đung đưa. */
+@keyframes christmas-snow-fall {
+  from { transform: translateY(-6vh); }
+  to { transform: translateY(108vh); }
+}
+@keyframes christmas-snow-sway {
+  from { margin-left: -10px; }
+  to { margin-left: 10px; }
+}
+.christmas-snowflake {
+  position: fixed;
+  top: -6vh;
+  border-radius: 9999px;
+  background: #ffffff;
+  pointer-events: none;
+  animation-name: christmas-snow-fall, christmas-snow-sway;
+  animation-timing-function: linear, ease-in-out;
+  animation-iteration-count: infinite, infinite;
+  animation-direction: normal, alternate;
+}

@@ -32,3 +32,35 @@ export async function setMaintenanceMode(on) {
     .upsert({ key: MAINTENANCE_KEY, value: on ? 'true' : 'false' }, { onConflict: 'key' });
   if (error) throw error;
 }
+
+// Mã khôi phục bảo trì (Google Authenticator): sau khi nhập đúng mã ở
+// trang 404, cờ này cho qua tới trang đăng nhập. Chỉ có hiệu lực khi
+// CHƯA đăng nhập, hết hạn sau 10 phút; đăng nhập xong cờ tự xóa.
+// Mã không tự đăng nhập — vẫn cần mật khẩu mới vào được app.
+export const MAINTENANCE_RECOVERY_KEY = 'wms_maintenance_recovery_until';
+const RECOVERY_VALID_MS = 10 * 60 * 1000;
+
+export function readRecoveryUntil() {
+  try {
+    const v = Number(localStorage.getItem(MAINTENANCE_RECOVERY_KEY));
+    return Number.isFinite(v) ? v : 0;
+  } catch (e) {
+    return 0;
+  }
+}
+
+export function hasValidRecovery() {
+  return readRecoveryUntil() > Date.now();
+}
+
+export function setRecoveryValid() {
+  try {
+    localStorage.setItem(MAINTENANCE_RECOVERY_KEY, String(Date.now() + RECOVERY_VALID_MS));
+  } catch (e) {}
+}
+
+export function clearRecovery() {
+  try {
+    localStorage.removeItem(MAINTENANCE_RECOVERY_KEY);
+  } catch (e) {}
+}

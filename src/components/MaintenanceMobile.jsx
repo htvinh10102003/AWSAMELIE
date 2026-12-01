@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import MaintenanceRecoveryForm from './MaintenanceRecoveryForm';
 
 // Man hinh bao tri rieng cho giao dien mobile (/mobile): thay cho man hinh
 // xam 404 cua ban may tinh. Anh ky su cam bien canh bao lay tu mang
@@ -24,6 +25,7 @@ export default function MaintenanceMobile() {
             <p className="text-sm font-medium text-slate-500 leading-relaxed mt-3 max-w-xs">
                 Hệ thống đang được bảo trì, vui lòng quay lại sau.
             </p>
+            <MaintenanceRecoveryForm />
         </div>
     );
 }

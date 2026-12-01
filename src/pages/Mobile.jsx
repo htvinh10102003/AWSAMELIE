@@ -12,6 +12,11 @@ import { clearPermCache } from '../lib/permCache';
 import TetCountdown from '../components/TetCountdown';
 import TetPetals from '../components/TetPetals';
 import TetBanner from '../components/TetBanner';
+import ChristmasSnow from '../components/ChristmasSnow';
+import ChristmasBanner from '../components/ChristmasBanner';
+import ChristmasCountdown from '../components/ChristmasCountdown';
+import ChristmasHat from '../components/ChristmasHat';
+import ChristmasMusic from '../components/ChristmasMusic';
 import { TET_IMG_LANTERN, TET_IMG_SILK, TET_IMG_FRAME } from '../themes/tet-2027/tetImages';
 import { TET_DEFAULTS } from '../lib/tetConfig';
 
@@ -197,6 +202,47 @@ const Toggle = ({ checked, onChange }) => (
     </button>
 );
 
+const NHANH_STEP_NAMES = {
+    1: 'Tạo đơn hàng', 2: 'Xác nhận', 3: 'In đơn hàng', 4: 'Vận chuyển',
+    6: 'Sửa đơn hàng', 7: 'Đổi trạng thái', 8: 'Gửi đơn sang HVC',
+    9: 'Cập nhật tiền chuyển khoản', 10: 'Đổi kho hàng',
+    11: 'Thêm đơn hàng vào biên bản', 12: 'Xóa đơn hàng khỏi biên bản',
+    13: 'HVC cập nhật trạng thái', 14: 'Đổi hãng vận chuyển',
+    15: 'Báo hãng vận chuyển hủy', 16: 'HVC trả về mã code',
+    17: 'Xóa đơn hàng', 18: 'Trả về trạng thái và khối lượng',
+    19: 'Thêm nội dung đơn hàng', 20: 'API cập nhật đơn hàng',
+    21: 'HVC đã nhận hàng', 22: 'Gộp đơn hàng', 23: 'Gộp đơn hàng (lỗi)',
+    25: 'Gửi đơn sang HVC (lỗi)', 26: 'Thay đổi mã vận đơn HVC',
+    27: 'Lấy trạng thái từ HVC', 28: 'Đổi trạng thái từ biên bản bàn giao',
+    29: 'Chuyển từ Tour sang biên bản', 30: 'Lỗi hủy đơn HVC',
+    31: 'Lỗi lấy lịch trình từ HVC', 32: 'Vượt cân', 33: 'Đối soát lỗi',
+    34: 'Import đơn hàng', 35: 'Import trạng thái đơn hàng',
+    36: 'Đang đối soát', 37: 'Đã đối soát', 38: 'Tạo hóa đơn bán lẻ',
+    39: 'Chuyển đơn hàng sang bán sỉ', 40: 'Đơn hàng chuyển kho',
+    41: 'Copy đơn hàng', 42: 'Đóng gói', 43: 'Cập nhật nhân viên đóng gói',
+    44: 'Tạo đơn giao hàng một phần', 45: 'Xóa đơn hàng khỏi tour',
+    46: 'Tạo link thanh toán', 47: 'Tạo phiếu xuất kho',
+    48: 'Tạo phiếu nhập kho', 49: 'Xóa phiếu xuất kho',
+    50: 'Xóa phiếu nhập kho', 51: 'Gửi thông tin sang Vpage',
+    52: 'Hủy ghép nối giao dịch chuyển khoản', 53: 'Nhập hoàn kho',
+    54: 'Tách đơn hàng', 55: 'Gửi hàng đa điểm', 56: 'Sửa COD',
+    57: 'Cập nhật nhân viên bán hàng', 58: 'Tạo hóa đơn điện tử',
+};
+
+// Chuẩn hoá log lịch sử Nhanh.vn (edge 'history') về dạng hiển thị:
+// createdAt của Nhanh là giây unix -> ms; step tra tên từ NHANH_STEP_NAMES.
+export const normalizeNhanhHistoryLogs = (logs) => {
+    return (logs || []).map((l, i) => ({
+        key: l.logId != null ? String(l.logId) : `nh-${i}`,
+        timeMs: l.createdAt ? Number(l.createdAt) * 1000 : 0,
+        stepLabel: NHANH_STEP_NAMES[l.step] || `Hành động ${l.step ?? '?'}`,
+        oldStatus: l.status?.old ?? null,
+        newStatus: l.status?.new ?? null,
+        createdBy: l.createdBy || '',
+        source: l.source || 'Nhanh',
+    }));
+};
+
 export default function Mobile() {
     const [session, setSession] = useState(null);
     const [authLoading, setAuthLoading] = useState(true);
@@ -206,6 +252,8 @@ export default function Mobile() {
     // tet_year_label, tet_can_chi); sang năm mới chỉ đổi 3 giá trị này.
     const [tetEnabled, setTetEnabled] = useState(false);
     const [tetConfig, setTetConfig] = useState(TET_DEFAULTS);
+    // Giao diện Giáng sinh 2026: ưu tiên hơn Tết khi cả 2 cùng bật.
+    const [christmasEnabled, setChristmasEnabled] = useState(false);
     const [tab, setTab] = useState('print');
     const [data, setData] = useState({ printable: [], holding: [], outOfStock: [] });
     const [loading, setLoading] = useState(true);
@@ -302,9 +350,10 @@ export default function Mobile() {
         // nghe realtime để Owner đổi trong Admin thì mobile đổi ngay, không cần F5.
         const fetchTet = async () => {
             try {
-                const { data } = await supabase.from('system_configs').select('key, value').in('key', ['tet_theme_enabled', 'tet_date', 'tet_year_label', 'tet_can_chi']);
+                const { data } = await supabase.from('system_configs').select('key, value').in('key', ['tet_theme_enabled', 'tet_date', 'tet_year_label', 'tet_can_chi', 'christmas_theme_enabled']);
                 (data || []).forEach((item) => {
                     if (item.key === 'tet_theme_enabled') setTetEnabled(item.value === 'true' || item.value === true);
+                    else if (item.key === 'christmas_theme_enabled') setChristmasEnabled(item.value === 'true' || item.value === true);
                     else {
                         const field = { tet_date: 'date', tet_year_label: 'yearLabel', tet_can_chi: 'canChi' }[item.key];
                         const val = String(item.value || '').trim();
@@ -318,6 +367,7 @@ export default function Mobile() {
             .on('postgres_changes', { event: '*', schema: 'public', table: 'system_configs' }, (payload) => {
                 const key = payload.new?.key ?? payload.old?.key;
                 if (key === 'tet_theme_enabled') setTetEnabled(payload.new ? (payload.new.value === 'true' || payload.new.value === true) : false);
+                else if (key === 'christmas_theme_enabled') setChristmasEnabled(payload.new ? (payload.new.value === 'true' || payload.new.value === true) : false);
                 else if (key === 'tet_date' || key === 'tet_year_label' || key === 'tet_can_chi') {
                     const field = { tet_date: 'date', tet_year_label: 'yearLabel', tet_can_chi: 'canChi' }[key];
                     const val = String(payload.new?.value || '').trim();
@@ -425,6 +475,12 @@ export default function Mobile() {
     const [detailLoading, setDetailLoading] = useState(false);
     const [detailError, setDetailError] = useState('');
     const [detailHistory, setDetailHistory] = useState([]);
+    // Lịch sử Nhanh.vn cho popup chi tiết (mobile): kéo từ Nhanh.vn qua
+    // edge 'history' (giống nút "Tải lịch sử Nhanh" ở popup desktop).
+    // Nhanh lỗi / không có log thì rơi về lịch sử trong DB như trước.
+    const [nhanhHistory, setNhanhHistory] = useState([]);
+    const [nhanhHistoryLoaded, setNhanhHistoryLoaded] = useState(false);
+    const [nhanhHistoryMsg, setNhanhHistoryMsg] = useState('');
 
     const parseOrderRaw = (order) => {
         if (!order) return null;
@@ -441,22 +497,41 @@ export default function Mobile() {
 
     const openOrderDetail = async (order) => {
         setDetailOrder(order); setDetailLoading(true); setDetailError(''); setDetailHistory([]);
+        setNhanhHistory([]); setNhanhHistoryLoaded(false); setNhanhHistoryMsg('');
         try {
             const { data, error } = await supabase.from('orders')
                 .select('*, order_products (product_code, product_name, quantity)')
                 .eq('id', order.id).single();
             if (error) throw error;
             setDetailOrder(data);
-            const { data: hist } = await supabase.from('order_histories')
-                .select('id, created_at, created_by_name, status_old, status_new')
-                .eq('order_id', order.id).order('created_at', { ascending: false }).limit(20);
-            setDetailHistory(hist || []);
+            const loadDbHistory = async () => {
+                const { data: hist } = await supabase.from('order_histories')
+                    .select('id, created_at, created_by_name, status_old, status_new')
+                    .eq('order_id', order.id).order('created_at', { ascending: false }).limit(20);
+                setDetailHistory(hist || []);
+            };
+            try {
+                const { data: nh, error: nhErr } = await supabase.functions.invoke('nhanh-order-actions', {
+                    body: { action: 'history', orderIds: [Number(order.id)] },
+                });
+                if (nhErr) throw nhErr;
+                if (nh?.success && Array.isArray(nh.data)) {
+                    setNhanhHistory(normalizeNhanhHistoryLogs(nh.data));
+                    setNhanhHistoryLoaded(true);
+                } else {
+                    setNhanhHistoryMsg(nh?.message || 'Không tải được lịch sử từ Nhanh.');
+                    await loadDbHistory();
+                }
+            } catch (e) {
+                setNhanhHistoryMsg('Không tải được lịch sử từ Nhanh, hiện lịch sử trong DB.');
+                await loadDbHistory();
+            }
         } catch (err) {
             setDetailError(err.message || 'Không tải được chi tiết đơn.');
         } finally { setDetailLoading(false); }
     };
 
-    const closeOrderDetail = () => { setDetailOrder(null); setDetailError(''); setDetailHistory([]); };
+    const closeOrderDetail = () => { setDetailOrder(null); setDetailError(''); setDetailHistory([]); setNhanhHistory([]); setNhanhHistoryLoaded(false); setNhanhHistoryMsg(''); };
 
     const formatOrderDate = (value) => {
         if (!value) return '';
@@ -935,15 +1010,16 @@ export default function Mobile() {
     };
 
     return (
-        <div className={`mx-auto max-w-[480px] min-h-dvh bg-slate-100 font-sans ${tetEnabled ? 'tet-2027' : ''}`} style={{ paddingBottom: 'calc(76px + env(safe-area-inset-bottom))', ...(tetEnabled ? { backgroundImage: `url(${TET_IMG_FRAME})`, backgroundSize: 'cover', backgroundPosition: 'center top' } : {}) }}>
-            {tetEnabled && (<><TetPetals /><TetCountdown tetDate={tetConfig.date} tetCanChi={tetConfig.canChi} /></>)}
+        <div className={`mx-auto max-w-[480px] min-h-dvh bg-slate-100 font-sans ${christmasEnabled ? 'christmas-2026' : tetEnabled ? 'tet-2027' : ''}`} style={{ paddingBottom: 'calc(76px + env(safe-area-inset-bottom))', ...(tetEnabled && !christmasEnabled ? { backgroundImage: `url(${TET_IMG_FRAME})`, backgroundSize: 'cover', backgroundPosition: 'center top' } : {}) }}>
+            {christmasEnabled ? (<><ChristmasSnow /><ChristmasCountdown /><ChristmasMusic /></>) : tetEnabled && (<><TetPetals /><TetCountdown tetDate={tetConfig.date} tetCanChi={tetConfig.canChi} /></>)}
             <div className="sticky top-0 z-40">
                 <header
                     className="bg-slate-900 text-white px-4 py-3 flex items-center justify-between"
-                    style={tetEnabled ? { backgroundImage: `linear-gradient(rgba(82,13,23,0.82), rgba(82,13,23,0.88)), url(${TET_IMG_LANTERN})` } : undefined}
+                    style={christmasEnabled ? { backgroundImage: 'linear-gradient(rgba(11,61,46,0.92), rgba(11,61,46,0.95))' } : tetEnabled ? { backgroundImage: `linear-gradient(rgba(82,13,23,0.82), rgba(82,13,23,0.88)), url(${TET_IMG_LANTERN})` } : undefined}
                 >
-                    <div>
+                    <div className="relative">
                         <div className="font-bold text-base leading-tight">WMS</div>
+                        {christmasEnabled && (<ChristmasHat className="absolute -top-3 -left-2 w-7 h-5 -rotate-12 pointer-events-none" />)}
                         <div className="text-xs text-slate-300">Xem nhanh trên điện thoại</div>
                     </div>
                     <button onClick={tab === 'reconcile' ? () => { fetchRecon(); } : fetchAllocation} disabled={loading || reconLoading} className="p-3 rounded-lg bg-white/10 hover:bg-white/20 disabled:opacity-50" aria-label="Làm mới">
@@ -958,7 +1034,7 @@ export default function Mobile() {
                         <span className="text-[#FFE5A3] text-xs font-bold tracking-[0.14em]">✦ TÂN XUÂN ĐẠI CÁT · VẠN SỰ NHƯ Ý ✦</span>
                     </div>
                 )}
-                {tetEnabled && (<div className="px-3 pt-3"><TetBanner tetYearLabel={tetConfig.yearLabel} tetCanChi={tetConfig.canChi} /></div>)}
+                {christmasEnabled ? (<div className="px-3 pt-3"><ChristmasBanner /></div>) : tetEnabled && (<div className="px-3 pt-3"><TetBanner tetYearLabel={tetConfig.yearLabel} tetCanChi={tetConfig.canChi} /></div>)}
                 {tab === 'print' && (
                     <div className="bg-slate-100 px-3 pt-2 pb-2 space-y-2 border-b border-slate-200">
                         <div className="flex items-baseline justify-between px-1">
@@ -1360,15 +1436,37 @@ export default function Mobile() {
                                     </div>
                                 )}
                                 <div>
-                                    <div className="font-bold text-sm text-slate-900 border-b border-slate-100 pb-1.5">Lịch sử đơn hàng</div>
-                                    {detailHistory.length === 0 && <div className="text-sm text-slate-400 mt-1">Chưa có lịch sử.</div>}
-                                    {detailHistory.map(h => (
-                                        <div key={h.id} className="text-sm py-1 border-b border-slate-100">
-                                            <span className="text-slate-500">{formatOrderDate(h.created_at)} · </span>
-                                            <span className="text-slate-800">{h.status_old ? statusName(h.status_old) : 'Tạo đơn'} → {h.status_new ? statusName(h.status_new) : '—'}</span>
-                                            {h.created_by_name && <span className="text-slate-500"> ({h.created_by_name})</span>}
-                                        </div>
-                                    ))}
+                                    <div className="font-bold text-sm text-slate-900 border-b border-slate-100 pb-1.5">Lịch sử đơn hàng {nhanhHistoryLoaded ? '(Nhanh.vn)' : '(trong DB)'}</div>
+                                    {nhanhHistoryMsg && <div className="text-xs font-medium text-amber-600 mt-1">{nhanhHistoryMsg}</div>}
+                                    {nhanhHistoryLoaded ? (
+                                        nhanhHistory.length === 0 ? (
+                                            <div className="text-sm text-slate-400 mt-1">Không có lịch sử nào từ Nhanh cho đơn này.</div>
+                                        ) : (
+                                            nhanhHistory.map(h => (
+                                                <div key={h.key} className="text-sm py-1 border-b border-slate-100">
+                                                    <div>
+                                                        <span className="text-slate-500">{formatOrderDate(h.timeMs)} · </span>
+                                                        <span className="text-slate-800 font-bold">{h.stepLabel}</span>
+                                                        <span className="text-slate-500"> · {h.source}</span>
+                                                    </div>
+                                                    <div className="text-xs text-slate-500">
+                                                        {h.oldStatus !== null && h.oldStatus !== undefined ? `${statusName(h.oldStatus)} → ` : ''}{h.newStatus !== null && h.newStatus !== undefined ? statusName(h.newStatus) : 'Không đổi trạng thái'}{h.createdBy ? ` · ${h.createdBy}` : ''}
+                                                    </div>
+                                                </div>
+                                            ))
+                                        )
+                                    ) : (
+                                        <>
+                                            {detailHistory.length === 0 && <div className="text-sm text-slate-400 mt-1">Chưa có lịch sử.</div>}
+                                            {detailHistory.map(h => (
+                                                <div key={h.id} className="text-sm py-1 border-b border-slate-100">
+                                                    <span className="text-slate-500">{formatOrderDate(h.created_at)} · </span>
+                                                    <span className="text-slate-800">{h.status_old ? statusName(h.status_old) : 'Tạo đơn'} → {h.status_new ? statusName(h.status_new) : '—'}</span>
+                                                    {h.created_by_name && <span className="text-slate-500"> ({h.created_by_name})</span>}
+                                                </div>
+                                            ))}
+                                        </>
+                                    )}
                                 </div>
                             </div>
                         )}
