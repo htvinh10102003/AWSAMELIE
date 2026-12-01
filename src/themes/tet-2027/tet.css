@@ -6,6 +6,12 @@
    - tet-lantern.jpg: đèn lồng đỏ ban đêm (nền widget, sidebar, header mobile)
    - tet-silk.jpg: lụa đỏ (nền câu đối)
    - tet-mai.jpg: cành hoa mai vàng (trang trí góc sidebar)
+   - Khung nền TET_IMG_FRAME: ảnh ChatGPT Vinh gửi (đền vàng, hoa mai +
+     đào, đèn lồng, bánh chưng, lì xì, thỏi vàng) — làm nền toàn app.
+   Banner "Chúc Mừng Năm Mới" vẽ bằng CSS (đỏ – vàng kim, theo ảnh
+   ChatGPT Vinh gửi). Năm + can chi + ngày mùng 1 lấy từ cài đặt Tết
+   trong Admin (system_configs tet_date / tet_year_label / tet_can_chi),
+   không còn ghi cứng trong code.
    Hoa rơi + lì xì VẼ BẰNG CSS theo ý Vinh (ảnh bông hoa bị chê xấu).
    Chỉ đổi màu nền/chữ ở mức cần thiết, khu vực làm việc giữ nền sáng
    để nhân viên không mỏi mắt.
@@ -83,6 +89,45 @@
   background-position: center;
   border: 1px solid var(--tet-gold);
   box-shadow: inset 0 0 0 3px rgba(143, 20, 32, 0.55), inset 0 0 0 4px rgba(231, 189, 104, 0.6);
+}
+
+/* ---------- Banner "Chúc Mừng Năm Mới" trên đầu khu vực làm việc ----------
+   Cuộn đỏ – chữ vàng kim (theo ảnh ChatGPT Vinh gửi). Dải mỏng, không
+   chiếm chỗ làm việc; chữ vàng dùng gradient để có ánh kim. */
+.tet-banner {
+  background: linear-gradient(180deg, #a3121f 0%, #8F1420 55%, #6d0e18 100%);
+  border: 1px solid var(--tet-gold);
+  box-shadow: inset 0 0 0 3px rgba(143, 20, 32, 0.6), inset 0 0 0 4px rgba(231, 189, 104, 0.55), 0 8px 24px -8px rgba(82, 13, 23, 0.5);
+  border-radius: 16px;
+  padding: 10px 16px 12px;
+  margin-bottom: 16px;
+  text-align: center;
+  user-select: none;
+}
+.tet-banner-title {
+  font-family: Georgia, 'Times New Roman', serif;
+  font-style: italic;
+  font-weight: 800;
+  font-size: clamp(22px, 2.6vw, 32px);
+  line-height: 1.15;
+  letter-spacing: 0.02em;
+  background: linear-gradient(180deg, #fff3c4 0%, #FFE5A3 35%, #E7BD68 70%, #c9962e 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  text-shadow: 0 2px 10px rgba(0, 0, 0, 0.25);
+}
+.tet-banner-sub {
+  color: #FFE5A3;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  margin-top: 4px;
+}
+
+/* Sidebar desktop: viền vàng kim mỏng bên phải khi bật Tết. */
+.tet-2027 .tet-sidebar {
+  box-shadow: inset -1px 0 0 rgba(231, 189, 104, 0.4);
 }
 
 /* ---------- Cành mai trang trí góc sidebar ---------- */

@@ -9,7 +9,9 @@ import BootSplash from './BootSplash';
 import { reportPresence, recordLoginHistory } from '../lib/presence';
 import TetCountdown from './TetCountdown';
 import TetPetals from './TetPetals';
-import { TET_IMG_LANTERN, TET_IMG_SILK, TET_IMG_MAI } from '../themes/tet-2027/tetImages';
+import TetBanner from './TetBanner';
+import { TET_IMG_LANTERN, TET_IMG_SILK, TET_IMG_MAI, TET_IMG_FRAME } from '../themes/tet-2027/tetImages';
+import { TET_DEFAULTS } from '../lib/tetConfig';
 import { 
   TrendingUp, Printer, Timer, Settings, PackageSearch, LogOut, Undo2, ScanLine, 
   Boxes, AlertTriangle, X, Wrench, ChevronDown, ChevronRight, UserCog, CalendarDays, 
@@ -125,7 +127,10 @@ export default function Layout() {
 
   // Giao diện Tết Hoàng Gia 2027 — bật/tắt bởi Owner trong Admin
   // (system_configs key 'tet_theme_enabled'). Mặc định tắt.
+  // Ngày mùng 1 / năm / can chi đọc từ cài đặt Tết (tet_date,
+  // tet_year_label, tet_can_chi); sang năm mới chỉ đổi 3 giá trị này.
   const [tetEnabled, setTetEnabled] = useState(false);
+  const [tetConfig, setTetConfig] = useState(TET_DEFAULTS);
 
   // === STATE CẤU HÌNH KHÓA TÍNH NĂNG ===
   const [featureLocks, setFeatureLocks] = useState({});
@@ -232,7 +237,7 @@ export default function Layout() {
 
       if (user) {
         const userConfigKey = `layout_pref_${user.id}`;
-        const keys = ['global_notification', 'global_banner', 'maintenance_mode', 'tet_theme_enabled', userConfigKey];
+        const keys = ['global_notification', 'global_banner', 'maintenance_mode', 'tet_theme_enabled', 'tet_date', 'tet_year_label', 'tet_can_chi', userConfigKey];
 
         // CÁCH FETCH AN TOÀN ĐỂ KHÔNG BAO GIỜ BỊ CRASH GIAO DIỆN
         const [normalConfigs, lockConfigs] = await Promise.all([
@@ -267,6 +272,11 @@ export default function Layout() {
               }
               else if (item.key === 'tet_theme_enabled') {
                 setTetEnabled(item.value === 'true' || item.value === true);
+              }
+              else if (item.key === 'tet_date' || item.key === 'tet_year_label' || item.key === 'tet_can_chi') {
+                const field = { tet_date: 'date', tet_year_label: 'yearLabel', tet_can_chi: 'canChi' }[item.key];
+                const val = String(item.value || '').trim();
+                if (val) setTetConfig(prev => ({ ...prev, [field]: val }));
               }
               else if (item.key.startsWith('feature_lock_')) {
                 const parentId = item.key.replace('feature_lock_', '');
@@ -349,6 +359,10 @@ export default function Layout() {
             // cap nhat ca state lan cache hien thi.
             if (!payload.new) {
               if (changedKey === 'tet_theme_enabled') setTetEnabled(false);
+              if (changedKey === 'tet_date' || changedKey === 'tet_year_label' || changedKey === 'tet_can_chi') {
+                const field = { tet_date: 'date', tet_year_label: 'yearLabel', tet_can_chi: 'canChi' }[changedKey];
+                setTetConfig(prev => ({ ...prev, [field]: TET_DEFAULTS[field] }));
+              }
               if (changedKey && changedKey.startsWith('feature_lock_')) {
                 const parentId = changedKey.replace('feature_lock_', '');
                 const me = userRef.current;
@@ -402,6 +416,12 @@ export default function Layout() {
             // REALTIME GIAO DIEN TET: Owner bat/tat trong Admin thi doi ngay, khong can F5.
             else if (payload.new.key === 'tet_theme_enabled') {
               setTetEnabled(payload.new.value === 'true' || payload.new.value === true);
+            }
+            // REALTIME CAI DAT TET: doi ngay/nam/can chi thi doi ngay, khong can F5.
+            else if (payload.new.key === 'tet_date' || payload.new.key === 'tet_year_label' || payload.new.key === 'tet_can_chi') {
+              const field = { tet_date: 'date', tet_year_label: 'yearLabel', tet_can_chi: 'canChi' }[payload.new.key];
+              const val = String(payload.new.value || '').trim();
+              setTetConfig(prev => ({ ...prev, [field]: val || TET_DEFAULTS[field] }));
             }
           } catch (e) { }
         }
@@ -758,8 +778,9 @@ export default function Layout() {
         ${isTopLayout ? 'flex-col' : layoutPrefs.position === 'right' ? 'flex-row-reverse' : 'flex-row'}
         ${bannerNotif?.enabled ? 'pt-10' : ''}
         ${tetEnabled ? 'tet-2027' : ''}`}
+        style={tetEnabled ? { backgroundImage: `url(${TET_IMG_FRAME})`, backgroundSize: 'cover', backgroundPosition: 'center top' } : undefined}
       >
-        {tetEnabled && (<><TetPetals /><TetCountdown /></>)}
+        {tetEnabled && (<><TetPetals /><TetCountdown tetDate={tetConfig.date} tetCanChi={tetConfig.canChi} /></>)}
         {activeTooltip && (
           <div 
             className="fixed z-[99999] px-3 py-1.5 bg-slate-800 text-white text-xs font-semibold rounded-lg whitespace-nowrap shadow-xl pointer-events-none animate-in fade-in zoom-in-95 duration-150"
@@ -811,7 +832,7 @@ export default function Layout() {
             >
               <div className="text-[#FFE5A3] text-xs font-bold tracking-[0.18em]">✦ TÂN XUÂN ĐẠI CÁT ✦</div>
               <div className="text-[#FFE5A3] text-xs font-bold tracking-[0.18em] mt-1">VẠN SỰ NHƯ Ý</div>
-              <div className="text-[#E7BD68] text-[11px] font-semibold mt-1">Đinh Mùi 2027</div>
+              <div className="text-[#E7BD68] text-[11px] font-semibold mt-1">{tetConfig.canChi} {tetConfig.yearLabel}</div>
             </div>
           )}
 
@@ -1042,6 +1063,7 @@ export default function Layout() {
 
         <div className="layout-main-col flex-1 overflow-y-auto overflow-x-hidden relative h-full z-10 flex flex-col">
           <div className="layout-page-wrap relative p-6 sm:p-8 flex-1 flex flex-col">
+            {tetEnabled && (<TetBanner tetYearLabel={tetConfig.yearLabel} tetCanChi={tetConfig.canChi} />)}
             {!hasAccess ? (
                <div className="flex flex-col items-center justify-center m-auto text-center animate-in fade-in zoom-in-95 duration-500 max-w-md w-full">
                  <div className="w-24 h-24 bg-white/80 rounded-full flex items-center justify-center mb-6 border-[8px] border-white/40 shadow-inner">

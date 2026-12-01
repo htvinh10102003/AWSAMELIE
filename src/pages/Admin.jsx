@@ -10,6 +10,7 @@ import {
   BellRing, Megaphone, MonitorPlay, Ban, History, LogOut, Printer, PartyPopper
 } from 'lucide-react';
 import { shortDeviceName } from '../lib/presence';
+import { TET_DEFAULTS } from '../lib/tetConfig';
 import PrintSettings from '../components/PrintSettings';
 import ProfileAvatarSection from '../components/ProfileAvatarSection';
 import UserAvatar from '../components/UserAvatar';
@@ -178,6 +179,11 @@ export default function Admin() {
   const [tetEnabled, setTetEnabled] = useState(false);
   const [tetLoading, setTetLoading] = useState(false);
   const [tetMessage, setTetMessage] = useState('');
+  // Cài đặt Tết: ngày mùng 1 / năm / can chi — sang năm mới chỉ đổi 3 ô này.
+  const [tetDate, setTetDate] = useState(TET_DEFAULTS.date);
+  const [tetYearLabel, setTetYearLabel] = useState(TET_DEFAULTS.yearLabel);
+  const [tetCanChi, setTetCanChi] = useState(TET_DEFAULTS.canChi);
+  const [tetSettingsLoading, setTetSettingsLoading] = useState(false);
 
   // --- DB CLEANUP & STORAGE ---
   const [cleanDays, setCleanDays] = useState('180');
@@ -268,6 +274,9 @@ export default function Admin() {
       configs.forEach(item => configMap[item.key] = item.value);
       setMaintenanceOn(configMap['maintenance_mode'] === 'true');
       setTetEnabled(configMap['tet_theme_enabled'] === 'true');
+      if (configMap['tet_date']) setTetDate(configMap['tet_date']);
+      if (configMap['tet_year_label']) setTetYearLabel(configMap['tet_year_label']);
+      if (configMap['tet_can_chi']) setTetCanChi(configMap['tet_can_chi']);
       
       setApiConfigs(prev => ({ 
           ...prev, 
@@ -927,6 +936,43 @@ export default function Admin() {
       setTetMessage('Lỗi: ' + (err.message || err));
     } finally {
       setTetLoading(false);
+    }
+  };
+
+  // Lưu cài đặt Tết (ngày mùng 1 / năm / can chi): đếm ngược + nhãn Tết
+  // trên toàn app đổi ngay theo realtime, không cần F5, không cần sửa code.
+  const handleSaveTetSettings = async () => {
+    if (!isOwner) {
+      setTetMessage('Chỉ Chủ sở hữu (Owner) mới được đổi cài đặt Tết.');
+      return;
+    }
+    const date = String(tetDate || '').trim() || TET_DEFAULTS.date;
+    const yearLabel = String(tetYearLabel || '').trim() || TET_DEFAULTS.yearLabel;
+    const canChi = String(tetCanChi || '').trim() || TET_DEFAULTS.canChi;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+      setTetMessage('Ngày mùng 1 Tết chưa đúng định dạng (YYYY-MM-DD).');
+      return;
+    }
+    setTetSettingsLoading(true);
+    setTetMessage('');
+    try {
+      const { error } = await supabase.from('system_configs').upsert(
+        [
+          { key: 'tet_date', value: date },
+          { key: 'tet_year_label', value: yearLabel },
+          { key: 'tet_can_chi', value: canChi },
+        ],
+        { onConflict: 'key' }
+      );
+      if (error) throw error;
+      setTetDate(date);
+      setTetYearLabel(yearLabel);
+      setTetCanChi(canChi);
+      setTetMessage(`Đã lưu cài đặt Tết: mùng 1 Tết ${canChi} ${date} (năm ${yearLabel}). Đếm ngược và nhãn Tết đã đổi theo.`);
+    } catch (err) {
+      setTetMessage('Lỗi: ' + (err.message || err));
+    } finally {
+      setTetSettingsLoading(false);
     }
   };
 
@@ -1636,14 +1682,14 @@ export default function Admin() {
             )}
           </div>
 
-          {/* SECTION: GIAO DIỆN TẾT NGUYÊN ĐÁN 2027 (CHỈ OWNER) */}
+          {/* SECTION: GIAO DIỆN TẾT NGUYÊN ĐÁN (CHỈ OWNER) */}
           {isOwner && (
           <div className="bg-white p-6 sm:p-8 rounded-2xl shadow-sm border-2 border-[#E7BD68]/60 mt-8">
             <h2 className="text-xl font-bold mb-1 text-slate-900 flex items-center gap-2">
-              <PartyPopper size={22} className="text-[#8F1420]" /> Giao diện Tết Nguyên Đán 2027
+              <PartyPopper size={22} className="text-[#8F1420]" /> Giao diện Tết Nguyên Đán {tetYearLabel}
             </h2>
             <p className="text-sm text-slate-500 mb-4 font-medium max-w-3xl leading-relaxed">
-              Bật để toàn bộ app khoác áo Tết Hoàng Gia (đỏ rượu vang – vàng kim): sidebar đỏ, dải chữ "Tân Xuân Đại Cát – Vạn Sự Như Ý", hoa mai rơi, và widget "Đếm ngược Tết về" ở góc dưới phải (đếm tới mùng 1 Tết Đinh Mùi, thứ Bảy 6/2/2027). Tắt thì app về giao diện thường ngay, không cần F5. Chỉ Owner bật/tắt được.
+              Bật để toàn bộ app khoác áo Tết Hoàng Gia (đỏ rượu vang – vàng kim): sidebar đỏ, banner "Chúc Mừng Năm Mới", dải chữ "Tân Xuân Đại Cát – Vạn Sự Như Ý", hoa mai rơi, và widget "Đếm ngược Tết về" ở góc dưới phải (đếm tới mùng 1 Tết {tetCanChi}, {tetDate}). Tắt thì app về giao diện thường ngay, không cần F5. Chỉ Owner bật/tắt được.
             </p>
             {tetMessage && (
               <div className="p-4 mb-6 rounded-xl font-bold text-sm bg-slate-50 border border-slate-200 text-slate-700">
@@ -1657,6 +1703,27 @@ export default function Admin() {
               <div className={tetLoading ? 'opacity-50 pointer-events-none' : ''}>
                 <ToggleSwitch checked={tetEnabled} onChange={handleToggleTet} color="bg-[#8F1420]" />
               </div>
+            </div>
+            <div className="mt-6 pt-5 border-t border-slate-200">
+              <div className="text-sm font-bold text-slate-900 mb-1">Cài đặt Tết — sang năm mới chỉ đổi 3 ô này, không cần sửa giao diện</div>
+              <p className="text-xs text-slate-500 mb-4">Ngày mùng 1 quyết định mốc đếm ngược (đếm tới 00:00 ngày đó); năm và can chi chỉ là nhãn hiển thị trên banner, câu đối và widget đếm ngược.</p>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 max-w-2xl">
+                <label className="block">
+                  <span className="text-xs font-bold text-slate-700">Ngày mùng 1 Tết</span>
+                  <input type="date" value={tetDate} onChange={(e) => setTetDate(e.target.value)} className="mt-1 w-full px-3 py-2 rounded-lg border border-slate-300 text-sm font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#8F1420]" />
+                </label>
+                <label className="block">
+                  <span className="text-xs font-bold text-slate-700">Năm hiển thị</span>
+                  <input type="text" value={tetYearLabel} onChange={(e) => setTetYearLabel(e.target.value)} placeholder="2027" className="mt-1 w-full px-3 py-2 rounded-lg border border-slate-300 text-sm font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#8F1420]" />
+                </label>
+                <label className="block">
+                  <span className="text-xs font-bold text-slate-700">Can chi</span>
+                  <input type="text" value={tetCanChi} onChange={(e) => setTetCanChi(e.target.value)} placeholder="Đinh Mùi" className="mt-1 w-full px-3 py-2 rounded-lg border border-slate-300 text-sm font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#8F1420]" />
+                </label>
+              </div>
+              <button onClick={handleSaveTetSettings} disabled={tetSettingsLoading} className="mt-4 px-4 py-2 rounded-lg bg-[#8F1420] text-white text-sm font-bold hover:bg-[#6d0e18] disabled:opacity-50">
+                {tetSettingsLoading ? 'Đang lưu...' : 'Lưu cài đặt Tết'}
+              </button>
             </div>
           </div>
           )}

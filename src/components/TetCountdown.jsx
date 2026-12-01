@@ -1,14 +1,14 @@
 import { useEffect, useState } from 'react';
 import { TET_IMG_LANTERN } from '../themes/tet-2027/tetImages';
+import { TET_DEFAULTS, tetTargetMs, tetDateLabel } from '../lib/tetConfig';
 
 // Nền widget là ẢNH đèn lồng thật (data URI), phủ lớp đỏ mờ để chữ vàng đọc rõ.
 
-// Mùng 1 Tết Đinh Mùi: thứ Bảy 6/2/2027 00:00 giờ VN (UTC+7)
-// = 5/2/2027 17:00 UTC. Tính bằng UTC để không phụ thuộc múi giờ máy.
-const TET_TARGET_MS = Date.UTC(2027, 1, 5, 17, 0, 0);
-
-function getRemaining(nowMs) {
-  let diff = TET_TARGET_MS - nowMs;
+// Mốc đếm ngược + nhãn lấy từ CÀI ĐẶT TẾT trong Admin (system_configs
+// tet_date / tet_can_chi; mặc định Tết Đinh Mùi 2027).
+// Tính bằng UTC để không phụ thuộc múi giờ máy.
+function getRemaining(nowMs, targetMs) {
+  let diff = targetMs - nowMs;
   if (diff <= 0) return null;
   const days = Math.floor(diff / 86400000);
   diff -= days * 86400000;
@@ -24,16 +24,18 @@ const pad2 = (n) => String(n).padStart(2, '0');
 
 // Widget đếm ngược Tết — ô nhỏ góc dưới phải, chỉ hiện khi theme Tết bật.
 // Nút X ẩn tạm trong phiên (sessionStorage); qua Tết thì hiện lời chúc.
-export default function TetCountdown() {
-  const [remaining, setRemaining] = useState(() => getRemaining(Date.now()));
+export default function TetCountdown({ tetDate = TET_DEFAULTS.date, tetCanChi = TET_DEFAULTS.canChi }) {
+  const targetMs = tetTargetMs(tetDate);
+  const [remaining, setRemaining] = useState(() => getRemaining(Date.now(), targetMs));
   const [hidden, setHidden] = useState(() => {
     try { return sessionStorage.getItem('tet_countdown_hidden') === '1'; } catch { return false; }
   });
 
   useEffect(() => {
-    const id = setInterval(() => setRemaining(getRemaining(Date.now())), 1000);
+    setRemaining(getRemaining(Date.now(), targetMs));
+    const id = setInterval(() => setRemaining(getRemaining(Date.now(), targetMs)), 1000);
     return () => clearInterval(id);
-  }, []);
+  }, [targetMs]);
 
   if (hidden) return null;
 
@@ -77,12 +79,12 @@ export default function TetCountdown() {
             ))}
           </div>
           <div className="text-center text-[11px] font-semibold text-[#E7BD68]/90 mt-2">
-            Mùng 1 Tết Đinh Mùi · Thứ Bảy 6/2/2027
+            {tetDateLabel(tetDate, tetCanChi)}
           </div>
         </>
       ) : (
         <div className="text-center text-sm font-bold text-[#FFE5A3] mt-2 px-2">
-          Chúc mừng năm mới Đinh Mùi!
+          Chúc mừng năm mới {tetCanChi}!
         </div>
       )}
     </div>

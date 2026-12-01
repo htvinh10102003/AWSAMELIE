@@ -11,7 +11,9 @@ import { getMaintenanceMode, setMaintenanceMode } from '../lib/maintenance';
 import { clearPermCache } from '../lib/permCache';
 import TetCountdown from '../components/TetCountdown';
 import TetPetals from '../components/TetPetals';
-import { TET_IMG_LANTERN, TET_IMG_SILK } from '../themes/tet-2027/tetImages';
+import TetBanner from '../components/TetBanner';
+import { TET_IMG_LANTERN, TET_IMG_SILK, TET_IMG_FRAME } from '../themes/tet-2027/tetImages';
+import { TET_DEFAULTS } from '../lib/tetConfig';
 
 // Giao diện điện thoại riêng, chỉ xem nhanh và thao tác gọn trên điện thoại.
 // - Đơn in: thẻ đơn chỉ ID, sản phẩm, trạng thái (kèm mã vận đơn nhỏ nếu có
@@ -200,7 +202,10 @@ export default function Mobile() {
     const [authLoading, setAuthLoading] = useState(true);
     // Giao diện Tết Hoàng Gia 2027 — bật/tắt bởi Owner trong Admin
     // (system_configs key 'tet_theme_enabled'). Mặc định tắt.
+    // Ngày mùng 1 / năm / can chi đọc từ cài đặt Tết (tet_date,
+    // tet_year_label, tet_can_chi); sang năm mới chỉ đổi 3 giá trị này.
     const [tetEnabled, setTetEnabled] = useState(false);
+    const [tetConfig, setTetConfig] = useState(TET_DEFAULTS);
     const [tab, setTab] = useState('print');
     const [data, setData] = useState({ printable: [], holding: [], outOfStock: [] });
     const [loading, setLoading] = useState(true);
@@ -293,12 +298,19 @@ export default function Mobile() {
         };
         checkRevoked();
         const revokedIntervalId = setInterval(() => { checkRevoked(); }, 60000);
-        // Giao diện Tết: đọc trạng thái bật/tắt + nghe realtime để Owner
-        // bật/tắt trong Admin thì mobile đổi ngay, không cần F5.
+        // Giao diện Tết: đọc trạng thái bật/tắt + cài đặt ngày/năm/can chi,
+        // nghe realtime để Owner đổi trong Admin thì mobile đổi ngay, không cần F5.
         const fetchTet = async () => {
             try {
-                const { data } = await supabase.from('system_configs').select('value').eq('key', 'tet_theme_enabled').maybeSingle();
-                setTetEnabled(data?.value === 'true' || data?.value === true);
+                const { data } = await supabase.from('system_configs').select('key, value').in('key', ['tet_theme_enabled', 'tet_date', 'tet_year_label', 'tet_can_chi']);
+                (data || []).forEach((item) => {
+                    if (item.key === 'tet_theme_enabled') setTetEnabled(item.value === 'true' || item.value === true);
+                    else {
+                        const field = { tet_date: 'date', tet_year_label: 'yearLabel', tet_can_chi: 'canChi' }[item.key];
+                        const val = String(item.value || '').trim();
+                        if (field && val) setTetConfig(prev => ({ ...prev, [field]: val }));
+                    }
+                });
             } catch { /* giữ tắt */ }
         };
         fetchTet();
@@ -306,6 +318,11 @@ export default function Mobile() {
             .on('postgres_changes', { event: '*', schema: 'public', table: 'system_configs' }, (payload) => {
                 const key = payload.new?.key ?? payload.old?.key;
                 if (key === 'tet_theme_enabled') setTetEnabled(payload.new ? (payload.new.value === 'true' || payload.new.value === true) : false);
+                else if (key === 'tet_date' || key === 'tet_year_label' || key === 'tet_can_chi') {
+                    const field = { tet_date: 'date', tet_year_label: 'yearLabel', tet_can_chi: 'canChi' }[key];
+                    const val = String(payload.new?.value || '').trim();
+                    setTetConfig(prev => ({ ...prev, [field]: val || TET_DEFAULTS[field] }));
+                }
             })
             .subscribe();
         return () => { subscription.unsubscribe(); clearInterval(presenceIntervalId); clearInterval(revokedIntervalId); supabase.removeChannel(tetChannel); };
@@ -918,8 +935,8 @@ export default function Mobile() {
     };
 
     return (
-        <div className={`mx-auto max-w-[480px] min-h-dvh bg-slate-100 font-sans ${tetEnabled ? 'tet-2027' : ''}`} style={{ paddingBottom: 'calc(76px + env(safe-area-inset-bottom))' }}>
-            {tetEnabled && (<><TetPetals /><TetCountdown /></>)}
+        <div className={`mx-auto max-w-[480px] min-h-dvh bg-slate-100 font-sans ${tetEnabled ? 'tet-2027' : ''}`} style={{ paddingBottom: 'calc(76px + env(safe-area-inset-bottom))', ...(tetEnabled ? { backgroundImage: `url(${TET_IMG_FRAME})`, backgroundSize: 'cover', backgroundPosition: 'center top' } : {}) }}>
+            {tetEnabled && (<><TetPetals /><TetCountdown tetDate={tetConfig.date} tetCanChi={tetConfig.canChi} /></>)}
             <div className="sticky top-0 z-40">
                 <header
                     className="bg-slate-900 text-white px-4 py-3 flex items-center justify-between"
@@ -941,6 +958,7 @@ export default function Mobile() {
                         <span className="text-[#FFE5A3] text-xs font-bold tracking-[0.14em]">✦ TÂN XUÂN ĐẠI CÁT · VẠN SỰ NHƯ Ý ✦</span>
                     </div>
                 )}
+                {tetEnabled && (<div className="px-3 pt-3"><TetBanner tetYearLabel={tetConfig.yearLabel} tetCanChi={tetConfig.canChi} /></div>)}
                 {tab === 'print' && (
                     <div className="bg-slate-100 px-3 pt-2 pb-2 space-y-2 border-b border-slate-200">
                         <div className="flex items-baseline justify-between px-1">
