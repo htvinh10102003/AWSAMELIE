@@ -1,12 +1,13 @@
 import { useState, useEffect, useMemo } from 'react';
 import { supabase } from '../lib/supabase';
-import { Search, Download, Copy, Loader2, PackageSearch, RefreshCw, ChevronDown, ChevronRight, PackageX } from 'lucide-react';
+import { Search, Download, Copy, Loader2, PackageSearch, RefreshCw, PackageX, X } from 'lucide-react';
 
 // Trang Check hàng giục về: đơn tạo hơn N ngày mà vẫn chưa đủ hàng
 // (nhóm holding — đang giữ hàng do thiếu 1 SP nào đó — hoặc outOfStock
-// — hết hàng — của wms-allocation). Tổng hợp theo sản phẩm: tổng SL
-// CÒN THIẾU của từng SP (số hàng phải giục về); bấm vào SP thì hiện
-// danh sách đơn của SP đó, copy ID đơn + xuất Excel.
+// — hết hàng — của wms-allocation). Tổng hợp theo sản phẩm thành 1 bảng
+// thật (kiểu bảng Đơn in): tổng SL CÒN THIẾU của từng SP (số hàng phải
+// giục về); bấm vào 1 dòng SP thì mở POPUP danh sách đơn của SP đó,
+// trong popup có copy ID đơn + xuất Excel.
 // N (số ngày) chỉnh trong Admin (system_configs key 'urge_back_days').
 export const URGE_BACK_DAYS_DEFAULT = 7;
 export const URGE_BACK_DAYS_KEY = 'urge_back_days';
@@ -111,14 +112,16 @@ export const buildUrgeSummary = (orders) => {
 // Gắn thông tin đặt hàng từ 2 sheet Hàng đặt chưa về (kho AMELIE +
 // kho LUNARA) vào từng dòng SP (khớp theo mã SKU). Không có trong sheet
 // của kho nào -> orderedAmelie / orderedLunara = null (chưa đặt ở kho đó).
+// CHÚ Ý: edge trả về camelCase (latestDate/totalNotArrived/orderCount)
+// — đọc đúng tên key, nếu đọc snake_case thì SL chưa về luôn ra 0.
 export const mergeOrderedInfo = (rows, ordered) => {
     return (rows || []).map((r) => {
         const pick = (map) => {
             const info = r.sku ? (map?.[r.sku] || null) : null;
             return info ? {
-                latestDate: info.latest_date || '',
-                totalNotArrived: Number(info.total_not_arrived || 0),
-                orderCount: Number(info.order_count || 0),
+                latestDate: info.latestDate || '',
+                totalNotArrived: Number(info.totalNotArrived || 0),
+                orderCount: Number(info.orderCount || 0),
             } : null;
         };
         return { ...r, orderedAmelie: pick(ordered?.amelie), orderedLunara: pick(ordered?.lunara) };
@@ -173,7 +176,7 @@ export default function CheckHangGiucVe() {
     const [productQuery, setProductQuery] = useState('');
     const [page, setPage] = useState(1);
     const [pageSize, setPageSize] = useState(20);
-    const [expandedKey, setExpandedKey] = useState(null);
+    const [popupRow, setPopupRow] = useState(null);
     const [copyMsg, setCopyMsg] = useState('');
     const [exportMsg, setExportMsg] = useState('');
     const [exporting, setExporting] = useState(false);
@@ -189,7 +192,7 @@ export default function CheckHangGiucVe() {
     const loadAll = async () => {
         setLoading(true);
         setError('');
-        setExpandedKey(null);
+        setPopupRow(null);
         try {
             const [{ data: cfg }, { data: statuses }, alloc, orderedRes] = await Promise.all([
                 supabase.from('system_configs').select('value').eq('key', URGE_BACK_DAYS_KEY).maybeSingle(),
@@ -254,12 +257,14 @@ export default function CheckHangGiucVe() {
         return [...set].sort();
     }, [eligibleOrders]);
 
-    const expandedOrders = useMemo(() => {
-        if (!expandedKey) return [];
-        return ordersForProduct(filteredOrders, expandedKey);
-    }, [expandedKey, filteredOrders]);
+    // Danh sách đơn của SP đang mở popup: khớp theo TÊN SP (chuẩn hoá),
+    // vì debug_shortItems chỉ mang tên chứ không mang mã SKU — không
+    // dùng row.key ('sku:...'/'name:...') vì nó không khớp tên nào cả.
+    const popupOrders = useMemo(() => {
+        if (!popupRow) return [];
+        return ordersForProduct(filteredOrders, normalizeProductKey(popupRow.name));
+    }, [popupRow, filteredOrders]);
 
-    const expandedRow = expandedKey ? searchedSummary.find((r) => r.key === expandedKey) : null;
     const cutoffLabel = fmtDate(Date.now() - days * 86400000);
 
     const resetFilters = () => {
@@ -267,27 +272,28 @@ export default function CheckHangGiucVe() {
         setCreatorFilter('');
         setProductQuery('');
         setPage(1);
-        setExpandedKey(null);
+        setPopupRow(null);
     };
 
-    const toggleExpand = (key) => {
-        setExpandedKey((prev) => (prev === key ? null : key));
+    const openPopup = (row) => {
+        setPopupRow(row);
         setCopyMsg('');
         setExportMsg('');
     };
+    const closePopup = () => setPopupRow(null);
 
     const handleCopyIds = async () => {
-        if (expandedOrders.length === 0) return;
-        const text = expandedOrders.map(({ order }) => String(order.id)).join('\n');
+        if (popupOrders.length === 0) return;
+        const text = popupOrders.map(({ order }) => String(order.id)).join('\n');
         try {
             await navigator.clipboard.writeText(text);
-            setCopyMsg(`Đã copy ${expandedOrders.length} ID đơn.`);
+            setCopyMsg(`Đã copy ${popupOrders.length} ID đơn.`);
         } catch {
             const ta = document.createElement('textarea');
             ta.value = text;
             document.body.appendChild(ta);
             ta.select();
-            try { document.execCommand('copy'); setCopyMsg(`Đã copy ${expandedOrders.length} ID đơn.`); }
+            try { document.execCommand('copy'); setCopyMsg(`Đã copy ${popupOrders.length} ID đơn.`); }
             catch { setCopyMsg('Không copy được — thử chọn tay trong bảng.'); }
             document.body.removeChild(ta);
         }
@@ -295,13 +301,13 @@ export default function CheckHangGiucVe() {
     };
 
     const handleExportExcel = async () => {
-        if (expandedOrders.length === 0) return;
+        if (popupOrders.length === 0) return;
         setExporting(true);
-        setExportMsg(`Đang xuất file Excel cho ${expandedOrders.length} đơn...`);
+        setExportMsg(`Đang xuất file Excel cho ${popupOrders.length} đơn...`);
         try {
             const XLSX = await import('xlsx');
             const rows = buildUrgeExportRows(
-                expandedOrders,
+                popupOrders,
                 (code) => statusDict[code] || `Mã ${code}`,
                 (ch) => CHANNEL_NAMES[String(ch)] || String(ch ?? '')
             );
@@ -319,12 +325,18 @@ export default function CheckHangGiucVe() {
         }
     };
 
-    // 1 dòng thông tin đặt hàng của 1 kho: đã đọc sheet mà mã không có
+    // Ô "Ngày đặt gần nhất" của 1 kho: đã đọc sheet mà mã không có
     // trong sheet -> "Chưa đặt"; chưa đọc được sheet -> "—".
-    const orderedLine = (sheet, info) => {
+    const orderedDateCell = (sheet, info) => {
         if (!sheet.loaded) return <span className="text-slate-400">—</span>;
         if (!info) return <span className="font-bold text-amber-600">Chưa đặt</span>;
-        return <>Đặt gần nhất: {fmtIsoDate(info.latestDate)} · Chưa về: <span className="font-bold text-slate-700">{info.totalNotArrived}</span></>;
+        return <span className="font-bold text-slate-800">{fmtIsoDate(info.latestDate)}</span>;
+    };
+    // Ô "SL chưa về" của 1 kho: chưa đặt thì "—" (ô ngày đã báo rồi).
+    const orderedQtyCell = (sheet, info) => {
+        if (!sheet.loaded) return <span className="text-slate-400">—</span>;
+        if (!info) return <span className="text-slate-400">—</span>;
+        return <span className="font-bold text-slate-900">{info.totalNotArrived}</span>;
     };
 
     return (
@@ -341,7 +353,7 @@ export default function CheckHangGiucVe() {
                 <div className="flex flex-wrap items-end gap-3">
                     <label className="block">
                         <span className="text-xs font-bold text-slate-700">Kênh bán</span>
-                        <select value={channelFilter} onChange={(e) => { setChannelFilter(e.target.value); setPage(1); setExpandedKey(null); }} className="mt-1 px-3 py-2 rounded-lg border border-slate-300 text-sm font-semibold text-slate-900 bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600">
+                        <select value={channelFilter} onChange={(e) => { setChannelFilter(e.target.value); setPage(1); setPopupRow(null); }} className="mt-1 px-3 py-2 rounded-lg border border-slate-300 text-sm font-semibold text-slate-900 bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600">
                             <option value="">Tất cả sàn</option>
                             {channelOptions.map((ch) => (
                                 <option key={ch} value={ch}>{CHANNEL_NAMES[ch] || `Kênh ${ch}`}</option>
@@ -350,7 +362,7 @@ export default function CheckHangGiucVe() {
                     </label>
                     <label className="block">
                         <span className="text-xs font-bold text-slate-700">Người tạo</span>
-                        <select value={creatorFilter} onChange={(e) => { setCreatorFilter(e.target.value); setPage(1); setExpandedKey(null); }} className="mt-1 px-3 py-2 rounded-lg border border-slate-300 text-sm font-semibold text-slate-900 bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600">
+                        <select value={creatorFilter} onChange={(e) => { setCreatorFilter(e.target.value); setPage(1); setPopupRow(null); }} className="mt-1 px-3 py-2 rounded-lg border border-slate-300 text-sm font-semibold text-slate-900 bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600">
                             <option value="">Tất cả người tạo</option>
                             {creatorOptions.map((c) => (
                                 <option key={c} value={c}>{c}</option>
@@ -363,7 +375,7 @@ export default function CheckHangGiucVe() {
                             <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
                             <input
                                 type="text" value={productQuery}
-                                onChange={(e) => { setProductQuery(e.target.value); setPage(1); setExpandedKey(null); }}
+                                onChange={(e) => { setProductQuery(e.target.value); setPage(1); setPopupRow(null); }}
                                 placeholder="VD: LULLABY 133"
                                 className="w-full pl-9 pr-3 py-2 rounded-lg border border-slate-300 text-sm font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-600"
                             />
@@ -413,93 +425,117 @@ export default function CheckHangGiucVe() {
                         </label>
                     </div>
 
-                    <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-sm divide-y divide-slate-200">
-                        {pageRows.map((row) => {
-                            const open = expandedKey === row.key;
-                            return (
-                                <div key={row.key}>
-                                    <button onClick={() => toggleExpand(row.key)} className="w-full px-5 py-3.5 flex items-center gap-3 text-left hover:bg-slate-50 transition-colors">
-                                        {open ? <ChevronDown size={18} className="text-slate-400 shrink-0" /> : <ChevronRight size={18} className="text-slate-400 shrink-0" />}
-                                        <span className="flex-1 min-w-0">
-                                            <span className="block font-bold text-slate-900 truncate">{row.name}</span>
-                                            <span className="block text-xs font-medium text-slate-500 mt-0.5">
-                                                {row.sku ? <span className="font-mono">{row.sku}</span> : 'Không tra được mã SKU'}
-                                                {' · '}{row.orderCount} đơn đang thiếu
-                                            </span>
-                                            <span className="block text-xs font-medium text-slate-500 mt-0.5">
-                                                AMELIE: {orderedLine(orderedData.amelie, row.orderedAmelie)}
-                                            </span>
-                                            <span className="block text-xs font-medium text-slate-500 mt-0.5">
-                                                LUNARA: {orderedLine(orderedData.lunara, row.orderedLunara)}
-                                            </span>
-                                        </span>
-                                        <span className="shrink-0 text-right">
-                                            <span className="block text-lg font-bold text-red-600 leading-none">thiếu {row.totalMissing}</span>
-                                            <span className="block text-xs font-medium text-slate-500 mt-1">sản phẩm</span>
-                                        </span>
-                                    </button>
-                                    {open && expandedRow && (
-                                        <div className="border-t border-slate-200 bg-slate-50/60 px-5 py-4 space-y-3">
-                                            <div className="flex flex-wrap items-center gap-2">
-                                                <button onClick={handleCopyIds} className="px-4 py-2 bg-slate-900 text-white text-sm font-bold rounded-xl hover:bg-slate-800 flex items-center gap-2 shadow-sm">
-                                                    <Copy size={15} /> Copy ID đơn ({expandedOrders.length})
-                                                </button>
-                                                <button onClick={handleExportExcel} disabled={exporting} className="px-4 py-2.5 bg-green-600 text-white text-sm font-bold rounded-xl hover:bg-green-700 disabled:opacity-50 flex items-center gap-2 shadow-sm">
-                                                    {exporting ? <Loader2 size={15} className="animate-spin" /> : <Download size={15} />}
-                                                    {exporting ? 'Đang xuất...' : 'Xuất Excel'}
-                                                </button>
-                                                {(copyMsg || exportMsg) && (
-                                                    <span className="text-sm font-medium text-slate-600">{copyMsg || exportMsg}</span>
-                                                )}
-                                            </div>
-                                            {expandedOrders.length === 0 ? (
-                                                <p className="text-sm font-medium text-slate-500">Không còn đơn nào của sản phẩm này sau khi lọc.</p>
-                                            ) : (
-                                                <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
-                                                    <table className="w-full text-sm min-w-[760px]">
-                                                        <thead>
-                                                            <tr className="text-left text-xs text-slate-500 border-b border-slate-200 bg-slate-50">
-                                                                <th className="px-4 py-2 font-bold">ID đơn</th>
-                                                                <th className="px-3 py-2 font-bold">Mã vận đơn</th>
-                                                                <th className="px-3 py-2 font-bold">Trạng thái</th>
-                                                                <th className="px-3 py-2 font-bold">Kênh</th>
-                                                                <th className="px-3 py-2 font-bold">Người tạo</th>
-                                                                <th className="px-3 py-2 font-bold">Ngày tạo</th>
-                                                                <th className="px-3 py-2 font-bold text-right">SL đặt</th>
-                                                                <th className="px-4 py-2 font-bold text-right">SL thiếu</th>
-                                                            </tr>
-                                                        </thead>
-                                                        <tbody>
-                                                            {expandedOrders.map(({ order, reqQty, missingQty }) => (
-                                                                <tr key={String(order.id)} className="border-b border-slate-100 last:border-0">
-                                                                    <td className="px-4 py-2 font-mono font-bold text-slate-900">#{order.id}</td>
-                                                                    <td className="px-3 py-2 font-mono text-slate-700">{order.carrier_code || 'Chưa có'}</td>
-                                                                    <td className="px-3 py-2"><span className="px-2 py-0.5 rounded-md text-xs font-bold bg-slate-200 text-slate-700">{statusDict[order.status] || `Mã ${order.status}`}</span></td>
-                                                                    <td className="px-3 py-2 font-bold text-slate-800">{CHANNEL_NAMES[String(order.sale_channel)] || order.sale_channel || 'Khác'}</td>
-                                                                    <td className="px-3 py-2 text-slate-700">{order.created_by_name || 'Hệ thống'}</td>
-                                                                    <td className="px-3 py-2 text-slate-700">{fmtDateTime(order.created_at)}</td>
-                                                                    <td className="px-3 py-2 text-right font-bold text-slate-800">{reqQty}</td>
-                                                                    <td className="px-4 py-2 text-right font-bold text-red-600">{missingQty}</td>
-                                                                </tr>
-                                                            ))}
-                                                        </tbody>
-                                                    </table>
-                                                </div>
-                                            )}
-                                        </div>
-                                    )}
-                                </div>
-                            );
-                        })}
+                    <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-sm">
+                        <div className="overflow-x-auto">
+                            <table className="w-full text-sm min-w-[1020px]">
+                                <thead>
+                                    <tr className="text-left text-xs text-slate-500 border-b border-slate-200 bg-slate-50">
+                                        <th className="px-4 py-3 font-bold w-12">STT</th>
+                                        <th className="px-4 py-3 font-bold">Sản phẩm</th>
+                                        <th className="px-3 py-3 font-bold text-right">SL thiếu</th>
+                                        <th className="px-3 py-3 font-bold text-right">Số đơn</th>
+                                        <th className="px-3 py-3 font-bold">AMELIE: Ngày đặt gần nhất</th>
+                                        <th className="px-3 py-3 font-bold text-right">AMELIE: SL chưa về</th>
+                                        <th className="px-3 py-3 font-bold">LUNARA: Ngày đặt gần nhất</th>
+                                        <th className="px-3 py-3 font-bold text-right">LUNARA: SL chưa về</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    {pageRows.map((row, idx) => (
+                                        <tr key={row.key} onClick={() => openPopup(row)} className="border-b border-slate-100 last:border-0 hover:bg-slate-50 cursor-pointer">
+                                            <td className="px-4 py-3 font-bold text-slate-500">{(safePage - 1) * pageSize + idx + 1}</td>
+                                            <td className="px-4 py-3">
+                                                <span className="block font-bold text-slate-900">{row.name}</span>
+                                                <span className="block text-xs font-mono text-slate-500 mt-0.5">{row.sku || 'Không tra được mã SKU'}</span>
+                                            </td>
+                                            <td className="px-3 py-3 text-right font-bold text-red-600 text-base">{row.totalMissing}</td>
+                                            <td className="px-3 py-3 text-right font-bold text-slate-800">{row.orderCount}</td>
+                                            <td className="px-3 py-3">{orderedDateCell(orderedData.amelie, row.orderedAmelie)}</td>
+                                            <td className="px-3 py-3 text-right">{orderedQtyCell(orderedData.amelie, row.orderedAmelie)}</td>
+                                            <td className="px-3 py-3">{orderedDateCell(orderedData.lunara, row.orderedLunara)}</td>
+                                            <td className="px-3 py-3 text-right">{orderedQtyCell(orderedData.lunara, row.orderedLunara)}</td>
+                                        </tr>
+                                    ))}
+                                </tbody>
+                            </table>
+                        </div>
                     </div>
 
                     {totalPages > 1 && (
                         <div className="flex items-center justify-center gap-3">
-                            <button onClick={() => { setPage((p) => Math.max(1, p - 1)); setExpandedKey(null); }} disabled={safePage <= 1} className="px-4 py-2 bg-white border border-slate-300 text-sm font-bold rounded-xl disabled:opacity-40">← Trước</button>
+                            <button onClick={() => { setPage((p) => Math.max(1, p - 1)); setPopupRow(null); }} disabled={safePage <= 1} className="px-4 py-2 bg-white border border-slate-300 text-sm font-bold rounded-xl disabled:opacity-40">← Trước</button>
                             <span className="text-sm font-bold text-slate-700">Trang {safePage}/{totalPages}</span>
-                            <button onClick={() => { setPage((p) => Math.min(totalPages, p + 1)); setExpandedKey(null); }} disabled={safePage >= totalPages} className="px-4 py-2 bg-white border border-slate-300 text-sm font-bold rounded-xl disabled:opacity-40">Sau →</button>
+                            <button onClick={() => { setPage((p) => Math.min(totalPages, p + 1)); setPopupRow(null); }} disabled={safePage >= totalPages} className="px-4 py-2 bg-white border border-slate-300 text-sm font-bold rounded-xl disabled:opacity-40">Sau →</button>
                         </div>
                     )}
+                </div>
+            )}
+
+            {popupRow && (
+                <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+                    <div className="absolute inset-0 bg-slate-900/50" onClick={closePopup} />
+                    <div className="relative bg-white rounded-2xl shadow-xl w-full max-w-4xl max-h-[85vh] flex flex-col overflow-hidden">
+                        <div className="flex items-start justify-between gap-3 px-5 py-4 border-b border-slate-200">
+                            <div className="min-w-0">
+                                <h3 className="text-base font-bold text-slate-900 truncate">{popupRow.name}</h3>
+                                <p className="text-xs font-medium text-slate-500 mt-0.5">
+                                    {popupRow.sku ? <span className="font-mono">{popupRow.sku}</span> : 'Không tra được mã SKU'}
+                                    {' · '}thiếu {popupRow.totalMissing} sản phẩm · {popupRow.orderCount} đơn
+                                </p>
+                            </div>
+                            <button onClick={closePopup} className="p-2 rounded-lg hover:bg-slate-100 text-slate-500 shrink-0" aria-label="Đóng">
+                                <X size={18} />
+                            </button>
+                        </div>
+                        <div className="px-5 py-3 border-b border-slate-200 flex flex-wrap items-center gap-2">
+                            <button onClick={handleCopyIds} className="px-4 py-2 bg-slate-900 text-white text-sm font-bold rounded-xl hover:bg-slate-800 flex items-center gap-2 shadow-sm">
+                                <Copy size={15} /> Copy ID đơn ({popupOrders.length})
+                            </button>
+                            <button onClick={handleExportExcel} disabled={exporting} className="px-4 py-2.5 bg-green-600 text-white text-sm font-bold rounded-xl hover:bg-green-700 disabled:opacity-50 flex items-center gap-2 shadow-sm">
+                                {exporting ? <Loader2 size={15} className="animate-spin" /> : <Download size={15} />}
+                                {exporting ? 'Đang xuất...' : 'Xuất Excel'}
+                            </button>
+                            {(copyMsg || exportMsg) && (
+                                <span className="text-sm font-medium text-slate-600">{copyMsg || exportMsg}</span>
+                            )}
+                        </div>
+                        <div className="overflow-auto px-5 py-4">
+                            {popupOrders.length === 0 ? (
+                                <p className="text-sm font-medium text-slate-500">Không còn đơn nào của sản phẩm này sau khi lọc.</p>
+                            ) : (
+                                <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
+                                    <table className="w-full text-sm min-w-[760px]">
+                                        <thead>
+                                            <tr className="text-left text-xs text-slate-500 border-b border-slate-200 bg-slate-50">
+                                                <th className="px-4 py-2 font-bold">ID đơn</th>
+                                                <th className="px-3 py-2 font-bold">Mã vận đơn</th>
+                                                <th className="px-3 py-2 font-bold">Trạng thái</th>
+                                                <th className="px-3 py-2 font-bold">Kênh</th>
+                                                <th className="px-3 py-2 font-bold">Người tạo</th>
+                                                <th className="px-3 py-2 font-bold">Ngày tạo</th>
+                                                <th className="px-3 py-2 font-bold text-right">SL đặt</th>
+                                                <th className="px-4 py-2 font-bold text-right">SL thiếu</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody>
+                                            {popupOrders.map(({ order, reqQty, missingQty }) => (
+                                                <tr key={String(order.id)} className="border-b border-slate-100 last:border-0">
+                                                    <td className="px-4 py-2 font-mono font-bold text-slate-900">#{order.id}</td>
+                                                    <td className="px-3 py-2 font-mono text-slate-700">{order.carrier_code || 'Chưa có'}</td>
+                                                    <td className="px-3 py-2"><span className="px-2 py-0.5 rounded-md text-xs font-bold bg-slate-200 text-slate-700">{statusDict[order.status] || `Mã ${order.status}`}</span></td>
+                                                    <td className="px-3 py-2 font-bold text-slate-800">{CHANNEL_NAMES[String(order.sale_channel)] || order.sale_channel || 'Khác'}</td>
+                                                    <td className="px-3 py-2 text-slate-700">{order.created_by_name || 'Hệ thống'}</td>
+                                                    <td className="px-3 py-2 text-slate-700">{fmtDateTime(order.created_at)}</td>
+                                                    <td className="px-3 py-2 text-right font-bold text-slate-800">{reqQty}</td>
+                                                    <td className="px-4 py-2 text-right font-bold text-red-600">{missingQty}</td>
+                                                </tr>
+                                            ))}
+                                        </tbody>
+                                    </table>
+                                </div>
+                            )}
+                        </div>
+                    </div>
                 </div>
             )}
         </div>
