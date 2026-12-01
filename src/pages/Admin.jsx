@@ -127,6 +127,15 @@ export default function Admin() {
   const [sheetDailyGid, setSheetDailyGid] = useState('0');
   const [sheetPrintUrl, setSheetPrintUrl] = useState('');
   const [sheetPrintGid, setSheetPrintGid] = useState('0');
+  // Sheet Hàng đặt chưa về: sổ đặt hàng từ xưởng (Ngày / Mã SKU / SL chưa về).
+  // Trang Check hàng giục về đọc sheet này để hiện ngày đặt gần nhất + SL chưa về.
+  const [sheetOrderedUrl, setSheetOrderedUrl] = useState('');
+  const [sheetOrderedGid, setSheetOrderedGid] = useState('0');
+  const [orderedLastScan, setOrderedLastScan] = useState('');
+  // Sheet Hàng đặt chưa về của kho LUNARA (sheet thứ 2).
+  const [sheetOrderedLunaraUrl, setSheetOrderedLunaraUrl] = useState('');
+  const [sheetOrderedLunaraGid, setSheetOrderedLunaraGid] = useState('0');
+  const [orderedLunaraLastScan, setOrderedLunaraLastScan] = useState('');
   const [syncLoading, setSyncLoading] = useState(false);
   const [sheetMessage, setSheetMessage] = useState('');
   // Cấu hình cột tự gán: null = chưa cấu hình riêng, dùng cách quét cũ.
@@ -184,6 +193,11 @@ export default function Admin() {
   const [tetYearLabel, setTetYearLabel] = useState(TET_DEFAULTS.yearLabel);
   const [tetCanChi, setTetCanChi] = useState(TET_DEFAULTS.canChi);
   const [tetSettingsLoading, setTetSettingsLoading] = useState(false);
+  // Cài đặt báo cáo Check hàng giục về: số ngày N (đơn tạo hơn N ngày
+  // mà chưa đủ hàng thì vào báo cáo). Mặc định 7 ngày.
+  const [urgeDays, setUrgeDays] = useState('7');
+  const [urgeDaysLoading, setUrgeDaysLoading] = useState(false);
+  const [urgeDaysMessage, setUrgeDaysMessage] = useState('');
 
   // --- DB CLEANUP & STORAGE ---
   const [cleanDays, setCleanDays] = useState('180');
@@ -277,6 +291,7 @@ export default function Admin() {
       if (configMap['tet_date']) setTetDate(configMap['tet_date']);
       if (configMap['tet_year_label']) setTetYearLabel(configMap['tet_year_label']);
       if (configMap['tet_can_chi']) setTetCanChi(configMap['tet_can_chi']);
+      if (configMap['urge_back_days']) setUrgeDays(configMap['urge_back_days']);
       
       setApiConfigs(prev => ({ 
           ...prev, 
@@ -310,6 +325,10 @@ export default function Admin() {
       setSheetDailyGid(configMap['sheet_daily_gid'] || '0');
       setSheetPrintUrl(configMap['sheet_print_url'] || '');
       setSheetPrintGid(configMap['sheet_print_gid'] || '0');
+      setSheetOrderedUrl(configMap['sheet_ordered_url'] || '');
+      setSheetOrderedGid(configMap['sheet_ordered_gid'] || '0');
+      setSheetOrderedLunaraUrl(configMap['sheet_ordered_lunara_url'] || '');
+      setSheetOrderedLunaraGid(configMap['sheet_ordered_lunara_gid'] || '0');
       const parseSheetMap = (raw) => {
         try {
           const p = JSON.parse(raw || '');
@@ -323,6 +342,8 @@ export default function Admin() {
       setPrintMap(parseSheetMap(configMap['sheet_print_map']));
       setDailyLastScan(configMap['sheet_daily_last_scan_at'] || '');
       setPrintLastScan(configMap['sheet_print_last_scan_at'] || '');
+      setOrderedLastScan(configMap['sheet_ordered_last_scan_at'] || '');
+      setOrderedLunaraLastScan(configMap['sheet_ordered_lunara_last_scan_at'] || '');
 
       let savedStatuses = ['54', '55', '56', '42', '40'];
       if (configMap['print_allowed_statuses']) savedStatuses = configMap['print_allowed_statuses'].split(',');
@@ -734,6 +755,8 @@ export default function Admin() {
       const updates = [
         { key: 'sheet_daily_url', value: sheetDailyUrl }, { key: 'sheet_daily_gid', value: sheetDailyGid },
         { key: 'sheet_print_url', value: sheetPrintUrl }, { key: 'sheet_print_gid', value: sheetPrintGid },
+        { key: 'sheet_ordered_url', value: sheetOrderedUrl }, { key: 'sheet_ordered_gid', value: sheetOrderedGid },
+        { key: 'sheet_ordered_lunara_url', value: sheetOrderedLunaraUrl }, { key: 'sheet_ordered_lunara_gid', value: sheetOrderedLunaraGid },
         { key: 'sheet_daily_map', value: mapToValue(dailyMap) },
         { key: 'sheet_print_map', value: mapToValue(printMap) }
       ];
@@ -973,6 +996,35 @@ export default function Admin() {
       setTetMessage('Lỗi: ' + (err.message || err));
     } finally {
       setTetSettingsLoading(false);
+    }
+  };
+
+  // Lưu số ngày N cho báo cáo Check hàng giục về (đơn tạo hơn N ngày
+  // mà chưa đủ hàng thì vào báo cáo). Trang đọc lại khi mở/Tải lại.
+  const handleSaveUrgeDays = async () => {
+    if (!isOwner) {
+      setUrgeDaysMessage('Chỉ Chủ sở hữu (Owner) mới được đổi cài đặt này.');
+      return;
+    }
+    const n = Number.parseInt(String(urgeDays || '').trim(), 10);
+    if (!Number.isFinite(n) || n < 1) {
+      setUrgeDaysMessage('Số ngày phải là số nguyên từ 1 trở lên.');
+      return;
+    }
+    setUrgeDaysLoading(true);
+    setUrgeDaysMessage('');
+    try {
+      const { error } = await supabase.from('system_configs').upsert(
+        { key: 'urge_back_days', value: String(n) },
+        { onConflict: 'key' }
+      );
+      if (error) throw error;
+      setUrgeDays(String(n));
+      setUrgeDaysMessage(`Đã lưu: báo cáo Check hàng giục về tính đơn tạo hơn ${n} ngày. Mở lại trang (hoặc bấm Tải lại) để thấy số liệu mới.`);
+    } catch (err) {
+      setUrgeDaysMessage('Lỗi: ' + (err.message || err));
+    } finally {
+      setUrgeDaysLoading(false);
     }
   };
 
@@ -1525,6 +1577,36 @@ export default function Admin() {
                     {renderSheetMapEditor('print', printMap, setPrintMap)}
                 </div>
 
+                <div className="bg-slate-50 p-5 rounded-2xl border border-slate-100">
+                    <div className="grid grid-cols-1 md:grid-cols-4 gap-5">
+                        <div className="md:col-span-3">
+                            <label className="block text-xs font-bold text-slate-500 uppercase mb-2 tracking-wider">Link Sheet Hàng Đặt Chưa Về (AMELIE)</label>
+                            <input type="text" value={sheetOrderedUrl} onChange={e => setSheetOrderedUrl(e.target.value)} placeholder="https://docs.google.com/..." className="w-full text-sm border border-slate-200 rounded-xl px-4 py-3 outline-none focus:ring-2 focus:ring-slate-500/20 focus:border-slate-700 font-medium transition bg-white"/>
+                            <p className="mt-2 text-xs text-slate-500 font-medium leading-relaxed">Sổ đặt hàng từ xưởng của kho AMELIE — hàng 1 cần có 3 cột: Ngày, Mã (mã SKU, vd 26AD8-RH685P-GN-S), Số lượng chưa về. Trang Check hàng giục về dùng sheet này để hiện ngày đặt gần nhất + SL chưa về của từng sản phẩm. Sheet phải để công khai (ai có link cũng xem được) như 2 sheet trên.</p>
+                        </div>
+                        <div>
+                            <label className="block text-xs font-bold text-slate-500 uppercase mb-2 tracking-wider">Mã GID</label>
+                            <input type="text" value={sheetOrderedGid} onChange={e => setSheetOrderedGid(e.target.value)} placeholder="0" className="w-full text-sm border border-slate-200 rounded-xl px-4 py-3 outline-none focus:ring-2 focus:ring-slate-500/20 focus:border-slate-700 font-medium transition bg-white"/>
+                        </div>
+                    </div>
+                    {orderedLastScan && <p className="mt-3 text-xs text-slate-500 font-medium">Lần đọc sheet hàng đặt chưa về (AMELIE) trước: {new Date(orderedLastScan).toLocaleString('vi-VN')}</p>}
+                </div>
+
+                <div className="bg-slate-50 p-5 rounded-2xl border border-slate-100">
+                    <div className="grid grid-cols-1 md:grid-cols-4 gap-5">
+                        <div className="md:col-span-3">
+                            <label className="block text-xs font-bold text-slate-500 uppercase mb-2 tracking-wider">Link Sheet Hàng Đặt Chưa Về (LUNARA)</label>
+                            <input type="text" value={sheetOrderedLunaraUrl} onChange={e => setSheetOrderedLunaraUrl(e.target.value)} placeholder="https://docs.google.com/..." className="w-full text-sm border border-slate-200 rounded-xl px-4 py-3 outline-none focus:ring-2 focus:ring-slate-500/20 focus:border-slate-700 font-medium transition bg-white"/>
+                            <p className="mt-2 text-xs text-slate-500 font-medium leading-relaxed">Sổ đặt hàng từ xưởng của kho LUNARA — cùng cấu trúc 3 cột như sheet AMELIE (Ngày, Mã SKU, Số lượng chưa về). Trang Check hàng giục về hiện riêng 1 dòng cho kho LUNARA.</p>
+                        </div>
+                        <div>
+                            <label className="block text-xs font-bold text-slate-500 uppercase mb-2 tracking-wider">Mã GID</label>
+                            <input type="text" value={sheetOrderedLunaraGid} onChange={e => setSheetOrderedLunaraGid(e.target.value)} placeholder="0" className="w-full text-sm border border-slate-200 rounded-xl px-4 py-3 outline-none focus:ring-2 focus:ring-slate-500/20 focus:border-slate-700 font-medium transition bg-white"/>
+                        </div>
+                    </div>
+                    {orderedLunaraLastScan && <p className="mt-3 text-xs text-slate-500 font-medium">Lần đọc sheet hàng đặt chưa về (LUNARA) trước: {new Date(orderedLunaraLastScan).toLocaleString('vi-VN')}</p>}
+                </div>
+
                 <div className="flex justify-end">
                     <button onClick={handleSaveConfig} disabled={syncLoading} className="px-8 py-3 bg-emerald-600 text-white text-sm font-bold rounded-xl shadow-md hover:bg-emerald-700 transition-colors cursor-pointer disabled:opacity-50">
                         Lưu cấu hình liên kết
@@ -1723,6 +1805,33 @@ export default function Admin() {
               </div>
               <button onClick={handleSaveTetSettings} disabled={tetSettingsLoading} className="mt-4 px-4 py-2 rounded-lg bg-[#8F1420] text-white text-sm font-bold hover:bg-[#6d0e18] disabled:opacity-50">
                 {tetSettingsLoading ? 'Đang lưu...' : 'Lưu cài đặt Tết'}
+              </button>
+            </div>
+          </div>
+          )}
+
+          {/* SECTION: CÀI ĐẶT BÁO CÁO CHECK HÀNG GIỤC VỀ (CHỈ OWNER) */}
+          {isOwner && (
+          <div className="bg-white p-6 sm:p-8 rounded-2xl shadow-sm border border-slate-200/80 mt-8">
+            <h2 className="text-xl font-bold mb-1 text-slate-900 flex items-center gap-2">
+              <PackageSearch size={22} className="text-[#8F1420]" /> Cài đặt báo cáo Check hàng giục về
+            </h2>
+            <p className="text-sm text-slate-500 mb-4 font-medium max-w-3xl leading-relaxed">
+              Trang "Check hàng giục về" (mục Đơn in) tính các đơn tạo hơn N ngày mà vẫn chưa đủ hàng, tổng hợp theo sản phẩm còn thiếu.
+              Đổi số ngày ở đây rồi mở lại trang (hoặc bấm Tải lại) để thấy số liệu mới.
+            </p>
+            {urgeDaysMessage && (
+              <div className="p-4 mb-6 rounded-xl font-bold text-sm bg-slate-50 border border-slate-200 text-slate-700">
+                {urgeDaysMessage}
+              </div>
+            )}
+            <div className="flex flex-wrap items-end gap-3">
+              <label className="block">
+                <span className="text-xs font-bold text-slate-700">Số ngày N (đơn tạo hơn N ngày)</span>
+                <input type="number" min="1" step="1" value={urgeDays} onChange={(e) => setUrgeDays(e.target.value)} className="mt-1 w-32 px-3 py-2 rounded-lg border border-slate-300 text-sm font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#8F1420]" />
+              </label>
+              <button onClick={handleSaveUrgeDays} disabled={urgeDaysLoading} className="px-4 py-2 rounded-lg bg-[#8F1420] text-white text-sm font-bold hover:bg-[#6d0e18] disabled:opacity-50">
+                {urgeDaysLoading ? 'Đang lưu...' : 'Lưu số ngày'}
               </button>
             </div>
           </div>

@@ -10,6 +10,7 @@ const Dashboard = lazy(() => import('./pages/Dashboard'));
 const Admin = lazy(() => import('./pages/Admin'));
 const OrderReport = lazy(() => import('./pages/OrderReport'));
 const OrderCheck = lazy(() => import('./pages/OrderCheck'));
+const CheckHangGiucVe = lazy(() => import('./pages/CheckHangGiucVe'));
 const PackingSpeed = lazy(() => import('./pages/PackingSpeed'));
 const Login = lazy(() => import('./pages/Login'));
 const UnderDevelopment = lazy(() => import('./pages/UnderDevelopment'));
@@ -89,6 +90,11 @@ export default function App() {
           <Route path="check-don" element={
             <FeatureGuard featureId="print_orders" subFeatureId="check_don">
               <OrderCheck />
+            </FeatureGuard>
+          } />
+          <Route path="check-hang-giuc-ve" element={
+            <FeatureGuard featureId="print_orders" subFeatureId="check_hang_giuc_ve">
+              <CheckHangGiucVe />
             </FeatureGuard>
           } />
           <Route path="printed-today" element={

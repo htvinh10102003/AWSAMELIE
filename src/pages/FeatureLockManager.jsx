@@ -18,6 +18,8 @@ const FEATURES = [
     id: 'print_orders', name: 'Đơn in', 
     subs: [
       { id: 'bao_cao_don', name: 'Đơn có thể in' },
+      { id: 'check_don', name: 'Check đơn' },
+      { id: 'check_hang_giuc_ve', name: 'Check hàng giục về' },
       { id: 'don_da_in', name: 'Đơn đã in hôm nay' },
       { id: 'loc_don_day_ke', name: 'Lọc đơn chia theo dãy kệ' },
       { id: 'chen_vi_tri_awb', name: 'Chèn vị trí SP vào AWB' },

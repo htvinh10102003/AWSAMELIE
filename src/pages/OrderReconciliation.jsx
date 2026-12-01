@@ -86,6 +86,20 @@ const buildOverdueHistoryRows = (rows) => (rows || []).map(r => ({
     'Lưu lúc': fmtVnCreated(r.created_at),
 }));
 
+// Chi tiết xem nhanh khi bấm Check ở lịch sử đơn quá hạn: trạng thái
+// HIỆN TẠI của đơn (lấy trực tiếp từ bảng orders lúc bấm, khác với trạng
+// thái lúc lưu trong lịch sử) + danh sách sản phẩm kèm số lượng.
+// Hàm thuần (module-level) để test Node trích xuất được.
+const buildHistCheckDetail = (order, products) => {
+  return {
+    statusLabel: STATUS_MAP[order?.status] || (order?.status != null ? String(order.status) : '---'),
+    products: (products || []).map(p => ({
+      name: p.product_name || p.product_code || 'Không rõ tên',
+      qty: Number(p.quantity) || 0,
+    })),
+  };
+};
+
 // Cảnh báo viền đỏ cho đơn cần bàn giao lại, theo giờ VN hiện tại:
 // - Buổi sáng (giờ hiện tại < 12h): đơn tạo ngày hôm qua (giờ VN).
 // - Buổi chiều (giờ hiện tại >= 12h, kể cả đúng 12h): đơn tạo hôm nay trước 14h (giờ VN).
@@ -187,6 +201,9 @@ export default function OrderReconciliation() {
   const [histSession, setHistSession] = useState('all');
   const [histRows, setHistRows] = useState([]);
   const [histLoading, setHistLoading] = useState(false);
+  // Chi tiết Check từng dòng lịch sử (order_id -> { loading, statusLabel,
+  // products, error }); chỉ có khi dòng đang mở. Bấm Check mới tải.
+  const [histCheck, setHistCheck] = useState({});
 
   // AUDIT STATE
   const [inputCode, setInputCode] = useState('');
@@ -292,6 +309,30 @@ export default function OrderReconciliation() {
       setHistRows([]);
     } finally {
       setHistLoading(false);
+    }
+  };
+
+  // Check nhanh 1 dòng lịch sử đơn quá hạn: chỉ khi bấm mới tải thêm
+  // trạng thái HIỆN TẠI của đơn (bảng orders) + sản phẩm kèm SL
+  // (bảng order_products). Bảng lưu lịch sử giữ nguyên tối giản, không
+  // thêm cột. Bấm lần nữa thì thu lại; mở lại thì tải mới để trạng thái
+  // luôn là mới nhất.
+  const handleHistCheck = async (orderId) => {
+    const key = String(orderId);
+    if (histCheck[key]) {
+      setHistCheck(prev => { const next = { ...prev }; delete next[key]; return next; });
+      return;
+    }
+    setHistCheck(prev => ({ ...prev, [key]: { loading: true, statusLabel: null, products: [], error: null } }));
+    try {
+      const { data: orderRow, error: orderErr } = await supabase.from('orders').select('status').eq('id', key).maybeSingle();
+      if (orderErr) throw orderErr;
+      const { data: prodRows, error: prodErr } = await supabase.from('order_products').select('product_name, product_code, quantity').eq('order_id', key);
+      if (prodErr) throw prodErr;
+      const detail = buildHistCheckDetail(orderRow, prodRows);
+      setHistCheck(prev => ({ ...prev, [key]: { loading: false, ...detail, error: null } }));
+    } catch (err) {
+      setHistCheck(prev => ({ ...prev, [key]: { loading: false, statusLabel: null, products: [], error: err.message || 'Không tải được dữ liệu.' } }));
     }
   };
 
@@ -944,22 +985,54 @@ export default function OrderReconciliation() {
             ) : (
               <div className="space-y-2 max-h-[450px] overflow-y-auto pr-1">
                 <p className="text-xs font-bold text-slate-500">{histRows.length} đơn quá hạn</p>
-                {histRows.map(row => (
-                  <div key={row.id} className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 p-3 border border-slate-200 rounded-xl bg-white">
-                    <div className="flex items-center gap-2 text-xs font-bold flex-wrap">
-                      <span className="text-slate-800">ID: {row.order_id}</span>
-                      {getChannelBadge(row.sale_channel)}
-                      <span className={`px-2 py-0.5 rounded-full text-xs font-bold ${row.session === 'morning' ? 'bg-amber-50 text-amber-700 border border-amber-200' : 'bg-indigo-50 text-indigo-700 border border-indigo-200'}`}>{row.session === 'morning' ? 'Buổi sáng' : 'Buổi chiều'}</span>
+                {histRows.map(row => {
+                  const checkKey = String(row.order_id);
+                  const check = histCheck[checkKey];
+                  return (
+                  <div key={row.id} className="p-3 border border-slate-200 rounded-xl bg-white space-y-1">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1">
+                      <div className="flex items-center gap-2 text-xs font-bold flex-wrap">
+                        <span className="text-slate-800">ID: {row.order_id}</span>
+                        {getChannelBadge(row.sale_channel)}
+                        <span className={`px-2 py-0.5 rounded-full text-xs font-bold ${row.session === 'morning' ? 'bg-amber-50 text-amber-700 border border-amber-200' : 'bg-indigo-50 text-indigo-700 border border-indigo-200'}`}>{row.session === 'morning' ? 'Buổi sáng' : 'Buổi chiều'}</span>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <div className="text-xs text-slate-500 font-medium">
+                          <span className="font-mono">MVD: {row.carrier_code || '---'}</span>
+                          <span className="mx-2">•</span>
+                          <span>{STATUS_MAP[row.status] || row.status}</span>
+                          <span className="mx-2">•</span>
+                          <span>Lưu lúc: {fmtVnCreated(row.created_at)}</span>
+                        </div>
+                        <button onClick={() => handleHistCheck(row.order_id)} className="px-2 py-1 bg-slate-100 text-slate-700 text-xs font-bold rounded-lg hover:bg-slate-200 whitespace-nowrap">{check ? 'Thu lại' : 'Check'}</button>
+                      </div>
                     </div>
-                    <div className="text-xs text-slate-500 font-medium">
-                      <span className="font-mono">MVD: {row.carrier_code || '---'}</span>
-                      <span className="mx-2">•</span>
-                      <span>{STATUS_MAP[row.status] || row.status}</span>
-                      <span className="mx-2">•</span>
-                      <span>Lưu lúc: {fmtVnCreated(row.created_at)}</span>
-                    </div>
+                    {check && (
+                      <div className="pt-2 border-t border-slate-100 text-xs text-slate-600 font-medium space-y-1">
+                        {check.loading ? (
+                          <p>Đang tải dữ liệu...</p>
+                        ) : check.error ? (
+                          <p className="text-red-600">{check.error}</p>
+                        ) : (
+                          <>
+                            <p>Trạng thái hiện tại: <span className="font-bold text-slate-800">{check.statusLabel}</span> <span className="text-slate-400">(lúc lưu: {STATUS_MAP[row.status] || row.status})</span></p>
+                            <div>
+                              <p className="font-bold text-slate-700">Sản phẩm:</p>
+                              {check.products.length === 0 ? (
+                                <p>Không có sản phẩm.</p>
+                              ) : (
+                                <ul className="list-disc pl-5 space-y-0.5">
+                                  {check.products.map((p, i) => (<li key={i}>{p.name} <span className="font-bold text-slate-800">× {p.qty}</span></li>))}
+                                </ul>
+                              )}
+                            </div>
+                          </>
+                        )}
+                      </div>
+                    )}
                   </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>
