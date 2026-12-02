@@ -1013,8 +1013,6 @@ export default function Admin() {
     }
   };
 
-  useEffect(() => { if (isOwner) loadTotpStatus(); }, [isOwner]);
-
   const handleSetupTotp = async () => {
     if (!isOwner) {
       setTotpMsg('Chỉ Chủ sở hữu (Owner) mới được tạo mã khôi phục.');
@@ -1214,6 +1212,12 @@ export default function Admin() {
   // Super admin = admin + 3 quyen rieng: Nhanh.vn, Google Sheet don in/don di, nen giao dien.
   // Khong bao gom cac quyen owner khac (don dep DB, cap/xoa tai khoan, thong bao global).
   const canEditSensitiveConfig = isOwner || isSuperAdmin;
+
+  // Kiem tra da cai ma khoi phuc bao tri chua (chi Owner). Dat SAU khi
+  // isOwner khai bao: mang phu thuoc [isOwner] doc ngay khi goi useEffect,
+  // dat truoc dong `const isOwner` se nem ReferenceError (TDZ) -> trang
+  // Admin trang toan bo. Do la loi vua day live.
+  useEffect(() => { if (isOwner) loadTotpStatus(); }, [isOwner]);
 
   if (!isAdminOrOwner) {
     return (
