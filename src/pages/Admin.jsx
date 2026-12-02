@@ -1197,6 +1197,22 @@ export default function Admin() {
   if (dbUsagePercent > 60) barColor = 'bg-amber-500';
   if (dbUsagePercent > 85) barColor = 'bg-red-500';
 
+  const isOwner = currentUserMeta.is_owner === true || currentUserEmail === SUPER_OWNER_EMAIL;
+  const isSuperAdmin = isSuperAdminRole(currentUserMeta.role);
+  const isAdminOrOwner = isOwner || isAdminRole(currentUserMeta.role);
+  // Super admin = admin + 3 quyen rieng: Nhanh.vn, Google Sheet don in/don di, nen giao dien.
+  // Khong bao gom cac quyen owner khac (don dep DB, cap/xoa tai khoan, thong bao global).
+  const canEditSensitiveConfig = isOwner || isSuperAdmin;
+
+  // Kiem tra da cai ma khoi phuc bao tri chua (chi Owner).
+  // VI TRI BAT BUOC: sau `const isOwner` (deps [isOwner] doc ngay khi
+  // goi useEffect -> dat truoc se nem ReferenceError TDZ) NHUNG truoc
+  // moi `return` som (isAuthLoading / !isAdminOrOwner): hook sau return
+  // som thi render dau (dang tai) khong chay, render sau chay them ->
+  // React error #310 "Rendered more hooks than during the previous
+  // render", trang Admin trang toan bo (loi that gap 2026-12-02).
+  useEffect(() => { if (isOwner) loadTotpStatus(); }, [isOwner]);
+
   if (isAuthLoading) {
     return (
       <div className="flex flex-col items-center justify-center min-h-[50vh] space-y-4">
@@ -1205,19 +1221,6 @@ export default function Admin() {
       </div>
     );
   }
-
-  const isOwner = currentUserMeta.is_owner === true || currentUserEmail === SUPER_OWNER_EMAIL;
-  const isSuperAdmin = isSuperAdminRole(currentUserMeta.role);
-  const isAdminOrOwner = isOwner || isAdminRole(currentUserMeta.role);
-  // Super admin = admin + 3 quyen rieng: Nhanh.vn, Google Sheet don in/don di, nen giao dien.
-  // Khong bao gom cac quyen owner khac (don dep DB, cap/xoa tai khoan, thong bao global).
-  const canEditSensitiveConfig = isOwner || isSuperAdmin;
-
-  // Kiem tra da cai ma khoi phuc bao tri chua (chi Owner). Dat SAU khi
-  // isOwner khai bao: mang phu thuoc [isOwner] doc ngay khi goi useEffect,
-  // dat truoc dong `const isOwner` se nem ReferenceError (TDZ) -> trang
-  // Admin trang toan bo. Do la loi vua day live.
-  useEffect(() => { if (isOwner) loadTotpStatus(); }, [isOwner]);
 
   if (!isAdminOrOwner) {
     return (
