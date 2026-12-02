@@ -524,7 +524,7 @@ export default function KPI_Report() {
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 md:gap-6">
-            <div className="bg-white p-5 md:p-6 rounded-2xl md:rounded-2xl border border-slate-200 shadow-sm relative overflow-hidden">
+            <div className="christmas-snow-cap-inner bg-white p-5 md:p-6 rounded-2xl md:rounded-2xl border border-slate-200 shadow-sm relative overflow-hidden">
               <div className="absolute -right-4 -top-4 text-blue-50 opacity-50"><Users size={100}/></div>
               <p className="text-xs md:text-sm font-bold text-slate-500 uppercase tracking-wider mb-2 relative z-10">TỔNG NHÂN SỰ</p>
               <div className="flex items-baseline gap-2 relative z-10">
@@ -533,7 +533,7 @@ export default function KPI_Report() {
               </div>
             </div>
 
-            <div className="bg-white p-5 md:p-6 rounded-2xl md:rounded-2xl border border-slate-200 shadow-sm relative overflow-hidden">
+            <div className="christmas-snow-cap-inner bg-white p-5 md:p-6 rounded-2xl md:rounded-2xl border border-slate-200 shadow-sm relative overflow-hidden">
               <div className="absolute -right-4 -top-4 text-emerald-50 opacity-50"><Activity size={100}/></div>
               <p className="text-xs md:text-sm font-bold text-slate-500 uppercase tracking-wider mb-2 relative z-10">ĐIỂM TB KHO</p>
               <div className="flex items-baseline gap-2 relative z-10">
@@ -542,7 +542,7 @@ export default function KPI_Report() {
               </div>
             </div>
 
-            <div className="bg-white p-5 md:p-6 rounded-2xl md:rounded-2xl border border-amber-200 bg-amber-50 shadow-sm relative overflow-hidden">
+            <div className="christmas-snow-cap-inner bg-white p-5 md:p-6 rounded-2xl md:rounded-2xl border border-amber-200 bg-amber-50 shadow-sm relative overflow-hidden">
               <div className="absolute -right-4 -top-4 text-amber-100 opacity-50"><Award size={100}/></div>
               <p className="text-xs md:text-sm font-bold text-amber-600 uppercase tracking-wider mb-2 relative z-10">XUẤT SẮC NHẤT</p>
               <div className="text-xl md:text-2xl font-bold text-amber-800 relative z-10 line-clamp-2 mt-2">{summary.topStaff || 'Chưa có'}</div>

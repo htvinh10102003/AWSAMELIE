@@ -1042,15 +1042,15 @@ export default function Mobile() {
                             <span className="text-xs font-bold text-slate-500">{data.printable.length} đơn đủ hàng</span>
                         </div>
                         <div className="grid grid-cols-3 gap-2">
-                            <div className="tet-kpi-card bg-white rounded-2xl border border-slate-200 shadow-sm p-3 text-center">
+                            <div className="christmas-snow-cap-sm tet-kpi-card bg-white rounded-2xl border border-slate-200 shadow-sm p-3 text-center">
                                 <div className="text-xl font-bold text-green-700">{data.printable.length}</div>
                                 <div className="text-xs font-bold uppercase tracking-wider text-slate-500">Đủ hàng</div>
                             </div>
-                            <div className="tet-kpi-card bg-white rounded-2xl border border-slate-200 shadow-sm p-3 text-center">
+                            <div className="christmas-snow-cap-sm tet-kpi-card bg-white rounded-2xl border border-slate-200 shadow-sm p-3 text-center">
                                 <div className="text-xl font-bold text-yellow-700">{data.holding.length}</div>
                                 <div className="text-xs font-bold uppercase tracking-wider text-slate-500">Tạm giữ</div>
                             </div>
-                            <div className="tet-kpi-card bg-white rounded-2xl border border-slate-200 shadow-sm p-3 text-center">
+                            <div className="christmas-snow-cap-sm tet-kpi-card bg-white rounded-2xl border border-slate-200 shadow-sm p-3 text-center">
                                 <div className="text-xl font-bold text-red-700">{data.outOfStock.length}</div>
                                 <div className="text-xs font-bold uppercase tracking-wider text-slate-500">Hết hàng</div>
                             </div>
@@ -1193,10 +1193,10 @@ export default function Mobile() {
                             <div className="text-xs font-bold text-slate-500">{todayVnLabel}</div>
                         </div>
                         <div className="grid grid-cols-2 gap-2">
-                            <div className="tet-kpi-card bg-white rounded-2xl border border-slate-200 shadow-sm p-3 text-center"><div className="text-xl font-bold text-slate-900">{reconTotals.totalPrint}</div><div className="text-xs font-bold uppercase tracking-wider text-slate-500">Tổng in</div></div>
-                            <div className="bg-emerald-50 rounded-2xl border border-emerald-200 shadow-sm p-3 text-center"><div className="text-xl font-bold text-green-700">{reconTotals.totalPackedShipped}</div><div className="text-xs font-bold uppercase tracking-wider text-slate-500">Tổng đóng gói</div></div>
-                            <div className="bg-red-50 rounded-2xl border border-red-200 shadow-sm p-3 text-center"><div className="text-xl font-bold text-red-700">{reconTotals.totalReturned}</div><div className="text-xs font-bold uppercase tracking-wider text-slate-500">Tổng trả lại</div></div>
-                            <div className="tet-kpi-card bg-white rounded-2xl border border-slate-200 shadow-sm p-3 text-center"><div className="text-xl font-bold text-red-700">{reconTotals.totalCanceled}</div><div className="text-xs font-bold uppercase tracking-wider text-slate-500">Tổng đơn hủy</div></div>
+                            <div className="christmas-snow-cap-sm tet-kpi-card bg-white rounded-2xl border border-slate-200 shadow-sm p-3 text-center"><div className="text-xl font-bold text-slate-900">{reconTotals.totalPrint}</div><div className="text-xs font-bold uppercase tracking-wider text-slate-500">Tổng in</div></div>
+                            <div className="christmas-snow-cap-sm bg-emerald-50 rounded-2xl border border-emerald-200 shadow-sm p-3 text-center"><div className="text-xl font-bold text-green-700">{reconTotals.totalPackedShipped}</div><div className="text-xs font-bold uppercase tracking-wider text-slate-500">Tổng đóng gói</div></div>
+                            <div className="christmas-snow-cap-sm bg-red-50 rounded-2xl border border-red-200 shadow-sm p-3 text-center"><div className="text-xl font-bold text-red-700">{reconTotals.totalReturned}</div><div className="text-xs font-bold uppercase tracking-wider text-slate-500">Tổng trả lại</div></div>
+                            <div className="christmas-snow-cap-sm tet-kpi-card bg-white rounded-2xl border border-slate-200 shadow-sm p-3 text-center"><div className="text-xl font-bold text-red-700">{reconTotals.totalCanceled}</div><div className="text-xs font-bold uppercase tracking-wider text-slate-500">Tổng đơn hủy</div></div>
                         </div>
                         {reconError && <div className="bg-red-50 border border-red-200 rounded-xl p-3 text-sm font-medium text-red-700">{reconError}</div>}
                         <button

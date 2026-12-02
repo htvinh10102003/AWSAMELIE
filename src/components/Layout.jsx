@@ -1050,10 +1050,10 @@ export default function Layout() {
           </div>
 
           <div className={`relative ${isTopLayout ? 'flex items-center pl-4 border-l' : 'p-5 border-t'} ${themeVars.headerBorder} flex items-center justify-between transition-all duration-300 ${!sidebarExpanded && !isTopLayout ? 'flex-col gap-3 py-4' : ''}`}>
-            <div className={`flex items-center gap-3 overflow-hidden ${!sidebarExpanded && !isTopLayout ? 'justify-center' : ''}`}>
+            <div className={`flex items-center gap-3 ${christmasEnabled ? 'overflow-visible' : 'overflow-hidden'} ${!sidebarExpanded && !isTopLayout ? 'justify-center' : ''}`}>
               <span className="relative shrink-0 inline-block">
                 <UserAvatar avatarUrl={avatarUrl} name={displayName} email={userEmail} size={36} className="shadow-sm" />
-                {christmasEnabled && (<ChristmasHat className="absolute -top-3 -left-2 w-8 h-6 -rotate-12 pointer-events-none" />)}
+                {christmasEnabled && (<ChristmasHat className="absolute -top-3.5 -left-2 w-9 h-7 -rotate-12 pointer-events-none z-10" />)}
               </span>
               <div className={`flex flex-col transition-all duration-300 overflow-hidden ${sidebarExpanded || isTopLayout ? 'opacity-100 w-auto' : 'opacity-0 w-0 hidden'}`}>
                 <span className={`text-sm font-bold truncate leading-tight whitespace-nowrap max-w-[120px] ${themeVars.textPrimary}`}>{displayName}</span>

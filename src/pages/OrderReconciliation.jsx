@@ -1176,27 +1176,27 @@ export default function OrderReconciliation() {
 
       {/* 5 Ô THỐNG KÊ SỐ LƯỢNG */}
       <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-3 sm:gap-4">
-        <div className="p-5 bg-white border border-slate-200 rounded-xl shadow-sm text-center">
+        <div className="christmas-snow-cap p-5 bg-white border border-slate-200 rounded-xl shadow-sm text-center">
           <span className="text-xs font-bold text-slate-400 uppercase tracking-wider block">Tổng đơn in</span>
           <span className="text-2xl font-bold text-slate-900 block mt-1">{loading ? "..." : totalPrintedCount}</span>
         </div>
-        <div className="p-5 bg-white border border-slate-200 rounded-xl shadow-sm text-center">
+        <div className="christmas-snow-cap p-5 bg-white border border-slate-200 rounded-xl shadow-sm text-center">
           <span className="text-xs font-bold text-slate-400 uppercase tracking-wider block">Đơn cần trả</span>
           <span className="text-2xl font-bold text-emerald-600 block mt-1">
             {isConfirmed && !isDetailsVisible ? totalExpectedCount : `${scannedCorrectCount} / ${totalExpectedCount}`}
           </span>
         </div>
-        <div className="p-5 bg-white border border-slate-200 rounded-xl shadow-sm text-center">
+        <div className="christmas-snow-cap p-5 bg-white border border-slate-200 rounded-xl shadow-sm text-center">
           <span className="text-xs font-bold text-slate-400 uppercase tracking-wider block">Đơn bị hủy</span>
           <span className="text-2xl font-bold text-red-600 block mt-1">
             {isConfirmed && !isDetailsVisible ? totalCanceledCount : `${scannedCanceledCount} / ${totalCanceledCount}`}
           </span>
         </div>
-        <div className="p-5 bg-white border border-slate-200 rounded-xl shadow-sm text-center">
+        <div className="christmas-snow-cap p-5 bg-white border border-slate-200 rounded-xl shadow-sm text-center">
           <span className="text-xs font-bold text-slate-400 uppercase tracking-wider block">Đơn thừa</span>
           <span className="text-2xl font-bold text-slate-500 block mt-1">{totalSurplusCount}</span>
         </div>
-        <div className="p-5 bg-amber-50 border border-amber-200 rounded-xl shadow-sm text-center">
+        <div className="christmas-snow-cap p-5 bg-amber-50 border border-amber-200 rounded-xl shadow-sm text-center">
           <span className="text-xs font-bold text-amber-600 uppercase tracking-wider block">Đơn thiếu</span>
           <span className="text-2xl font-bold text-amber-700 block mt-1">{isConfirmed ? totalMissingCount : '?'}</span>
         </div>

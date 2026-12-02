@@ -7,6 +7,12 @@ export const CHRISTMAS_DATE_LABEL = '25/12/2026';
 export const CHRISTMAS_MUSIC_URL = 'https://upload.wikimedia.org/wikipedia/commons/transcoded/b/b7/We_Wish_you_a_Merry_Christmas_%28Kevin_MacLeod_%29_%28ISRC_USUAN1100369%29.oga/We_Wish_you_a_Merry_Christmas_%28Kevin_MacLeod_%29_%28ISRC_USUAN1100369%29.oga.mp3';
 export const CHRISTMAS_MUSIC_CREDIT = 'We Wish You a Merry Christmas — Kevin MacLeod (CC BY 3.0)';
 
+// Công tắc nhạc nằm trong Admin (mục Giao diện Giáng sinh), không còn nút
+// nổi góc màn hình: Admin ghi localStorage + phát sự kiện này, component
+// ChristmasMusic (chỉ giữ <audio>) nghe sự kiện để phát/dừng ngay.
+export const CHRISTMAS_MUSIC_KEY = 'christmas_music_on';
+export const CHRISTMAS_MUSIC_EVENT = 'christmas-music-toggle';
+
 // 00:00 giờ VN ngày 25/12/2026 = 17:00 UTC ngày 24/12/2026.
 export const christmasTargetMs = () => Date.UTC(2026, 11, 24, 17, 0, 0);
 

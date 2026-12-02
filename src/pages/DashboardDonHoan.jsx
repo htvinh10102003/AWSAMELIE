@@ -123,7 +123,7 @@ export default function DashboardDonHoan() {
 
       {/* SUMMARY CARDS */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        <div className="bg-gradient-to-br from-white to-slate-50 p-6 rounded-2xl border border-slate-200 shadow-sm flex items-center justify-between">
+        <div className="christmas-snow-cap bg-gradient-to-br from-white to-slate-50 p-6 rounded-2xl border border-slate-200 shadow-sm flex items-center justify-between">
           <div>
             <p className="text-xs font-bold text-slate-400 uppercase tracking-wider">Tổng số đơn hàng</p>
             <p className="text-3xl font-bold text-slate-800 mt-1">{filteredOrders.length} <span className="text-sm font-bold text-slate-500">đơn</span></p>
@@ -133,7 +133,7 @@ export default function DashboardDonHoan() {
           </div>
         </div>
 
-        <div className="bg-gradient-to-br from-white to-red-50/30 p-6 rounded-2xl border border-slate-200 shadow-sm flex items-center justify-between">
+        <div className="christmas-snow-cap bg-gradient-to-br from-white to-red-50/30 p-6 rounded-2xl border border-slate-200 shadow-sm flex items-center justify-between">
           <div>
             <p className="text-xs font-bold text-slate-400 uppercase tracking-wider">Tổng sản phẩm quay đầu</p>
             <p className="text-3xl font-bold text-red-600 mt-1">{totalProducts} <span className="text-sm font-bold text-red-400">items</span></p>

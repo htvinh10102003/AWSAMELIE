@@ -3078,32 +3078,32 @@ export default function BaoCaoHoanChuaNhan() {
       {/* Tổng quan 6 số: bấm vào ô nào thì chuyển sang tab tương ứng và
           hiện bảng lọc những đơn đó. Ô đang chọn có viền đậm. */}
       <div className="grid grid-cols-2 lg:grid-cols-6 gap-3">
-        <button onClick={() => setActiveTab('all')} className={`bg-white border rounded-2xl p-4 shadow-sm text-left cursor-pointer hover:shadow-md transition ${activeTab === 'all' ? 'border-slate-900 ring-2 ring-slate-900/20' : 'border-slate-200'}`}>
+        <button onClick={() => setActiveTab('all')} className={`bg-white christmas-snow-cap border rounded-2xl p-4 shadow-sm text-left cursor-pointer hover:shadow-md transition ${activeTab === 'all' ? 'border-slate-900 ring-2 ring-slate-900/20' : 'border-slate-200'}`}>
           <div className="text-2xl font-bold text-slate-900">{total}</div>
           <div className="text-xs font-bold text-slate-500">Tổng đơn lọc được</div>
           <div className="text-xs text-slate-500 mt-1">Tổng hoàn: {fmtMoney(summary.totalMoney)} VND</div>
         </button>
-        <button onClick={() => setActiveTab('received')} className={`bg-green-50 border rounded-2xl p-4 shadow-sm text-left cursor-pointer hover:shadow-md transition ${activeTab === 'received' ? 'border-green-700 ring-2 ring-green-700/20' : 'border-green-200'}`}>
+        <button onClick={() => setActiveTab('received')} className={`bg-green-50 christmas-snow-cap border rounded-2xl p-4 shadow-sm text-left cursor-pointer hover:shadow-md transition ${activeTab === 'received' ? 'border-green-700 ring-2 ring-green-700/20' : 'border-green-200'}`}>
           <div className="text-2xl font-bold text-green-700">{groups.daNhan.length}</div>
           <div className="text-xs font-bold text-slate-500">Đã nhận</div>
           <div className="text-xs text-slate-500 mt-1">Tổng hoàn: {fmtMoney(summary.daNhanMoney)} VND</div>
         </button>
-        <button onClick={() => setActiveTab('B')} className={`bg-red-50 border rounded-2xl p-4 shadow-sm text-left cursor-pointer hover:shadow-md transition ${activeTab === 'B' ? 'border-red-700 ring-2 ring-red-700/20' : 'border-red-200'}`}>
+        <button onClick={() => setActiveTab('B')} className={`bg-red-50 christmas-snow-cap border rounded-2xl p-4 shadow-sm text-left cursor-pointer hover:shadow-md transition ${activeTab === 'B' ? 'border-red-700 ring-2 ring-red-700/20' : 'border-red-200'}`}>
           <div className="text-2xl font-bold text-red-600">{bucketBItems.length}</div>
           <div className="text-xs font-bold text-slate-500">Hãng đã giao, chưa thấy hàng</div>
           <div className="text-xs text-slate-500 mt-1">Tổng hoàn: {fmtMoney(summary.bMoney)} VND</div>
         </button>
-        <button onClick={() => setActiveTab('C')} className={`bg-orange-50 border rounded-2xl p-4 shadow-sm text-left cursor-pointer hover:shadow-md transition ${activeTab === 'C' ? 'border-orange-700 ring-2 ring-orange-700/20' : 'border-orange-200'}`}>
+        <button onClick={() => setActiveTab('C')} className={`bg-orange-50 christmas-snow-cap border rounded-2xl p-4 shadow-sm text-left cursor-pointer hover:shadow-md transition ${activeTab === 'C' ? 'border-orange-700 ring-2 ring-orange-700/20' : 'border-orange-200'}`}>
           <div className="text-2xl font-bold text-orange-700">{bucketCItems.length}</div>
           <div className="text-xs font-bold text-slate-500">Chưa check hãng &gt;4 ngày</div>
           <div className="text-xs text-slate-500 mt-1">Tổng hoàn: {fmtMoney(summary.cMoney)} VND</div>
         </button>
-        <button onClick={() => setActiveTab('R')} className={`bg-purple-50 border rounded-2xl p-4 shadow-sm text-left cursor-pointer hover:shadow-md transition ${activeTab === 'R' ? 'border-purple-700 ring-2 ring-purple-700/20' : 'border-purple-200'}`}>
+        <button onClick={() => setActiveTab('R')} className={`bg-purple-50 christmas-snow-cap border rounded-2xl p-4 shadow-sm text-left cursor-pointer hover:shadow-md transition ${activeTab === 'R' ? 'border-purple-700 ring-2 ring-purple-700/20' : 'border-purple-200'}`}>
           <div className="text-2xl font-bold text-purple-700">{bucketRItems.length}</div>
           <div className="text-xs font-bold text-slate-500">Hãng chưa giao &gt;4 ngày</div>
           <div className="text-xs text-slate-500 mt-1">Tổng hoàn: {fmtMoney(summary.rMoney)} VND</div>
         </button>
-        <button onClick={() => setActiveTab('waiting')} className={`bg-amber-50 border rounded-2xl p-4 shadow-sm text-left cursor-pointer hover:shadow-md transition ${activeTab === 'waiting' ? 'border-amber-700 ring-2 ring-amber-700/20' : 'border-amber-200'}`}>
+        <button onClick={() => setActiveTab('waiting')} className={`bg-amber-50 christmas-snow-cap border rounded-2xl p-4 shadow-sm text-left cursor-pointer hover:shadow-md transition ${activeTab === 'waiting' ? 'border-amber-700 ring-2 ring-amber-700/20' : 'border-amber-200'}`}>
           <div className="text-2xl font-bold text-amber-700">{waitingItems.length}</div>
           <div className="text-xs font-bold text-slate-500">Chưa nhận: Đang chờ hàng về</div>
           <div className="text-xs text-slate-500 mt-1">Tổng hoàn: {fmtMoney(summary.waitingMoney)} VND</div>

@@ -62,3 +62,65 @@
   animation-iteration-count: infinite, infinite;
   animation-direction: normal, alternate;
 }
+
+/* Lớp tuyết phủ mép trên các ô tổng (Dashboard, Đối soát, đơn hoàn,
+   KPI, ...): sóng tuyết trắng tràn qua mép trên, rủ xuống một xíu.
+   Chỉ hiện khi bật theme Giáng sinh (nằm dưới .christmas-2026). */
+.christmas-2026 .christmas-snow-cap { position: relative; overflow: visible; }
+.christmas-2026 .christmas-snow-cap::before {
+  content: "";
+  position: absolute;
+  top: -8px; left: 10px; right: 10px; height: 24px;
+  pointer-events: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='24' viewBox='0 0 120 24'%3E%3Cpath d='M0 24 L0 10 Q7 3 15 8 Q22 13 30 7 Q38 2 45 8 Q52 13 60 7 Q68 2 75 8 Q82 13 90 7 Q98 2 105 8 Q113 13 120 8 L120 24 Z' fill='white'/%3E%3Ccircle cx='30' cy='21' r='3' fill='white'/%3E%3Ccircle cx='88' cy='20' r='2.5' fill='white'/%3E%3C/svg%3E");
+  background-repeat: repeat-x;
+  background-size: 120px 24px;
+  background-position: left bottom;
+  filter: drop-shadow(0 1px 1px rgba(15, 23, 42, 0.18));
+  z-index: 5;
+}
+/* Ô tổng bị overflow-hidden (thẻ KPI có icon nền tràn ra ngoài):
+   tuyết nằm gọn trong mép trên, rủ xuống trong thẻ thay vì thò ra ngoài. */
+.christmas-2026 .christmas-snow-cap-inner { position: relative; }
+.christmas-2026 .christmas-snow-cap-inner::before {
+  content: "";
+  position: absolute;
+  top: 0; left: 10px; right: 10px; height: 24px;
+  pointer-events: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='24' viewBox='0 0 120 24'%3E%3Cpath d='M0 24 L0 10 Q7 3 15 8 Q22 13 30 7 Q38 2 45 8 Q52 13 60 7 Q68 2 75 8 Q82 13 90 7 Q98 2 105 8 Q113 13 120 8 L120 24 Z' fill='white'/%3E%3Ccircle cx='30' cy='21' r='3' fill='white'/%3E%3Ccircle cx='88' cy='20' r='2.5' fill='white'/%3E%3C/svg%3E");
+  background-repeat: repeat-x;
+  background-size: 120px 24px;
+  background-position: left bottom;
+  filter: drop-shadow(0 1px 1px rgba(15, 23, 42, 0.18));
+  z-index: 5;
+}
+/* Ô tổng nhỏ trên mobile (đối soát hôm nay): sóng tuyết nhỏ hơn. */
+.christmas-2026 .christmas-snow-cap-sm { position: relative; overflow: visible; }
+.christmas-2026 .christmas-snow-cap-sm::before {
+  content: "";
+  position: absolute;
+  top: -5px; left: 6px; right: 6px; height: 14px;
+  pointer-events: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='24' viewBox='0 0 120 24'%3E%3Cpath d='M0 24 L0 10 Q7 3 15 8 Q22 13 30 7 Q38 2 45 8 Q52 13 60 7 Q68 2 75 8 Q82 13 90 7 Q98 2 105 8 Q113 13 120 8 L120 24 Z' fill='white'/%3E%3Ccircle cx='30' cy='21' r='3' fill='white'/%3E%3Ccircle cx='88' cy='20' r='2.5' fill='white'/%3E%3C/svg%3E");
+  background-repeat: repeat-x;
+  background-size: 80px 14px;
+  background-position: left bottom;
+  filter: drop-shadow(0 1px 1px rgba(15, 23, 42, 0.18));
+  z-index: 5;
+}
+
+/* Cài đặt trong Admin cũng mang giao diện Giáng sinh: tiêu đề trang
+   xanh lá đậm - đỏ với viền vàng kim, các mục cài đặt viền xanh lá
+   với viền vàng mờ, tiêu đề mục xanh lá đậm. */
+.christmas-2026 .christmas-admin-header {
+  background: linear-gradient(135deg, #0b3d2e 0%, #14532d 45%, #c1272d 100%);
+  border: 1px solid #f0c75e;
+  box-shadow: inset 0 0 0 2px rgba(240, 199, 94, 0.35), 0 4px 14px rgba(11, 61, 46, 0.25);
+}
+.christmas-2026 .christmas-admin-header h2 { color: #fff8ea; }
+.christmas-2026 .christmas-admin-header p { color: #f0c75e; }
+.christmas-2026 .christmas-admin-sections > div {
+  border-color: rgba(20, 83, 45, 0.55);
+  box-shadow: 0 0 0 1px rgba(240, 199, 94, 0.35), 0 4px 14px rgba(11, 61, 46, 0.12);
+}
+.christmas-2026 .christmas-admin-sections > div > h2 { color: #0b3d2e; }

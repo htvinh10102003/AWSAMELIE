@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { shortDeviceName } from '../lib/presence';
 import { TET_DEFAULTS } from '../lib/tetConfig';
+import { CHRISTMAS_MUSIC_KEY, CHRISTMAS_MUSIC_EVENT, CHRISTMAS_MUSIC_CREDIT } from '../lib/christmasConfig';
 import PrintSettings from '../components/PrintSettings';
 import ProfileAvatarSection from '../components/ProfileAvatarSection';
 import UserAvatar from '../components/UserAvatar';
@@ -204,6 +205,11 @@ export default function Admin() {
   const [christmasEnabled, setChristmasEnabled] = useState(false);
   const [christmasLoading, setChristmasLoading] = useState(false);
   const [christmasMessage, setChristmasMessage] = useState('');
+  // Nhạc nền Giáng sinh: công tắc nằm ở đây (Admin) thay cho nút nổi
+  // góc màn hình — bật/tắt ngay trên trình duyệt này, nhớ vào localStorage.
+  const [christmasMusicOn, setChristmasMusicOn] = useState(() => {
+    try { return localStorage.getItem(CHRISTMAS_MUSIC_KEY) === '1'; } catch { return false; }
+  });
   const [tetYearLabel, setTetYearLabel] = useState(TET_DEFAULTS.yearLabel);
   const [tetCanChi, setTetCanChi] = useState(TET_DEFAULTS.canChi);
   const [tetSettingsLoading, setTetSettingsLoading] = useState(false);
@@ -992,13 +998,22 @@ export default function Admin() {
       if (error) throw error;
       setChristmasEnabled(next);
       setChristmasMessage(next
-        ? 'Đã bật giao diện Giáng sinh: tuyết rơi, mũ Noel, banner Merry Christmas, đếm ngược tới 25/12 và nút bật nhạc.'
+        ? 'Đã bật giao diện Giáng sinh: tuyết rơi, mũ Noel, banner Merry Christmas, đếm ngược tới 25/12 và công tắc nhạc ở ngay dưới đây.'
         : 'Đã tắt giao diện Giáng sinh: app trở về giao diện thường.');
     } catch (err) {
       setChristmasMessage('Lỗi: ' + (err.message || err));
     } finally {
       setChristmasLoading(false);
     }
+  };
+
+  // Bật/tắt nhạc nền Giáng sinh ngay trên trình duyệt này: ghi lựa chọn
+  // rồi phát sự kiện cho component ChristmasMusic (giữ <audio>) phát/dừng.
+  const handleToggleChristmasMusic = () => {
+    const next = !christmasMusicOn;
+    setChristmasMusicOn(next);
+    try { localStorage.setItem(CHRISTMAS_MUSIC_KEY, next ? '1' : '0'); } catch {}
+    window.dispatchEvent(new CustomEvent(CHRISTMAS_MUSIC_EVENT, { detail: { on: next } }));
   };
 
   // Lưu cài đặt Tết (ngày mùng 1 / năm / can chi): đếm ngược + nhãn Tết
@@ -1241,10 +1256,10 @@ export default function Admin() {
   const dynamicOptions = getDynamicPriorityOptions();
 
   return (
-    <div className="max-w-6xl mx-auto space-y-8 pb-12 mt-8 px-4 sm:px-6 relative">
+    <div className={`max-w-6xl mx-auto space-y-8 pb-12 mt-8 px-4 sm:px-6 relative ${christmasEnabled ? 'christmas-admin' : ''}`}>
       
       {/* HEADER & TABS */}
-      <div className="bg-white p-4 sm:p-6 border border-slate-200 rounded-2xl shadow-sm flex flex-col gap-4 sticky top-4 z-40 backdrop-blur-xl bg-white/90">
+      <div className="christmas-admin-header bg-white p-4 sm:p-6 border border-slate-200 rounded-2xl shadow-sm flex flex-col gap-4 sticky top-4 z-40 backdrop-blur-xl bg-white/90">
         <div className="flex items-center gap-4">
           <div className="p-3.5 bg-emerald-50 text-emerald-600 rounded-2xl border border-emerald-100">
             <Settings size={26} strokeWidth={2.5} />
@@ -1446,7 +1461,7 @@ export default function Admin() {
       {/* TAB: CẤU HÌNH HỆ THỐNG */}
       {/* ============================================================== */}
       {activeTab === 'configs' && (
-        <div className="space-y-8 animate-in fade-in slide-in-from-bottom-4 duration-500">
+        <div className="christmas-admin-sections space-y-8 animate-in fade-in slide-in-from-bottom-4 duration-500">
           
           {/* SECTION 1: KẾT NỐI API */}
           <div className="bg-white p-6 sm:p-8 rounded-2xl shadow-sm border border-slate-200/80">
@@ -1906,7 +1921,7 @@ export default function Admin() {
               <TreePine size={22} className="text-[#0B3D2E]" /> Giao diện Giáng sinh 2026
             </h2>
             <p className="text-sm text-slate-500 mb-4 font-medium max-w-3xl leading-relaxed">
-              Bật để toàn bộ app khoác áo Giáng sinh (xanh lá đậm – đỏ – vàng kim): tuyết rơi khắp màn hình, mũ Noel trên avatar, banner "Merry Christmas", widget đếm ngược tới 25/12/2026 ở góc dưới phải, và nút bật/tắt nhạc không lời ở góc dưới trái. Tắt thì app về giao diện thường ngay, không cần F5. Chỉ Owner bật/tắt được. Nếu Tết và Giáng sinh cùng bật thì Giáng sinh ưu tiên.
+              Bật để toàn bộ app khoác áo Giáng sinh (xanh lá đậm – đỏ – vàng kim): tuyết rơi khắp màn hình, mũ Noel trên avatar, banner "Merry Christmas", widget đếm ngược tới 25/12/2026 ở góc dưới phải, và công tắc nhạc không lời ngay dưới đây. Tắt thì app về giao diện thường ngay, không cần F5. Chỉ Owner bật/tắt được. Nếu Tết và Giáng sinh cùng bật thì Giáng sinh ưu tiên.
             </p>
             {christmasMessage && (
               <div className="p-4 mb-6 rounded-xl font-bold text-sm bg-slate-50 border border-slate-200 text-slate-700">
@@ -1920,6 +1935,11 @@ export default function Admin() {
               <div className={christmasLoading ? 'opacity-50 pointer-events-none' : ''}>
                 <ToggleSwitch checked={christmasEnabled} onChange={handleToggleChristmas} color="bg-[#0B3D2E]" />
               </div>
+            </div>
+            <div className="flex flex-col sm:flex-row items-start sm:items-center gap-3 mt-4 pt-4 border-t border-slate-100">
+              <span className="text-sm font-bold text-slate-700 whitespace-nowrap">Nhạc nền Giáng sinh</span>
+              <ToggleSwitch checked={christmasMusicOn} onChange={handleToggleChristmasMusic} color="bg-[#C1272D]" />
+              <span className="text-xs text-slate-500 font-medium">{CHRISTMAS_MUSIC_CREDIT} · Bật là phát ngay trên trình duyệt này.</span>
             </div>
           </div>
           )}
