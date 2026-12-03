@@ -7,7 +7,7 @@ import {
   Settings, DownloadCloud, Loader2, CheckCircle2, AlertCircle, PackageSearch,
   Users, UserPlus, UserX, Eye, EyeOff, KeyRound, Pencil, X, Zap, Lock, RefreshCcw, User, ShieldAlert,
   Database, HardDrive, Trash2, AlertTriangle, Info, Copy, Check, ExternalLink,
-  BellRing, Megaphone, MonitorPlay, Ban, History, LogOut, Printer, PartyPopper, TreePine
+  BellRing, Megaphone, MonitorPlay, Ban, History, LogOut, Printer, PartyPopper, TreePine, Truck
 } from 'lucide-react';
 import { shortDeviceName } from '../lib/presence';
 import { TET_DEFAULTS } from '../lib/tetConfig';
@@ -115,6 +115,13 @@ export default function Admin() {
   const [webhookTokenSaved, setWebhookTokenSaved] = useState(false);
   const [webhookTokenMsg, setWebhookTokenMsg] = useState('');
   const [webhookTokenLoading, setWebhookTokenLoading] = useState(false);
+
+  // --- NCC MẶC ĐỊNH CHO PHIẾU NHẬP / XUẤT KHO ---
+  // API Nhanh loại NCC bắt buộc supplierId nhưng tab Nhập/Xuất kho không
+  // cho chọn NCC mỗi lần → dùng 1 ID mặc định cài sẵn ở đây.
+  const [defaultSupplierId, setDefaultSupplierId] = useState('');
+  const [defaultSupplierMsg, setDefaultSupplierMsg] = useState('');
+  const [defaultSupplierLoading, setDefaultSupplierLoading] = useState(false);
 
   // --- FILTER & PRIORITY ---
   const [filterConfigs, setFilterConfigs] = useState({ allowed_statuses: [] });
@@ -325,6 +332,7 @@ export default function Admin() {
         setWebhookToken(configMap['nhanh_webhook_verify_token']);
         setWebhookTokenSaved(true);
       }
+      setDefaultSupplierId(configMap['default_supplier_id'] || '');
 
       if (configMap['nhanh_token_updated_at']) {
         const updatedDate = new Date(configMap['nhanh_token_updated_at']);
@@ -673,6 +681,19 @@ export default function Admin() {
       setWebhookToken(''); setWebhookTokenSaved(false);
       setWebhookTokenMsg('Đã xóa mã — webhook chạy không kiểm tra.');
     } catch (e) { setWebhookTokenMsg('Lỗi: ' + (e.message || e)); } finally { setWebhookTokenLoading(false); }
+  };
+
+  // Lưu NCC mặc định cho phiếu Nhập/Xuất kho loại Nhà cung cấp
+  // (edge nhanh-inventory đọc key default_supplier_id). Để trống = chưa cài.
+  const handleSaveDefaultSupplier = async () => {
+    const id = (defaultSupplierId || '').trim();
+    setDefaultSupplierLoading(true); setDefaultSupplierMsg('');
+    try {
+      if (id && !/^\d+$/.test(id)) throw new Error('ID NCC phải là số (xem ID trong trang Nhà cung cấp trên Nhanh.vn).');
+      const { error } = await supabase.from('system_configs').upsert({ key: 'default_supplier_id', value: id }, { onConflict: 'key' });
+      if (error) throw error;
+      setDefaultSupplierMsg(id ? 'Đã lưu NCC mặc định.' : 'Đã xóa NCC mặc định — phiếu loại NCC sẽ báo lỗi cho tới khi cài lại.');
+    } catch (e) { setDefaultSupplierMsg('Lỗi: ' + (e.message || e)); } finally { setDefaultSupplierLoading(false); }
   };
 
   const handleStatusToggle = (statusId) => {
@@ -1536,6 +1557,19 @@ export default function Admin() {
                     {webhookTokenSaved && <button type="button" onClick={handleClearWebhookToken} disabled={webhookTokenLoading} className="px-4 py-3 bg-white border border-slate-300 text-slate-700 text-sm font-bold rounded-xl hover:bg-slate-50 transition whitespace-nowrap disabled:opacity-50">Xóa mã</button>}
                   </div>
                   <p className="text-xs text-slate-500 mt-2 leading-relaxed">{webhookTokenSaved ? 'Đã lưu mã — webhook sẽ từ chối mọi yêu cầu không đúng mã này.' : 'Chưa lưu mã — webhook đang chạy không kiểm tra (mọi sự kiện đều được nhận).'} {webhookTokenMsg}</p>
+                </div>
+              </div>
+              {/* NCC mặc định cho phiếu Nhập/Xuất kho: API Nhanh loại NCC bắt
+                  buộc supplierId nhưng tab Nhập/Xuất kho không cho chọn NCC
+                  mỗi lần → mọi phiếu loại NCC dùng chung ID này. */}
+              <div className="mt-5 p-5 sm:p-6 bg-slate-50 border border-slate-200 rounded-2xl flex flex-col gap-3">
+                <div>
+                  <label className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-2 block flex items-center gap-1.5"><Truck size={14}/> NCC mặc định cho phiếu Nhập/Xuất kho</label>
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <input type="text" inputMode="numeric" value={defaultSupplierId} onChange={(e) => setDefaultSupplierId(e.target.value)} placeholder="Nhập ID nhà cung cấp (số)..." className="flex-1 px-4 py-3 border border-slate-200 rounded-xl text-sm bg-white outline-none font-mono focus:ring-2 focus:ring-slate-500/20 focus:border-slate-700" />
+                    <button type="button" onClick={handleSaveDefaultSupplier} disabled={defaultSupplierLoading} className="px-4 py-3 bg-slate-900 text-white text-sm font-bold rounded-xl hover:bg-slate-800 transition whitespace-nowrap disabled:opacity-50 flex items-center justify-center gap-2">{defaultSupplierLoading ? <Loader2 size={15} className="animate-spin" /> : <SaveIcon />} Lưu NCC</button>
+                  </div>
+                  <p className="text-xs text-slate-500 mt-2 leading-relaxed">Phiếu loại Nhà cung cấp dùng ID này vì Nhanh bắt buộc supplierId. Chưa cài thì phiếu loại NCC sẽ báo lỗi; phiếu loại Khác không cần. {defaultSupplierMsg}</p>
                 </div>
               </div>
               </>
