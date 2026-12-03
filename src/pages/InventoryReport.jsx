@@ -8,7 +8,6 @@ import * as XLSX from 'xlsx';
 import JsBarcode from 'jsbarcode';
 import QRCode from 'qrcode';
 import FeatureGuard, { useFeatureLocks, isSubLocked } from '../components/FeatureGuard';
-import InventoryReceiptSection from '../components/InventoryReceiptSection';
 
 const escapeHtml = (s) => String(s ?? '')
   .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -1234,11 +1233,6 @@ export default function InventoryReport() {
           </div>
         )}
       </div>
-
-      {/* ========================================== */}
-      {/* 4. NHẬP / XUẤT KHO — chỉ Tài khoản Chủ (tab tạo phiếu trên Nhanh.vn) */}
-      {/* ========================================== */}
-      {invLocks.isOwner && <InventoryReceiptSection />}
 
       {/* ========================================== */}
       {/* POPUP CHI TIẾT SẢN PHẨM */}

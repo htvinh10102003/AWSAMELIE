@@ -66,6 +66,7 @@ const FEATURES = [
     id: 'inventory_report', name: 'Báo cáo tồn kho',
     subs: [
       { id: 'bao_cao_ton_kho', name: 'Tồn kho thực tế' },
+      { id: 'nhap_xuat_kho', name: 'Nhập / Xuất kho' },
       { id: 'vi_tri_san_pham', name: 'Vị trí sản phẩm' },
       { id: 'chi_tiet_san_pham', name: 'Chi tiết sản phẩm' },
       { id: 'don_thay_doi_ton_kho', name: 'Đơn làm thay đổi tồn kho' }

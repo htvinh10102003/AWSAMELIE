@@ -25,7 +25,7 @@ import {
   Filter, FileEdit, LayoutGrid, Webhook, History, ShieldAlert, Settings2, Info,
   AlignLeft, AlignRight, AlignVerticalSpaceAround, Settings as SettingsIcon,
   Megaphone, Bell, Sparkles, Gift, Rocket, Flame, Star, Zap, Lock,
-  MessageSquareWarning, Video, UploadCloud
+  MessageSquareWarning, Video, UploadCloud, ArrowLeftRight
 } from 'lucide-react';
 
 // === MAP URL VỚI TÍNH NĂNG ===
@@ -60,6 +60,7 @@ const ROUTE_TO_FEATURE_MAP = {
   '/stock-reconciliation': { parent: 'standalone_doi_soat', sub: null },
 
   '/inventory-report': { parent: 'inventory_report', sub: 'bao_cao_ton_kho' },
+  '/nhap-xuat-kho': { parent: 'inventory_report', sub: 'nhap_xuat_kho' },
   '/product-locations': { parent: 'inventory_report', sub: 'vi_tri_san_pham' },
 
   '/complaints': { parent: 'complaints', sub: 'tong_hop_khieu_nai' },
@@ -182,7 +183,7 @@ export default function Layout() {
       packing: prev.packing || ['/packing-'].some(m => p.includes(m)),
       return_orders: prev.return_orders || ['/returns-summary', '/check-returns', '/process-returns', '/returns-refunds', '/unreceived-returns'].some(m => p.includes(m)),
       inventory_check: prev.inventory_check || ['/inventory-count-stats', '/inventory-count-list'].some(m => p.includes(m)),
-      inventory_report: prev.inventory_report || ['/inventory-report', '/product-locations'].some(m => p.includes(m)),
+      inventory_report: prev.inventory_report || ['/inventory-report', '/nhap-xuat-kho', '/product-locations'].some(m => p.includes(m)),
       complaints: prev.complaints || ['/complaints', '/complaint-videos'].some(m => p.includes(m)),
       kpi: prev.kpi || ['/kpi-management', '/kpi-data-entry'].some(m => p.includes(m)),
       system_adjust: prev.system_adjust || ['/update-', '/webhook-retry', '/upload-return-videos', '/feature-locks'].some(m => p.includes(m))
@@ -616,9 +617,10 @@ export default function Layout() {
         { id: 'standalone_doi_soat', label: 'Đối soát đơn cuối ngày', path: '/stock-reconciliation', icon: ScanLine },
         {
           id: 'inventory_report', label: 'Báo cáo tồn kho', icon: Boxes,
-          matchRoutes: ['/inventory-report', '/product-locations'],
+          matchRoutes: ['/inventory-report', '/nhap-xuat-kho', '/product-locations'],
           subItems: [
             { path: '/inventory-report', label: 'Tồn kho thực tế', icon: Boxes },
+            { path: '/nhap-xuat-kho', label: 'Nhập / Xuất kho', icon: ArrowLeftRight },
             { path: '/product-locations', label: 'Vị trí sản phẩm', icon: MapPin }
           ]
         },

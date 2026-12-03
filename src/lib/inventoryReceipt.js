@@ -167,6 +167,63 @@ const parseQtyWord = (t) => {
   return /^\d+$/.test(s) ? Number(s) : null;
 };
 
+// Trích từ OCR (tesseract.js v7) ra mảng từ {text, bbox} cho
+// parseOcrWords. ĐÃ KIỂM CHỨNG TRÊN ẢNH THẬT (2026-12-03): v7
+// KHÔNG trả data.words/data.lines (undefined) và data.layoutBlocks /
+// data.hocr / data.tsv / data.blocks đều null — chỉ còn data.text.
+// Thứ tự nguồn: data.words (tương thích v6) → layoutBlocks → hOCR
+// chuỗi → blocks → [] (không có tọa độ: gọi parseOcrText(data.text)).
+export const extractOcrWords = (data) => {
+  if (!data || typeof data !== 'object') return [];
+  const norm = (w) => {
+    if (!w || typeof w !== 'object') return null;
+    const text = String(w.text ?? '');
+    if (!text.trim()) return null;
+    const b = w.bbox || w;
+    return {
+      text,
+      bbox: {
+        x0: Number(b.x0) || 0, y0: Number(b.y0) || 0,
+        x1: Number(b.x1) || 0, y1: Number(b.y1) || 0,
+      },
+    };
+  };
+  if (Array.isArray(data.words) && data.words.length > 0) {
+    return data.words.map(norm).filter(Boolean);
+  }
+  // layoutBlocks / blocks: cây {lines|paragraphs|blocks} chứa words.
+  const fromTree = (roots) => {
+    const out = [];
+    const walk = (node) => {
+      if (!node || typeof node !== 'object') return;
+      if (Array.isArray(node.words)) {
+        for (const w of node.words) { const n = norm(w); if (n) out.push(n); }
+      }
+      for (const key of ['lines', 'paragraphs', 'blocks']) {
+        if (Array.isArray(node[key])) for (const child of node[key]) walk(child);
+      }
+    };
+    if (Array.isArray(roots)) for (const r of roots) walk(r);
+    return out;
+  };
+  const fromLayout = fromTree(data.layoutBlocks);
+  if (fromLayout.length > 0) return fromLayout;
+  if (typeof data.hocr === 'string' && data.hocr.length > 0) {
+    const out = [];
+    const re = /<span[^>]*class=['"]?ocrx_word['"]?[^>]*title=['"]bbox\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)[^'"]*['"][^>]*>([^<]*)<\/span>/gi;
+    let m;
+    while ((m = re.exec(data.hocr)) !== null) {
+      const text = String(m[5] || '').trim();
+      if (!text) continue;
+      out.push({ text, bbox: { x0: Number(m[1]), y0: Number(m[2]), x1: Number(m[3]), y1: Number(m[4]) } });
+    }
+    if (out.length > 0) return out;
+  }
+  const fromBlocks = fromTree(data.blocks);
+  if (fromBlocks.length > 0) return fromBlocks;
+  return [];
+};
+
 export const parseOcrWords = (rawWords) => {
   const words = (Array.isArray(rawWords) ? rawWords : []).map(wordBox).filter((w) => w.text.trim() !== '');
   if (words.length === 0) return { sizes: [], rows: [], warnings: ['Không đọc được chữ nào trong ảnh.'] };
@@ -292,6 +349,112 @@ export const parseOcrWords = (rawWords) => {
     });
   }
   return { sizes: columns.map((c) => c.size), rows, warnings };
+};
+
+// Phân tích TEXT thuần của OCR (tesseract.js v7 không trả tọa độ từ
+// nên parseOcrWords không dùng được). Trả về cùng shape với
+// parseOcrWords: {sizes, rows, warnings} — row: {label, quantities,
+// total, totalMismatch}. Mỗi dòng phiếu: nhãn + các số cuối dòng
+// (tối đa S/M/L/Tổng). Số cuối luôn là Tổng; 3 số thì kiểm tra
+// a+b=c, ống "|" giữa 2 số đầu nghĩa là cột S trống (M/L), không có
+// "|" thì S/M (L trống); 2 số là 1 size + Tổng. Nhãn số trơn ("514")
+// giữ nguyên làm nhãn, không bao giờ thành số lượng.
+const OCR_SKIP_LABEL = ['PHIEU', 'NGUOI', 'DIA CHI', 'DIEN GIAI', 'THUE', 'BIEN BAN', 'THONG TIN', 'SO LUONG', 'MA SO'];
+const isOcrSkipLabel = (label) => {
+  const n = normUpper(label);
+  if (/^(TONG)\b/.test(n)) return true;
+  return OCR_SKIP_LABEL.some((k) => n.includes(k));
+};
+const parseOcrTextQty = (t) => {
+  const s = String(t || '').trim().replace(/[.,\s]/g, '');
+  return /^\d+$/.test(s) ? Number(s) : null;
+};
+const ocrTokenHasDigit = (t) => /\d/.test(String(t || ''));
+
+export const parseOcrText = (text) => {
+  const rawLines = String(text || '').split('\n').map((l) => l.trim()).filter((l) => l !== '');
+  if (rawLines.length === 0) return { sizes: [], rows: [], warnings: ['Không đọc được chữ nào trong ảnh.'] };
+  const warnings = [];
+  // Hàng tiêu đề Size: dòng có >= 2 token là chữ cái size (S/M/L...).
+  const hasSizeHeader = rawLines.some((l) => l.split(/\s+/).filter((t) => SIZE_SET.has(normUpper(t))).length >= 2);
+  if (!hasSizeHeader) warnings.push('Không thấy hàng tiêu đề Size — số lượng gán theo thứ tự S/M/L, kiểm tra lại trước khi thêm.');
+  const labelFor = (tokens, runNums, k) => {
+    const firstIdx = runNums[runNums.length - k].idx;
+    return tokens.slice(0, firstIdx).filter((t) => t !== '|').join(' ').trim();
+  };
+  const labelHasCode = (label) => /(^|\s)\d+(\s|$)/.test(label);
+  const rows = [];
+  for (const line of rawLines) {
+    const tokens = line.split(/\s+/);
+    if (!tokens.some(ocrTokenHasDigit)) continue;
+    if (/^(TONG)\b/.test(normUpper(tokens[0]))) continue; // dòng TỔNG cuối bảng
+    // Quét từ cuối dòng: số thuần, dấu "|" (phân cách cột), token
+    // chứa số nhưng đọc lỗi (vd "1s", "2%", "a7") thì bỏ qua.
+    const runNums = []; // [{idx, value}] theo thứ tự trong dòng
+    for (let i = tokens.length - 1; i >= 0; i--) {
+      const tk = tokens[i];
+      if (tk === '|') continue;
+      const v = parseOcrTextQty(tk);
+      if (v !== null) { runNums.unshift({ idx: i, value: v }); continue; }
+      if (ocrTokenHasDigit(tk)) continue; // số đọc lỗi: bỏ
+      break;
+    }
+    if (runNums.length === 0) continue;
+    const maxK = Math.min(4, runNums.length);
+    const numsOf = (k) => runNums.slice(-k).map((n) => n.value);
+    const isConsistent = (k) => {
+      const nums = numsOf(k);
+      return nums.slice(0, -1).reduce((a, b) => a + b, 0) === nums[nums.length - 1];
+    };
+    let pick = null;
+    // 1) k lớn nhất mà tổng khớp + nhãn không rỗng.
+    for (let k = maxK; k >= 2; k--) {
+      const label = labelFor(tokens, runNums, k);
+      if (!label || !isConsistent(k)) continue;
+      pick = { nums: numsOf(k), label, mismatch: false };
+      break;
+    }
+    // 2) Không có k khớp: k lớn nhất mà nhãn còn giữ mã số (tránh
+    // ăn mã trên phiếu thành số lượng, vd "SYRRA 483" mất 483).
+    if (!pick) {
+      for (let k = maxK; k >= 2; k--) {
+        const label = labelFor(tokens, runNums, k);
+        if (!label || !labelHasCode(label)) continue;
+        const nums = numsOf(k);
+        pick = { nums, label, mismatch: nums.slice(0, -1).reduce((a, b) => a + b, 0) !== nums[nums.length - 1] };
+        break;
+      }
+    }
+    // 3) Còn lại: k lớn nhất, nhãn không rỗng.
+    if (!pick) {
+      for (let k = maxK; k >= 2; k--) {
+        const label = labelFor(tokens, runNums, k);
+        if (!label) continue;
+        const nums = numsOf(k);
+        pick = { nums, label, mismatch: nums.slice(0, -1).reduce((a, b) => a + b, 0) !== nums[nums.length - 1] };
+        break;
+      }
+    }
+    if (!pick) continue;
+    if (isOcrSkipLabel(pick.label)) continue;
+    const { nums, label } = pick;
+    const total = nums[nums.length - 1];
+    const quantities = {};
+    if (nums.length === 4) {
+      quantities.S = nums[0]; quantities.M = nums[1]; quantities.L = nums[2];
+    } else if (nums.length === 3) {
+      // Ống "|" giữa 2 số đầu → cột S trống (M/L); không thì S/M.
+      const i0 = runNums[runNums.length - 3].idx;
+      const i1 = runNums[runNums.length - 2].idx;
+      const pipeBetween = tokens.slice(i0 + 1, i1).some((t) => t === '|');
+      if (pipeBetween) { quantities.M = nums[0]; quantities.L = nums[1]; }
+      else { quantities.S = nums[0]; quantities.M = nums[1]; }
+    } else { // 2 số: 1 size + Tổng
+      quantities.L = nums[0];
+    }
+    rows.push({ label, quantities, total, totalMismatch: pick.mismatch });
+  }
+  return { sizes: ['S', 'M', 'L'], rows, warnings };
 };
 
 // Tách 1 dòng phiếu OCR thành từng dòng SP theo size + khớp tên SP.

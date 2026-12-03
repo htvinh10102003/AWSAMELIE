@@ -8,7 +8,7 @@ import {
 } from 'lucide-react';
 import {
   parseSlipLabel, matchProductsByName, resolveFileCode,
-  parseFileRows, parseOcrWords, expandSlipRowToLines,
+  parseFileRows, parseOcrWords, extractOcrWords, parseOcrText, expandSlipRowToLines,
   buildReceiptProducts, receiptAction, validateReceiptLines,
   sizeOfProductName,
 } from '../lib/inventoryReceipt';
@@ -282,13 +282,17 @@ export default function InventoryReceiptSection() {
   const getOcrWorker = async () => {
     if (ocrWorkerRef.current) return ocrWorkerRef.current;
     const Tesseract = await import('tesseract.js');
-    const worker = await Tesseract.createWorker('vie+eng', undefined, {
+    // 'eng' + PSM 4 (1 cột chữ): ĐÃ KIỂM CHỨNG trên ảnh phiếu thật
+    // (2026-12-03) — vie+eng đọc sai số lượng (68 thành 5), còn mặc
+    // định không đặt PSM thì bảng số liệu gần như không đọc được.
+    // Nhãn SP khớp theo từ + mã số Latin nên không cần tiếng Việt.
+    const worker = await Tesseract.createWorker('eng', undefined, {
       logger: (m) => {
         if (!m || !m.status) return;
         const label = {
           'loading tesseract core': 'Đang tải bộ đọc ảnh...',
           'initializing tesseract': 'Đang khởi động bộ đọc ảnh...',
-          'loading language traineddata': 'Đang tải dữ liệu tiếng Việt...',
+          'loading language traineddata': 'Đang tải dữ liệu nhận dạng...',
           'initializing api': 'Đang chuẩn bị...',
           'recognizing text': 'Đang đọc ảnh...',
         }[m.status] || m.status;
@@ -296,6 +300,7 @@ export default function InventoryReceiptSection() {
         setOcrProgress(`${label}${pct}`);
       },
     });
+    await worker.setParameters({ tessedit_pageseg_mode: '4' });
     ocrWorkerRef.current = worker;
     return worker;
   };
@@ -312,10 +317,16 @@ export default function InventoryReceiptSection() {
     try {
       const worker = await getOcrWorker();
       const { data } = await worker.recognize(file);
-      const parsed = parseOcrWords(data.words || []);
+      // tesseract.js v7 không trả data.words (undefined) — trích từ
+      // qua extractOcrWords, không có tọa độ thì rớt về parseOcrText.
+      const words = extractOcrWords(data);
+      const parsed = words.length > 0 ? parseOcrWords(words) : parseOcrText(data.text || '');
+      const wordCount = words.length > 0
+        ? words.length
+        : String(data.text || '').split(/\s+/).filter(Boolean).length;
       setOcrWarnings(parsed.warnings || []);
       if (parsed.rows.length === 0) {
-        setOcrProgress('');
+        setOcrProgress(`Đã đọc ảnh xong: ${wordCount} từ, 0 dòng sản phẩm. Thử chụp lại rõ hơn, thẳng và đủ sáng.`);
         setOcrWarnings(['Không đọc được dòng sản phẩm nào trong ảnh — thử chụp lại rõ hơn, thẳng và đủ sáng.']);
         return;
       }
@@ -342,10 +353,10 @@ export default function InventoryReceiptSection() {
       setOcrLines(lines);
       setOcrTotalMismatch(mismatch);
       const matched = lines.filter((l) => l.product_id).length;
-      setOcrProgress(`Đã đọc ${parsed.rows.length} dòng trên phiếu → ${lines.length} dòng SP (khớp ${matched}/${lines.length}). Kiểm tra lại rồi bấm "Thêm vào phiếu".`);
+      setOcrProgress(`Đã đọc ${wordCount} từ → ${parsed.rows.length} dòng trên phiếu → ${lines.length} dòng SP (khớp ${matched}/${lines.length}). Kiểm tra lại rồi bấm "Thêm vào phiếu".`);
     } catch (err) {
       setOcrWarnings([`Đọc ảnh thất bại: ${err.message || err}`]);
-      setOcrProgress('');
+      setOcrProgress('Đọc ảnh thất bại — thử lại sau.');
     } finally {
       setOcrBusy(false);
     }
@@ -551,11 +562,18 @@ export default function InventoryReceiptSection() {
                 {ocrBusy ? <Loader2 size={14} className="animate-spin" /> : <Camera size={14} />} Chọn ảnh (JPG/PNG)
               </button>
               <input ref={photoInputRef} type="file" accept="image/*" className="hidden" onChange={handlePhotoUpload} />
-              {ocrBusy && ocrProgress && <p className="text-xs text-slate-600 font-medium flex items-center gap-1"><Loader2 size={12} className="animate-spin" /> {ocrProgress}</p>}
+              {ocrProgress && <p className="text-xs text-slate-600 font-medium flex items-center gap-1">{ocrBusy && <Loader2 size={12} className="animate-spin" />} {ocrProgress}</p>}
               <p className="text-[11px] text-slate-400 leading-relaxed">Ảnh mờ/nghiêng có thể đọc sai — kiểm tra lại trước khi thêm.</p>
             </div>
           </div>
         </div>
+
+        {/* Cảnh báo OCR — luôn hiện khi có, kể cả khi 0 dòng */}
+        {ocrWarnings.length > 0 && (
+          <div className="border border-amber-200 bg-amber-50 rounded-xl px-4 py-3">
+            <p className="text-xs text-amber-700 font-medium flex items-start gap-1.5"><AlertTriangle size={14} className="shrink-0 mt-0.5" /> {ocrWarnings.join(' ')}</p>
+          </div>
+        )}
 
         {/* Bảng soát OCR */}
         {ocrLines.length > 0 && (
@@ -567,9 +585,6 @@ export default function InventoryReceiptSection() {
                   Đã khớp {ocrLines.filter((l) => l.product_id).length}/{ocrLines.length} dòng theo tên SP (ưu tiên &quot;từ + số&quot;, số trơn khớp theo từ riêng, size chọn đúng 1 dòng).
                   {ocrTotalMismatch && <span className="text-amber-700 font-bold"> Có dòng tổng S+M+L lệch với cột Tổng trên phiếu — kiểm tra lại số lượng.</span>}
                 </p>
-                {ocrWarnings.length > 0 && (
-                  <p className="text-xs text-amber-700 font-medium mt-0.5">{ocrWarnings.join(' ')}</p>
-                )}
               </div>
               <div className="flex gap-2">
                 <button

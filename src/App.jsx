@@ -16,6 +16,7 @@ const Login = lazy(() => import('./pages/Login'));
 const UnderDevelopment = lazy(() => import('./pages/UnderDevelopment'));
 const DeclaredFeeReport = lazy(() => import('./pages/DeclaredFeeReport'));
 const InventoryReport = lazy(() => import('./pages/InventoryReport'));
+const InventoryReceipt = lazy(() => import('./pages/InventoryReceipt'));
 const OrderReconciliation = lazy(() => import('./pages/OrderReconciliation'));
 const UpdateSchedule = lazy(() => import('./pages/UpdateSchedule'));
 const KiemTraDonHoan = lazy(() => import('./pages/KiemTraDonHoan'));
@@ -185,6 +186,11 @@ export default function App() {
           <Route path="inventory-report" element={
             <FeatureGuard featureId="inventory_report" subFeatureId="bao_cao_ton_kho">
               <InventoryReport />
+            </FeatureGuard>
+          } />
+          <Route path="nhap-xuat-kho" element={
+            <FeatureGuard featureId="inventory_report" subFeatureId="nhap_xuat_kho">
+              <InventoryReceipt />
             </FeatureGuard>
           } />
           <Route path="product-locations" element={
