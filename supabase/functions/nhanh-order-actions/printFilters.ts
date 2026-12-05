@@ -70,3 +70,24 @@ export function groupCarrierCounts(
     .sort((a, b) => b.count - a.count)
     .slice(0, 10);
 }
+
+// Xếp đơn in: Shopee (kênh 42) trước, TikTok (kênh 48) sau; trong mỗi
+// sàn đơn cũ trước. Nhãn gộp trong 1 file PDF cũng theo thứ tự này
+// nên lúc in không lẫn sàn, đỡ nhầm đơn vị vận chuyển. Kênh lạ (nếu
+// có) xếp cuối.
+export function sortPrintOrders(orders: any[]): any[] {
+  const channelRank = (o: any) => {
+    const ch = String(o?.sale_channel);
+    if (ch === "42") return 0;
+    if (ch === "48") return 1;
+    return 2;
+  };
+  return [...(orders || [])].sort((a: any, b: any) => {
+    const r = channelRank(a) - channelRank(b);
+    if (r !== 0) return r;
+    return (
+      new Date(a?.created_at || 0).getTime() -
+      new Date(b?.created_at || 0).getTime()
+    );
+  });
+}

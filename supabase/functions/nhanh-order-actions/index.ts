@@ -5,6 +5,7 @@ import {
   groupCarrierCounts,
   isCreatedBy,
   matchCarrierName,
+  sortPrintOrders,
   untilDateCutoffMs,
 } from "./printFilters.ts";
 
@@ -262,8 +263,10 @@ const selectPrintOrders = async (supabaseAdmin: any, opts?: { channel?: string; 
   // để bot gợi ý khi lọc không khớp đơn nào.
   const availableCarriers = carrier ? groupCarrierCounts(byDate) : [];
   const byCarrier = carrier ? byDate.filter((o: any) => matchCarrierName(carrier, o.carrier_name)) : byDate;
-  const sorted = [...byCarrier].sort((a: any, b: any) =>
-    new Date(a.created_at || 0).getTime() - new Date(b.created_at || 0).getTime());
+  // Xếp Shopee trước, TikTok sau (trong mỗi sàn đơn cũ trước) rồi
+  // mới cắt giới hạn — /in 50 mà Shopee có 30 đơn thì lấy hết 30
+  // Shopee + 20 TikTok. Nhãn gộp 1 file cũng theo thứ tự này.
+  const sorted = sortPrintOrders(byCarrier);
   const selected = limit !== null ? sorted.slice(0, limit) : sorted;
   const countOf = (rows: any[]) => ({
     shopee: rows.filter((o: any) => String(o.sale_channel) === '42').length,
@@ -902,7 +905,8 @@ serve(async (req) => {
       // Tạo yêu cầu in đơn sàn từ xa (Muse hoặc bot Telegram gọi bằng mã
       // bí mật PRINT_REQUEST_SECRET, xem đầu file). Luồng:
       // 1. Chọn đơn đủ hàng theo luật đã chốt (Shopee 42/56, TikTok
-      //    48/57, theo kênh + giới hạn yêu cầu, đơn cũ nhất trước)
+      //    48/57, theo kênh + giới hạn yêu cầu; xếp Shopee trước rồi
+      //    TikTok sau, trong mỗi sàn đơn cũ nhất trước)
       //    qua selectPrintOrders.
       // 2. Gửi từng đơn sang sàn qua ecom/readytoship + lấy nhãn
       //    (tái dùng sendEcomOrder), song song theo cụm 6 đơn/lượt —

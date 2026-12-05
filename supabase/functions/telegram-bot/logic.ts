@@ -191,6 +191,33 @@ export function formatVnTime(iso: string): string {
 
 export type Role = "admin" | "user" | "none";
 
+// Bảng lệnh "/" theo quyền: người thường chỉ thấy lệnh thường
+// (lệnh in /in, /inshopee, /intiktok không có trong bảng để phải gõ
+// tay rồi mới bấm gửi); admin thấy thêm lệnh quản lý. Bot đặt bảng
+// riêng cho từng chat qua setMyCommands scope chat.
+export interface BotCommand {
+  command: string;
+  description: string;
+}
+
+export const USER_COMMANDS: BotCommand[] = [
+  { command: "start", description: "Bắt đầu / xem trạng thái và lệnh dùng được" },
+  { command: "kiemtra", description: "Đếm số đơn đủ hàng để in (không tạo gì)" },
+  { command: "inlai", description: "Gửi lại popup in cho file đã in" },
+];
+
+export const ADMIN_COMMANDS: BotCommand[] = [
+  ...USER_COMMANDS,
+  { command: "setting", description: "Đặt email máy in / bật tắt lọc đơn chưa có mã" },
+  { command: "lichsu", description: "Xem 20 lệnh gần nhất" },
+  { command: "listusers", description: "Xem danh sách người dùng" },
+  { command: "adduser", description: "Thêm người được dùng bot" },
+  { command: "removeuser", description: "Xóa người dùng" },
+  { command: "addadmin", description: "Thêm admin" },
+  { command: "removeadmin", description: "Hạ quyền admin" },
+  { command: "setnhom", description: "Cho phép bot trong nhóm này" },
+];
+
 export function buildStartText(userId: number, role: Role): string {
   const status =
     role === "admin"
@@ -211,21 +238,21 @@ export function buildStartText(userId: number, role: Role): string {
     "<code>/in</code> &lt;mã đơn&gt; — in đúng 1 đơn theo mã trên trang Đối soát (vd: <code>/in 898312368</code>). Đơn sàn thì gửi sang sàn lấy nhãn; đơn admin thì hỏi có gửi sang ĐVVC không rồi in qua Nhanh.vn khổ K80.",
     "Ví dụ: <code>/inshopee 50</code> — chỉ in 50 đơn Shopee cũ nhất. <code>/inshopee GHN 05/12/2026</code> — chỉ in đơn GHN tạo đến hết 05/12. Không ghi giới hạn thì in tất cả.",
   ];
-  if (role === "admin") {
-    lines.push(
-      "",
-      "Lệnh admin:",
-      "<code>/adduser</code> &lt;id&gt; — thêm người được dùng bot",
-      "<code>/removeuser</code> &lt;id&gt; — xóa người dùng",
-      "<code>/addadmin</code> &lt;id&gt; — thêm admin (chỉ admin chính)",
-      "<code>/removeadmin</code> &lt;id&gt; — hạ quyền admin về người dùng",
-      "<code>/listusers</code> — xem danh sách người dùng",
-      "<code>/lichsu</code> — xem 20 lệnh gần nhất",
-      "<code>/setting</code> &lt;email&gt; — đặt email máy in mặc định (không kèm email thì xem email hiện tại)",
-      "<code>/setting loc on|off</code> — chỉ in đơn chưa có mã vận đơn (bật/tắt lọc)",
-      "<code>/setnhom</code> — gửi trong nhóm để cho phép bot hoạt động trong nhóm đó",
-    );
-  }
+  // Hiện đủ lệnh admin cho mọi người, nhưng người không phải admin
+  // thì thấy rõ là khóa (chỉ admin): gõ vào vẫn báo không có quyền.
+  lines.push(
+    "",
+    role === "admin" ? "Lệnh admin:" : "Lệnh admin (chỉ admin):",
+    "<code>/adduser</code> &lt;id&gt; — thêm người được dùng bot",
+    "<code>/removeuser</code> &lt;id&gt; — xóa người dùng",
+    "<code>/addadmin</code> &lt;id&gt; — thêm admin (chỉ admin chính)",
+    "<code>/removeadmin</code> &lt;id&gt; — hạ quyền admin về người dùng",
+    "<code>/listusers</code> — xem danh sách người dùng",
+    "<code>/lichsu</code> — xem 20 lệnh gần nhất",
+    "<code>/setting</code> &lt;email&gt; — đặt email máy in mặc định (không kèm email thì xem email hiện tại)",
+    "<code>/setting loc on|off</code> — chỉ in đơn chưa có mã vận đơn (bật/tắt lọc)",
+    "<code>/setnhom</code> — gửi trong nhóm để cho phép bot hoạt động trong nhóm đó",
+  );
   return lines.join("\n");
 }
 
@@ -240,21 +267,21 @@ export function buildHelpText(role: Role): string {
     "<code>/in</code> &lt;mã đơn&gt; — in đúng 1 đơn theo mã trên trang Đối soát (vd: <code>/in 898312368</code>). Đơn sàn thì gửi sang sàn lấy nhãn; đơn admin thì hỏi có gửi sang ĐVVC không rồi in qua Nhanh.vn khổ K80.",
     "Ví dụ: <code>/inshopee 50</code> — chỉ in 50 đơn Shopee cũ nhất. <code>/inshopee GHN 05/12/2026</code> — chỉ in đơn GHN tạo đến hết 05/12. Không ghi giới hạn thì in tất cả.",
   ];
-  if (role === "admin") {
-    lines.push(
-      "",
-      "Lệnh admin:",
-      "<code>/adduser</code> &lt;id&gt; — thêm người được dùng bot",
-      "<code>/removeuser</code> &lt;id&gt; — xóa người dùng",
-      "<code>/addadmin</code> &lt;id&gt; — thêm admin (chỉ admin chính)",
-      "<code>/removeadmin</code> &lt;id&gt; — hạ quyền admin về người dùng",
-      "<code>/listusers</code> — xem danh sách người dùng",
-      "<code>/lichsu</code> — xem 20 lệnh gần nhất",
-      "<code>/setting</code> &lt;email&gt; — đặt email máy in mặc định (không kèm email thì xem email hiện tại)",
-      "<code>/setting loc on|off</code> — chỉ in đơn chưa có mã vận đơn (bật/tắt lọc)",
-      "<code>/setnhom</code> — gửi trong nhóm để cho phép bot hoạt động trong nhóm đó",
-    );
-  }
+  // Hiện đủ lệnh admin cho mọi người, nhưng người không phải admin
+  // thì thấy rõ là khóa (chỉ admin): gõ vào vẫn báo không có quyền.
+  lines.push(
+    "",
+    role === "admin" ? "Lệnh admin:" : "Lệnh admin (chỉ admin):",
+    "<code>/adduser</code> &lt;id&gt; — thêm người được dùng bot",
+    "<code>/removeuser</code> &lt;id&gt; — xóa người dùng",
+    "<code>/addadmin</code> &lt;id&gt; — thêm admin (chỉ admin chính)",
+    "<code>/removeadmin</code> &lt;id&gt; — hạ quyền admin về người dùng",
+    "<code>/listusers</code> — xem danh sách người dùng",
+    "<code>/lichsu</code> — xem 20 lệnh gần nhất",
+    "<code>/setting</code> &lt;email&gt; — đặt email máy in mặc định (không kèm email thì xem email hiện tại)",
+    "<code>/setting loc on|off</code> — chỉ in đơn chưa có mã vận đơn (bật/tắt lọc)",
+    "<code>/setnhom</code> — gửi trong nhóm để cho phép bot hoạt động trong nhóm đó",
+  );
   return lines.join("\n");
 }
 
@@ -328,6 +355,9 @@ export function buildPreviewText(
   for (const f of filterLines || []) lines.push(f);
   if (filterOn && filteredOutCount > 0) {
     lines.push(`Đã lọc bỏ ${filteredOutCount} đơn đã có mã vận đơn.`);
+  }
+  if (channel === "both") {
+    lines.push("Thứ tự in: Shopee trước, TikTok sau.");
   }
   lines.push(`Máy in: ${targetEmail}`);
   for (const w of warnings || []) lines.push(`Lưu ý: ${w}`);
@@ -517,6 +547,9 @@ export function buildCreatedText(
     );
   }
   lines.splice(2, 0, `Kiểu gửi: ${pickupTypeLabel(result.pickupType ?? 1)}.`);
+  if (result.channel === "both") {
+    lines.splice(2, 0, "Thứ tự in: Shopee trước, TikTok sau.");
+  }
   const failed = result.failed || [];
   if (failed.length > 0) {
     const shown = failed.slice(0, 10).map((f) => String(f.orderId)).join(", ");

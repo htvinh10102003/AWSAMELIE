@@ -3,6 +3,8 @@ import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import {
   BOT_USERNAME,
   NO_PRINTER_EMAIL_TEXT,
+  ADMIN_COMMANDS,
+  USER_COMMANDS,
   buildCarrierKeyboard,
   buildConfirmKeyboard,
   buildCreatedText,
@@ -119,6 +121,22 @@ async function sendMessage(
   if (parseMode) payload.parse_mode = parseMode;
   const r = await tg(env, "sendMessage", payload);
   return r?.ok ? Number(r.result?.message_id) || null : null;
+}
+
+// Đặt bảng lệnh "/" riêng cho 1 chat (Telegram setMyCommands scope
+// chat): admin thấy đủ lệnh, người thường chỉ thấy lệnh thường.
+// Chat riêng thì chat_id = ID người dùng nên đặt được cho từng người;
+// nhóm thì chỉ đặt lệnh thường. Lỗi thì bỏ qua — bảng mặc định của
+// bot vẫn là lệnh thường.
+async function setChatCommands(
+  env: Env,
+  chatId: number,
+  commands: Array<{ command: string; description: string }>,
+): Promise<void> {
+  await tg(env, "setMyCommands", {
+    commands,
+    scope: { type: "chat", chat_id: chatId },
+  });
 }
 
 // Sửa text của 1 tin nhắn; sửa lỗi thì gửi tin mới, trả message_id
@@ -736,6 +754,7 @@ async function handleAdmin(
       if (error) throw error;
       await insertLog(sb, { ...logBase, result: "ok" });
       await sendMessage(env, chatId, `Đã thêm ID ${id} vào danh sách được phép.`);
+      await setChatCommands(env, id, USER_COMMANDS);
     } catch {
       await sendMessage(env, chatId, "Không thêm được người dùng, thử lại sau.");
     }
@@ -776,6 +795,7 @@ async function handleAdmin(
           ? `Đã xóa ID ${id} khỏi danh sách.`
           : `ID ${id} không có trong danh sách.`,
       );
+      if (data && data.length > 0) await setChatCommands(env, id, []);
     } catch {
       await sendMessage(env, chatId, "Không xóa được người dùng, thử lại sau.");
     }
@@ -810,6 +830,7 @@ async function handleAdmin(
       if (error) throw error;
       await insertLog(sb, { ...logBase, result: "ok" });
       await sendMessage(env, chatId, `Đã thêm ID ${id} làm admin.`);
+      await setChatCommands(env, id, ADMIN_COMMANDS);
     } catch {
       await sendMessage(env, chatId, "Không thêm được admin, thử lại sau.");
     }
@@ -846,6 +867,7 @@ async function handleAdmin(
           ? `Đã hạ ID ${id} về người dùng thường.`
           : `ID ${id} không phải admin.`,
       );
+      if (data && data.length > 0) await setChatCommands(env, id, USER_COMMANDS);
     } catch {
       await sendMessage(env, chatId, "Không hạ quyền được, thử lại sau.");
     }
@@ -1219,6 +1241,7 @@ async function handleMessage(env: Env, sb: any, msg: any) {
             result: "ok",
           });
           await sendMessage(env, chatId, "Đã cho phép bot hoạt động trong nhóm này.");
+          await setChatCommands(env, chatId, USER_COMMANDS);
         } catch {
           await sendMessage(env, chatId, "Không đăng ký được nhóm, thử lại sau.");
         }
@@ -1232,7 +1255,10 @@ async function handleMessage(env: Env, sb: any, msg: any) {
     }
     if (parsed.name === "start") {
       if (role === "none") await sendMessage(env, chatId, DENIED_TEXT);
-      else await sendMessage(env, chatId, buildHelpText(role), undefined, "HTML");
+      else {
+        await sendMessage(env, chatId, buildHelpText(role), undefined, "HTML");
+        await setChatCommands(env, chatId, USER_COMMANDS);
+      }
       return;
     }
     if (parsed.name === "in" || parsed.name === "inshopee" || parsed.name === "intiktok") {
@@ -1272,6 +1298,7 @@ async function handleMessage(env: Env, sb: any, msg: any) {
   // Chat riêng.
   if (parsed.name === "start") {
     await sendMessage(env, chatId, buildStartText(Number(from.id), role), undefined, "HTML");
+    await setChatCommands(env, chatId, isAdmin ? ADMIN_COMMANDS : USER_COMMANDS);
     return;
   }
   if (role === "none") {
