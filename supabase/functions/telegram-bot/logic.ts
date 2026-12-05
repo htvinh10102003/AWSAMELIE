@@ -206,7 +206,7 @@ export function buildStartText(userId: number, role: Role): string {
     "/in [giới hạn] [ĐVVC] [ngày dd/mm/yyyy] [email] — xem số đơn đủ hàng rồi xác nhận gửi + in",
     "/inshopee [giới hạn] [ĐVVC] [ngày] [email] — chỉ in đơn Shopee Đã xác nhận",
     "/intiktok [giới hạn] [ĐVVC] [ngày] [email] — chỉ in đơn TikTok Chờ khách xác nhận",
-    "/in <mã đơn> — in đúng 1 đơn theo mã trên trang Đối soát (vd: /in 898312368). Đơn sàn thì gửi sang sàn lấy nhãn; đơn admin thì hỏi có gửi sang ĐVVC không rồi in bill K80.",
+    "/in <mã đơn> — in đúng 1 đơn theo mã trên trang Đối soát (vd: /in 898312368). Đơn sàn thì gửi sang sàn lấy nhãn; đơn admin thì hỏi có gửi sang ĐVVC không rồi in qua Nhanh.vn khổ K80.",
     "Ví dụ: /inshopee 50 — chỉ in 50 đơn Shopee cũ nhất. /inshopee GHN 05/12/2026 — chỉ in đơn GHN tạo đến hết 05/12. Không ghi giới hạn thì in tất cả.",
   ];
   if (role === "admin") {
@@ -231,7 +231,7 @@ export function buildHelpText(role: Role): string {
     "/in [giới hạn] [ĐVVC] [ngày dd/mm/yyyy] [email] — xem số đơn đủ hàng rồi xác nhận gửi + in",
     "/inshopee [giới hạn] [ĐVVC] [ngày] [email] — chỉ in đơn Shopee Đã xác nhận",
     "/intiktok [giới hạn] [ĐVVC] [ngày] [email] — chỉ in đơn TikTok Chờ khách xác nhận",
-    "/in <mã đơn> — in đúng 1 đơn theo mã trên trang Đối soát (vd: /in 898312368). Đơn sàn thì gửi sang sàn lấy nhãn; đơn admin thì hỏi có gửi sang ĐVVC không rồi in bill K80.",
+    "/in <mã đơn> — in đúng 1 đơn theo mã trên trang Đối soát (vd: /in 898312368). Đơn sàn thì gửi sang sàn lấy nhãn; đơn admin thì hỏi có gửi sang ĐVVC không rồi in qua Nhanh.vn khổ K80.",
     "Ví dụ: /inshopee 50 — chỉ in 50 đơn Shopee cũ nhất. /inshopee GHN 05/12/2026 — chỉ in đơn GHN tạo đến hết 05/12. Không ghi giới hạn thì in tất cả.",
   ];
   if (role === "admin") {
@@ -423,7 +423,8 @@ export interface SingleCreatedResult {
 }
 
 // Kết quả tạo yêu cầu in 1 đơn: đơn sàn in nhãn (link hạn 3 ngày),
-// đơn admin in bill K80 (link trang bill, không hết hạn).
+// đơn admin in qua Nhanh.vn khổ K80 (link trang in pickup của Nhanh,
+// không hết hạn).
 export function buildSingleCreatedText(
   result: SingleCreatedResult,
   targetEmail: string,
@@ -434,7 +435,7 @@ export function buildSingleCreatedText(
   const lines = ["Đã tạo yêu cầu in.", `Đơn: ${result.orderId ?? "không rõ"}`];
   if (result.kind === "admin") {
     lines.push(
-      `In bill khổ K80.${result.sentToCarrier ? ` Đã gửi sang ĐVVC${result.carrierCode ? `, mã vận đơn ${result.carrierCode}` : ""}.` : " Không gửi sang ĐVVC."}`,
+      `In qua Nhanh.vn khổ K80.${result.sentToCarrier ? ` Đã gửi sang ĐVVC${result.carrierCode ? `, mã vận đơn ${result.carrierCode}` : ""}.` : " Không gửi sang ĐVVC."}`,
     );
   } else {
     lines.push(

@@ -51,10 +51,6 @@ const json = (body: unknown, status = 200) =>
 // 42 Shopee -> 8195, 48 TikTok -> 8855, 41 Lazada -> 8142.
 const ECOM_APP_IDS: Record<number, number> = { 42: 8195, 48: 8855, 41: 8142 };
 
-// Trang web kho — dùng để tạo link bill K80 cho đơn admin in lẻ
-// (/in-bill?ids=<mã đơn>&template=k80).
-const WMS_SITE_URL = 'https://www.ameliebaocaokho.site';
-
 // So sánh chuỗi không rò rỉ thời gian (dùng cho mã bí mật yêu cầu in).
 const timingSafeEqual = (a: string, b: string) => {
   if (a.length !== b.length) return false;
@@ -1061,8 +1057,9 @@ serve(async (req) => {
       //   nhãn PDF, upload lên bucket 'print-jobs', ghi hàng đợi in.
       // - Đơn admin: nếu sendToCarrier=true thì gửi sang ĐVVC qua
       //   /order/sendcarrier (đã gửi rồi thì Nhanh trả lại mã cũ);
-      //   sau đó tạo yêu cầu in bill K80 (link trang /in-bill, vẽ
-      //   bill trực tiếp từ DB mỗi lần mở nên không hết hạn).
+      //   sau đó tạo yêu cầu in qua Nhanh.vn khổ K80 (link trang in
+      //   pickup của Nhanh, đúng nút "Khổ K80" mục "IN QUA NHANH.VN"
+      //   trên web — không phải bill tự vẽ /in-bill).
       const targetEmail = typeof payload.targetEmail === 'string' ? payload.targetEmail.trim() : '';
       if (!targetEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(targetEmail)) {
         return json({ success: false, message: 'Thiếu email tài khoản nhận yêu cầu in.' }, 400);
@@ -1213,15 +1210,21 @@ serve(async (req) => {
           });
         } catch { /* Bỏ qua lỗi ghi lịch sử */ }
       }
-      // Yêu cầu in bill K80: link trang /in-bill (vẽ bill trực tiếp
-      // từ DB mỗi lần mở nên không hết hạn — expires_at null).
-      const billUrl = `${WMS_SITE_URL}/in-bill?ids=${orderIdRaw}&template=k80`;
+      // Yêu cầu in qua Nhanh.vn khổ K80: link trang in pickup của
+      // Nhanh (đúng nút "Khổ K80" mục "IN QUA NHANH.VN" trên web —
+      // KHÔNG phải bill tự vẽ /in-bill). Trang Nhanh vẽ trực tiếp từ
+      // Nhanh nên không hết hạn — expires_at null. Lưu ý: máy in cần
+      // đăng nhập sẵn Nhanh POS trên trình duyệt thì trang mới mở được.
+      if (!bizId) {
+        return json({ success: false, message: 'Chưa cấu hình Business ID Nhanh.vn, không tạo được link in qua Nhanh.', count: 0, orderIds: [], failed: [] }, 400);
+      }
+      const nhanhPrintUrl = `https://pos.nhanh.vn/order/manage/pickup?storeId=${bizId}&businessId=${bizId}&ids=${orderIdRaw}&emptyLayout=true&printDialogMode=manual&format=print&typePrint=k80`;
       const reqRow = {
         id: requestId,
         target_email: targetEmail,
         order_ids: [Number(orderIdRaw)],
-        print_url: billUrl,
-        print_urls: [billUrl],
+        print_url: nhanhPrintUrl,
+        print_urls: [nhanhPrintUrl],
         count: 1,
         shopee_count: 0,
         tiktok_count: 0,
@@ -1235,7 +1238,7 @@ serve(async (req) => {
       if (insertErr) {
         return json({ success: false, message: `Không ghi được yêu cầu in vào hàng đợi: ${insertErr.message}`, count: 0, orderIds: [], failed: [] }, 500);
       }
-      return json({ success: true, requestId, orderId: orderIdRaw, kind: 'admin', channel: 'admin', count: 1, shopeeCount: 0, tiktokCount: 0, carrierCode, sentToCarrier: sendToCarrier === true, orderIds: [Number(orderIdRaw)], failed: [], printUrl: billUrl, printUrls: [billUrl] });
+      return json({ success: true, requestId, orderId: orderIdRaw, kind: 'admin', channel: 'admin', count: 1, shopeeCount: 0, tiktokCount: 0, carrierCode, sentToCarrier: sendToCarrier === true, orderIds: [Number(orderIdRaw)], failed: [], printUrl: nhanhPrintUrl, printUrls: [nhanhPrintUrl] });
     }
 
     if (action === 'shopList') {

@@ -1351,7 +1351,7 @@ export default function Layout() {
                   <>
                     <div className="text-slate-600 text-[15px] font-medium leading-relaxed mb-6">
                       {printRequest.channel === 'admin'
-                        ? `Có ${printRequest.count} đơn admin — bấm In ngay để mở bill khổ K80 và in.`
+                        ? `Có ${printRequest.count} đơn admin — bấm In ngay để mở trang in Nhanh.vn khổ K80 và in.`
                         : `Có ${printRequest.count} đơn sàn đã gửi xong, nhãn đã gộp sẵn thành file PDF — bấm In ngay để mở file và in.`}
                     </div>
 
@@ -1359,7 +1359,7 @@ export default function Layout() {
                       <div className="flex gap-3 mb-8">
                         <div className="flex-1 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3">
                           <div className="text-xs font-bold uppercase tracking-wider text-slate-400">Loại in</div>
-                          <div className="text-2xl font-bold text-slate-800">Bill K80</div>
+                          <div className="text-2xl font-bold text-slate-800">Nhanh K80</div>
                         </div>
                         <div className="flex-1 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3">
                           <div className="text-xs font-bold uppercase tracking-wider text-slate-400">Đơn</div>
