@@ -1350,19 +1350,41 @@ export default function Layout() {
                 ) : (
                   <>
                     <div className="text-slate-600 text-[15px] font-medium leading-relaxed mb-6">
-                      Có {printRequest.count} đơn sàn đã gửi xong, nhãn đã gộp sẵn thành file PDF — bấm In ngay để mở file và in.
+                      {printRequest.channel === 'admin'
+                        ? `Có ${printRequest.count} đơn admin — bấm In ngay để mở bill khổ K80 và in.`
+                        : `Có ${printRequest.count} đơn sàn đã gửi xong, nhãn đã gộp sẵn thành file PDF — bấm In ngay để mở file và in.`}
                     </div>
 
-                    <div className="flex gap-3 mb-8">
-                      <div className="flex-1 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3">
-                        <div className="text-xs font-bold uppercase tracking-wider text-slate-400">Shopee</div>
-                        <div className="text-2xl font-bold text-slate-800">{printRequest.shopeeCount ?? 0} đơn</div>
+                    {printRequest.channel === 'admin' ? (
+                      <div className="flex gap-3 mb-8">
+                        <div className="flex-1 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3">
+                          <div className="text-xs font-bold uppercase tracking-wider text-slate-400">Loại in</div>
+                          <div className="text-2xl font-bold text-slate-800">Bill K80</div>
+                        </div>
+                        <div className="flex-1 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3">
+                          <div className="text-xs font-bold uppercase tracking-wider text-slate-400">Đơn</div>
+                          <div className="text-2xl font-bold text-slate-800">{printRequest.count} đơn</div>
+                        </div>
                       </div>
-                      <div className="flex-1 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3">
-                        <div className="text-xs font-bold uppercase tracking-wider text-slate-400">TikTok</div>
-                        <div className="text-2xl font-bold text-slate-800">{printRequest.tiktokCount ?? 0} đơn</div>
+                    ) : printRequest.channel === 'lazada' ? (
+                      <div className="flex gap-3 mb-8">
+                        <div className="flex-1 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3">
+                          <div className="text-xs font-bold uppercase tracking-wider text-slate-400">Lazada</div>
+                          <div className="text-2xl font-bold text-slate-800">{printRequest.count} đơn</div>
+                        </div>
                       </div>
-                    </div>
+                    ) : (
+                      <div className="flex gap-3 mb-8">
+                        <div className="flex-1 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3">
+                          <div className="text-xs font-bold uppercase tracking-wider text-slate-400">Shopee</div>
+                          <div className="text-2xl font-bold text-slate-800">{printRequest.shopeeCount ?? 0} đơn</div>
+                        </div>
+                        <div className="flex-1 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3">
+                          <div className="text-xs font-bold uppercase tracking-wider text-slate-400">TikTok</div>
+                          <div className="text-2xl font-bold text-slate-800">{printRequest.tiktokCount ?? 0} đơn</div>
+                        </div>
+                      </div>
+                    )}
                     {remainingQueueCount(printQueue) > 0 && (
                       <div className="text-xs text-slate-400 font-medium -mt-4 mb-6">
                         Còn {remainingQueueCount(printQueue)} file chờ in

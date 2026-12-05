@@ -1,6 +1,12 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { PDFDocument } from 'https://esm.sh/pdf-lib@1.17.1';
+import {
+  groupCarrierCounts,
+  isCreatedBy,
+  matchCarrierName,
+  untilDateCutoffMs,
+} from "./printFilters.ts";
 
 // Proxy cho API v3 của Nhanh.vn dùng trong báo cáo đặc biệt:
 // - Lịch sử đơn (order/history): thao tác trên Nhanh + lịch sử hãng VC.
@@ -44,6 +50,10 @@ const json = (body: unknown, status = 200) =>
 // Kênh bán -> appId sàn trên Nhanh (không phải appId của mình):
 // 42 Shopee -> 8195, 48 TikTok -> 8855, 41 Lazada -> 8142.
 const ECOM_APP_IDS: Record<number, number> = { 42: 8195, 48: 8855, 41: 8142 };
+
+// Trang web kho — dùng để tạo link bill K80 cho đơn admin in lẻ
+// (/in-bill?ids=<mã đơn>&template=k80).
+const WMS_SITE_URL = 'https://www.ameliebaocaokho.site';
 
 // So sánh chuỗi không rò rỉ thời gian (dùng cho mã bí mật yêu cầu in).
 const timingSafeEqual = (a: string, b: string) => {
@@ -156,21 +166,40 @@ const mergeLabelPdfs = async (labelUrls: string[]): Promise<Uint8Array> => {
 // Kiểm tra tham số kênh + giới hạn cho 2 action yêu cầu in.
 // channel: 'shopee' | 'tiktok' | 'both' (mặc định 'both').
 // limit: số nguyên dương tùy chọn; null = in tất cả đơn đủ điều kiện.
-const parseChannelLimit = (payload: any): { channel: string; limit: number | null; error?: string } => {
+// carrier: mã ĐVVC (SPX, GHN, JT...) tùy chọn; null = không lọc hãng.
+// untilDate: ngày ISO yyyy-mm-dd tùy chọn; null = không lọc ngày tạo
+// (có ngày thì chỉ in đơn tạo đến hết 23:59:59 giờ VN ngày đó).
+const parseChannelLimit = (payload: any): { channel: string; limit: number | null; carrier: string | null; untilDate: string | null; error?: string } => {
   const rawChannel = typeof payload.channel === 'string' ? payload.channel.trim().toLowerCase() : 'both';
   const channel = rawChannel === '' ? 'both' : rawChannel;
   if (channel !== 'shopee' && channel !== 'tiktok' && channel !== 'both') {
-    return { channel: 'both', limit: null, error: "Kênh in (channel) chỉ nhận 'shopee', 'tiktok' hoặc 'both'." };
+    return { channel: 'both', limit: null, carrier: null, untilDate: null, error: "Kênh in (channel) chỉ nhận 'shopee', 'tiktok' hoặc 'both'." };
   }
   let limit: number | null = null;
   if (payload.limit !== undefined && payload.limit !== null && String(payload.limit).trim() !== '') {
     const n = Number(payload.limit);
     if (!Number.isInteger(n) || n <= 0) {
-      return { channel, limit: null, error: 'Giới hạn số đơn (limit) phải là số nguyên dương. Ví dụ: 50.' };
+      return { channel, limit: null, carrier: null, untilDate: null, error: 'Giới hạn số đơn (limit) phải là số nguyên dương. Ví dụ: 50.' };
     }
     limit = n;
   }
-  return { channel, limit };
+  let carrier: string | null = null;
+  if (typeof payload.carrier === 'string' && payload.carrier.trim() !== '') {
+    const c = payload.carrier.trim().toUpperCase();
+    if (!/^[A-Z0-9&+.\-]{1,30}$/.test(c)) {
+      return { channel, limit, carrier: null, untilDate: null, error: 'Mã ĐVVC chỉ nhận chữ, số và & + . -. Ví dụ: SPX, GHN.' };
+    }
+    carrier = c;
+  }
+  let untilDate: string | null = null;
+  if (typeof payload.untilDate === 'string' && payload.untilDate.trim() !== '') {
+    const d = payload.untilDate.trim();
+    if (untilDateCutoffMs(d) === null) {
+      return { channel, limit, carrier, untilDate: null, error: 'Ngày tạo (untilDate) phải dạng yyyy-mm-dd và là ngày thật. Ví dụ: 2026-12-05.' };
+    }
+    untilDate = d;
+  }
+  return { channel, limit, carrier, untilDate };
 };
 
 // Giới hạn hàng đợi in: tối đa 20 yêu cầu đang chờ cho 1 email nhận.
@@ -194,9 +223,11 @@ const PRINT_QUEUE_CAP = 20;
 // lại theo created_at tăng dần rồi mới cắt limit — đơn nào tạo trước
 // thì in trước. counts = số đơn ĐƯỢC CHỌN (sau khi cắt limit),
 // eligibleCounts = số đơn đủ điều kiện (trước khi cắt limit).
-const selectPrintOrders = async (supabaseAdmin: any, opts?: { channel?: string; limit?: number | null }) => {
+const selectPrintOrders = async (supabaseAdmin: any, opts?: { channel?: string; limit?: number | null; carrier?: string | null; untilDate?: string | null }) => {
   const channel = opts?.channel || 'both';
   const limit = opts?.limit ?? null;
+  const carrier = typeof opts?.carrier === 'string' && opts.carrier.trim() !== '' ? opts.carrier.trim().toUpperCase() : null;
+  const untilDate = typeof opts?.untilDate === 'string' && opts.untilDate.trim() !== '' ? opts.untilDate.trim() : null;
   const supabaseUrl = Deno.env.get('SUPABASE_URL') ?? '';
   const serviceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '';
   const allocRes = await fetch(`${supabaseUrl}/functions/v1/wms-allocation`, {
@@ -215,7 +246,27 @@ const selectPrintOrders = async (supabaseAdmin: any, opts?: { channel?: string; 
     return (ch === '42' && st === '56') || (ch === '48' && st === '57');
   };
   const eligible = printable.filter(inChannel);
-  const sorted = [...eligible].sort((a: any, b: any) =>
+  // Lọc chỉ in đơn chưa có mã vận đơn (bật qua bot /setting loc on):
+  // đơn đã có carrier_code thì bỏ ra TRƯỚC khi sắp xếp/cắt giới hạn,
+  // nên /inshopee 50 khi bật lọc là 50 đơn chưa có mã. Mặc định tắt.
+  let filterOn = false;
+  let filteredOutCount = 0;
+  try {
+    const { data: filterCfg } = await supabaseAdmin.from('system_configs').select('value').eq('key', 'telegram_bot_only_no_tracking_code').maybeSingle();
+    filterOn = String(filterCfg?.value || '').trim().toLowerCase() === 'true';
+  } catch { /* Không đọc được cấu hình thì coi như tắt lọc */ }
+  const hasTrackingCode = (o: any) => String(o.carrier_code ?? o.carrierCode ?? '').trim() !== '';
+  const withoutCode = filterOn ? eligible.filter((o: any) => !hasTrackingCode(o)) : eligible;
+  filteredOutCount = eligible.length - withoutCode.length;
+  // Lọc ngày tạo (nếu có): chỉ đơn tạo đến hết 23:59:59 giờ VN ngày đó.
+  const cutoffMs = untilDate ? untilDateCutoffMs(untilDate) : null;
+  const byDate = cutoffMs === null ? withoutCode : withoutCode.filter((o: any) => isCreatedBy(o, cutoffMs));
+  // Lọc ĐVVC (nếu có): khớp mã gõ với tên hãng trong dữ liệu (SPX ->
+  // "SPX Express", GHN -> "Giaohangnhanh"...). Liệt kê các hãng đang có
+  // để bot gợi ý khi lọc không khớp đơn nào.
+  const availableCarriers = carrier ? groupCarrierCounts(byDate) : [];
+  const byCarrier = carrier ? byDate.filter((o: any) => matchCarrierName(carrier, o.carrier_name)) : byDate;
+  const sorted = [...byCarrier].sort((a: any, b: any) =>
     new Date(a.created_at || 0).getTime() - new Date(b.created_at || 0).getTime());
   const selected = limit !== null ? sorted.slice(0, limit) : sorted;
   const countOf = (rows: any[]) => ({
@@ -233,7 +284,7 @@ const selectPrintOrders = async (supabaseAdmin: any, opts?: { channel?: string; 
       warnings.push('Trạng thái 57 chưa nằm trong print_allowed_statuses (Admin > Lọc & Ưu tiên) nên đơn TikTok Chờ khách xác nhận chưa được tính đủ hàng.');
     }
   } catch { /* Không đọc được cấu hình thì bỏ qua cảnh báo */ }
-  return { selected, counts, eligibleCounts, warnings };
+  return { selected, counts, eligibleCounts, warnings, filteredOutCount, filterOn, carrier, untilDate, availableCarriers };
 };
 
 serve(async (req) => {
@@ -254,7 +305,7 @@ serve(async (req) => {
     // - Các action còn lại: xác thực owner bằng JWT như trước.
     const payload = await req.json().catch(() => ({}));
     const { action } = payload;
-    const isPrintRequestAction = action === 'createPrintRequest' || action === 'previewPrintRequest';
+    const isPrintRequestAction = action === 'createPrintRequest' || action === 'previewPrintRequest' || action === 'previewSingleOrder' || action === 'createSinglePrintRequest';
     let user: any = null;
     if (isPrintRequestAction) {
       // Mã bí mật: đọc từ body (bot Telegram gửi kèm) hoặc header
@@ -306,7 +357,7 @@ serve(async (req) => {
     // chỉ cần productId, syncDeleted không cần tham số nào — cả hai
     // cũng không mang orderIds nên phải miễn kiểm tra này, nếu không
     // sẽ luôn trả 400 'Thiếu ID đơn hàng.'
-    if (action !== 'tags' && action !== 'sendHistory' && action !== 'productDetail' && action !== 'syncDeleted' && action !== 'ecomGetLabel' && action !== 'ecomMergeLabels' && action !== 'shopList' && action !== 'createPrintRequest' && action !== 'previewPrintRequest' && orderIds.length === 0) {
+    if (action !== 'tags' && action !== 'sendHistory' && action !== 'productDetail' && action !== 'syncDeleted' && action !== 'ecomGetLabel' && action !== 'ecomMergeLabels' && action !== 'shopList' && action !== 'createPrintRequest' && action !== 'previewPrintRequest' && action !== 'previewSingleOrder' && action !== 'createSinglePrintRequest' && orderIds.length === 0) {
       return json({ success: false, message: 'Thiếu ID đơn hàng.' }, 400);
     }
 
@@ -316,14 +367,65 @@ serve(async (req) => {
       // dùng bấm Xác nhận. Không cần token Nhanh nên đặt trước bước
       // kiểm tra cấu hình Nhanh bên dưới. counts = số đơn sẽ in (sau
       // khi cắt limit), eligibleCounts = số đơn đủ điều kiện.
-      const { channel, limit, error: paramErr } = parseChannelLimit(payload);
+      const { channel, limit, carrier, untilDate, error: paramErr } = parseChannelLimit(payload);
       if (paramErr) return json({ success: false, message: paramErr }, 400);
       try {
-        const { counts, eligibleCounts, warnings } = await selectPrintOrders(supabaseAdmin, { channel, limit });
-        return json({ success: true, counts, eligibleCounts, channel, limit, warnings });
+        const { counts, eligibleCounts, warnings, filteredOutCount, filterOn, availableCarriers } = await selectPrintOrders(supabaseAdmin, { channel, limit, carrier, untilDate });
+        return json({ success: true, counts, eligibleCounts, channel, limit, carrier, untilDate, availableCarriers, warnings, filteredOutCount, filterOn });
       } catch (e: any) {
         return json({ success: false, message: e?.message || 'Không tính được đơn đủ hàng.' }, 500);
       }
+    }
+
+    if (action === 'previewSingleOrder') {
+      // Tra 1 đơn theo mã trên Đối soát để bot hiện bản xem trước
+      // (đơn sàn: xác nhận gửi + in; đơn admin: hỏi gửi ĐVVC không).
+      // Chỉ đọc DB, KHÔNG gửi đơn, KHÔNG ghi DB — đặt trước bước kiểm
+      // tra cấu hình Nhanh như previewPrintRequest.
+      const orderIdRaw = typeof payload.orderId === 'string' ? payload.orderId.trim() : String(payload.orderId ?? '').trim();
+      if (!/^\d+$/.test(orderIdRaw)) {
+        return json({ success: false, message: 'Mã đơn không đúng. Ví dụ: /in 898312368' }, 400);
+      }
+      const wantChannel = typeof payload.channel === 'string' ? payload.channel : 'both';
+      let orderRow: any = null;
+      try {
+        const { data } = await supabaseAdmin
+          .from('orders')
+          .select('id, sale_channel, status, carrier_code, carrier_name, created_by_name, created_at, ecom_order_id')
+          .eq('id', orderIdRaw)
+          .maybeSingle();
+        orderRow = data || null;
+      } catch (e: any) {
+        return json({ success: false, message: e?.message || 'Không tra được đơn này.' }, 500);
+      }
+      if (!orderRow) {
+        return json({ success: false, message: `Không tìm thấy đơn ${orderIdRaw}.` }, 400);
+      }
+      const ch = Number(orderRow.sale_channel);
+      const kind = ch === 1 ? 'admin' : (ch === 42 || ch === 48 || ch === 41 ? 'platform' : null);
+      if (!kind) {
+        return json({ success: false, message: `Đơn ${orderIdRaw} thuộc kênh chưa hỗ trợ in qua bot.` }, 400);
+      }
+      if (wantChannel === 'shopee' && ch !== 42) {
+        return json({ success: false, message: `Đơn ${orderIdRaw} không phải đơn Shopee.` }, 400);
+      }
+      if (wantChannel === 'tiktok' && ch !== 48) {
+        return json({ success: false, message: `Đơn ${orderIdRaw} không phải đơn TikTok.` }, 400);
+      }
+      return json({
+        success: true,
+        order: {
+          id: String(orderRow.id),
+          kind,
+          channel: ch,
+          status: Number(orderRow.status),
+          carrierCode: orderRow.carrier_code || null,
+          carrierName: orderRow.carrier_name || null,
+          createdBy: orderRow.created_by_name || null,
+          createdAt: orderRow.created_at || null,
+          ecomOrderId: orderRow.ecom_order_id || null,
+        },
+      });
     }
 
     const { data: configs } = await supabaseAdmin
@@ -823,7 +925,7 @@ serve(async (req) => {
       if (!targetEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(targetEmail)) {
         return json({ success: false, message: 'Thiếu email tài khoản nhận yêu cầu in.' }, 400);
       }
-      const { channel, limit, error: paramErr } = parseChannelLimit(payload);
+      const { channel, limit, carrier, untilDate, error: paramErr } = parseChannelLimit(payload);
       if (paramErr) return json({ success: false, message: paramErr }, 400);
       const createdBy = typeof payload.createdBy === 'string' && payload.createdBy.trim()
         ? payload.createdBy.trim()
@@ -851,13 +953,13 @@ serve(async (req) => {
       }
 
       // 1. Chọn đơn.
-      let selection: { selected: any[]; counts: { shopee: number; tiktok: number; total: number }; eligibleCounts: { shopee: number; tiktok: number; total: number }; warnings: string[] };
+      let selection: { selected: any[]; counts: { shopee: number; tiktok: number; total: number }; eligibleCounts: { shopee: number; tiktok: number; total: number }; warnings: string[]; filteredOutCount: number; filterOn: boolean; carrier: string | null; untilDate: string | null; availableCarriers: Array<{ name: string; count: number }> };
       try {
-        selection = await selectPrintOrders(supabaseAdmin, { channel, limit });
+        selection = await selectPrintOrders(supabaseAdmin, { channel, limit, carrier, untilDate });
       } catch (e: any) {
         return json({ success: false, message: e?.message || 'Không tính được đơn đủ hàng.' }, 500);
       }
-      const { selected, warnings } = selection;
+      const { selected, warnings, filteredOutCount, filterOn } = selection;
       if (selected.length === 0) {
         const noOrderMsg = channel === 'shopee'
           ? 'Không có đơn Shopee Đã xác nhận nào đang đủ hàng.'
@@ -949,7 +1051,191 @@ serve(async (req) => {
       if (insertErr) {
         return json({ success: false, message: `Không ghi được yêu cầu in vào hàng đợi: ${insertErr.message}`, count: 0, orderIds: [], failed, warnings }, 500);
       }
-      return json({ success: true, requestId, count: orderIds.length, shopeeCount, tiktokCount, channel, orderIds, failed, printUrl: printUrls[0], printUrls, warnings });
+      return json({ success: true, requestId, count: orderIds.length, shopeeCount, tiktokCount, channel, carrier, untilDate, orderIds, failed, printUrl: printUrls[0], printUrls, warnings, filteredOutCount, filterOn });
+    }
+
+    if (action === 'createSinglePrintRequest') {
+      // In đúng 1 đơn theo mã (bot /in <mã đơn> gọi bằng mã bí mật).
+      // - Đơn sàn: gửi sang sàn qua sendEcomOrder (đơn đã gửi rồi thì
+      //   Nhanh trả mã cũ + vẫn lấy được nhãn, không gửi trùng), lấy
+      //   nhãn PDF, upload lên bucket 'print-jobs', ghi hàng đợi in.
+      // - Đơn admin: nếu sendToCarrier=true thì gửi sang ĐVVC qua
+      //   /order/sendcarrier (đã gửi rồi thì Nhanh trả lại mã cũ);
+      //   sau đó tạo yêu cầu in bill K80 (link trang /in-bill, vẽ
+      //   bill trực tiếp từ DB mỗi lần mở nên không hết hạn).
+      const targetEmail = typeof payload.targetEmail === 'string' ? payload.targetEmail.trim() : '';
+      if (!targetEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(targetEmail)) {
+        return json({ success: false, message: 'Thiếu email tài khoản nhận yêu cầu in.' }, 400);
+      }
+      const orderIdRaw = typeof payload.orderId === 'string' ? payload.orderId.trim() : String(payload.orderId ?? '').trim();
+      if (!/^\d+$/.test(orderIdRaw)) {
+        return json({ success: false, message: 'Mã đơn không đúng. Ví dụ: /in 898312368' }, 400);
+      }
+      const createdBy = typeof payload.createdBy === 'string' && payload.createdBy.trim()
+        ? payload.createdBy.trim()
+        : `print-request:${targetEmail}`;
+      const pickupType = payload.orderPickupType === undefined || payload.orderPickupType === null
+        ? 1
+        : parseInt(String(payload.orderPickupType), 10);
+      if (pickupType !== 1 && pickupType !== 2) {
+        return json({ success: false, message: 'orderPickupType chỉ nhận 1 (hãng tới lấy) hoặc 2 (gửi tại bưu cục).' }, 400);
+      }
+      const sendToCarrier = payload.sendToCarrier === true ? true : payload.sendToCarrier === false ? false : null;
+
+      // Tra đơn (kiểm tra lại ở đây để lần bấm nút dùng đúng trạng
+      // thái mới nhất, không tin hẳn bản xem trước).
+      let orderRow: any = null;
+      try {
+        const { data } = await supabaseAdmin
+          .from('orders')
+          .select('id, sale_channel, status, carrier_code, carrier_name')
+          .eq('id', orderIdRaw)
+          .maybeSingle();
+        orderRow = data || null;
+      } catch (e: any) {
+        return json({ success: false, message: e?.message || 'Không tra được đơn này.' }, 500);
+      }
+      if (!orderRow) {
+        return json({ success: false, message: `Không tìm thấy đơn ${orderIdRaw}.` }, 400);
+      }
+      const ch = Number(orderRow.sale_channel);
+      const kind = ch === 1 ? 'admin' : (ch === 42 || ch === 48 || ch === 41 ? 'platform' : null);
+      if (!kind) {
+        return json({ success: false, message: `Đơn ${orderIdRaw} thuộc kênh chưa hỗ trợ in qua bot.` }, 400);
+      }
+
+      // Hàng đợi: từ chối khi email này đã có 20 file chờ in.
+      try {
+        const { count: pendingCount, error: countErr } = await supabaseAdmin
+          .from('print_requests')
+          .select('id', { count: 'exact', head: true })
+          .eq('target_email', targetEmail)
+          .eq('status', 'pending');
+        if (countErr) throw countErr;
+        if ((pendingCount ?? 0) >= PRINT_QUEUE_CAP) {
+          return json({ success: false, message: `Đã có ${PRINT_QUEUE_CAP} file chờ in cho email này, in bớt rồi hãy tạo thêm.`, count: 0, orderIds: [], failed: [] }, 400);
+        }
+      } catch (e: any) {
+        return json({ success: false, message: 'Không kiểm tra được hàng đợi in, thử lại sau.', count: 0, orderIds: [], failed: [] }, 500);
+      }
+
+      const requestId = crypto.randomUUID();
+      const now = new Date();
+      const createdAt = now.toISOString();
+
+      if (kind === 'platform') {
+        const { result } = await sendEcomOrder(callPos, supabaseAdmin, nhanhErr, Number(orderIdRaw), pickupType);
+        if (!result.ok) {
+          return json({ success: false, message: result.error || 'Không gửi được đơn sang sàn.', count: 0, orderIds: [], failed: [{ orderId: Number(orderIdRaw), error: result.error || null }] }, 400);
+        }
+        // Ghi 1 dòng lịch sử gửi (cùng bảng send_history với in loạt).
+        try {
+          await supabaseAdmin.from('send_history').insert({
+            created_by: createdBy,
+            source: 'print-request',
+            total_count: 1,
+            ok_count: 1,
+            fail_count: 0,
+            skipped_count: 0,
+            items: [result],
+            skipped_ids: [],
+          });
+        } catch { /* Bỏ qua lỗi ghi lịch sử */ }
+        const labelUrl = typeof result.labelUrl === 'string' && result.labelUrl ? result.labelUrl : null;
+        if (!labelUrl) {
+          return json({ success: false, message: 'Đã gửi đơn nhưng không lấy được nhãn PDF.', count: 0, orderIds: [], failed: [] }, 400);
+        }
+        let pdfBytes: Uint8Array;
+        try {
+          pdfBytes = await mergeLabelPdfs([labelUrl]);
+        } catch (e: any) {
+          return json({ success: false, message: e?.message || 'Không tải được nhãn PDF.', count: 0, orderIds: [], failed: [] }, 500);
+        }
+        const path = `print-requests/${requestId}-1.pdf`;
+        const { error: uploadErr } = await supabaseAdmin.storage.from('print-jobs').upload(path, pdfBytes, { contentType: 'application/pdf', upsert: false });
+        if (uploadErr) {
+          return json({ success: false, message: `Không tải được file nhãn lên kho in: ${uploadErr.message}`, count: 0, orderIds: [], failed: [] }, 500);
+        }
+        const expiresAt = new Date(now.getTime() + 3 * 24 * 3600 * 1000).toISOString();
+        const { data: signed, error: signErr } = await supabaseAdmin.storage.from('print-jobs').createSignedUrl(path, 3 * 24 * 3600);
+        if (signErr || !signed?.signedUrl) {
+          return json({ success: false, message: 'Không tạo được liên kết in có hạn cho file nhãn.', count: 0, orderIds: [], failed: [] }, 500);
+        }
+        const channelName = ch === 42 ? 'shopee' : ch === 48 ? 'tiktok' : 'lazada';
+        const reqRow = {
+          id: requestId,
+          target_email: targetEmail,
+          order_ids: [Number(orderIdRaw)],
+          print_url: signed.signedUrl,
+          print_urls: [signed.signedUrl],
+          count: 1,
+          shopee_count: ch === 42 ? 1 : 0,
+          tiktok_count: ch === 48 ? 1 : 0,
+          channel: channelName,
+          created_by: createdBy,
+          created_at: createdAt,
+          expires_at: expiresAt,
+          status: 'pending',
+        };
+        const { error: insertErr } = await supabaseAdmin.from('print_requests').insert(reqRow);
+        if (insertErr) {
+          return json({ success: false, message: `Không ghi được yêu cầu in vào hàng đợi: ${insertErr.message}`, count: 0, orderIds: [], failed: [] }, 500);
+        }
+        return json({ success: true, requestId, orderId: orderIdRaw, kind: 'platform', channel: channelName, count: 1, shopeeCount: ch === 42 ? 1 : 0, tiktokCount: ch === 48 ? 1 : 0, carrierCode: result.trackingNumber || null, orderIds: [Number(orderIdRaw)], failed: [], printUrl: signed.signedUrl, printUrls: [signed.signedUrl] });
+      }
+
+      // Đơn admin: gửi sang ĐVVC nếu người dùng chọn Có.
+      let carrierCode: string | null = orderRow.carrier_code || null;
+      if (sendToCarrier === true) {
+        let r: any = null;
+        try {
+          r = await callPos('/order/sendcarrier', { orderId: Number(orderIdRaw) });
+        } catch (e: any) {
+          return json({ success: false, message: e?.message || 'Lỗi kết nối tới Nhanh.vn khi gửi đơn sang ĐVVC.', count: 0, orderIds: [], failed: [] }, 500);
+        }
+        if (r.code === 1) {
+          carrierCode = r.data?.carrierCode || carrierCode;
+        } else if ((r.errorCode === 'ERR_ORDER_ALREADY_SENT_CARRIER' || r.errorCode === 'ERR_ORDER_EXISTED') && r.data?.carrierCode) {
+          carrierCode = r.data.carrierCode;
+        } else {
+          return json({ success: false, message: nhanhErr(r), count: 0, orderIds: [], failed: [{ orderId: Number(orderIdRaw), error: nhanhErr(r) }] }, 400);
+        }
+        try {
+          await supabaseAdmin.from('send_history').insert({
+            created_by: createdBy,
+            source: 'print-request',
+            total_count: 1,
+            ok_count: 1,
+            fail_count: 0,
+            skipped_count: 0,
+            items: [{ orderId: Number(orderIdRaw), ok: true, carrierCode }],
+            skipped_ids: [],
+          });
+        } catch { /* Bỏ qua lỗi ghi lịch sử */ }
+      }
+      // Yêu cầu in bill K80: link trang /in-bill (vẽ bill trực tiếp
+      // từ DB mỗi lần mở nên không hết hạn — expires_at null).
+      const billUrl = `${WMS_SITE_URL}/in-bill?ids=${orderIdRaw}&template=k80`;
+      const reqRow = {
+        id: requestId,
+        target_email: targetEmail,
+        order_ids: [Number(orderIdRaw)],
+        print_url: billUrl,
+        print_urls: [billUrl],
+        count: 1,
+        shopee_count: 0,
+        tiktok_count: 0,
+        channel: 'admin',
+        created_by: createdBy,
+        created_at: createdAt,
+        expires_at: null,
+        status: 'pending',
+      };
+      const { error: insertErr } = await supabaseAdmin.from('print_requests').insert(reqRow);
+      if (insertErr) {
+        return json({ success: false, message: `Không ghi được yêu cầu in vào hàng đợi: ${insertErr.message}`, count: 0, orderIds: [], failed: [] }, 500);
+      }
+      return json({ success: true, requestId, orderId: orderIdRaw, kind: 'admin', channel: 'admin', count: 1, shopeeCount: 0, tiktokCount: 0, carrierCode, sentToCarrier: sendToCarrier === true, orderIds: [Number(orderIdRaw)], failed: [], printUrl: billUrl, printUrls: [billUrl] });
     }
 
     if (action === 'shopList') {

@@ -3,17 +3,22 @@ import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import {
   BOT_USERNAME,
   NO_PRINTER_EMAIL_TEXT,
+  buildCarrierKeyboard,
   buildConfirmKeyboard,
   buildCreatedText,
   buildHelpText,
   buildPreviewText,
+  buildSingleCreatedText,
+  buildSinglePreviewText,
   buildStartText,
+  formatIsoDateVn,
   isExpired,
   isValidEmail,
   isValidTelegramId,
   parseCallbackData,
   parseCommand,
   parsePrintArgs,
+  parseSettingArgs,
   verifyWebhookSecret,
   formatVnTime,
 } from "./logic.ts";
@@ -29,6 +34,7 @@ import {
 // này trong Dashboard/CLI bằng đúng token của bot wms_indon_bot.
 // Admin cao nhất là Vinh, ID lấy từ env TELEGRAM_ADMIN_ID.
 // Lệnh /setting (admin) đặt email máy in mặc định; Vinh tự cài sau.
+// /setting loc on|off bật/tắt lọc chỉ in đơn chưa có mã vận đơn.
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -39,6 +45,7 @@ const corsHeaders = {
 
 const FALLBACK_PROJECT_URL = "https://infljrayvhidhfimksfp.supabase.co";
 const DEFAULT_PRINTER_EMAIL_KEY = "telegram_bot_default_printer_email";
+const ONLY_NO_TRACKING_KEY = "telegram_bot_only_no_tracking_code";
 const DENIED_TEXT =
   "Bạn chưa được phép dùng bot này. Nhờ admin thêm ID của bạn.";
 const NO_ADMIN_TEXT = "Bạn không có quyền dùng lệnh này.";
@@ -78,6 +85,24 @@ async function tg(env: Env, method: string, payload: Record<string, unknown>) {
   } catch {
     return null;
   }
+}
+
+// Hiện "đang nhập..." cho người dùng trong lúc xử lý việc chậm
+// (xem trước đơn in, tạo yêu cầu in). Telegram chỉ giữ trạng thái
+// này ~5 giây nên gửi lại mỗi 4 giây cho đến khi xong.
+// Trả về hàm dừng: gọi ngay khi có kết quả để trạng thái biến mất.
+// Không bao giờ ném lỗi (tg đã tự nuốt lỗi).
+function startTyping(env: Env, chatId: number): () => void {
+  let stopped = false;
+  const tick = () => {
+    if (!stopped) void tg(env, "sendChatAction", { chat_id: chatId, action: "typing" });
+  };
+  tick();
+  const timer = setInterval(tick, 4000);
+  return () => {
+    stopped = true;
+    clearInterval(timer);
+  };
 }
 
 async function sendMessage(
@@ -168,6 +193,37 @@ async function setDefaultPrinterEmail(sb: any, email: string): Promise<boolean> 
   }
 }
 
+// Lọc chỉ in đơn chưa có mã vận đơn: bật qua /setting loc on.
+// Lưu 'true'/'false' trong system_configs; chưa có key thì coi như tắt.
+async function getOnlyNoTracking(sb: any): Promise<boolean> {
+  try {
+    const { data } = await sb
+      .from("system_configs")
+      .select("value")
+      .eq("key", ONLY_NO_TRACKING_KEY)
+      .maybeSingle();
+    return String(data?.value || "").trim().toLowerCase() === "true";
+  } catch {
+    return false;
+  }
+}
+
+async function setOnlyNoTracking(sb: any, on: boolean): Promise<boolean> {
+  try {
+    const { error } = await sb.from("system_configs").upsert(
+      {
+        key: ONLY_NO_TRACKING_KEY,
+        value: on ? "true" : "false",
+        description: "Bot Telegram chỉ in đơn chưa có mã vận đơn (bật/tắt qua /setting loc on|off)",
+      },
+      { onConflict: "key" },
+    );
+    return !error;
+  } catch {
+    return false;
+  }
+}
+
 async function getUserRole(
   sb: any,
   userId: number,
@@ -226,10 +282,87 @@ async function updateLog(sb: any, id: string, patch: Record<string, unknown>) {
   }
 }
 
+// --- In đúng 1 đơn theo mã (/in <mã đơn>): tra đơn rồi hiện bản xem
+// trước. Đơn sàn: nút Xác nhận như in loạt. Đơn admin: hỏi có gửi
+// sang ĐVVC không (nút Có/Không ở buildCarrierKeyboard).
+async function handleSingleOrder(
+  env: Env,
+  sb: any,
+  msg: any,
+  cmd: { name: string; args: string[]; mentionedBot: string | null },
+  parsedArgs: { orderId: string | null; email: string | null },
+  channel: string,
+  targetEmail: string,
+) {
+  const chatId = Number(msg.chat.id);
+  const from = msg.from;
+  const username =
+    typeof from?.username === "string" ? from.username : null;
+  const orderId = String(parsedArgs.orderId);
+  const stopTyping = startTyping(env, chatId);
+  let preview: any = null;
+  try {
+    preview = await callPrintAction(env, "previewSingleOrder", {
+      orderId,
+      channel,
+    });
+  } finally {
+    stopTyping();
+  }
+  if (!preview?.success || !preview.order) {
+    await insertLog(sb, {
+      telegram_id: from.id,
+      username,
+      chat_id: chatId,
+      command: cmd.name,
+      channel,
+      order_id: orderId,
+      target_email: targetEmail,
+      result: "preview-failed",
+    });
+    await sendMessage(env, chatId, preview?.message || "Không tra được đơn này.");
+    return;
+  }
+  const order = preview.order;
+  const logId = await insertLog(sb, {
+    telegram_id: from.id,
+    username,
+    chat_id: chatId,
+    command: cmd.name,
+    channel,
+    order_id: orderId,
+    target_email: targetEmail,
+    result: "preview",
+  });
+  const text = buildSinglePreviewText(
+    {
+      id: String(order.id),
+      kind: order.kind,
+      channel: Number(order.channel),
+      status: Number(order.status),
+      carrierCode: order.carrierCode || null,
+      carrierName: order.carrierName || null,
+      createdBy: order.createdBy || null,
+      createdAt: order.createdAt || null,
+    },
+    targetEmail,
+  );
+  if (!logId) {
+    await sendMessage(env, chatId, `${text}\n\nKhông ghi được bản xem trước, thử lại sau.`);
+    return;
+  }
+  const keyboard =
+    order.kind === "admin"
+      ? buildCarrierKeyboard(logId)
+      : buildConfirmKeyboard(logId);
+  await sendMessage(env, chatId, text, keyboard);
+}
+
 // --- Luồng /in, /inshopee, /intiktok: xem trước rồi chờ bấm Xác nhận ---
 // Tham số sau lệnh: [giới hạn] [email] theo thứ tự nào cũng được.
 // /inshopee 50 = chỉ in 50 đơn Shopee cũ nhất; /in 30 = 30 đơn tổng
 // cả 2 kênh; không ghi giới hạn thì in tất cả đơn đủ điều kiện.
+// /in <mã đơn> (số từ 6 chữ số trở lên) thì in đúng 1 đơn đó.
 async function handleIn(
   env: Env,
   sb: any,
@@ -274,10 +407,26 @@ async function handleIn(
     }
   }
 
-  const preview = await callPrintAction(env, "previewPrintRequest", {
-    channel,
-    limit: parsedArgs.limit,
-  });
+  // In đúng 1 đơn theo mã (vd /in 898312368) thì rẽ sang luồng riêng.
+  if (parsedArgs.orderId) {
+    await handleSingleOrder(env, sb, msg, cmd, parsedArgs, channel, targetEmail);
+    return;
+  }
+
+  // Xem trước đơn đủ hàng — bước chậm nhất (~30s do tính đơn đủ
+  // hàng), hiện "đang nhập..." cho người dùng biết bot đang xử lý.
+  const stopTyping = startTyping(env, chatId);
+  let preview;
+  try {
+    preview = await callPrintAction(env, "previewPrintRequest", {
+      channel,
+      limit: parsedArgs.limit,
+      carrier: parsedArgs.carrier,
+      untilDate: parsedArgs.untilDate,
+    });
+  } finally {
+    stopTyping();
+  }
   if (!preview?.success) {
     await insertLog(sb, {
       telegram_id: from.id,
@@ -309,8 +458,22 @@ async function handleIn(
   const warnings: string[] = Array.isArray(preview.warnings)
     ? preview.warnings.filter((w: unknown) => typeof w === "string")
     : [];
+  const filteredOutCount = Number(preview.filteredOutCount) || 0;
+  const filterOn = preview.filterOn === true;
+  const availableCarriers: Array<{ name: string; count: number }> = Array.isArray(preview.availableCarriers)
+    ? preview.availableCarriers.filter((c: any) => c && typeof c.name === "string")
+    : [];
+  const filterLines: string[] = [];
+  if (parsedArgs.carrier) filterLines.push(`ĐVVC: ${parsedArgs.carrier}`);
+  if (parsedArgs.untilDate) filterLines.push(`Đến hết ngày ${formatIsoDateVn(parsedArgs.untilDate)}`);
   if (counts.total === 0) {
     const lines = ["Không có đơn đủ hàng để in lúc này."];
+    if (parsedArgs.carrier && availableCarriers.length > 0) {
+      lines.push(`Không có đơn ${parsedArgs.carrier} nào. Các ĐVVC đang có: ${availableCarriers.map((c) => `${c.name} (${c.count})`).join(", ")}.`);
+    }
+    if (filterOn && filteredOutCount > 0) {
+      lines.push(`Đã lọc bỏ ${filteredOutCount} đơn đã có mã vận đơn.`);
+    }
     for (const w of warnings) lines.push(`Lưu ý: ${w}`);
     await insertLog(sb, {
       telegram_id: from.id,
@@ -319,6 +482,8 @@ async function handleIn(
       command: cmd.name,
       channel,
       limit_count: parsedArgs.limit,
+      carrier: parsedArgs.carrier,
+      until_date: parsedArgs.untilDate,
       shopee_count: 0,
       tiktok_count: 0,
       target_email: targetEmail,
@@ -335,12 +500,14 @@ async function handleIn(
     command: cmd.name,
     channel,
     limit_count: parsedArgs.limit,
+    carrier: parsedArgs.carrier,
+    until_date: parsedArgs.untilDate,
     shopee_count: counts.shopee,
     tiktok_count: counts.tiktok,
     target_email: targetEmail,
     result: "preview",
   });
-  const text = buildPreviewText(counts, targetEmail, warnings, eligibleCounts, channel);
+  const text = buildPreviewText(counts, targetEmail, warnings, eligibleCounts, channel, filteredOutCount, filterOn, filterLines);
   if (!logId) {
     await sendMessage(env, chatId, `${text}\n\nKhông ghi được bản xem trước, thử lại sau.`);
     return;
@@ -479,18 +646,44 @@ async function handleAdmin(
   }
 
   if (cmd.name === "setting") {
-    if (cmd.args.length === 0) {
+    const parsed = parseSettingArgs(cmd.args);
+    if (parsed.kind === "error") {
+      await sendMessage(env, chatId, parsed.message);
+      return;
+    }
+    if (parsed.kind === "show") {
       const current = await getDefaultPrinterEmail(sb);
+      const filterOn = await getOnlyNoTracking(sb);
       await sendMessage(
         env,
         chatId,
-        current
-          ? `Email máy in mặc định hiện tại: ${current}`
-          : "Chưa cài email máy in mặc định. Dùng /setting <email> để đặt.",
+        [
+          current
+            ? `Email máy in mặc định: ${current}`
+            : "Chưa cài email máy in mặc định. Dùng /setting <email> để đặt.",
+          `Lọc chỉ in đơn chưa có mã vận đơn: ${filterOn ? "đang bật" : "đang tắt"} (đổi bằng /setting loc on|off)`,
+        ].join("\n"),
       );
       return;
     }
-    const email = cmd.args[0].trim().toLowerCase();
+    if (parsed.kind === "filter") {
+      const ok = await setOnlyNoTracking(sb, parsed.on);
+      await insertLog(sb, {
+        ...logBase,
+        result: ok ? "ok" : "failed",
+      });
+      await sendMessage(
+        env,
+        chatId,
+        ok
+          ? parsed.on
+            ? "Đã bật lọc: chỉ in đơn chưa có mã vận đơn."
+            : "Đã tắt lọc: in tất cả đơn đủ hàng như trước."
+          : "Không lưu được cài đặt, thử lại sau.",
+      );
+      return;
+    }
+    const email = parsed.email;
     if (!isValidEmail(email)) {
       await sendMessage(env, chatId, "Email không đúng định dạng. Dùng: /setting abc@gmail.com");
       return;
@@ -614,28 +807,65 @@ async function handleCallback(env: Env, sb: any, query: any) {
   }
 
   await answer("Đang xử lý...");
+  const targetEmail = String(row.target_email || "");
+  const createdBy = `telegram:${presser.username || presser.id}`;
+  // Đơn lẻ (log có order_id): nút Xác nhận (đơn sàn) hoặc Có/Không
+  // gửi ĐVVC (đơn admin) đều đi qua createSinglePrintRequest.
+  const isSingle = !!row.order_id;
   const mid = await replaceMessageText(
     env,
     chatId,
     Number(msg.message_id),
-    "Đang gửi đơn sang sàn và tạo yêu cầu in, chờ một chút...",
+    isSingle
+      ? "Đang tạo yêu cầu in, chờ một chút..."
+      : "Đang gửi đơn sang sàn và tạo yêu cầu in, chờ một chút...",
   );
-  const targetEmail = String(row.target_email || "");
-  const createdBy = `telegram:${presser.username || presser.id}`;
-  // Gọi create với đúng kênh + giới hạn đã xem trước (lưu trong log).
-  const result = await callPrintAction(env, "createPrintRequest", {
-    targetEmail,
-    createdBy,
-    orderPickupType: 1,
-    channel: row.channel || "both",
-    limit: row.limit_count ?? null,
-  });
-  const text = buildCreatedText(
-    result
-      ? { ...result, channel: result.channel || row.channel || "both" }
-      : { success: false, message: "Không gọi được dịch vụ in." },
-    targetEmail,
-  );
+  // Gửi đơn + lấy nhãn mất một lúc nên giữ "đang nhập..." trong lúc chờ.
+  const stopTyping = startTyping(env, chatId);
+  let result: any = null;
+  let text: string;
+  try {
+    if (isSingle) {
+      const sendToCarrier =
+        parsed.kind === "carrier_yes"
+          ? true
+          : parsed.kind === "carrier_no"
+          ? false
+          : null;
+      result = await callPrintAction(env, "createSinglePrintRequest", {
+        targetEmail,
+        createdBy,
+        orderPickupType: 1,
+        orderId: String(row.order_id),
+        sendToCarrier,
+      });
+      text = buildSingleCreatedText(
+        result
+          ? { ...result, orderId: result.orderId || row.order_id }
+          : { success: false, message: "Không gọi được dịch vụ in." },
+        targetEmail,
+      );
+    } else {
+      // Gọi create với đúng kênh + giới hạn + ĐVVC + ngày đã xem trước (lưu trong log).
+      result = await callPrintAction(env, "createPrintRequest", {
+        targetEmail,
+        createdBy,
+        orderPickupType: 1,
+        channel: row.channel || "both",
+        limit: row.limit_count ?? null,
+        carrier: row.carrier || null,
+        untilDate: row.until_date || null,
+      });
+      text = buildCreatedText(
+        result
+          ? { ...result, channel: result.channel || row.channel || "both" }
+          : { success: false, message: "Không gọi được dịch vụ in." },
+        targetEmail,
+      );
+    }
+  } finally {
+    stopTyping();
+  }
   await updateLog(sb, parsed.logId, {
     result: result?.success ? "created" : "failed",
     request_id: result?.requestId || null,

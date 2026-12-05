@@ -44,44 +44,115 @@ export function isValidEmail(email: string): boolean {
 export interface PrintArgs {
   limit: number | null;
   email: string | null;
+  // Mã ĐVVC người dùng gõ (SPX, GHN, JT...), đã viết hoa; null = không lọc.
+  carrier: string | null;
+  // Ngày tạo giới hạn, dạng ISO yyyy-mm-dd (ngày VN người dùng gõ);
+  // null = không lọc. Edge đổi thành mốc 23:59:59 giờ VN để so created_at.
+  untilDate: string | null;
+  // Mã đơn lẻ trên trang Đối soát (vd 898312368) — số từ 6 chữ số
+  // trở lên thì coi là mã đơn, không phải giới hạn; null = in loạt.
+  orderId: string | null;
   error: string | null;
 }
 
-// Phân tích tham số sau lệnh /in, /inshopee, /intiktok: tối đa 1 giới
-// hạn (số nguyên dương) + tối đa 1 email, theo thứ tự nào cũng được.
-// Ví dụ: [50] -> limit 50; [30, a@b.com] -> limit 30 + email;
-// [a@b.com, 25] -> email + limit 25. Sai thì trả error để bot nhắn lại.
+const PRINT_ARGS_USAGE =
+  "Dùng: /inshopee [giới hạn] [ĐVVC] [ngày dd/mm/yyyy] [email]. Ví dụ: /inshopee 50 GHN 05/12/2026";
+
+// Ngày dd/mm/yyyy -> ISO yyyy-mm-dd, kiểm tra ngày thật trên lịch.
+// Trả null khi sai định dạng hoặc không có ngày đó (31/02, 32/13...).
+export function parseVnDate(raw: string): string | null {
+  const m = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec((raw || "").trim());
+  if (!m) return null;
+  const d = Number(m[1]);
+  const mo = Number(m[2]);
+  const y = Number(m[3]);
+  if (mo < 1 || mo > 12 || d < 1 || d > 31) return null;
+  const dt = new Date(Date.UTC(y, mo - 1, d));
+  if (
+    dt.getUTCFullYear() !== y ||
+    dt.getUTCMonth() !== mo - 1 ||
+    dt.getUTCDate() !== d
+  ) return null;
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${y}-${pad(mo)}-${pad(d)}`;
+}
+
+// ISO yyyy-mm-dd -> dd/mm/yyyy để hiện cho người dùng.
+export function formatIsoDateVn(iso: string): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec((iso || "").trim());
+  if (!m) return iso;
+  return `${m[3]}/${m[2]}/${m[1]}`;
+}
+
+// Phân tích tham số sau lệnh /in, /inshopee, /intiktok. In loạt: tối
+// đa 1 giới hạn (số nguyên dương) + tối đa 1 email + tối đa 1 ĐVVC +
+// tối đa 1 ngày dd/mm/yyyy, theo thứ tự nào cũng được. In 1 đơn: chỉ
+// nhập mã đơn (số từ 6 chữ số trở lên, vd /in 898312368) + email nếu
+// cần, không kèm giới hạn/ĐVVC/ngày. Ví dụ: [50] -> limit 50;
+// [GHN, 05/12/2026] -> ĐVVC GHN + tạo đến hết 05/12; [30, a@b.com]
+// -> limit 30 + email. Sai thì trả error để bot nhắn lại.
 export function parsePrintArgs(args: string[]): PrintArgs {
   let limit: number | null = null;
   let email: string | null = null;
+  let carrier: string | null = null;
+  let untilDate: string | null = null;
+  let orderId: string | null = null;
+  const err = (error: string): PrintArgs =>
+    ({ limit, email, carrier, untilDate, orderId, error });
   for (const raw of args) {
     const arg = (raw || "").trim();
     if (!arg) continue;
     if (isValidEmail(arg.toLowerCase())) {
       if (email) {
-        return { limit, email, error: "Chỉ nhập 1 email. Ví dụ: /inshopee 50 abc@gmail.com" };
+        return err("Chỉ nhập 1 email. Ví dụ: /inshopee 50 abc@gmail.com");
       }
       email = arg.toLowerCase();
       continue;
     }
+    const isoDate = parseVnDate(arg);
+    if (isoDate) {
+      if (untilDate) {
+        return err("Chỉ nhập 1 ngày. Ví dụ: /inshopee 05/12/2026");
+      }
+      untilDate = isoDate;
+      continue;
+    }
     if (/^\d+$/.test(arg)) {
+      // Số từ 6 chữ số trở lên là mã đơn lẻ (mã đơn toàn 9 số);
+      // số nhỏ hơn là giới hạn in loạt.
+      if (arg.length >= 6) {
+        if (orderId) {
+          return err("Chỉ nhập 1 mã đơn. Ví dụ: /in 898312368");
+        }
+        orderId = arg;
+        continue;
+      }
       const n = Number(arg);
       if (n <= 0) {
-        return { limit, email, error: "Giới hạn phải là số nguyên dương. Ví dụ: /inshopee 50" };
+        return err("Giới hạn phải là số nguyên dương. Ví dụ: /inshopee 50");
       }
       if (limit !== null) {
-        return { limit, email, error: "Chỉ nhập 1 giới hạn. Ví dụ: /inshopee 50" };
+        return err("Chỉ nhập 1 giới hạn. Ví dụ: /inshopee 50");
       }
       limit = n;
       continue;
     }
-    return {
-      limit,
-      email,
-      error: `Không hiểu "${arg}". Dùng: /inshopee [giới hạn] [email]. Ví dụ: /inshopee 50`,
-    };
+    // Mã ĐVVC: chữ/số/& + . -, bắt buộc có ít nhất 1 chữ cái để "-5"
+    // hay "10.5" không bị nhận nhầm thành ĐVVC mà vẫn báo lỗi.
+    if (/^[A-Za-z0-9&+.\-]{1,30}$/.test(arg) && /[A-Za-z]/.test(arg)) {
+      if (carrier) {
+        return err("Chỉ nhập 1 ĐVVC. Ví dụ: /inshopee GHN");
+      }
+      carrier = arg.toUpperCase();
+      continue;
+    }
+    return err(`Không hiểu "${arg}". ${PRINT_ARGS_USAGE}`);
   }
-  return { limit, email, error: null };
+  // In 1 đơn thì không kèm giới hạn/ĐVVC/ngày (chỉ mã đơn + email).
+  if (orderId && (limit !== null || carrier || untilDate)) {
+    return err("In 1 đơn thì chỉ nhập mã đơn (+ email nếu cần). Ví dụ: /in 898312368");
+  }
+  return { limit, email, carrier, untilDate, orderId, error: null };
 }
 
 export function isValidTelegramId(raw: string): boolean {
@@ -132,10 +203,11 @@ export function buildStartText(userId: number, role: Role): string {
     `Trạng thái: ${status}`,
     "",
     "Lệnh dùng được:",
-    "/in [giới hạn] [email] — xem số đơn đủ hàng rồi xác nhận gửi + in",
-    "/inshopee [giới hạn] [email] — chỉ in đơn Shopee Đã xác nhận",
-    "/intiktok [giới hạn] [email] — chỉ in đơn TikTok Chờ khách xác nhận",
-    "Ví dụ: /inshopee 50 — chỉ in 50 đơn Shopee cũ nhất. Không ghi giới hạn thì in tất cả.",
+    "/in [giới hạn] [ĐVVC] [ngày dd/mm/yyyy] [email] — xem số đơn đủ hàng rồi xác nhận gửi + in",
+    "/inshopee [giới hạn] [ĐVVC] [ngày] [email] — chỉ in đơn Shopee Đã xác nhận",
+    "/intiktok [giới hạn] [ĐVVC] [ngày] [email] — chỉ in đơn TikTok Chờ khách xác nhận",
+    "/in <mã đơn> — in đúng 1 đơn theo mã trên trang Đối soát (vd: /in 898312368). Đơn sàn thì gửi sang sàn lấy nhãn; đơn admin thì hỏi có gửi sang ĐVVC không rồi in bill K80.",
+    "Ví dụ: /inshopee 50 — chỉ in 50 đơn Shopee cũ nhất. /inshopee GHN 05/12/2026 — chỉ in đơn GHN tạo đến hết 05/12. Không ghi giới hạn thì in tất cả.",
   ];
   if (role === "admin") {
     lines.push(
@@ -146,6 +218,7 @@ export function buildStartText(userId: number, role: Role): string {
       "/listusers — xem danh sách người dùng",
       "/lichsu — xem 20 lệnh gần nhất",
       "/setting <email> — đặt email máy in mặc định (không kèm email thì xem email hiện tại)",
+      "/setting loc on|off — chỉ in đơn chưa có mã vận đơn (bật/tắt lọc)",
       "/setnhom — gửi trong nhóm để cho phép bot hoạt động trong nhóm đó",
     );
   }
@@ -155,10 +228,11 @@ export function buildStartText(userId: number, role: Role): string {
 export function buildHelpText(role: Role): string {
   const lines = [
     "Lệnh dùng được:",
-    "/in [giới hạn] [email] — xem số đơn đủ hàng rồi xác nhận gửi + in",
-    "/inshopee [giới hạn] [email] — chỉ in đơn Shopee Đã xác nhận",
-    "/intiktok [giới hạn] [email] — chỉ in đơn TikTok Chờ khách xác nhận",
-    "Ví dụ: /inshopee 50 — chỉ in 50 đơn Shopee cũ nhất. Không ghi giới hạn thì in tất cả.",
+    "/in [giới hạn] [ĐVVC] [ngày dd/mm/yyyy] [email] — xem số đơn đủ hàng rồi xác nhận gửi + in",
+    "/inshopee [giới hạn] [ĐVVC] [ngày] [email] — chỉ in đơn Shopee Đã xác nhận",
+    "/intiktok [giới hạn] [ĐVVC] [ngày] [email] — chỉ in đơn TikTok Chờ khách xác nhận",
+    "/in <mã đơn> — in đúng 1 đơn theo mã trên trang Đối soát (vd: /in 898312368). Đơn sàn thì gửi sang sàn lấy nhãn; đơn admin thì hỏi có gửi sang ĐVVC không rồi in bill K80.",
+    "Ví dụ: /inshopee 50 — chỉ in 50 đơn Shopee cũ nhất. /inshopee GHN 05/12/2026 — chỉ in đơn GHN tạo đến hết 05/12. Không ghi giới hạn thì in tất cả.",
   ];
   if (role === "admin") {
     lines.push(
@@ -169,10 +243,39 @@ export function buildHelpText(role: Role): string {
       "/listusers — xem danh sách người dùng",
       "/lichsu — xem 20 lệnh gần nhất",
       "/setting <email> — đặt email máy in mặc định (không kèm email thì xem email hiện tại)",
+      "/setting loc on|off — chỉ in đơn chưa có mã vận đơn (bật/tắt lọc)",
       "/setnhom — gửi trong nhóm để cho phép bot hoạt động trong nhóm đó",
     );
   }
   return lines.join("\n");
+}
+
+// Phân tích tham số sau /setting:
+// - không có: xem cài đặt hiện tại
+// - <email>: đặt email máy in mặc định
+// - loc on | loc off: bật/tắt lọc chỉ in đơn chưa có mã vận đơn
+export type SettingArgs =
+  | { kind: "show" }
+  | { kind: "email"; email: string }
+  | { kind: "filter"; on: boolean }
+  | { kind: "error"; message: string };
+
+export function parseSettingArgs(args: string[]): SettingArgs {
+  if (args.length === 0) return { kind: "show" };
+  const first = String(args[0] || "").trim().toLowerCase();
+  if (first === "loc") {
+    if (args.length !== 2) {
+      return { kind: "error", message: "Dùng: /setting loc on hoặc /setting loc off" };
+    }
+    const v = String(args[1] || "").trim().toLowerCase();
+    if (v === "on") return { kind: "filter", on: true };
+    if (v === "off") return { kind: "filter", on: false };
+    return { kind: "error", message: "Dùng: /setting loc on hoặc /setting loc off" };
+  }
+  if (args.length !== 1) {
+    return { kind: "error", message: "Dùng: /setting <email> hoặc /setting loc on|off" };
+  }
+  return { kind: "email", email: String(args[0] || "").trim().toLowerCase() };
 }
 
 export interface PrintCounts {
@@ -193,6 +296,9 @@ export function buildPreviewText(
   warnings: string[],
   eligibleCounts: PrintCounts = counts,
   channel: PrintChannel = "both",
+  filteredOutCount = 0,
+  filterOn = false,
+  filterLines: string[] = [],
 ): string {
   const line = (label: string, selected: number, eligible: number) =>
     selected < eligible
@@ -210,6 +316,10 @@ export function buildPreviewText(
     );
   }
   lines.push(line("Tổng", counts.total, eligibleCounts.total));
+  for (const f of filterLines || []) lines.push(f);
+  if (filterOn && filteredOutCount > 0) {
+    lines.push(`Đã lọc bỏ ${filteredOutCount} đơn đã có mã vận đơn.`);
+  }
   lines.push(`Máy in: ${targetEmail}`);
   for (const w of warnings || []) lines.push(`Lưu ý: ${w}`);
   lines.push("", "Bấm Xác nhận để gửi đơn sang sàn và tạo yêu cầu in.");
@@ -229,6 +339,118 @@ export function buildConfirmKeyboard(logId: string): {
   };
 }
 
+// --- In đúng 1 đơn theo mã (/in <mã đơn>) ---
+
+// Tên kênh theo sale_channel trong bảng orders: 42 Shopee, 48 TikTok,
+// 41 Lazada, 1 đơn admin (tự tạo).
+export function channelLabel(channel: number | string): string {
+  const c = Number(channel);
+  if (c === 42) return "Shopee";
+  if (c === 48) return "TikTok";
+  if (c === 41) return "Lazada";
+  if (c === 1) return "Admin";
+  return `Kênh ${channel}`;
+}
+
+// Tên trạng thái đơn: 54 Đơn mới, 55 Đang xác nhận, 56 Đã xác nhận,
+// 57 Chờ khách xác nhận; trạng thái khác hiện số gốc.
+export function statusLabel(status: number | string): string {
+  const s = Number(status);
+  if (s === 54) return "Đơn mới";
+  if (s === 55) return "Đang xác nhận";
+  if (s === 56) return "Đã xác nhận";
+  if (s === 57) return "Chờ khách xác nhận";
+  return `Trạng thái ${status}`;
+}
+
+export interface SingleOrderInfo {
+  id: string;
+  kind: "platform" | "admin";
+  channel: number;
+  status: number;
+  carrierCode: string | null;
+  carrierName: string | null;
+  createdBy: string | null;
+  createdAt: string | null;
+}
+
+// Bản xem trước 1 đơn: đơn sàn thì chờ bấm Xác nhận; đơn admin thì
+// hỏi có gửi sang ĐVVC không (nút bấm ở buildCarrierKeyboard).
+export function buildSinglePreviewText(
+  order: SingleOrderInfo,
+  targetEmail: string,
+): string {
+  const lines = [
+    `Đơn ${order.id} — ${channelLabel(order.channel)}`,
+    `Trạng thái: ${statusLabel(order.status)}`,
+    `ĐVVC: ${order.carrierName || "chưa có"}${order.carrierCode ? ` (${order.carrierCode})` : ""}`,
+  ];
+  if (order.createdBy) lines.push(`Người tạo: ${order.createdBy}`);
+  lines.push(`Máy in: ${targetEmail}`);
+  if (order.kind === "platform") {
+    lines.push("", "Bấm Xác nhận để gửi đơn sang sàn và tạo yêu cầu in.");
+  } else {
+    lines.push("", "Đơn admin: gửi đơn sang ĐVVC không?");
+  }
+  return lines.join("\n");
+}
+
+// Nút hỏi gửi ĐVVC cho đơn admin: Có -> gửi sang hãng rồi in bill
+// K80; Không -> in bill K80 luôn; Hủy -> thôi không in.
+export function buildCarrierKeyboard(logId: string): {
+  inline_keyboard: Array<Array<{ text: string; callback_data: string }>>;
+} {
+  return {
+    inline_keyboard: [
+      [
+        { text: "Có, gửi sang ĐVVC", callback_data: `carrier_yes:${logId}` },
+        { text: "Không, in bill luôn", callback_data: `carrier_no:${logId}` },
+      ],
+      [{ text: "Hủy", callback_data: `cancel:${logId}` }],
+    ],
+  };
+}
+
+export interface SingleCreatedResult {
+  success: boolean;
+  message?: string;
+  requestId?: string;
+  orderId?: string | number;
+  kind?: "platform" | "admin";
+  channel?: string;
+  carrierCode?: string | null;
+  sentToCarrier?: boolean;
+}
+
+// Kết quả tạo yêu cầu in 1 đơn: đơn sàn in nhãn (link hạn 3 ngày),
+// đơn admin in bill K80 (link trang bill, không hết hạn).
+export function buildSingleCreatedText(
+  result: SingleCreatedResult,
+  targetEmail: string,
+): string {
+  if (!result.success) {
+    return `Không tạo được yêu cầu in: ${result.message || "lỗi không rõ"}`;
+  }
+  const lines = ["Đã tạo yêu cầu in.", `Đơn: ${result.orderId ?? "không rõ"}`];
+  if (result.kind === "admin") {
+    lines.push(
+      `In bill khổ K80.${result.sentToCarrier ? ` Đã gửi sang ĐVVC${result.carrierCode ? `, mã vận đơn ${result.carrierCode}` : ""}.` : " Không gửi sang ĐVVC."}`,
+    );
+  } else {
+    lines.push(
+      `Nhãn sàn${result.carrierCode ? `, mã vận đơn ${result.carrierCode}` : ""}.`,
+    );
+  }
+  if (result.requestId) lines.push(`Mã yêu cầu: ${result.requestId}`);
+  lines.push(`Máy in: ${targetEmail}`);
+  lines.push(
+    result.kind === "admin"
+      ? "Mở web kho bằng tài khoản này để thấy popup rồi bấm In."
+      : "Mở web kho bằng tài khoản này để thấy popup rồi bấm In. Link in có hạn 3 ngày.",
+  );
+  return lines.join("\n");
+}
+
 export interface CreatedResult {
   success: boolean;
   message?: string;
@@ -239,6 +461,10 @@ export interface CreatedResult {
   channel?: string;
   failed?: Array<{ orderId: number | string; error?: string | null }>;
   warnings?: string[];
+  filteredOutCount?: number;
+  filterOn?: boolean;
+  carrier?: string | null;
+  untilDate?: string | null;
 }
 
 export function buildCreatedText(
@@ -255,6 +481,15 @@ export function buildCreatedText(
     `Máy in: ${targetEmail}`,
     "Mở web kho bằng tài khoản này để thấy popup rồi bấm In. Link in có hạn 3 ngày.",
   ];
+  if (result.filterOn && (result.filteredOutCount ?? 0) > 0) {
+    lines.splice(2, 0, `Đã lọc bỏ ${result.filteredOutCount} đơn đã có mã vận đơn.`);
+  }
+  if (result.carrier) {
+    lines.splice(2, 0, `ĐVVC: ${result.carrier}`);
+  }
+  if (result.untilDate) {
+    lines.splice(2, 0, `Đến hết ngày ${formatIsoDateVn(result.untilDate)}`);
+  }
   if (result.channel === "shopee" || result.channel === "tiktok") {
     lines.splice(
       2,
@@ -275,16 +510,16 @@ export function buildCreatedText(
 
 export function parseCallbackData(
   data: string,
-): { kind: "confirm" | "cancel"; logId: string } | null {
-  const m = /^(confirm|cancel):([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/.exec(
+): { kind: "confirm" | "cancel" | "carrier_yes" | "carrier_no"; logId: string } | null {
+  const m = /^(confirm|cancel|carrier_yes|carrier_no):([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/.exec(
     data || "",
   );
   if (!m) return null;
-  return { kind: m[1] as "confirm" | "cancel", logId: m[2] };
+  return { kind: m[1] as "confirm" | "cancel" | "carrier_yes" | "carrier_no", logId: m[2] };
 }
 
 export function buildCallbackData(
-  kind: "confirm" | "cancel",
+  kind: "confirm" | "cancel" | "carrier_yes" | "carrier_no",
   logId: string,
 ): string | null {
   const data = `${kind}:${logId}`;
