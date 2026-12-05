@@ -6,6 +6,8 @@ import {
   buildCarrierKeyboard,
   buildConfirmKeyboard,
   buildCreatedText,
+  buildResendKeyboard,
+  buildResendListText,
   buildHelpText,
   buildPreviewText,
   buildSingleCreatedText,
@@ -110,9 +112,11 @@ async function sendMessage(
   chatId: number,
   text: string,
   replyMarkup?: unknown,
+  parseMode?: string,
 ): Promise<number | null> {
   const payload: Record<string, unknown> = { chat_id: chatId, text };
   if (replyMarkup) payload.reply_markup = replyMarkup;
+  if (parseMode) payload.parse_mode = parseMode;
   const r = await tg(env, "sendMessage", payload);
   return r?.ok ? Number(r.result?.message_id) || null : null;
 }
@@ -515,6 +519,179 @@ async function handleIn(
   await sendMessage(env, chatId, text, buildConfirmKeyboard(logId));
 }
 
+// --- Lệnh /kiemtra: chỉ đếm số đơn đủ hàng, không tạo gì ---
+// Nhận lọc hãng + ngày như /in, nhưng không nhận giới hạn/email/mã đơn.
+async function handleKiemtra(
+  env: Env,
+  sb: any,
+  msg: any,
+  cmd: { name: string; args: string[]; mentionedBot: string | null },
+) {
+  const chatId = Number(msg.chat.id);
+  const from = msg.from;
+  const username =
+    typeof from?.username === "string" ? from.username : null;
+  const parsedArgs = parsePrintArgs(cmd.args);
+  if (parsedArgs.error) {
+    await sendMessage(env, chatId, parsedArgs.error);
+    return;
+  }
+  if (parsedArgs.orderId || parsedArgs.limit !== null || parsedArgs.email) {
+    await sendMessage(
+      env,
+      chatId,
+      "Dùng: /kiemtra [ĐVVC] [ngày dd/mm/yyyy] — chỉ nhận lọc hãng và ngày.",
+    );
+    return;
+  }
+  // Đếm lại từ dữ liệu live nên vẫn mất ~30 giây như lúc xem trước.
+  const stopTyping = startTyping(env, chatId);
+  let preview;
+  try {
+    preview = await callPrintAction(env, "previewPrintRequest", {
+      channel: "both",
+      limit: null,
+      carrier: parsedArgs.carrier,
+      untilDate: parsedArgs.untilDate,
+    });
+  } finally {
+    stopTyping();
+  }
+  const counts = {
+    shopee: Number(preview?.counts?.shopee) || 0,
+    tiktok: Number(preview?.counts?.tiktok) || 0,
+    total: Number(preview?.counts?.total) || 0,
+  };
+  const eligibleCounts = {
+    shopee: Number(preview?.eligibleCounts?.shopee ?? preview?.counts?.shopee) || 0,
+    tiktok: Number(preview?.eligibleCounts?.tiktok ?? preview?.counts?.tiktok) || 0,
+    total: Number(preview?.eligibleCounts?.total ?? preview?.counts?.total) || 0,
+  };
+  const warnings: string[] = Array.isArray(preview?.warnings)
+    ? preview.warnings.filter((w: unknown) => typeof w === "string")
+    : [];
+  const filteredOutCount = Number(preview?.filteredOutCount) || 0;
+  const filterOn = preview?.filterOn === true;
+  const availableCarriers: Array<{ name: string; count: number }> = Array.isArray(preview?.availableCarriers)
+    ? preview.availableCarriers.filter((c: any) => c && typeof c.name === "string")
+    : [];
+  const filterLines: string[] = [];
+  if (parsedArgs.carrier) filterLines.push(`ĐVVC: ${parsedArgs.carrier}`);
+  if (parsedArgs.untilDate) filterLines.push(`Đến hết ngày ${formatIsoDateVn(parsedArgs.untilDate)}`);
+  const logBase = {
+    telegram_id: from.id,
+    username,
+    chat_id: chatId,
+    command: cmd.name,
+    channel: "both",
+    carrier: parsedArgs.carrier,
+    until_date: parsedArgs.untilDate,
+  };
+  if (!preview?.success) {
+    await insertLog(sb, { ...logBase, result: "preview-failed" });
+    await sendMessage(
+      env,
+      chatId,
+      `Không đếm được đơn đủ hàng: ${preview?.message || "lỗi không rõ"}`,
+    );
+    return;
+  }
+  if (counts.total === 0) {
+    const lines = ["Không có đơn đủ hàng để in lúc này."];
+    if (parsedArgs.carrier && availableCarriers.length > 0) {
+      lines.push(`Không có đơn ${parsedArgs.carrier} nào. Các ĐVVC đang có: ${availableCarriers.map((c) => `${c.name} (${c.count})`).join(", ")}.`);
+    }
+    if (filterOn && filteredOutCount > 0) {
+      lines.push(`Đã lọc bỏ ${filteredOutCount} đơn đã có mã vận đơn.`);
+    }
+    for (const w of warnings) lines.push(`Lưu ý: ${w}`);
+    await insertLog(sb, { ...logBase, shopee_count: 0, tiktok_count: 0, result: "preview-empty" });
+    await sendMessage(env, chatId, lines.join("\n"));
+    return;
+  }
+  await insertLog(sb, {
+    ...logBase,
+    shopee_count: counts.shopee,
+    tiktok_count: counts.tiktok,
+    result: "ok",
+  });
+  const printerEmail = (await getDefaultPrinterEmail(sb)) || "chưa đặt";
+  const text = buildPreviewText(
+    counts,
+    printerEmail,
+    warnings,
+    eligibleCounts,
+    "both",
+    filteredOutCount,
+    filterOn,
+    filterLines,
+    "Muốn in thì gõ lệnh in kèm tham số rồi bấm gửi.",
+  );
+  await sendMessage(env, chatId, text);
+}
+
+// --- Lệnh /inlai: liệt kê file in gần nhất để gửi lại popup ---
+// Email mặc định lấy từ /setting, hoặc ghi rõ sau lệnh.
+async function handleInlai(
+  env: Env,
+  sb: any,
+  msg: any,
+  cmd: { name: string; args: string[]; mentionedBot: string | null },
+) {
+  const chatId = Number(msg.chat.id);
+  const from = msg.from;
+  const username =
+    typeof from?.username === "string" ? from.username : null;
+  let targetEmail = "";
+  if (cmd.args.length > 0) {
+    const raw = String(cmd.args[0] || "").trim().toLowerCase();
+    if (!isValidEmail(raw)) {
+      await sendMessage(env, chatId, "Email không đúng định dạng. Dùng: /inlai [email]");
+      return;
+    }
+    targetEmail = raw;
+  } else {
+    targetEmail = (await getDefaultPrinterEmail(sb)) || "";
+    if (!targetEmail) {
+      await sendMessage(env, chatId, NO_PRINTER_EMAIL_TEXT);
+      return;
+    }
+  }
+  // Lọc email ở phía bot (không phân biệt hoa/thường) vì email lúc
+  // tạo yêu cầu có thể khác hoa/thường với email lúc gửi lại.
+  const { data, error } = await sb
+    .from("print_requests")
+    .select("id, target_email, channel, count, shopee_count, tiktok_count, status, created_at, expires_at")
+    .order("created_at", { ascending: false })
+    .limit(50);
+  const rows = (Array.isArray(data) ? data : [])
+    .filter((r: any) => String(r.target_email || "").trim().toLowerCase() === targetEmail)
+    .slice(0, 10)
+    .map((r: any) => ({
+      id: String(r.id),
+      channel: r.channel ?? null,
+      count: r.count ?? null,
+      shopeeCount: r.shopee_count ?? null,
+      tiktokCount: r.tiktok_count ?? null,
+      status: r.status ?? null,
+      createdAt: r.created_at ?? null,
+      expiresAt: r.expires_at ?? null,
+    }));
+  if (error || rows.length === 0) {
+    await sendMessage(env, chatId, `Chưa có file in nào cho ${targetEmail}.`);
+    return;
+  }
+  await insertLog(sb, {
+    telegram_id: from.id,
+    username,
+    chat_id: chatId,
+    command: cmd.name,
+    target_email: targetEmail,
+    result: "ok",
+  });
+  await sendMessage(env, chatId, buildResendListText(rows, targetEmail), buildResendKeyboard(rows));
+}
+
 // --- Lệnh admin ---
 async function handleAdmin(
   env: Env,
@@ -532,6 +709,8 @@ async function handleAdmin(
     chat_id: chatId,
     command: cmd.name,
   };
+  // Chỉ admin chính (env TELEGRAM_ADMIN_ID) mới thêm/bớt admin.
+  const isPrimaryAdmin = Number(from.id) === env.adminId;
 
   if (cmd.name === "adduser") {
     const raw = (cmd.args[0] || "").trim();
@@ -574,6 +753,15 @@ async function handleAdmin(
       await sendMessage(env, chatId, "Không thể xóa admin.");
       return;
     }
+    const { data: target } = await sb
+      .from("bot_users")
+      .select("role")
+      .eq("telegram_id", id)
+      .maybeSingle();
+    if (target?.role === "admin") {
+      await sendMessage(env, chatId, "ID này là admin, dùng /removeadmin để hạ quyền trước.");
+      return;
+    }
     try {
       const { data } = await sb
         .from("bot_users")
@@ -590,6 +778,76 @@ async function handleAdmin(
       );
     } catch {
       await sendMessage(env, chatId, "Không xóa được người dùng, thử lại sau.");
+    }
+    return;
+  }
+
+  if (cmd.name === "addadmin") {
+    if (!isPrimaryAdmin) {
+      await sendMessage(env, chatId, "Chỉ admin chính mới thêm được admin.");
+      return;
+    }
+    const raw = (cmd.args[0] || "").trim();
+    if (!isValidTelegramId(raw)) {
+      await sendMessage(env, chatId, "ID không đúng. Dùng: /addadmin 123456789");
+      return;
+    }
+    const id = Number(raw);
+    if (id === env.adminId) {
+      await sendMessage(env, chatId, "ID này là admin rồi, không cần thêm.");
+      return;
+    }
+    try {
+      const { error } = await sb.from("bot_users").upsert(
+        {
+          telegram_id: id,
+          role: "admin",
+          added_by: from.id,
+          added_at: new Date().toISOString(),
+        },
+        { onConflict: "telegram_id" },
+      );
+      if (error) throw error;
+      await insertLog(sb, { ...logBase, result: "ok" });
+      await sendMessage(env, chatId, `Đã thêm ID ${id} làm admin.`);
+    } catch {
+      await sendMessage(env, chatId, "Không thêm được admin, thử lại sau.");
+    }
+    return;
+  }
+
+  if (cmd.name === "removeadmin") {
+    if (!isPrimaryAdmin) {
+      await sendMessage(env, chatId, "Chỉ admin chính mới hạ quyền admin được.");
+      return;
+    }
+    const raw = (cmd.args[0] || "").trim();
+    if (!isValidTelegramId(raw)) {
+      await sendMessage(env, chatId, "ID không đúng. Dùng: /removeadmin 123456789");
+      return;
+    }
+    const id = Number(raw);
+    if (id === env.adminId) {
+      await sendMessage(env, chatId, "Không thể hạ quyền admin chính.");
+      return;
+    }
+    try {
+      const { data } = await sb
+        .from("bot_users")
+        .update({ role: "user" })
+        .eq("telegram_id", id)
+        .eq("role", "admin")
+        .select("telegram_id");
+      await insertLog(sb, { ...logBase, result: "ok" });
+      await sendMessage(
+        env,
+        chatId,
+        data && data.length > 0
+          ? `Đã hạ ID ${id} về người dùng thường.`
+          : `ID ${id} không phải admin.`,
+      );
+    } catch {
+      await sendMessage(env, chatId, "Không hạ quyền được, thử lại sau.");
     }
     return;
   }
@@ -635,10 +893,10 @@ async function handleAdmin(
             ? ` — Shopee ${r.shopee_count ?? 0}, TikTok ${r.tiktok_count ?? 0}`
             : "";
         lines.push(
-          `${formatVnTime(r.created_at)} | ${who} | /${r.command}${counts} | ${r.result}`,
+          `${formatVnTime(r.created_at)} | ${who} | <code>/${r.command}</code>${counts} | ${r.result}`,
         );
       }
-      await sendMessage(env, chatId, lines.join("\n"));
+      await sendMessage(env, chatId, lines.join("\n"), undefined, "HTML");
     } catch {
       await sendMessage(env, chatId, "Không đọc được lịch sử, thử lại sau.");
     }
@@ -724,6 +982,50 @@ async function handleCallback(env: Env, sb: any, query: any) {
   }
   const chatId = Number(msg.chat.id);
   const chatType = String(msg.chat.type || "");
+
+  // Nút In lại (/inlai): logId mang id dòng print_requests, không
+  // phải id log lệnh — rẽ nhánh riêng trước khi tra bảng log.
+  if (parsed.kind === "resend") {
+    if (chatType !== "private") {
+      const groupOk = await isGroupAllowed(sb, chatId);
+      if (!groupOk) {
+        await answer("Nhóm này chưa được phép dùng bot.", true);
+        return;
+      }
+    }
+    const resendRole = await getUserRole(sb, Number(presser.id), env.adminId);
+    if (resendRole === "none") {
+      await answer(DENIED_TEXT, true);
+      return;
+    }
+    const { data: req } = await sb
+      .from("print_requests")
+      .select("id, status, expires_at")
+      .eq("id", parsed.logId)
+      .maybeSingle();
+    if (!req) {
+      await answer("File in này không còn nữa.", true);
+      return;
+    }
+    if (req.status === "pending") {
+      await answer("File này đang chờ in rồi.");
+      return;
+    }
+    if (req.expires_at && Date.now() > new Date(req.expires_at).getTime()) {
+      await answer("Link file này đã hết hạn, tạo yêu cầu in mới.", true);
+      return;
+    }
+    const { error } = await sb
+      .from("print_requests")
+      .update({ status: "pending" })
+      .eq("id", parsed.logId);
+    if (error) {
+      await answer("Không gửi lại được, thử lại sau.", true);
+      return;
+    }
+    await answer("Đã gửi lại popup in.");
+    return;
+  }
 
   const { data: row } = await sb
     .from("bot_command_log")
@@ -930,7 +1232,7 @@ async function handleMessage(env: Env, sb: any, msg: any) {
     }
     if (parsed.name === "start") {
       if (role === "none") await sendMessage(env, chatId, DENIED_TEXT);
-      else await sendMessage(env, chatId, buildHelpText(role));
+      else await sendMessage(env, chatId, buildHelpText(role), undefined, "HTML");
       return;
     }
     if (parsed.name === "in" || parsed.name === "inshopee" || parsed.name === "intiktok") {
@@ -948,12 +1250,28 @@ async function handleMessage(env: Env, sb: any, msg: any) {
       await handleIn(env, sb, msg, parsed);
       return;
     }
+    if (parsed.name === "kiemtra" || parsed.name === "inlai") {
+      if (role === "none") {
+        await insertLog(sb, {
+          telegram_id: from.id,
+          username,
+          chat_id: chatId,
+          command: parsed.name,
+          result: "denied",
+        });
+        await sendMessage(env, chatId, DENIED_TEXT);
+        return;
+      }
+      if (parsed.name === "kiemtra") await handleKiemtra(env, sb, msg, parsed);
+      else await handleInlai(env, sb, msg, parsed);
+      return;
+    }
     return; // Lệnh khác trong nhóm thì bỏ qua cho đỡ ồn.
   }
 
   // Chat riêng.
   if (parsed.name === "start") {
-    await sendMessage(env, chatId, buildStartText(Number(from.id), role));
+    await sendMessage(env, chatId, buildStartText(Number(from.id), role), undefined, "HTML");
     return;
   }
   if (role === "none") {
@@ -971,9 +1289,19 @@ async function handleMessage(env: Env, sb: any, msg: any) {
     await handleIn(env, sb, msg, parsed);
     return;
   }
+  if (parsed.name === "kiemtra") {
+    await handleKiemtra(env, sb, msg, parsed);
+    return;
+  }
+  if (parsed.name === "inlai") {
+    await handleInlai(env, sb, msg, parsed);
+    return;
+  }
   if (
     parsed.name === "adduser" ||
     parsed.name === "removeuser" ||
+    parsed.name === "addadmin" ||
+    parsed.name === "removeadmin" ||
     parsed.name === "listusers" ||
     parsed.name === "lichsu" ||
     parsed.name === "setting"
@@ -992,7 +1320,7 @@ async function handleMessage(env: Env, sb: any, msg: any) {
     await handleAdmin(env, sb, msg, parsed);
     return;
   }
-  await sendMessage(env, chatId, buildHelpText(role));
+  await sendMessage(env, chatId, buildHelpText(role), undefined, "HTML");
 }
 
 async function handleUpdate(env: Env, sb: any, update: any) {

@@ -1,7 +1,7 @@
 import { useEffect, useState, useRef } from 'react';
 import { Link, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { supabase } from '../lib/supabase';
-import { filterPendingQueue, markPrintRequestDoneLocal, readDonePrintRequestIds, remainingQueueCount, toPrintRequestView } from '../utils/printQueue';
+import { dropStaleDoneIds, filterPendingQueue, markPrintRequestDoneLocal, readDonePrintRequestIds, remainingQueueCount, toPrintRequestView } from '../utils/printQueue';
 import UserAvatar from './UserAvatar';
 import { isAdminRole, isSuperAdminRole } from '../lib/roles';
 import { sessionRevokedKey, isRevokedAfterLogin } from '../lib/session';
@@ -245,6 +245,9 @@ export default function Layout() {
         .order('created_at', { ascending: true });
       if (error || !Array.isArray(data)) return;
       const mine = data.filter((r) => String(r.target_email || '').trim().toLowerCase() === myEmail);
+      // Bot vừa gửi lại 1 file đã in (status về pending) thì gỡ ID
+      // đó khỏi danh sách đã-in local để popup hiện lại được.
+      dropStaleDoneIds(mine);
       setPrintQueue(filterPendingQueue(mine.map(toPrintRequestView), readDonePrintRequestIds()));
     } catch { /* Giữ queue cũ, không crash giao diện */ }
   };

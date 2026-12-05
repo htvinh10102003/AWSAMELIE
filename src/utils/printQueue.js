@@ -43,6 +43,31 @@ export function markPrintRequestDoneLocal(id) {
   }
 }
 
+// Bot Telegram gửi lại 1 file đã in (đổi status DB về 'pending'):
+// gỡ ID đó khỏi danh sách đã-in local, không thì popup vẫn ẩn file
+// này dù DB đã cho in lại. Gọi khi load lại hàng đợi, trước khi lọc.
+export function dropStaleDoneIds(rows) {
+  try {
+    const ids = readDonePrintRequestIds();
+    if (ids.size === 0) return;
+    const pendingIds = new Set(
+      (rows || [])
+        .filter((r) => r && r.status === "pending")
+        .map((r) => String(r.id)),
+    );
+    let changed = false;
+    for (const id of [...ids]) {
+      if (pendingIds.has(id)) {
+        ids.delete(id);
+        changed = true;
+      }
+    }
+    if (changed) localStorage.setItem(DONE_KEY, JSON.stringify([...ids]));
+  } catch {
+    /* Không crash giao diện vì localStorage */
+  }
+}
+
 // Loc hang doi dang cho: chi giu status 'pending', bo file da in xong
 // (localStorage), xep cu nhat truoc.
 export function filterPendingQueue(rows, doneIds) {

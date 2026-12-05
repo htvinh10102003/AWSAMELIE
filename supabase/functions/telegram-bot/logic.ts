@@ -202,24 +202,28 @@ export function buildStartText(userId: number, role: Role): string {
     `ID Telegram của bạn: ${userId}`,
     `Trạng thái: ${status}`,
     "",
-    "Lệnh dùng được:",
-    "/in [giới hạn] [ĐVVC] [ngày dd/mm/yyyy] [email] — xem số đơn đủ hàng rồi xác nhận gửi + in",
-    "/inshopee [giới hạn] [ĐVVC] [ngày] [email] — chỉ in đơn Shopee Đã xác nhận",
-    "/intiktok [giới hạn] [ĐVVC] [ngày] [email] — chỉ in đơn TikTok Chờ khách xác nhận",
-    "/in <mã đơn> — in đúng 1 đơn theo mã trên trang Đối soát (vd: /in 898312368). Đơn sàn thì gửi sang sàn lấy nhãn; đơn admin thì hỏi có gửi sang ĐVVC không rồi in qua Nhanh.vn khổ K80.",
-    "Ví dụ: /inshopee 50 — chỉ in 50 đơn Shopee cũ nhất. /inshopee GHN 05/12/2026 — chỉ in đơn GHN tạo đến hết 05/12. Không ghi giới hạn thì in tất cả.",
+    "Lệnh dùng được (gõ bằng tay rồi bấm gửi — bấm vào lệnh trong bảng sẽ gửi luôn, không sửa được tham số):",
+    "<code>/kiemtra</code> [ĐVVC] [ngày dd/mm/yyyy] — đếm số đơn đủ hàng để in, không tạo gì",
+    "<code>/inlai</code> [email] — gửi lại popup in cho file đã in",
+    "<code>/in</code> [giới hạn] [ĐVVC] [ngày dd/mm/yyyy] [email] — xem số đơn đủ hàng rồi xác nhận gửi + in",
+    "<code>/inshopee</code> [giới hạn] [ĐVVC] [ngày] [email] — chỉ in đơn Shopee Đã xác nhận",
+    "<code>/intiktok</code> [giới hạn] [ĐVVC] [ngày] [email] — chỉ in đơn TikTok Chờ khách xác nhận",
+    "<code>/in</code> &lt;mã đơn&gt; — in đúng 1 đơn theo mã trên trang Đối soát (vd: <code>/in 898312368</code>). Đơn sàn thì gửi sang sàn lấy nhãn; đơn admin thì hỏi có gửi sang ĐVVC không rồi in qua Nhanh.vn khổ K80.",
+    "Ví dụ: <code>/inshopee 50</code> — chỉ in 50 đơn Shopee cũ nhất. <code>/inshopee GHN 05/12/2026</code> — chỉ in đơn GHN tạo đến hết 05/12. Không ghi giới hạn thì in tất cả.",
   ];
   if (role === "admin") {
     lines.push(
       "",
       "Lệnh admin:",
-      "/adduser <id> — thêm người được dùng bot",
-      "/removeuser <id> — xóa người dùng",
-      "/listusers — xem danh sách người dùng",
-      "/lichsu — xem 20 lệnh gần nhất",
-      "/setting <email> — đặt email máy in mặc định (không kèm email thì xem email hiện tại)",
-      "/setting loc on|off — chỉ in đơn chưa có mã vận đơn (bật/tắt lọc)",
-      "/setnhom — gửi trong nhóm để cho phép bot hoạt động trong nhóm đó",
+      "<code>/adduser</code> &lt;id&gt; — thêm người được dùng bot",
+      "<code>/removeuser</code> &lt;id&gt; — xóa người dùng",
+      "<code>/addadmin</code> &lt;id&gt; — thêm admin (chỉ admin chính)",
+      "<code>/removeadmin</code> &lt;id&gt; — hạ quyền admin về người dùng",
+      "<code>/listusers</code> — xem danh sách người dùng",
+      "<code>/lichsu</code> — xem 20 lệnh gần nhất",
+      "<code>/setting</code> &lt;email&gt; — đặt email máy in mặc định (không kèm email thì xem email hiện tại)",
+      "<code>/setting loc on|off</code> — chỉ in đơn chưa có mã vận đơn (bật/tắt lọc)",
+      "<code>/setnhom</code> — gửi trong nhóm để cho phép bot hoạt động trong nhóm đó",
     );
   }
   return lines.join("\n");
@@ -227,24 +231,28 @@ export function buildStartText(userId: number, role: Role): string {
 
 export function buildHelpText(role: Role): string {
   const lines = [
-    "Lệnh dùng được:",
-    "/in [giới hạn] [ĐVVC] [ngày dd/mm/yyyy] [email] — xem số đơn đủ hàng rồi xác nhận gửi + in",
-    "/inshopee [giới hạn] [ĐVVC] [ngày] [email] — chỉ in đơn Shopee Đã xác nhận",
-    "/intiktok [giới hạn] [ĐVVC] [ngày] [email] — chỉ in đơn TikTok Chờ khách xác nhận",
-    "/in <mã đơn> — in đúng 1 đơn theo mã trên trang Đối soát (vd: /in 898312368). Đơn sàn thì gửi sang sàn lấy nhãn; đơn admin thì hỏi có gửi sang ĐVVC không rồi in qua Nhanh.vn khổ K80.",
-    "Ví dụ: /inshopee 50 — chỉ in 50 đơn Shopee cũ nhất. /inshopee GHN 05/12/2026 — chỉ in đơn GHN tạo đến hết 05/12. Không ghi giới hạn thì in tất cả.",
+    "Lệnh dùng được (gõ bằng tay rồi bấm gửi — bấm vào lệnh trong bảng sẽ gửi luôn, không sửa được tham số):",
+    "<code>/kiemtra</code> [ĐVVC] [ngày dd/mm/yyyy] — đếm số đơn đủ hàng để in, không tạo gì",
+    "<code>/inlai</code> [email] — gửi lại popup in cho file đã in",
+    "<code>/in</code> [giới hạn] [ĐVVC] [ngày dd/mm/yyyy] [email] — xem số đơn đủ hàng rồi xác nhận gửi + in",
+    "<code>/inshopee</code> [giới hạn] [ĐVVC] [ngày] [email] — chỉ in đơn Shopee Đã xác nhận",
+    "<code>/intiktok</code> [giới hạn] [ĐVVC] [ngày] [email] — chỉ in đơn TikTok Chờ khách xác nhận",
+    "<code>/in</code> &lt;mã đơn&gt; — in đúng 1 đơn theo mã trên trang Đối soát (vd: <code>/in 898312368</code>). Đơn sàn thì gửi sang sàn lấy nhãn; đơn admin thì hỏi có gửi sang ĐVVC không rồi in qua Nhanh.vn khổ K80.",
+    "Ví dụ: <code>/inshopee 50</code> — chỉ in 50 đơn Shopee cũ nhất. <code>/inshopee GHN 05/12/2026</code> — chỉ in đơn GHN tạo đến hết 05/12. Không ghi giới hạn thì in tất cả.",
   ];
   if (role === "admin") {
     lines.push(
       "",
       "Lệnh admin:",
-      "/adduser <id> — thêm người được dùng bot",
-      "/removeuser <id> — xóa người dùng",
-      "/listusers — xem danh sách người dùng",
-      "/lichsu — xem 20 lệnh gần nhất",
-      "/setting <email> — đặt email máy in mặc định (không kèm email thì xem email hiện tại)",
-      "/setting loc on|off — chỉ in đơn chưa có mã vận đơn (bật/tắt lọc)",
-      "/setnhom — gửi trong nhóm để cho phép bot hoạt động trong nhóm đó",
+      "<code>/adduser</code> &lt;id&gt; — thêm người được dùng bot",
+      "<code>/removeuser</code> &lt;id&gt; — xóa người dùng",
+      "<code>/addadmin</code> &lt;id&gt; — thêm admin (chỉ admin chính)",
+      "<code>/removeadmin</code> &lt;id&gt; — hạ quyền admin về người dùng",
+      "<code>/listusers</code> — xem danh sách người dùng",
+      "<code>/lichsu</code> — xem 20 lệnh gần nhất",
+      "<code>/setting</code> &lt;email&gt; — đặt email máy in mặc định (không kèm email thì xem email hiện tại)",
+      "<code>/setting loc on|off</code> — chỉ in đơn chưa có mã vận đơn (bật/tắt lọc)",
+      "<code>/setnhom</code> — gửi trong nhóm để cho phép bot hoạt động trong nhóm đó",
     );
   }
   return lines.join("\n");
@@ -299,6 +307,7 @@ export function buildPreviewText(
   filteredOutCount = 0,
   filterOn = false,
   filterLines: string[] = [],
+  actionLine = "Chọn kiểu gửi ở nút bên dưới để gửi đơn sang sàn và tạo yêu cầu in.",
 ): string {
   const line = (label: string, selected: number, eligible: number) =>
     selected < eligible
@@ -322,7 +331,7 @@ export function buildPreviewText(
   }
   lines.push(`Máy in: ${targetEmail}`);
   for (const w of warnings || []) lines.push(`Lưu ý: ${w}`);
-  lines.push("", "Chọn kiểu gửi ở nút bên dưới để gửi đơn sang sàn và tạo yêu cầu in.");
+  lines.push("", actionLine);
   return lines.join("\n");
 }
 
@@ -519,15 +528,19 @@ export function buildCreatedText(
   return lines.join("\n");
 }
 
+export type CallbackKind = "confirm" | "cancel" | "carrier_yes" | "carrier_no" | "resend";
+
 export function parseCallbackData(
   data: string,
-): { kind: "confirm" | "cancel" | "carrier_yes" | "carrier_no"; logId: string; pickupType: 1 | 2 | null } | null {
-  const m = /^(confirm|cancel|carrier_yes|carrier_no):([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?::([12]))?$/.exec(
+): { kind: CallbackKind; logId: string; pickupType: 1 | 2 | null } | null {
+  const m = /^(confirm|cancel|carrier_yes|carrier_no|resend):([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?::([12]))?$/.exec(
     data || "",
   );
   if (!m) return null;
   return {
-    kind: m[1] as "confirm" | "cancel" | "carrier_yes" | "carrier_no",
+    kind: m[1] as CallbackKind,
+    // Với kind 'resend', logId mang id của dòng print_requests (không
+    // phải id log lệnh) — bên gọi rẽ nhánh trước khi tra bảng log.
     logId: m[2],
     // Chỉ nút Xác nhận mới mang kiểu gửi (:1 hãng tới lấy, :2 gửi
     // tại bưu cục); nút cũ chưa có hậu tố -> null, bên gọi mặc định 1.
@@ -536,11 +549,61 @@ export function parseCallbackData(
 }
 
 export function buildCallbackData(
-  kind: "confirm" | "cancel" | "carrier_yes" | "carrier_no",
+  kind: CallbackKind,
   logId: string,
   pickupType?: 1 | 2,
 ): string | null {
   const data = kind === "confirm" && pickupType ? `${kind}:${logId}:${pickupType}` : `${kind}:${logId}`;
   if (new TextEncoder().encode(data).length > CALLBACK_DATA_MAX_BYTES) return null;
   return data;
+}
+
+// --- Danh sách file in để gửi lại popup (/inlai) ---
+
+export interface PrintRequestRow {
+  id: string;
+  channel: string | null;
+  count: number | null;
+  shopeeCount: number | null;
+  tiktokCount: number | null;
+  status: string | null;
+  createdAt: string | null;
+  expiresAt: string | null;
+}
+
+export function resendRowLabel(row: PrintRequestRow, index: number): string {
+  const when = row.createdAt ? formatVnTime(row.createdAt) : "không rõ ngày";
+  const ch =
+    row.channel === "admin"
+      ? "Admin"
+      : row.channel === "shopee"
+      ? "Shopee"
+      : row.channel === "tiktok"
+      ? "TikTok"
+      : row.channel === "lazada"
+      ? "Lazada"
+      : "Cả 2 kênh";
+  const n = row.count ?? (row.shopeeCount ?? 0) + (row.tiktokCount ?? 0);
+  const st =
+    row.status === "pending" ? "đang chờ" : row.status === "printed" ? "đã in" : row.status || "";
+  const expired =
+    row.expiresAt && Date.now() > new Date(row.expiresAt).getTime() ? " (hết hạn link)" : "";
+  return `${index + 1}. ${when} — ${ch} ${n} đơn (${st})${expired}`;
+}
+
+export function buildResendListText(rows: PrintRequestRow[], targetEmail: string): string {
+  const lines = [`File in gần nhất cho ${targetEmail}:`];
+  rows.forEach((r, i) => lines.push(resendRowLabel(r, i)));
+  lines.push("", "Bấm In lại ở file muốn gửi lại popup.");
+  return lines.join("\n");
+}
+
+export function buildResendKeyboard(rows: PrintRequestRow[]): {
+  inline_keyboard: Array<Array<{ text: string; callback_data: string }>>;
+} {
+  return {
+    inline_keyboard: rows.map((r, i) => [
+      { text: `In lại #${i + 1}`, callback_data: `resend:${r.id}` },
+    ]),
+  };
 }
