@@ -27,7 +27,8 @@ import { PDFDocument } from 'https://esm.sh/pdf-lib@1.17.1';
 //   Nhanh.
 // Token Nhanh lấy từ system_configs (do nhanh-auth ghi khi Vinh cấu
 // hình ở Admin), không nằm trong code hay trả về frontend. Chỉ Tài
-// khoản Chủ được gọi (popup báo cáo đặc biệt vốn cũng chỉ owner mở).
+// khoản Chủ được gọi, TRỪ action 'history' (chỉ đọc) cho mọi tài khoản
+// đã đăng nhập dùng — popup chi tiết đơn trên mobile.
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -40,6 +41,201 @@ const SUPER_OWNER_EMAIL = 'contact.hotavinh@gmail.com';
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
 
+// Kênh bán -> appId sàn trên Nhanh (không phải appId của mình):
+// 42 Shopee -> 8195, 48 TikTok -> 8855, 41 Lazada -> 8142.
+const ECOM_APP_IDS: Record<number, number> = { 42: 8195, 48: 8855, 41: 8142 };
+
+// So sánh chuỗi không rò rỉ thời gian (dùng cho mã bí mật yêu cầu in).
+const timingSafeEqual = (a: string, b: string) => {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+};
+
+// Gửi 1 đơn sàn qua ecom/readytoship rồi lấy URL nhãn PDF qua
+// ecom/getprintlabel — đúng logic của action ecomReadyToShip, tách ra để
+// action createPrintRequest tái dùng. Trả về { result, appId } (appId để
+// caller ghi log). Nhãn lỗi thì đơn vẫn tính là gửi thành công (đã có mã
+// vận đơn), chỉ ghi labelError.
+const sendEcomOrder = async (callPos: any, supabaseAdmin: any, nhanhErr: any, orderId: number, pickupType: number) => {
+  // Edge chỉ nhận orderIds nên phải tra sale_channel từ bảng orders
+  // của mình trước khi gọi Nhanh.
+  let appIdForOrder: number | null = null;
+  try {
+    const { data: orderRow } = await supabaseAdmin
+      .from('orders')
+      .select('id, sale_channel')
+      .eq('id', orderId)
+      .maybeSingle();
+    if (orderRow) {
+      appIdForOrder = ECOM_APP_IDS[Number(orderRow.sale_channel)] ?? null;
+    }
+  } catch { /* Tra cứu lỗi thì coi như không tìm thấy đơn */ }
+  if (!appIdForOrder) {
+    return { result: { orderId, ok: false, existed: false, trackingNumber: null, labelUrl: null, labelError: null, error: 'Không tìm thấy đơn trong hệ thống hoặc kênh bán không phải Shopee/TikTok/Lazada.' }, appId: null };
+  }
+  try {
+    const r = await callPos('/ecom/readytoship', { appId: appIdForOrder, orderId: Number(orderId), orderPickupType: pickupType });
+    const alreadyHasTracking = r.errorCode === 'ERR_ECOM_ORDER_ALREADY_HAS_TRACKING_NUMBER';
+    if (r.code !== 1 && !alreadyHasTracking) {
+      return { result: { orderId, ok: false, existed: false, trackingNumber: null, labelUrl: null, labelError: null, error: nhanhErr(r) }, appId: appIdForOrder };
+    }
+    const existed = alreadyHasTracking;
+    const trackingNumber = r.data?.trackingNumber || null;
+    // Lấy nhãn PDF. Nhãn lỗi thì đơn vẫn tính là gửi thành công (đã có
+    // mã vận đơn), chỉ ghi labelError để giao diện báo lại.
+    // LƯU Ý 2026-11-09: lấy nhãn ngay sau readytoship hay bị RACE
+    // (Nhanh chưa kịp sinh nhãn) nên thử lại tối đa 3 lần, cách nhau
+    // ~3s; lần nào code 1 thì dừng ngay, chỉ giữ lỗi lần cuối.
+    let labelUrl: string | null = null;
+    let labelError: string | null = null;
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      try {
+        const lr = await callPos('/ecom/getprintlabel', { appId: appIdForOrder, orderId: Number(orderId) });
+        if (lr.code === 1) {
+          labelUrl = lr.data?.url || null;
+          labelError = null;
+          break;
+        }
+        labelError = nhanhErr(lr);
+      } catch (e: any) {
+        labelError = e?.message || 'Lỗi kết nối tới Nhanh.vn khi lấy nhãn.';
+      }
+      if (attempt < 3) await new Promise(r => setTimeout(r, 3000));
+    }
+    return { result: { orderId, ok: true, existed, trackingNumber, labelUrl, labelError, error: null }, appId: appIdForOrder };
+  } catch (e: any) {
+    return { result: { orderId, ok: false, existed: false, trackingNumber: null, labelUrl: null, labelError: null, error: e?.message || 'Lỗi kết nối tới Nhanh.vn.' }, appId: appIdForOrder };
+  }
+};
+
+// Gộp nhiều URL nhãn PDF sàn thành 1 file PDF duy nhất — đúng logic của
+// action ecomMergeLabels, tách ra để action createPrintRequest tái dùng.
+// Tải PDF song song theo cụm 10 URL/lượt, giữ đúng thứ tự; URL nào lỗi
+// thì bỏ qua. Ném Error khi đầu vào sai hoặc không tải được nhãn nào.
+const mergeLabelPdfs = async (labelUrls: string[]): Promise<Uint8Array> => {
+  if (!Array.isArray(labelUrls) || labelUrls.length < 1 || labelUrls.length > 200) {
+    throw new Error('labelUrls phải là mảng gồm 1 đến 200 URL nhãn PDF.');
+  }
+  const hasBad = labelUrls.some((u: unknown) => typeof u !== 'string' || (!u.startsWith('http://') && !u.startsWith('https://')));
+  if (hasBad) {
+    throw new Error('Mỗi phần tử trong labelUrls phải là chuỗi URL bắt đầu bằng http:// hoặc https://.');
+  }
+  // Tải trước tất cả PDF (song song 10 URL/lượt), giữ đúng thứ tự.
+  const urls = labelUrls as string[];
+  const pdfBytesList: (ArrayBuffer | null)[] = new Array(urls.length).fill(null);
+  for (let start = 0; start < urls.length; start += 10) {
+    const batch = urls.slice(start, start + 10);
+    const fetched = await Promise.all(batch.map(async (url) => {
+      try {
+        const res = await fetch(url);
+        if (!res.ok) return null;
+        return await res.arrayBuffer();
+      } catch { return null; }
+    }));
+    fetched.forEach((bytes, i) => { pdfBytesList[start + i] = bytes; });
+  }
+  const merged = await PDFDocument.create();
+  let mergedCount = 0;
+  for (const bytes of pdfBytesList) {
+    if (!bytes) continue;
+    try {
+      const src = await PDFDocument.load(bytes);
+      const pages = await merged.copyPages(src, src.getPageIndices());
+      pages.forEach((p) => merged.addPage(p));
+      mergedCount++;
+    } catch { /* Bỏ qua PDF lỗi, tiếp tục các URL còn lại */ }
+  }
+  if (mergedCount === 0) {
+    throw new Error('Không tải được nhãn PDF nào từ các URL đã cho.');
+  }
+  return await merged.save();
+};
+
+// Kiểm tra tham số kênh + giới hạn cho 2 action yêu cầu in.
+// channel: 'shopee' | 'tiktok' | 'both' (mặc định 'both').
+// limit: số nguyên dương tùy chọn; null = in tất cả đơn đủ điều kiện.
+const parseChannelLimit = (payload: any): { channel: string; limit: number | null; error?: string } => {
+  const rawChannel = typeof payload.channel === 'string' ? payload.channel.trim().toLowerCase() : 'both';
+  const channel = rawChannel === '' ? 'both' : rawChannel;
+  if (channel !== 'shopee' && channel !== 'tiktok' && channel !== 'both') {
+    return { channel: 'both', limit: null, error: "Kênh in (channel) chỉ nhận 'shopee', 'tiktok' hoặc 'both'." };
+  }
+  let limit: number | null = null;
+  if (payload.limit !== undefined && payload.limit !== null && String(payload.limit).trim() !== '') {
+    const n = Number(payload.limit);
+    if (!Number.isInteger(n) || n <= 0) {
+      return { channel, limit: null, error: 'Giới hạn số đơn (limit) phải là số nguyên dương. Ví dụ: 50.' };
+    }
+    limit = n;
+  }
+  return { channel, limit };
+};
+
+// Giới hạn hàng đợi in: tối đa 20 yêu cầu đang chờ cho 1 email nhận.
+// Vượt thì từ chối để người ở máy in in bớt rồi hãy tạo thêm.
+const PRINT_QUEUE_CAP = 20;
+
+// Luật chọn đơn in (đã chốt): Shopee (kênh 42) trạng thái 56 'Đã xác
+// nhận' + TikTok (kênh 48) trạng thái 57 'Chờ khách xác nhận', chỉ đơn
+// đủ hàng (nhóm printable của wms-allocation). Gọi wms-allocation để
+// tính phân bổ (giống hệt khi mở trang Đối soát) rồi lọc — không tự
+// tính lại tồn kho ở đây. LƯU Ý: wms-allocation chỉ xét đơn có trạng
+// thái nằm trong print_allowed_statuses (Admin > Lọc & Ưu tiên, mặc
+// định '54,55,56,42,40'); nếu 57 chưa có trong đó thì đơn TikTok sẽ
+// không bao giờ vào nhóm printable — cả preview lẫn create đều trả
+// cảnh báo trong `warnings` khi gặp trường hợp này.
+//
+// channel: 'shopee' chỉ lấy Shopee, 'tiktok' chỉ lấy TikTok, 'both'
+// lấy cả 2. limit: lấy N đơn ĐẦU TIÊN sau khi xếp cũ-trước; null là
+// lấy tất cả. Thứ tự "cũ nhất trước": wms-allocation xếp đơn theo
+// luật kéo thả của Admin (không chắc là cũ-trước) nên hàm này xếp
+// lại theo created_at tăng dần rồi mới cắt limit — đơn nào tạo trước
+// thì in trước. counts = số đơn ĐƯỢC CHỌN (sau khi cắt limit),
+// eligibleCounts = số đơn đủ điều kiện (trước khi cắt limit).
+const selectPrintOrders = async (supabaseAdmin: any, opts?: { channel?: string; limit?: number | null }) => {
+  const channel = opts?.channel || 'both';
+  const limit = opts?.limit ?? null;
+  const supabaseUrl = Deno.env.get('SUPABASE_URL') ?? '';
+  const serviceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '';
+  const allocRes = await fetch(`${supabaseUrl}/functions/v1/wms-allocation`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${serviceKey}`, 'apikey': serviceKey },
+    body: JSON.stringify({}),
+  });
+  if (!allocRes.ok) throw new Error('Không gọi được wms-allocation để tính đơn đủ hàng.');
+  const alloc = await allocRes.json().catch(() => ({}));
+  const printable: any[] = Array.isArray(alloc.printable) ? alloc.printable : [];
+  const inChannel = (o: any) => {
+    const ch = String(o.sale_channel);
+    const st = String(o.status);
+    if (channel === 'shopee') return ch === '42' && st === '56';
+    if (channel === 'tiktok') return ch === '48' && st === '57';
+    return (ch === '42' && st === '56') || (ch === '48' && st === '57');
+  };
+  const eligible = printable.filter(inChannel);
+  const sorted = [...eligible].sort((a: any, b: any) =>
+    new Date(a.created_at || 0).getTime() - new Date(b.created_at || 0).getTime());
+  const selected = limit !== null ? sorted.slice(0, limit) : sorted;
+  const countOf = (rows: any[]) => ({
+    shopee: rows.filter((o: any) => String(o.sale_channel) === '42').length,
+    tiktok: rows.filter((o: any) => String(o.sale_channel) === '48').length,
+    total: rows.length,
+  });
+  const counts = countOf(selected);
+  const eligibleCounts = countOf(eligible);
+  const warnings: string[] = [];
+  try {
+    const { data: cfg } = await supabaseAdmin.from('system_configs').select('value').eq('key', 'print_allowed_statuses').maybeSingle();
+    const allowedStatuses = String(cfg?.value || '54,55,56,42,40').split(',').map((s: string) => s.trim());
+    if (!allowedStatuses.includes('57')) {
+      warnings.push('Trạng thái 57 chưa nằm trong print_allowed_statuses (Admin > Lọc & Ưu tiên) nên đơn TikTok Chờ khách xác nhận chưa được tính đủ hàng.');
+    }
+  } catch { /* Không đọc được cấu hình thì bỏ qua cảnh báo */ }
+  return { selected, counts, eligibleCounts, warnings };
+};
+
 serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders });
 
@@ -50,15 +246,42 @@ serve(async (req) => {
       { auth: { persistSession: false } }
     );
 
-    // Xác thực owner bằng JWT của chính người gọi (như manage-users).
-    const token = (req.headers.get('Authorization') ?? '').replace('Bearer ', '');
-    const { data: { user }, error: authError } = await supabaseAdmin.auth.getUser(token);
-    if (authError || !user) {
-      return json({ success: false, message: 'Không thể xác thực phiên đăng nhập!' }, 401);
-    }
-    const isOwner = user.user_metadata?.is_owner === true || user.email === SUPER_OWNER_EMAIL;
-    if (!isOwner) {
-      return json({ success: false, message: 'Chỉ Tài khoản Chủ mới được dùng thao tác Nhanh.vn.' }, 403);
+    // Đọc action trước để phân luồng xác thực:
+    // - createPrintRequest / previewPrintRequest: Muse hoặc bot Telegram
+    //   gọi bằng mã bí mật chung (PRINT_REQUEST_SECRET), không có JWT
+    //   user — mã chỉ có hiệu lực cho 2 action này, không phải đường
+    //   tắt xác thực chung cho các action khác.
+    // - Các action còn lại: xác thực owner bằng JWT như trước.
+    const payload = await req.json().catch(() => ({}));
+    const { action } = payload;
+    const isPrintRequestAction = action === 'createPrintRequest' || action === 'previewPrintRequest';
+    let user: any = null;
+    if (isPrintRequestAction) {
+      // Mã bí mật: đọc từ body (bot Telegram gửi kèm) hoặc header
+      // Authorization Bearer (Muse gọi qua kho bảo mật) — chỉ 1 trong
+      // 2 là đủ. Header Bearer ở đây KHÔNG phải JWT user như các action
+      // khác, mà chính là mã bí mật chung.
+      const headerSecret = (req.headers.get('Authorization') ?? '').replace('Bearer ', '');
+      const secret = typeof payload.secret === 'string' && payload.secret
+        ? payload.secret
+        : headerSecret;
+      const expected = Deno.env.get('PRINT_REQUEST_SECRET') || '';
+      if (!expected || !timingSafeEqual(secret, expected)) {
+        return json({ success: false, message: 'Sai mã bí mật yêu cầu in.' }, 401);
+      }
+    } else {
+      // Xác thực owner bằng JWT của chính người gọi (như manage-users).
+      const token = (req.headers.get('Authorization') ?? '').replace('Bearer ', '');
+      const { data: { user: authUser }, error: authError } = await supabaseAdmin.auth.getUser(token);
+      if (authError || !authUser) {
+        return json({ success: false, message: 'Không thể xác thực phiên đăng nhập!' }, 401);
+      }
+      user = authUser;
+      const isOwner = user.user_metadata?.is_owner === true || user.email === SUPER_OWNER_EMAIL;
+      // Đọc action trước để miễn owner-check cho 'history' (chỉ đọc lịch sử).
+      if (!isOwner && action !== 'history') {
+        return json({ success: false, message: 'Chỉ Tài khoản Chủ mới được dùng thao tác Nhanh.vn.' }, 403);
+      }
     }
 
     // Ghi log thao tac don cho Owner check lai sau (bang admin_action_logs).
@@ -75,8 +298,6 @@ serve(async (req) => {
       } catch { /* Bo qua loi ghi log */ }
     };
 
-    const payload = await req.json().catch(() => ({}));
-    const { action } = payload;
     const orderIds: number[] = Array.isArray(payload.orderIds)
       ? payload.orderIds.map((v: unknown) => parseInt(String(v), 10)).filter((n: number) => !Number.isNaN(n))
       : (payload.orderId ? [parseInt(String(payload.orderId), 10)].filter((n: number) => !Number.isNaN(n)) : []);
@@ -85,8 +306,24 @@ serve(async (req) => {
     // chỉ cần productId, syncDeleted không cần tham số nào — cả hai
     // cũng không mang orderIds nên phải miễn kiểm tra này, nếu không
     // sẽ luôn trả 400 'Thiếu ID đơn hàng.'
-    if (action !== 'tags' && action !== 'sendHistory' && action !== 'productDetail' && action !== 'syncDeleted' && action !== 'ecomGetLabel' && action !== 'ecomMergeLabels' && action !== 'shopList' && orderIds.length === 0) {
+    if (action !== 'tags' && action !== 'sendHistory' && action !== 'productDetail' && action !== 'syncDeleted' && action !== 'ecomGetLabel' && action !== 'ecomMergeLabels' && action !== 'shopList' && action !== 'createPrintRequest' && action !== 'previewPrintRequest' && orderIds.length === 0) {
       return json({ success: false, message: 'Thiếu ID đơn hàng.' }, 400);
+    }
+
+    if (action === 'previewPrintRequest') {
+      // Chỉ đếm đơn in, KHÔNG gửi đơn, KHÔNG lấy nhãn, KHÔNG ghi DB —
+      // bot Telegram gọi action này để hiện bản tóm tắt trước khi người
+      // dùng bấm Xác nhận. Không cần token Nhanh nên đặt trước bước
+      // kiểm tra cấu hình Nhanh bên dưới. counts = số đơn sẽ in (sau
+      // khi cắt limit), eligibleCounts = số đơn đủ điều kiện.
+      const { channel, limit, error: paramErr } = parseChannelLimit(payload);
+      if (paramErr) return json({ success: false, message: paramErr }, 400);
+      try {
+        const { counts, eligibleCounts, warnings } = await selectPrintOrders(supabaseAdmin, { channel, limit });
+        return json({ success: true, counts, eligibleCounts, channel, limit, warnings });
+      } catch (e: any) {
+        return json({ success: false, message: e?.message || 'Không tính được đơn đủ hàng.' }, 500);
+      }
     }
 
     const { data: configs } = await supabaseAdmin
@@ -408,64 +645,15 @@ serve(async (req) => {
       if (pickupType !== 1 && pickupType !== 2) {
         return json({ success: false, message: 'orderPickupType chỉ nhận 1 (hãng tới lấy) hoặc 2 (gửi tại bưu cục).' }, 400);
       }
-      // Kênh bán -> appId sàn trên Nhanh (không phải appId của mình):
-      // 42 Shopee -> 8195, 48 TikTok -> 8855, 41 Lazada -> 8142.
-      const ECOM_APP_IDS: Record<number, number> = { 42: 8195, 48: 8855, 41: 8142 };
       const results: any[] = [];
       const appIdByOrder = new Map<number, number | null>();
+      // Gửi tuần tự từng đơn như trước đây (giữ nguyên hành vi của
+      // action này; luồng gửi song song theo cụm chỉ dùng trong
+      // createPrintRequest).
       for (const id of orderIds) {
-        // Edge chỉ nhận orderIds nên phải tra sale_channel từ bảng orders
-        // của mình trước khi gọi Nhanh.
-        let appIdForOrder: number | null = null;
-        try {
-          const { data: orderRow } = await supabaseAdmin
-            .from('orders')
-            .select('id, sale_channel')
-            .eq('id', id)
-            .maybeSingle();
-          if (orderRow) {
-            appIdForOrder = ECOM_APP_IDS[Number(orderRow.sale_channel)] ?? null;
-          }
-        } catch { /* Tra cứu lỗi thì coi như không tìm thấy đơn */ }
-        appIdByOrder.set(id, appIdForOrder);
-        if (!appIdForOrder) {
-          results.push({ orderId: id, ok: false, existed: false, trackingNumber: null, labelUrl: null, labelError: null, error: 'Không tìm thấy đơn trong hệ thống hoặc kênh bán không phải Shopee/TikTok/Lazada.' });
-          continue;
-        }
-        try {
-          const r = await callPos('/ecom/readytoship', { appId: appIdForOrder, orderId: Number(id), orderPickupType: pickupType });
-          const alreadyHasTracking = r.errorCode === 'ERR_ECOM_ORDER_ALREADY_HAS_TRACKING_NUMBER';
-          if (r.code !== 1 && !alreadyHasTracking) {
-            results.push({ orderId: id, ok: false, existed: false, trackingNumber: null, labelUrl: null, labelError: null, error: nhanhErr(r) });
-            continue;
-          }
-          const existed = alreadyHasTracking;
-          const trackingNumber = r.data?.trackingNumber || null;
-          // Lấy nhãn PDF. Nhãn lỗi thì đơn vẫn tính là gửi thành công
-          // (đã có mã vận đơn), chỉ ghi labelError để giao diện báo lại.
-          // LƯU Ý 2026-11-09: lấy nhãn ngay sau readytoship hay bị RACE
-          // (Nhanh chưa kịp sinh nhãn) nên thử lại tối đa 3 lần, cách
-          // nhau ~3s; lần nào code 1 thì dừng ngay, chỉ giữ lỗi lần cuối.
-          let labelUrl: string | null = null;
-          let labelError: string | null = null;
-          for (let attempt = 1; attempt <= 3; attempt++) {
-            try {
-              const lr = await callPos('/ecom/getprintlabel', { appId: appIdForOrder, orderId: Number(id) });
-              if (lr.code === 1) {
-                labelUrl = lr.data?.url || null;
-                labelError = null;
-                break;
-              }
-              labelError = nhanhErr(lr);
-            } catch (e: any) {
-              labelError = e?.message || 'Lỗi kết nối tới Nhanh.vn khi lấy nhãn.';
-            }
-            if (attempt < 3) await new Promise(r => setTimeout(r, 3000));
-          }
-          results.push({ orderId: id, ok: true, existed, trackingNumber, labelUrl, labelError, error: null });
-        } catch (e: any) {
-          results.push({ orderId: id, ok: false, existed: false, trackingNumber: null, labelUrl: null, labelError: null, error: e?.message || 'Lỗi kết nối tới Nhanh.vn.' });
-        }
+        const { result, appId } = await sendEcomOrder(callPos, supabaseAdmin, nhanhErr, id, pickupType);
+        appIdByOrder.set(id, appId);
+        results.push(result);
       }
       const okCount = results.filter((x) => x.ok).length;
       // Ghi 1 dòng lịch sử gửi (cùng bảng send_history với action 'send',
@@ -511,7 +699,6 @@ serve(async (req) => {
       if (!orderId) {
         return json({ success: false, message: 'Thiếu ID đơn hàng.' }, 400);
       }
-      const ECOM_APP_IDS: Record<number, number> = { 42: 8195, 48: 8855, 41: 8142 };
       let appIdForOrder: number | null = null;
       try {
         const { data: orderRow } = await supabaseAdmin
@@ -593,43 +780,13 @@ serve(async (req) => {
       // URL nào fetch lỗi hoặc parse lỗi thì bỏ qua, tiếp tục các URL
       // còn lại; tất cả đều lỗi thì trả 400. Trả về binary PDF, không
       // dùng helper json().
-      const labelUrls: unknown = payload.labelUrls;
-      if (!Array.isArray(labelUrls) || labelUrls.length < 1 || labelUrls.length > 200) {
-        return json({ success: false, message: 'labelUrls phải là mảng gồm 1 đến 200 URL nhãn PDF.' }, 400);
+      let pdfBytes: Uint8Array;
+      try {
+        pdfBytes = await mergeLabelPdfs(payload.labelUrls);
+      } catch (e: any) {
+        return json({ success: false, message: e?.message || 'Không gộp được nhãn PDF.' }, 400);
       }
-      const hasBad = labelUrls.some((u: unknown) => typeof u !== 'string' || (!u.startsWith('http://') && !u.startsWith('https://')));
-      if (hasBad) {
-        return json({ success: false, message: 'Mỗi phần tử trong labelUrls phải là chuỗi URL bắt đầu bằng http:// hoặc https://.' }, 400);
-      }
-      // Tải trước tất cả PDF (song song 10 URL/lượt), giữ đúng thứ tự.
-      const urls = labelUrls as string[];
-      const pdfBytesList: (ArrayBuffer | null)[] = new Array(urls.length).fill(null);
-      for (let start = 0; start < urls.length; start += 10) {
-        const batch = urls.slice(start, start + 10);
-        const fetched = await Promise.all(batch.map(async (url) => {
-          try {
-            const res = await fetch(url);
-            if (!res.ok) return null;
-            return await res.arrayBuffer();
-          } catch { return null; }
-        }));
-        fetched.forEach((bytes, i) => { pdfBytesList[start + i] = bytes; });
-      }
-      const merged = await PDFDocument.create();
-      let mergedCount = 0;
-      for (const bytes of pdfBytesList) {
-        if (!bytes) continue;
-        try {
-          const src = await PDFDocument.load(bytes);
-          const pages = await merged.copyPages(src, src.getPageIndices());
-          pages.forEach((p) => merged.addPage(p));
-          mergedCount++;
-        } catch { /* Bỏ qua PDF lỗi, tiếp tục các URL còn lại */ }
-      }
-      if (mergedCount === 0) {
-        return json({ success: false, message: 'Không tải được nhãn PDF nào từ các URL đã cho.' }, 400);
-      }
-      const pdfBytes = await merged.save();
+      // Giờ VN (UTC+7 cộng tay, KHÔNG dùng Intl timezone).
       // Giờ VN (UTC+7 cộng tay, KHÔNG dùng Intl timezone).
       const now = new Date(Date.now() + 7 * 3600 * 1000);
       const pad = (n: number) => String(n).padStart(2, '0');
@@ -641,6 +798,158 @@ serve(async (req) => {
           'Content-Disposition': `attachment; filename="phieu-gui-san-${stamp}.pdf"`,
         },
       });
+    }
+
+    if (action === 'createPrintRequest') {
+      // Tạo yêu cầu in đơn sàn từ xa (Muse hoặc bot Telegram gọi bằng mã
+      // bí mật PRINT_REQUEST_SECRET, xem đầu file). Luồng:
+      // 1. Chọn đơn đủ hàng theo luật đã chốt (Shopee 42/56, TikTok
+      //    48/57, theo kênh + giới hạn yêu cầu, đơn cũ nhất trước)
+      //    qua selectPrintOrders.
+      // 2. Gửi từng đơn sang sàn qua ecom/readytoship + lấy nhãn
+      //    (tái dùng sendEcomOrder), song song theo cụm 6 đơn/lượt —
+      //    cùng cỡ pool với bulk send ở OrderReport (runPool(ids, 6)),
+      //    vì gửi tuần tự cả lô lớn sẽ vượt giới hạn thời gian của edge.
+      // 3. Gộp nhãn thành PDF (tối đa 200 URL/file; trên 200 đơn thì
+      //    tách nhiều file), upload lên bucket Storage 'print-jobs',
+      //    tạo liên kết ký hạn 3 ngày.
+      // 4. Ghi 1 dòng vào bảng print_requests (HÀNG ĐỢI: yêu cầu mới
+      //    XẾP SAU yêu cầu cũ chưa in, không thay thế; tối đa 20 file
+      //    đang chờ cho 1 email). Máy in thấy popup khi đăng nhập
+      //    đúng email nhận, in lần lượt từ file cũ nhất.
+      // Không ghi admin_action_logs ở đây (không có user JWT); lịch sử
+      // gửi vẫn ghi vào send_history như ecomReadyToShip.
+      const targetEmail = typeof payload.targetEmail === 'string' ? payload.targetEmail.trim() : '';
+      if (!targetEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(targetEmail)) {
+        return json({ success: false, message: 'Thiếu email tài khoản nhận yêu cầu in.' }, 400);
+      }
+      const { channel, limit, error: paramErr } = parseChannelLimit(payload);
+      if (paramErr) return json({ success: false, message: paramErr }, 400);
+      const createdBy = typeof payload.createdBy === 'string' && payload.createdBy.trim()
+        ? payload.createdBy.trim()
+        : `print-request:${targetEmail}`;
+      const pickupType = payload.orderPickupType === undefined || payload.orderPickupType === null
+        ? 1
+        : parseInt(String(payload.orderPickupType), 10);
+      if (pickupType !== 1 && pickupType !== 2) {
+        return json({ success: false, message: 'orderPickupType chỉ nhận 1 (hãng tới lấy) hoặc 2 (gửi tại bưu cục).' }, 400);
+      }
+
+      // 0. Hàng đợi: từ chối khi email này đã có 20 file chờ in.
+      try {
+        const { count: pendingCount, error: countErr } = await supabaseAdmin
+          .from('print_requests')
+          .select('id', { count: 'exact', head: true })
+          .eq('target_email', targetEmail)
+          .eq('status', 'pending');
+        if (countErr) throw countErr;
+        if ((pendingCount ?? 0) >= PRINT_QUEUE_CAP) {
+          return json({ success: false, message: `Đã có ${PRINT_QUEUE_CAP} file chờ in cho email này, in bớt rồi hãy tạo thêm.`, count: 0, orderIds: [], failed: [] }, 400);
+        }
+      } catch (e: any) {
+        return json({ success: false, message: 'Không kiểm tra được hàng đợi in, thử lại sau.', count: 0, orderIds: [], failed: [] }, 500);
+      }
+
+      // 1. Chọn đơn.
+      let selection: { selected: any[]; counts: { shopee: number; tiktok: number; total: number }; eligibleCounts: { shopee: number; tiktok: number; total: number }; warnings: string[] };
+      try {
+        selection = await selectPrintOrders(supabaseAdmin, { channel, limit });
+      } catch (e: any) {
+        return json({ success: false, message: e?.message || 'Không tính được đơn đủ hàng.' }, 500);
+      }
+      const { selected, warnings } = selection;
+      if (selected.length === 0) {
+        const noOrderMsg = channel === 'shopee'
+          ? 'Không có đơn Shopee Đã xác nhận nào đang đủ hàng.'
+          : channel === 'tiktok'
+          ? 'Không có đơn TikTok Chờ khách xác nhận nào đang đủ hàng.'
+          : 'Không có đơn Shopee Đã xác nhận / TikTok Chờ khách xác nhận nào đang đủ hàng.';
+        return json({ success: false, message: noOrderMsg, count: 0, orderIds: [], failed: [], warnings });
+      }
+
+      // 2. Gửi đơn + lấy nhãn.
+      const results: any[] = [];
+      for (let start = 0; start < selected.length; start += 6) {
+        const chunk = selected.slice(start, start + 6);
+        const sent = await Promise.all(chunk.map((o: any) => sendEcomOrder(callPos, supabaseAdmin, nhanhErr, Number(o.id), pickupType)));
+        sent.forEach(({ result }) => {
+          results.push(result);
+        });
+      }
+      const sentOk = results.filter((r) => r.ok);
+      const failed = results.filter((r) => !r.ok).map((r) => ({ orderId: r.orderId, error: r.error || null }));
+      const sentIds = new Set(sentOk.map((r) => Number(r.orderId)));
+      const sentOrders = selected.filter((o: any) => sentIds.has(Number(o.id)));
+      const shopeeCount = sentOrders.filter((o: any) => String(o.sale_channel) === '42').length;
+      const tiktokCount = sentOrders.filter((o: any) => String(o.sale_channel) === '48').length;
+      // Ghi 1 dòng lịch sử gửi (cùng bảng send_history với ecomReadyToShip).
+      try {
+        await supabaseAdmin.from('send_history').insert({
+          created_by: createdBy,
+          source: 'print-request',
+          total_count: results.length,
+          ok_count: sentOk.length,
+          fail_count: failed.length,
+          skipped_count: 0,
+          items: results,
+          skipped_ids: [],
+        });
+      } catch { /* Bỏ qua lỗi ghi lịch sử */ }
+      const labelUrls: string[] = sentOk.map((r) => r.labelUrl).filter((u: unknown): u is string => typeof u === 'string' && !!u);
+      if (labelUrls.length === 0) {
+        return json({ success: false, message: 'Đã gửi đơn nhưng không lấy được nhãn PDF nào.', count: 0, orderIds: [], failed, warnings });
+      }
+
+      // 3. Gộp nhãn + upload Storage + tạo liên kết ký hạn 3 ngày.
+      const requestId = crypto.randomUUID();
+      const now = new Date();
+      const createdAt = now.toISOString();
+      const expiresAt = new Date(now.getTime() + 3 * 24 * 3600 * 1000).toISOString();
+      const printUrls: string[] = [];
+      for (let ci = 0; ci * 200 < labelUrls.length; ci++) {
+        const urls = labelUrls.slice(ci * 200, ci * 200 + 200);
+        let pdfBytes: Uint8Array;
+        try {
+          pdfBytes = await mergeLabelPdfs(urls);
+        } catch (e: any) {
+          return json({ success: false, message: e?.message || 'Không gộp được nhãn PDF.', count: 0, orderIds: [], failed, warnings }, 500);
+        }
+        const path = `print-requests/${requestId}-${ci + 1}.pdf`;
+        const { error: uploadErr } = await supabaseAdmin.storage.from('print-jobs').upload(path, pdfBytes, { contentType: 'application/pdf', upsert: false });
+        if (uploadErr) {
+          return json({ success: false, message: `Không tải được file nhãn lên kho in: ${uploadErr.message}`, count: 0, orderIds: [], failed, warnings }, 500);
+        }
+        const { data: signed, error: signErr } = await supabaseAdmin.storage.from('print-jobs').createSignedUrl(path, 3 * 24 * 3600);
+        if (signErr || !signed?.signedUrl) {
+          return json({ success: false, message: 'Không tạo được liên kết in có hạn cho file nhãn.', count: 0, orderIds: [], failed, warnings }, 500);
+        }
+        printUrls.push(signed.signedUrl);
+      }
+
+      // 4. Ghi yêu cầu in vào HÀNG ĐỢI (bảng print_requests, file PDF ở
+      // Storage, DB chỉ lưu link + thông tin). Yêu cầu mới xếp sau các
+      // yêu cầu cũ chưa in, không thay thế chúng.
+      const orderIds = sentOk.map((r) => Number(r.orderId));
+      const reqRow = {
+        id: requestId,
+        target_email: targetEmail,
+        order_ids: orderIds,
+        print_url: printUrls[0],
+        print_urls: printUrls,
+        count: orderIds.length,
+        shopee_count: shopeeCount,
+        tiktok_count: tiktokCount,
+        channel,
+        created_by: createdBy,
+        created_at: createdAt,
+        expires_at: expiresAt,
+        status: 'pending',
+      };
+      const { error: insertErr } = await supabaseAdmin.from('print_requests').insert(reqRow);
+      if (insertErr) {
+        return json({ success: false, message: `Không ghi được yêu cầu in vào hàng đợi: ${insertErr.message}`, count: 0, orderIds: [], failed, warnings }, 500);
+      }
+      return json({ success: true, requestId, count: orderIds.length, shopeeCount, tiktokCount, channel, orderIds, failed, printUrl: printUrls[0], printUrls, warnings });
     }
 
     if (action === 'shopList') {

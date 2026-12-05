@@ -1,6 +1,7 @@
 import { useEffect, useState, useRef } from 'react';
 import { Link, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { supabase } from '../lib/supabase';
+import { filterPendingQueue, markPrintRequestDoneLocal, readDonePrintRequestIds, remainingQueueCount, toPrintRequestView } from '../utils/printQueue';
 import UserAvatar from './UserAvatar';
 import { isAdminRole, isSuperAdminRole } from '../lib/roles';
 import { sessionRevokedKey, isRevokedAfterLogin } from '../lib/session';
@@ -128,6 +129,13 @@ export default function Layout() {
   
   // Thông báo Global System
   const [globalNotif, setGlobalNotif] = useState(null);
+  // Hàng đợi in đơn sàn từ xa (bảng print_requests): chỉ hiện file của
+  // email tài khoản đang đăng nhập, file cũ nhất trước. Popup chỉ tắt
+  // khi người dùng bấm In (hoặc Đóng khi link đã hết hạn); load lại
+  // trang mà chưa in thì popup hiện lại file cũ nhất còn chờ.
+  const [printQueue, setPrintQueue] = useState([]);
+  const printRequest = printQueue.length > 0 ? printQueue[0] : null;
+  const [isPrintClosing, setIsPrintClosing] = useState(false);
   const [dontShowAgain, setDontShowAgain] = useState(false);
   const [isNotifClosing, setIsNotifClosing] = useState(false);
   const [bannerNotif, setBannerNotif] = useState(null);
@@ -221,6 +229,26 @@ export default function Layout() {
   };
   refreshPermsRef.current = refreshPermsFromServer;
 
+  // Tải hàng đợi in đang chờ của email đang đăng nhập (file cũ nhất
+  // trước). RLS trên bảng print_requests đã giới hạn chỉ trả file của
+  // chính user này; so sánh email không phân biệt hoa/thường ở đây
+  // để không lỡ file khi email lúc tạo yêu cầu khác hoa/thường.
+  const loadPrintQueue = async () => {
+    const me = userRef.current;
+    const myEmail = String(me?.email || '').trim().toLowerCase();
+    if (!myEmail) { setPrintQueue([]); return; }
+    try {
+      const { data, error } = await supabase
+        .from('print_requests')
+        .select('*')
+        .eq('status', 'pending')
+        .order('created_at', { ascending: true });
+      if (error || !Array.isArray(data)) return;
+      const mine = data.filter((r) => String(r.target_email || '').trim().toLowerCase() === myEmail);
+      setPrintQueue(filterPendingQueue(mine.map(toPrintRequestView), readDonePrintRequestIds()));
+    } catch { /* Giữ queue cũ, không crash giao diện */ }
+  };
+
   useEffect(() => {
     const fetchUserAndConfigs = async () => {
       const { data: { user } } = await supabase.auth.getUser();
@@ -301,6 +329,8 @@ export default function Layout() {
           });
         }
         setFeatureLocks(loadedLocks);
+        // Hàng đợi in: tải 1 lần lúc đăng nhập, realtime cập nhật sau.
+        loadPrintQueue();
         // Luu cache quyen hien thi cho lan load sau (key theo user id).
         writePermCache(user.id, {
           role: user.user_metadata?.role || 'user',
@@ -444,12 +474,21 @@ export default function Layout() {
         }
       ).subscribe();
 
+    // REALTIME HÀNG ĐỢI IN: có file mới / file đổi trạng thái thì tải
+    // lại queue (kênh riêng cho bảng print_requests; RLS chỉ đẩy
+    // thay đổi của file thuộc email user này).
+    const printChannel = supabase.channel('print_requests_listener')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'print_requests' },
+        () => { loadPrintQueue(); })
+      .subscribe();
+
     return () => {
       clearInterval(intervalId);
       clearInterval(presenceIntervalId);
       window.removeEventListener('focus', onFocus);
       subscription.unsubscribe();
       supabase.removeChannel(channel);
+      supabase.removeChannel(printChannel);
     };
   }, [navigate]);
 
@@ -486,6 +525,46 @@ export default function Layout() {
       }
       setGlobalNotif(null);
       setIsNotifClosing(false);
+    }, 300);
+  };
+
+  // Popup in chỉ tắt khi người dùng bấm In (hoặc Đóng khi link đã hết
+  // hạn). Không có nút "Để sau": load lại trang mà chưa in thì popup
+  // hiện lại file cũ nhất còn chờ. In xong 1 file thì popup chuyển
+  // sang file tiếp theo trong hàng đợi; hết file thì popup mới tắt.
+  const markPrintRequestDone = async () => {
+    if (!printRequest) return;
+    const doneId = String(printRequest.id);
+    // localStorage là dự phòng để load lại trang không hiện lại file
+    // này nếu cập nhật DB lỗi.
+    markPrintRequestDoneLocal(doneId);
+    // Đánh dấu 'printed' trên DB để file rời khỏi hàng đợi
+    // (best-effort: lỗi thì localStorage vẫn ẩn file này).
+    try {
+      await supabase.from('print_requests').update({ status: 'printed' }).eq('id', doneId);
+    } catch { /* bỏ qua, đã có localStorage */ }
+    setPrintQueue((prev) => prev.filter((r) => String(r.id) !== doneId));
+  };
+
+  const handleClosePrintRequest = () => {
+    // Chỉ dùng cho trạng thái link hết hạn (không in được nữa).
+    setIsPrintClosing(true);
+    setTimeout(async () => {
+      await markPrintRequestDone();
+      setIsPrintClosing(false);
+    }, 300);
+  };
+
+  const handlePrintNow = () => {
+    if (!printRequest) return;
+    const urls = Array.isArray(printRequest.printUrls) && printRequest.printUrls.length > 0
+      ? printRequest.printUrls
+      : (printRequest.printUrl ? [printRequest.printUrl] : []);
+    urls.forEach((u) => window.open(u, '_blank'));
+    setIsPrintClosing(true);
+    setTimeout(async () => {
+      await markPrintRequestDone();
+      setIsPrintClosing(false);
     }, 300);
   };
 
@@ -1236,6 +1315,78 @@ export default function Layout() {
                       Đã hiểu
                     </button>
                   </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {printRequest && (
+          <div className={`fixed inset-0 z-[200] flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-sm animate-in fade-in duration-300 ${isPrintClosing ? 'pointer-events-none' : ''}`}>
+            <div className={`bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-lg overflow-hidden ${isPrintClosing ? 'animate-notif-out' : 'animate-notif-in'}`}>
+              <div className="px-8 py-6 flex items-start justify-between border-b relative overflow-hidden bg-gradient-to-r from-slate-50 to-slate-50 border-slate-200">
+                <div className="absolute -right-4 -top-4 w-24 h-24 rounded-full opacity-10 blur-xl bg-slate-400" />
+
+                <div className="flex items-center gap-4 relative z-10">
+                  <div className="w-14 h-14 rounded-2xl flex items-center justify-center shadow-lg shrink-0 bg-gradient-to-br from-slate-600 to-slate-700 text-white">
+                    <Printer size={26} strokeWidth={2} />
+                  </div>
+                  <div>
+                    <span className="text-xs font-bold uppercase tracking-[0.2em] block mb-1 text-slate-400">
+                      Yêu cầu in đơn
+                    </span>
+                    <h3 className="text-2xl font-bold text-slate-800 leading-tight">
+                      In đơn sàn đủ hàng
+                    </h3>
+                  </div>
+                </div>
+              </div>
+
+              <div className="p-8">
+                {printRequest.expired ? (
+                  <div className="text-slate-600 text-[15px] font-medium leading-relaxed mb-8">
+                    Liên kết in đã hết hạn (chỉ có hiệu lực 3 ngày). Nhờ người tạo yêu cầu in lại.
+                  </div>
+                ) : (
+                  <>
+                    <div className="text-slate-600 text-[15px] font-medium leading-relaxed mb-6">
+                      Có {printRequest.count} đơn sàn đã gửi xong, nhãn đã gộp sẵn thành file PDF — bấm In ngay để mở file và in.
+                    </div>
+
+                    <div className="flex gap-3 mb-8">
+                      <div className="flex-1 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3">
+                        <div className="text-xs font-bold uppercase tracking-wider text-slate-400">Shopee</div>
+                        <div className="text-2xl font-bold text-slate-800">{printRequest.shopeeCount ?? 0} đơn</div>
+                      </div>
+                      <div className="flex-1 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3">
+                        <div className="text-xs font-bold uppercase tracking-wider text-slate-400">TikTok</div>
+                        <div className="text-2xl font-bold text-slate-800">{printRequest.tiktokCount ?? 0} đơn</div>
+                      </div>
+                    </div>
+                    {remainingQueueCount(printQueue) > 0 && (
+                      <div className="text-xs text-slate-400 font-medium -mt-4 mb-6">
+                        Còn {remainingQueueCount(printQueue)} file chờ in
+                      </div>
+                    )}
+                  </>
+                )}
+
+                <div className="border-t border-slate-100 pt-6 flex flex-col sm:flex-row items-center justify-end gap-3">
+                  {printRequest.expired ? (
+                    <button
+                      onClick={handleClosePrintRequest}
+                      className="w-full sm:w-auto px-8 py-3.5 text-white font-bold rounded-2xl shadow-lg transition-all duration-300 hover:shadow-xl active:scale-95 bg-gradient-to-r from-slate-700 to-slate-800 hover:from-slate-800 hover:to-slate-900"
+                    >
+                      Đóng
+                    </button>
+                  ) : (
+                    <button
+                      onClick={handlePrintNow}
+                      className="w-full sm:w-auto px-8 py-3.5 text-white font-bold rounded-2xl shadow-lg transition-all duration-300 hover:shadow-xl active:scale-95 bg-gradient-to-r from-slate-700 to-slate-800 hover:from-slate-800 hover:to-slate-900"
+                    >
+                      In ngay
+                    </button>
+                  )}
                 </div>
               </div>
             </div>

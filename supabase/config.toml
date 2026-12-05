@@ -87,3 +87,9 @@ enabled = true
 verify_jwt = false
 import_map = "./functions/nhanh-order-actions/deno.json"
 entrypoint = "./functions/nhanh-order-actions/index.ts"
+
+[functions.telegram-bot]
+enabled = true
+verify_jwt = false
+import_map = "./functions/telegram-bot/deno.json"
+entrypoint = "./functions/telegram-bot/index.ts"
