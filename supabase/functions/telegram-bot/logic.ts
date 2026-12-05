@@ -322,7 +322,7 @@ export function buildPreviewText(
   }
   lines.push(`Máy in: ${targetEmail}`);
   for (const w of warnings || []) lines.push(`Lưu ý: ${w}`);
-  lines.push("", "Bấm Xác nhận để gửi đơn sang sàn và tạo yêu cầu in.");
+  lines.push("", "Chọn kiểu gửi ở nút bên dưới để gửi đơn sang sàn và tạo yêu cầu in.");
   return lines.join("\n");
 }
 
@@ -332,11 +332,17 @@ export function buildConfirmKeyboard(logId: string): {
   return {
     inline_keyboard: [
       [
-        { text: "Xác nhận gửi + in", callback_data: `confirm:${logId}` },
-        { text: "Hủy", callback_data: `cancel:${logId}` },
+        { text: "Đến lấy + in", callback_data: `confirm:${logId}:1` },
+        { text: "Bưu cục + in", callback_data: `confirm:${logId}:2` },
       ],
+      [{ text: "Hủy", callback_data: `cancel:${logId}` }],
     ],
   };
+}
+
+// Nhãn kiểu gửi đơn sàn: 1 = hãng tới lấy, 2 = gửi tại bưu cục.
+export function pickupTypeLabel(pickupType?: number | null): string {
+  return pickupType === 2 ? "Gửi tại bưu cục" : "Hãng đến lấy";
 }
 
 // --- In đúng 1 đơn theo mã (/in <mã đơn>) ---
@@ -388,15 +394,15 @@ export function buildSinglePreviewText(
   if (order.createdBy) lines.push(`Người tạo: ${order.createdBy}`);
   lines.push(`Máy in: ${targetEmail}`);
   if (order.kind === "platform") {
-    lines.push("", "Bấm Xác nhận để gửi đơn sang sàn và tạo yêu cầu in.");
+    lines.push("", "Chọn kiểu gửi ở nút bên dưới để gửi đơn sang sàn và tạo yêu cầu in.");
   } else {
     lines.push("", "Đơn admin: gửi đơn sang ĐVVC không?");
   }
   return lines.join("\n");
 }
 
-// Nút hỏi gửi ĐVVC cho đơn admin: Có -> gửi sang hãng rồi in bill
-// K80; Không -> in bill K80 luôn; Hủy -> thôi không in.
+// Nút hỏi gửi ĐVVC cho đơn admin: Có -> gửi sang hãng rồi in qua
+// Nhanh.vn khổ K80; Không -> in qua Nhanh.vn khổ K80 luôn; Hủy -> thôi.
 export function buildCarrierKeyboard(logId: string): {
   inline_keyboard: Array<Array<{ text: string; callback_data: string }>>;
 } {
@@ -404,7 +410,7 @@ export function buildCarrierKeyboard(logId: string): {
     inline_keyboard: [
       [
         { text: "Có, gửi sang ĐVVC", callback_data: `carrier_yes:${logId}` },
-        { text: "Không, in bill luôn", callback_data: `carrier_no:${logId}` },
+        { text: "Không, in luôn", callback_data: `carrier_no:${logId}` },
       ],
       [{ text: "Hủy", callback_data: `cancel:${logId}` }],
     ],
@@ -420,6 +426,7 @@ export interface SingleCreatedResult {
   channel?: string;
   carrierCode?: string | null;
   sentToCarrier?: boolean;
+  pickupType?: number;
 }
 
 // Kết quả tạo yêu cầu in 1 đơn: đơn sàn in nhãn (link hạn 3 ngày),
@@ -440,6 +447,7 @@ export function buildSingleCreatedText(
   } else {
     lines.push(
       `Nhãn sàn${result.carrierCode ? `, mã vận đơn ${result.carrierCode}` : ""}.`,
+      `Kiểu gửi: ${pickupTypeLabel(result.pickupType ?? 1)}.`,
     );
   }
   if (result.requestId) lines.push(`Mã yêu cầu: ${result.requestId}`);
@@ -466,6 +474,7 @@ export interface CreatedResult {
   filterOn?: boolean;
   carrier?: string | null;
   untilDate?: string | null;
+  pickupType?: number;
 }
 
 export function buildCreatedText(
@@ -498,6 +507,7 @@ export function buildCreatedText(
       `Kênh: ${result.channel === "shopee" ? "Shopee" : "TikTok"}`,
     );
   }
+  lines.splice(2, 0, `Kiểu gửi: ${pickupTypeLabel(result.pickupType ?? 1)}.`);
   const failed = result.failed || [];
   if (failed.length > 0) {
     const shown = failed.slice(0, 10).map((f) => String(f.orderId)).join(", ");
@@ -511,19 +521,26 @@ export function buildCreatedText(
 
 export function parseCallbackData(
   data: string,
-): { kind: "confirm" | "cancel" | "carrier_yes" | "carrier_no"; logId: string } | null {
-  const m = /^(confirm|cancel|carrier_yes|carrier_no):([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/.exec(
+): { kind: "confirm" | "cancel" | "carrier_yes" | "carrier_no"; logId: string; pickupType: 1 | 2 | null } | null {
+  const m = /^(confirm|cancel|carrier_yes|carrier_no):([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?::([12]))?$/.exec(
     data || "",
   );
   if (!m) return null;
-  return { kind: m[1] as "confirm" | "cancel" | "carrier_yes" | "carrier_no", logId: m[2] };
+  return {
+    kind: m[1] as "confirm" | "cancel" | "carrier_yes" | "carrier_no",
+    logId: m[2],
+    // Chỉ nút Xác nhận mới mang kiểu gửi (:1 hãng tới lấy, :2 gửi
+    // tại bưu cục); nút cũ chưa có hậu tố -> null, bên gọi mặc định 1.
+    pickupType: m[1] === "confirm" && m[3] ? Number(m[3]) as 1 | 2 : null,
+  };
 }
 
 export function buildCallbackData(
   kind: "confirm" | "cancel" | "carrier_yes" | "carrier_no",
   logId: string,
+  pickupType?: 1 | 2,
 ): string | null {
-  const data = `${kind}:${logId}`;
+  const data = kind === "confirm" && pickupType ? `${kind}:${logId}:${pickupType}` : `${kind}:${logId}`;
   if (new TextEncoder().encode(data).length > CALLBACK_DATA_MAX_BYTES) return null;
   return data;
 }

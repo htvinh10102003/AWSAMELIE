@@ -809,6 +809,9 @@ async function handleCallback(env: Env, sb: any, query: any) {
   await answer("Đang xử lý...");
   const targetEmail = String(row.target_email || "");
   const createdBy = `telegram:${presser.username || presser.id}`;
+  // Kiểu gửi đơn sàn do người bấm chọn ở nút Xác nhận (:1 hãng tới
+  // lấy, :2 gửi tại bưu cục); nút cũ không có hậu tố thì mặc định 1.
+  const pickupType = parsed.kind === "confirm" ? (parsed.pickupType ?? 1) : 1;
   // Đơn lẻ (log có order_id): nút Xác nhận (đơn sàn) hoặc Có/Không
   // gửi ĐVVC (đơn admin) đều đi qua createSinglePrintRequest.
   const isSingle = !!row.order_id;
@@ -835,13 +838,13 @@ async function handleCallback(env: Env, sb: any, query: any) {
       result = await callPrintAction(env, "createSinglePrintRequest", {
         targetEmail,
         createdBy,
-        orderPickupType: 1,
+        orderPickupType: pickupType,
         orderId: String(row.order_id),
         sendToCarrier,
       });
       text = buildSingleCreatedText(
         result
-          ? { ...result, orderId: result.orderId || row.order_id }
+          ? { ...result, orderId: result.orderId || row.order_id, pickupType }
           : { success: false, message: "Không gọi được dịch vụ in." },
         targetEmail,
       );
@@ -850,7 +853,7 @@ async function handleCallback(env: Env, sb: any, query: any) {
       result = await callPrintAction(env, "createPrintRequest", {
         targetEmail,
         createdBy,
-        orderPickupType: 1,
+        orderPickupType: pickupType,
         channel: row.channel || "both",
         limit: row.limit_count ?? null,
         carrier: row.carrier || null,
@@ -858,7 +861,7 @@ async function handleCallback(env: Env, sb: any, query: any) {
       });
       text = buildCreatedText(
         result
-          ? { ...result, channel: result.channel || row.channel || "both" }
+          ? { ...result, channel: result.channel || row.channel || "both", pickupType }
           : { success: false, message: "Không gọi được dịch vụ in." },
         targetEmail,
       );
