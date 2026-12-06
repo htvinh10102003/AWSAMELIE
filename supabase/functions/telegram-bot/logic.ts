@@ -202,6 +202,7 @@ export interface BotCommand {
 
 export const USER_COMMANDS: BotCommand[] = [
   { command: "start", description: "Bắt đầu / xem trạng thái và lệnh dùng được" },
+  { command: "help", description: "Xem hướng dẫn chi tiết các lệnh" },
   { command: "kiemtra", description: "Đếm số đơn đủ hàng để in (không tạo gì)" },
   { command: "inlai", description: "Gửi lại popup in cho file đã in" },
 ];
@@ -282,6 +283,41 @@ export function buildHelpText(role: Role): string {
     "<code>/setting loc on|off</code> — chỉ in đơn chưa có mã vận đơn (bật/tắt lọc)",
     "<code>/setnhom</code> — gửi trong nhóm để cho phép bot hoạt động trong nhóm đó",
   );
+  return lines.join("\n");
+}
+
+// Hướng dẫn chi tiết (/help): ghi rõ lệnh nào cho ai (người dùng /
+// admin) và dùng được ở đâu (chat riêng / nhóm). Lệnh bọc <code> để
+// bấm vào không gửi luôn; gửi kèm parse_mode HTML.
+export function buildDetailedHelpText(role: Role): string {
+  const lines = [
+    "HƯỚNG DẪN DÙNG BOT",
+    "Gõ lệnh bằng tay rồi bấm gửi — bấm vào lệnh trong bảng sẽ gửi luôn, không sửa được tham số.",
+    "",
+    "LỆNH IN ĐƠN — mọi người được phép, dùng được cả chat riêng và nhóm đã đăng ký:",
+    "<code>/in</code> [giới hạn] [ĐVVC] [ngày dd/mm/yyyy] [email] — xem trước rồi xác nhận gửi + in cả 2 sàn",
+    "<code>/inshopee</code> [giới hạn] [ĐVVC] [ngày] [email] — chỉ in đơn Shopee Đã xác nhận",
+    "<code>/intiktok</code> [giới hạn] [ĐVVC] [ngày] [email] — chỉ in đơn TikTok Chờ khách xác nhận",
+    "<code>/in</code> &lt;mã đơn&gt; — in đúng 1 đơn theo mã trên trang Đối soát (vd: <code>/in 898312368</code>). Đơn sàn thì gửi sang sàn lấy nhãn; đơn admin thì hỏi có gửi sang ĐVVC không rồi in qua Nhanh.vn khổ K80.",
+    "<code>/kiemtra</code> [ĐVVC] [ngày dd/mm/yyyy] — chỉ đếm số đơn đủ hàng, không tạo gì",
+    "<code>/inlai</code> [email] — gửi lại popup in cho file đã in",
+    "Ví dụ: <code>/inshopee 50</code> — chỉ in 50 đơn Shopee cũ nhất. <code>/inshopee GHN 05/12/2026</code> — chỉ in đơn GHN tạo đến hết 05/12. Không ghi giới hạn thì in tất cả.",
+    "",
+    role === "admin"
+      ? "LỆNH QUẢN LÝ — chỉ admin, chỉ dùng trong chat riêng (không dùng trong nhóm):"
+      : "LỆNH QUẢN LÝ — chỉ admin (bạn không phải admin nên không dùng được các lệnh này), chỉ dùng trong chat riêng (không dùng trong nhóm):",
+    "<code>/adduser</code> &lt;id&gt; — thêm người được dùng bot",
+    "<code>/removeuser</code> &lt;id&gt; — xóa người dùng",
+    "<code>/addadmin</code> &lt;id&gt; — thêm admin (chỉ admin chính)",
+    "<code>/removeadmin</code> &lt;id&gt; — hạ quyền admin về người dùng",
+    "<code>/listusers</code> — xem danh sách người dùng",
+    "<code>/lichsu</code> — xem 20 lệnh gần nhất",
+    "<code>/setting</code> &lt;email&gt; — đặt email máy in mặc định (không kèm email thì xem email hiện tại)",
+    "<code>/setting loc on|off</code> — chỉ in đơn chưa có mã vận đơn (bật/tắt lọc)",
+    "",
+    "RIÊNG CHO NHÓM — chỉ admin, gửi trong nhóm cần đăng ký:",
+    "<code>/setnhom</code> — cho phép bot hoạt động trong nhóm đó (gửi lệnh này trong nhóm, không gửi trong chat riêng).",
+  ];
   return lines.join("\n");
 }
 

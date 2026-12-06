@@ -7,6 +7,7 @@ import {
   USER_COMMANDS,
   buildCarrierKeyboard,
   buildConfirmKeyboard,
+  buildDetailedHelpText,
   buildCreatedText,
   buildResendKeyboard,
   buildResendListText,
@@ -1261,6 +1262,11 @@ async function handleMessage(env: Env, sb: any, msg: any) {
       }
       return;
     }
+    if (parsed.name === "help") {
+      if (role === "none") await sendMessage(env, chatId, DENIED_TEXT);
+      else await sendMessage(env, chatId, buildDetailedHelpText(role), undefined, "HTML");
+      return;
+    }
     if (parsed.name === "in" || parsed.name === "inshopee" || parsed.name === "intiktok") {
       if (role === "none") {
         await insertLog(sb, {
@@ -1299,6 +1305,10 @@ async function handleMessage(env: Env, sb: any, msg: any) {
   if (parsed.name === "start") {
     await sendMessage(env, chatId, buildStartText(Number(from.id), role), undefined, "HTML");
     await setChatCommands(env, chatId, isAdmin ? ADMIN_COMMANDS : USER_COMMANDS);
+    return;
+  }
+  if (parsed.name === "help") {
+    await sendMessage(env, chatId, buildDetailedHelpText(role), undefined, "HTML");
     return;
   }
   if (role === "none") {
