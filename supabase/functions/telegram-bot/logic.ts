@@ -660,8 +660,17 @@ export function resendRowLabel(row: PrintRequestRow, index: number): string {
   return `${index + 1}. ${when} — ${ch} ${n} đơn (${st})${expired}`;
 }
 
+// Nút Hủy chung cho các tin trả kết quả/thông tin: bấm thì xóa tin
+// nhắn của bot. Callback "dismiss" (không kèm id) được xử lý riêng
+// trong handleCallback, trước khi tra bảng log.
+export const DISMISS_KEYBOARD: {
+  inline_keyboard: Array<Array<{ text: string; callback_data: string }>>;
+} = {
+  inline_keyboard: [[{ text: "Hủy", callback_data: "dismiss" }]],
+};
+
 export function buildResendListText(rows: PrintRequestRow[], targetEmail: string): string {
-  const lines = [`File in gần nhất cho ${targetEmail}:`];
+  const lines = [`5 file in gần nhất cho ${targetEmail}:`];
   rows.forEach((r, i) => lines.push(resendRowLabel(r, i)));
   lines.push("", "Bấm In lại ở file muốn gửi lại popup.");
   return lines.join("\n");
@@ -671,8 +680,11 @@ export function buildResendKeyboard(rows: PrintRequestRow[]): {
   inline_keyboard: Array<Array<{ text: string; callback_data: string }>>;
 } {
   return {
-    inline_keyboard: rows.map((r, i) => [
-      { text: `In lại #${i + 1}`, callback_data: `resend:${r.id}` },
-    ]),
+    inline_keyboard: [
+      ...rows.map((r, i) => [
+        { text: `In lại #${i + 1}`, callback_data: `resend:${r.id}` },
+      ]),
+      [{ text: "Hủy", callback_data: "dismiss" }],
+    ],
   };
 }

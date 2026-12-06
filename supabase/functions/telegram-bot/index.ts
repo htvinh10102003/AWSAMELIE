@@ -4,6 +4,7 @@ import {
   BOT_USERNAME,
   NO_PRINTER_EMAIL_TEXT,
   ADMIN_COMMANDS,
+  DISMISS_KEYBOARD,
   USER_COMMANDS,
   buildCarrierKeyboard,
   buildConfirmKeyboard,
@@ -147,17 +148,18 @@ async function replaceMessageText(
   chatId: number,
   messageId: number | null,
   text: string,
+  replyMarkup?: unknown,
 ): Promise<number | null> {
   if (messageId) {
     const r = await tg(env, "editMessageText", {
       chat_id: chatId,
       message_id: messageId,
       text,
-      reply_markup: { inline_keyboard: [] },
+      reply_markup: replyMarkup ?? { inline_keyboard: [] },
     });
     if (r?.ok) return messageId;
   }
-  return await sendMessage(env, chatId, text);
+  return await sendMessage(env, chatId, text, replyMarkup);
 }
 
 // Gọi action in đơn của edge nhanh-order-actions (đúng shape đã chốt:
@@ -512,7 +514,7 @@ async function handleIn(
       target_email: targetEmail,
       result: "preview-empty",
     });
-    await sendMessage(env, chatId, lines.join("\n"));
+    await sendMessage(env, chatId, lines.join("\n"), DISMISS_KEYBOARD);
     return;
   }
 
@@ -625,7 +627,7 @@ async function handleKiemtra(
     }
     for (const w of warnings) lines.push(`Lưu ý: ${w}`);
     await insertLog(sb, { ...logBase, shopee_count: 0, tiktok_count: 0, result: "preview-empty" });
-    await sendMessage(env, chatId, lines.join("\n"));
+    await sendMessage(env, chatId, lines.join("\n"), DISMISS_KEYBOARD);
     return;
   }
   await insertLog(sb, {
@@ -646,7 +648,7 @@ async function handleKiemtra(
     filterLines,
     "Muốn in thì gõ lệnh in kèm tham số rồi bấm gửi.",
   );
-  await sendMessage(env, chatId, text);
+  await sendMessage(env, chatId, text, DISMISS_KEYBOARD);
 }
 
 // --- Lệnh /inlai: liệt kê file in gần nhất để gửi lại popup ---
@@ -685,7 +687,7 @@ async function handleInlai(
     .limit(50);
   const rows = (Array.isArray(data) ? data : [])
     .filter((r: any) => String(r.target_email || "").trim().toLowerCase() === targetEmail)
-    .slice(0, 10)
+    .slice(0, 5)
     .map((r: any) => ({
       id: String(r.id),
       channel: r.channel ?? null,
@@ -697,7 +699,7 @@ async function handleInlai(
       expiresAt: r.expires_at ?? null,
     }));
   if (error || rows.length === 0) {
-    await sendMessage(env, chatId, `Chưa có file in nào cho ${targetEmail}.`);
+    await sendMessage(env, chatId, `Chưa có file in nào cho ${targetEmail}.`, DISMISS_KEYBOARD);
     return;
   }
   await insertLog(sb, {
@@ -754,7 +756,7 @@ async function handleAdmin(
       );
       if (error) throw error;
       await insertLog(sb, { ...logBase, result: "ok" });
-      await sendMessage(env, chatId, `Đã thêm ID ${id} vào danh sách được phép.`);
+      await sendMessage(env, chatId, `Đã thêm ID ${id} vào danh sách được phép.`, DISMISS_KEYBOARD);
       await setChatCommands(env, id, USER_COMMANDS);
     } catch {
       await sendMessage(env, chatId, "Không thêm được người dùng, thử lại sau.");
@@ -795,6 +797,7 @@ async function handleAdmin(
         data && data.length > 0
           ? `Đã xóa ID ${id} khỏi danh sách.`
           : `ID ${id} không có trong danh sách.`,
+        DISMISS_KEYBOARD,
       );
       if (data && data.length > 0) await setChatCommands(env, id, []);
     } catch {
@@ -830,7 +833,7 @@ async function handleAdmin(
       );
       if (error) throw error;
       await insertLog(sb, { ...logBase, result: "ok" });
-      await sendMessage(env, chatId, `Đã thêm ID ${id} làm admin.`);
+      await sendMessage(env, chatId, `Đã thêm ID ${id} làm admin.`, DISMISS_KEYBOARD);
       await setChatCommands(env, id, ADMIN_COMMANDS);
     } catch {
       await sendMessage(env, chatId, "Không thêm được admin, thử lại sau.");
@@ -867,6 +870,7 @@ async function handleAdmin(
         data && data.length > 0
           ? `Đã hạ ID ${id} về người dùng thường.`
           : `ID ${id} không phải admin.`,
+        DISMISS_KEYBOARD,
       );
       if (data && data.length > 0) await setChatCommands(env, id, USER_COMMANDS);
     } catch {
@@ -889,7 +893,7 @@ async function handleAdmin(
       }
       if (rows.length === 0) lines.push("Chưa có người dùng nào được thêm.");
       lines.push(`Admin: ${env.adminId}`);
-      await sendMessage(env, chatId, lines.join("\n"));
+      await sendMessage(env, chatId, lines.join("\n"), DISMISS_KEYBOARD);
     } catch {
       await sendMessage(env, chatId, "Không đọc được danh sách người dùng, thử lại sau.");
     }
@@ -919,7 +923,7 @@ async function handleAdmin(
           `${formatVnTime(r.created_at)} | ${who} | <code>/${r.command}</code>${counts} | ${r.result}`,
         );
       }
-      await sendMessage(env, chatId, lines.join("\n"), undefined, "HTML");
+      await sendMessage(env, chatId, lines.join("\n"), DISMISS_KEYBOARD, "HTML");
     } catch {
       await sendMessage(env, chatId, "Không đọc được lịch sử, thử lại sau.");
     }
@@ -944,6 +948,7 @@ async function handleAdmin(
             : "Chưa cài email máy in mặc định. Dùng /setting <email> để đặt.",
           `Lọc chỉ in đơn chưa có mã vận đơn: ${filterOn ? "đang bật" : "đang tắt"} (đổi bằng /setting loc on|off)`,
         ].join("\n"),
+        DISMISS_KEYBOARD,
       );
       return;
     }
@@ -961,6 +966,7 @@ async function handleAdmin(
             ? "Đã bật lọc: chỉ in đơn chưa có mã vận đơn."
             : "Đã tắt lọc: in tất cả đơn đủ hàng như trước."
           : "Không lưu được cài đặt, thử lại sau.",
+        DISMISS_KEYBOARD,
       );
       return;
     }
@@ -981,6 +987,7 @@ async function handleAdmin(
       ok
         ? `Đã đặt email máy in mặc định: ${email}`
         : "Không lưu được email, thử lại sau.",
+      DISMISS_KEYBOARD,
     );
     return;
   }
@@ -999,6 +1006,25 @@ async function handleCallback(env: Env, sb: any, query: any) {
   const parsed = parseCallbackData(typeof query.data === "string" ? query.data : "");
   const presser = query.from;
   const msg = query.message;
+  // Nút Hủy ở các tin trả kết quả/thông tin: xóa tin nhắn của bot.
+  // Không kèm id nên xử lý riêng, trước khi tra bảng log.
+  if (typeof query.data === "string" && query.data === "dismiss") {
+    if (!presser || !msg?.chat) {
+      await answer("Yêu cầu không hợp lệ.", true);
+      return;
+    }
+    const dismissRole = await getUserRole(sb, Number(presser.id), env.adminId);
+    if (dismissRole === "none") {
+      await answer(DENIED_TEXT, true);
+      return;
+    }
+    await tg(env, "deleteMessage", {
+      chat_id: Number(msg.chat.id),
+      message_id: msg.message_id,
+    });
+    await answer();
+    return;
+  }
   if (!parsed || !presser || !msg?.chat) {
     await answer("Yêu cầu không hợp lệ.", true);
     return;
@@ -1200,7 +1226,7 @@ async function handleCallback(env: Env, sb: any, query: any) {
     shopee_count: result?.shopeeCount ?? row.shopee_count,
     tiktok_count: result?.tiktokCount ?? row.tiktok_count,
   });
-  await replaceMessageText(env, chatId, mid, text);
+  await replaceMessageText(env, chatId, mid, text, DISMISS_KEYBOARD);
 }
 
 // --- Xử lý tin nhắn ---
@@ -1241,7 +1267,7 @@ async function handleMessage(env: Env, sb: any, msg: any) {
             command: "setnhom",
             result: "ok",
           });
-          await sendMessage(env, chatId, "Đã cho phép bot hoạt động trong nhóm này.");
+          await sendMessage(env, chatId, "Đã cho phép bot hoạt động trong nhóm này.", DISMISS_KEYBOARD);
           await setChatCommands(env, chatId, USER_COMMANDS);
         } catch {
           await sendMessage(env, chatId, "Không đăng ký được nhóm, thử lại sau.");
@@ -1251,20 +1277,20 @@ async function handleMessage(env: Env, sb: any, msg: any) {
     }
     // Nhóm đã đăng ký.
     if (parsed.name === "setnhom") {
-      if (isAdmin) await sendMessage(env, chatId, "Nhóm này đã được phép dùng bot rồi.");
+      if (isAdmin) await sendMessage(env, chatId, "Nhóm này đã được phép dùng bot rồi.", DISMISS_KEYBOARD);
       return;
     }
     if (parsed.name === "start") {
       if (role === "none") await sendMessage(env, chatId, DENIED_TEXT);
       else {
-        await sendMessage(env, chatId, buildHelpText(role), undefined, "HTML");
+        await sendMessage(env, chatId, buildHelpText(role), DISMISS_KEYBOARD, "HTML");
         await setChatCommands(env, chatId, USER_COMMANDS);
       }
       return;
     }
     if (parsed.name === "help") {
       if (role === "none") await sendMessage(env, chatId, DENIED_TEXT);
-      else await sendMessage(env, chatId, buildDetailedHelpText(role), undefined, "HTML");
+      else await sendMessage(env, chatId, buildDetailedHelpText(role), DISMISS_KEYBOARD, "HTML");
       return;
     }
     if (parsed.name === "in" || parsed.name === "inshopee" || parsed.name === "intiktok") {
@@ -1303,12 +1329,12 @@ async function handleMessage(env: Env, sb: any, msg: any) {
 
   // Chat riêng.
   if (parsed.name === "start") {
-    await sendMessage(env, chatId, buildStartText(Number(from.id), role), undefined, "HTML");
+    await sendMessage(env, chatId, buildStartText(Number(from.id), role), DISMISS_KEYBOARD, "HTML");
     await setChatCommands(env, chatId, isAdmin ? ADMIN_COMMANDS : USER_COMMANDS);
     return;
   }
   if (parsed.name === "help") {
-    await sendMessage(env, chatId, buildDetailedHelpText(role), undefined, "HTML");
+    await sendMessage(env, chatId, buildDetailedHelpText(role), DISMISS_KEYBOARD, "HTML");
     return;
   }
   if (role === "none") {
@@ -1357,7 +1383,7 @@ async function handleMessage(env: Env, sb: any, msg: any) {
     await handleAdmin(env, sb, msg, parsed);
     return;
   }
-  await sendMessage(env, chatId, buildHelpText(role), undefined, "HTML");
+  await sendMessage(env, chatId, buildHelpText(role), DISMISS_KEYBOARD, "HTML");
 }
 
 async function handleUpdate(env: Env, sb: any, update: any) {
