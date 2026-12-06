@@ -205,6 +205,7 @@ export const USER_COMMANDS: BotCommand[] = [
   { command: "help", description: "Xem hướng dẫn chi tiết các lệnh" },
   { command: "kiemtra", description: "Đếm số đơn đủ hàng để in (không tạo gì)" },
   { command: "inlai", description: "Gửi lại popup in cho file đã in" },
+  { command: "mavandon", description: "Xem mã vận đơn của 1 file in" },
 ];
 
 export const ADMIN_COMMANDS: BotCommand[] = [
@@ -301,6 +302,7 @@ export function buildDetailedHelpText(role: Role): string {
     "<code>/in</code> &lt;mã đơn&gt; — in đúng 1 đơn theo mã trên trang Đối soát (vd: <code>/in 898312368</code>). Đơn sàn thì gửi sang sàn lấy nhãn; đơn admin thì hỏi có gửi sang ĐVVC không rồi in qua Nhanh.vn khổ K80.",
     "<code>/kiemtra</code> [ĐVVC] [ngày dd/mm/yyyy] — chỉ đếm số đơn đủ hàng, không tạo gì",
     "<code>/inlai</code> [email] — gửi lại popup in cho file đã in",
+    "<code>/mavandon</code> [email] — chọn file in rồi xem mã vận đơn của các đơn đã gửi (kèm nút Cập nhật webhook để kéo lại mã mới nhất từ Nhanh)",
     "Ví dụ: <code>/inshopee 50</code> — chỉ in 50 đơn Shopee cũ nhất. <code>/inshopee GHN 05/12/2026</code> — chỉ in đơn GHN tạo đến hết 05/12. Không ghi giới hạn thì in tất cả.",
     "",
     role === "admin"
@@ -597,12 +599,12 @@ export function buildCreatedText(
   return lines.join("\n");
 }
 
-export type CallbackKind = "confirm" | "cancel" | "carrier_yes" | "carrier_no" | "resend";
+export type CallbackKind = "confirm" | "cancel" | "carrier_yes" | "carrier_no" | "resend" | "codes" | "refresh";
 
 export function parseCallbackData(
   data: string,
 ): { kind: CallbackKind; logId: string; pickupType: 1 | 2 | null } | null {
-  const m = /^(confirm|cancel|carrier_yes|carrier_no|resend):([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?::([12]))?$/.exec(
+  const m = /^(confirm|cancel|carrier_yes|carrier_no|resend|codes|refresh):([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?::([12]))?$/.exec(
     data || "",
   );
   if (!m) return null;
@@ -669,10 +671,14 @@ export const DISMISS_KEYBOARD: {
   inline_keyboard: [[{ text: "Hủy", callback_data: "dismiss" }]],
 };
 
-export function buildResendListText(rows: PrintRequestRow[], targetEmail: string): string {
+export function buildResendListText(
+  rows: PrintRequestRow[],
+  targetEmail: string,
+  actionHint = "Bấm In lại ở file muốn gửi lại popup.",
+): string {
   const lines = [`5 file in gần nhất cho ${targetEmail}:`];
   rows.forEach((r, i) => lines.push(resendRowLabel(r, i)));
-  lines.push("", "Bấm In lại ở file muốn gửi lại popup.");
+  lines.push("", actionHint);
   return lines.join("\n");
 }
 
@@ -687,4 +693,74 @@ export function buildResendKeyboard(rows: PrintRequestRow[]): {
       [{ text: "Hủy", callback_data: "dismiss" }],
     ],
   };
+}
+
+// --- Mã vận đơn của 1 file in (/mavandon) ---
+export function buildCodesListKeyboard(rows: PrintRequestRow[]): {
+  inline_keyboard: Array<Array<{ text: string; callback_data: string }>>;
+} {
+  return {
+    inline_keyboard: [
+      ...rows.map((r, i) => [
+        { text: `Mã vận đơn #${i + 1}`, callback_data: `codes:${r.id}` },
+      ]),
+      [{ text: "Hủy", callback_data: "dismiss" }],
+    ],
+  };
+}
+
+// Bàn phím dưới tin liệt kê mã vận đơn: cập nhật lại từ Nhanh
+// (cho các đơn trong file) rồi liệt kê lại; Hủy thì xóa tin.
+export function buildCodesKeyboard(requestId: string): {
+  inline_keyboard: Array<Array<{ text: string; callback_data: string }>>;
+} {
+  return {
+    inline_keyboard: [
+      [{ text: "Cập nhật webhook", callback_data: `refresh:${requestId}` }],
+      [{ text: "Hủy", callback_data: "dismiss" }],
+    ],
+  };
+}
+
+export interface TrackingItem {
+  orderId: string;
+  carrierName: string | null;
+  carrierCode: string | null;
+}
+
+function escapeHtml(s: string): string {
+  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+// Liệt kê mã vận đơn: mã đơn + hãng + mã vận đơn (bọc <code> để
+// bấm giữ là copy được); đơn chưa có mã thì ghi rõ "chưa có mã".
+export function buildTrackingCodesText(label: string, items: TrackingItem[]): string {
+  const lines = [`Mã vận đơn — ${label}:`];
+  items.forEach((it, i) => {
+    const carrier = it.carrierName ? escapeHtml(it.carrierName) : "—";
+    const code = it.carrierCode
+      ? `<code>${escapeHtml(it.carrierCode)}</code>`
+      : "chưa có mã";
+    lines.push(`${i + 1}. <code>${escapeHtml(it.orderId)}</code> — ${carrier} — ${code}`);
+  });
+  return lines.join("\n");
+}
+
+// Chia tin dài thành nhiều tin (giới hạn Telegram 4096 ký tự),
+// cắt theo dòng; các tin sau mở đầu bằng "(tiếp theo)".
+export function splitMessageText(text: string, maxChars = 3800): string[] {
+  const lines = text.split("\n");
+  const chunks: string[] = [];
+  let cur = "";
+  for (const line of lines) {
+    const add = cur ? `\n${line}` : line;
+    if (cur && cur.length + add.length > maxChars) {
+      chunks.push(cur);
+      cur = `(tiếp theo)\n${line}`;
+    } else {
+      cur += add;
+    }
+  }
+  if (cur) chunks.push(cur);
+  return chunks.length > 0 ? chunks : [text];
 }

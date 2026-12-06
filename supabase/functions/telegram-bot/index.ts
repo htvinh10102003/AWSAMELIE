@@ -7,8 +7,12 @@ import {
   DISMISS_KEYBOARD,
   USER_COMMANDS,
   buildCarrierKeyboard,
+  buildCodesKeyboard,
+  buildCodesListKeyboard,
   buildConfirmKeyboard,
   buildDetailedHelpText,
+  buildTrackingCodesText,
+  splitMessageText,
   buildCreatedText,
   buildResendKeyboard,
   buildResendListText,
@@ -180,6 +184,31 @@ async function callPrintAction(
           "Content-Type": "application/json",
         },
         body: JSON.stringify({ action, secret: env.printSecret, ...body }),
+      },
+    );
+    return await res.json().catch(() => null);
+  } catch {
+    return null;
+  }
+}
+
+// Gọi 1 edge function khác bằng anon key (Verify JWT OFF).
+async function callEdgeFunction(
+  env: Env,
+  slug: string,
+  body: Record<string, unknown>,
+): Promise<any> {
+  try {
+    const res = await fetch(
+      `${env.supabaseUrl}/functions/v1/${slug}`,
+      {
+        method: "POST",
+        headers: {
+          apikey: env.anonKey,
+          Authorization: `Bearer ${env.anonKey}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(body),
       },
     );
     return await res.json().catch(() => null);
@@ -651,41 +680,41 @@ async function handleKiemtra(
   await sendMessage(env, chatId, text, DISMISS_KEYBOARD);
 }
 
-// --- Lệnh /inlai: liệt kê file in gần nhất để gửi lại popup ---
-// Email mặc định lấy từ /setting, hoặc ghi rõ sau lệnh.
-async function handleInlai(
+// Lấy email máy in: tham số lệnh, hoặc mặc định từ /setting.
+// Sai định dạng / chưa đặt thì báo luôn, trả null.
+async function resolveTargetEmail(
   env: Env,
   sb: any,
   msg: any,
   cmd: { name: string; args: string[]; mentionedBot: string | null },
-) {
+  usage: string,
+): Promise<string | null> {
   const chatId = Number(msg.chat.id);
-  const from = msg.from;
-  const username =
-    typeof from?.username === "string" ? from.username : null;
-  let targetEmail = "";
   if (cmd.args.length > 0) {
     const raw = String(cmd.args[0] || "").trim().toLowerCase();
     if (!isValidEmail(raw)) {
-      await sendMessage(env, chatId, "Email không đúng định dạng. Dùng: /inlai [email]");
-      return;
+      await sendMessage(env, chatId, `Email không đúng định dạng. Dùng: ${usage}`);
+      return null;
     }
-    targetEmail = raw;
-  } else {
-    targetEmail = (await getDefaultPrinterEmail(sb)) || "";
-    if (!targetEmail) {
-      await sendMessage(env, chatId, NO_PRINTER_EMAIL_TEXT);
-      return;
-    }
+    return raw;
   }
-  // Lọc email ở phía bot (không phân biệt hoa/thường) vì email lúc
-  // tạo yêu cầu có thể khác hoa/thường với email lúc gửi lại.
-  const { data, error } = await sb
+  const targetEmail = (await getDefaultPrinterEmail(sb)) || "";
+  if (!targetEmail) {
+    await sendMessage(env, chatId, NO_PRINTER_EMAIL_TEXT);
+    return null;
+  }
+  return targetEmail.toLowerCase();
+}
+
+// 5 yêu cầu in gần nhất của 1 email (lọc không phân biệt hoa/thường
+// vì email lúc tạo có thể khác hoa/thường với lúc tra cứu).
+async function fetchRecentPrintRequests(sb: any, targetEmail: string) {
+  const { data } = await sb
     .from("print_requests")
     .select("id, target_email, channel, count, shopee_count, tiktok_count, status, created_at, expires_at")
     .order("created_at", { ascending: false })
     .limit(50);
-  const rows = (Array.isArray(data) ? data : [])
+  return (Array.isArray(data) ? data : [])
     .filter((r: any) => String(r.target_email || "").trim().toLowerCase() === targetEmail)
     .slice(0, 5)
     .map((r: any) => ({
@@ -698,7 +727,24 @@ async function handleInlai(
       createdAt: r.created_at ?? null,
       expiresAt: r.expires_at ?? null,
     }));
-  if (error || rows.length === 0) {
+}
+
+// --- Lệnh /inlai: liệt kê file in gần nhất để gửi lại popup ---
+// Email mặc định lấy từ /setting, hoặc ghi rõ sau lệnh.
+async function handleInlai(
+  env: Env,
+  sb: any,
+  msg: any,
+  cmd: { name: string; args: string[]; mentionedBot: string | null },
+) {
+  const chatId = Number(msg.chat.id);
+  const from = msg.from;
+  const username =
+    typeof from?.username === "string" ? from.username : null;
+  const targetEmail = await resolveTargetEmail(env, sb, msg, cmd, "/inlai [email]");
+  if (!targetEmail) return;
+  const rows = await fetchRecentPrintRequests(sb, targetEmail);
+  if (rows.length === 0) {
     await sendMessage(env, chatId, `Chưa có file in nào cho ${targetEmail}.`, DISMISS_KEYBOARD);
     return;
   }
@@ -711,6 +757,137 @@ async function handleInlai(
     result: "ok",
   });
   await sendMessage(env, chatId, buildResendListText(rows, targetEmail), buildResendKeyboard(rows));
+}
+
+// --- Lệnh /mavandon: chọn file in rồi xem mã vận đơn ---
+async function handleMaVanDon(
+  env: Env,
+  sb: any,
+  msg: any,
+  cmd: { name: string; args: string[]; mentionedBot: string | null },
+) {
+  const chatId = Number(msg.chat.id);
+  const from = msg.from;
+  const username =
+    typeof from?.username === "string" ? from.username : null;
+  const targetEmail = await resolveTargetEmail(env, sb, msg, cmd, "/mavandon [email]");
+  if (!targetEmail) return;
+  const rows = await fetchRecentPrintRequests(sb, targetEmail);
+  if (rows.length === 0) {
+    await sendMessage(env, chatId, `Chưa có file in nào cho ${targetEmail}.`, DISMISS_KEYBOARD);
+    return;
+  }
+  await insertLog(sb, {
+    telegram_id: from.id,
+    username,
+    chat_id: chatId,
+    command: cmd.name,
+    target_email: targetEmail,
+    result: "ok",
+  });
+  await sendMessage(
+    env,
+    chatId,
+    buildResendListText(rows, targetEmail, "Bấm Mã vận đơn ở file muốn xem."),
+    buildCodesListKeyboard(rows),
+  );
+}
+
+// Đọc mã vận đơn của các đơn trong 1 yêu cầu in (theo đúng thứ tự
+// đơn lúc tạo). Trả null khi không tìm thấy file.
+async function fetchTrackingItems(
+  sb: any,
+  requestId: string,
+): Promise<{ label: string; items: Array<{ orderId: string; carrierName: string | null; carrierCode: string | null }> } | null> {
+  const { data: row } = await sb
+    .from("print_requests")
+    .select("id, order_ids, channel, created_at")
+    .eq("id", requestId)
+    .maybeSingle();
+  if (!row || !Array.isArray(row.order_ids) || row.order_ids.length === 0) return null;
+  const orderIds = row.order_ids.map((x: any) => String(x));
+  const { data: orders } = await sb
+    .from("orders")
+    .select("id, carrier_code, carrier_name")
+    .in("id", orderIds);
+  const byId = new Map(
+    (Array.isArray(orders) ? orders : []).map((o: any) => [String(o.id), o]),
+  );
+  const items = orderIds.map((id: string) => {
+    const o = byId.get(id);
+    return {
+      orderId: id,
+      carrierName: o?.carrier_name ?? null,
+      carrierCode: o?.carrier_code ?? null,
+    };
+  });
+  const channelName =
+    row.channel === "shopee" ? "Shopee" : row.channel === "tiktok" ? "TikTok" : row.channel === "admin" ? "Admin" : "Shopee + TikTok";
+  const label = `${channelName} — ${row.created_at ? formatVnTime(row.created_at) : "không rõ ngày"}`;
+  return { label, items };
+}
+
+// Gửi danh sách mã vận đơn (chia nhiều tin nếu dài); tin cuối kèm
+// nút Cập nhật webhook + Hủy.
+async function sendTrackingChunks(
+  env: Env,
+  sb: any,
+  chatId: number,
+  requestId: string,
+): Promise<boolean> {
+  const found = await fetchTrackingItems(sb, requestId);
+  if (!found) return false;
+  const chunks = splitMessageText(buildTrackingCodesText(found.label, found.items));
+  for (let i = 0; i < chunks.length; i++) {
+    const last = i === chunks.length - 1;
+    await sendMessage(env, chatId, chunks[i], last ? buildCodesKeyboard(requestId) : undefined, "HTML");
+  }
+  return true;
+}
+
+// Nút Cập nhật webhook trong /mavandon: kéo lại dữ liệu mới nhất từ
+// Nhanh cho các đơn trong file (edge sync-orders-by-ids, tối đa
+// 500 mã/lần), rồi liệt kê lại mã vận đơn.
+async function refreshPrintRequestOrders(
+  env: Env,
+  sb: any,
+  chatId: number,
+  requestId: string,
+  answer: (text?: string, showAlert?: boolean) => Promise<void>,
+) {
+  const { data: row } = await sb
+    .from("print_requests")
+    .select("id, order_ids")
+    .eq("id", requestId)
+    .maybeSingle();
+  if (!row || !Array.isArray(row.order_ids) || row.order_ids.length === 0) {
+    await answer("Không tìm thấy file in này.", true);
+    return;
+  }
+  const orderIds = row.order_ids.map((x: any) => String(x));
+  await answer("Đang cập nhật từ Nhanh...");
+  const stopTyping = startTyping(env, chatId);
+  let updated = 0;
+  let notFound = 0;
+  let errors = 0;
+  try {
+    for (let i = 0; i < orderIds.length; i += 500) {
+      const r = await callEdgeFunction(env, "sync-orders-by-ids", {
+        orderIds: orderIds.slice(i, i + 500),
+      });
+      updated += Number(r?.updated) || 0;
+      notFound += Number(r?.notFound) || 0;
+      errors += Array.isArray(r?.errors) ? r.errors.length : 0;
+    }
+  } finally {
+    stopTyping();
+  }
+  const summary =
+    `Đã cập nhật ${updated}/${orderIds.length} đơn từ Nhanh.` +
+    (notFound ? ` Không tìm thấy: ${notFound}.` : "") +
+    (errors ? ` Lỗi: ${errors}.` : "");
+  await sendMessage(env, chatId, summary, DISMISS_KEYBOARD);
+  await sendTrackingChunks(env, sb, chatId, requestId);
 }
 
 // --- Lệnh admin ---
@@ -1076,6 +1253,31 @@ async function handleCallback(env: Env, sb: any, query: any) {
     return;
   }
 
+  // Nút Mã vận đơn / Cập nhật webhook (/mavandon): logId mang id
+  // dòng print_requests — rẽ nhánh riêng trước khi tra bảng log.
+  if (parsed.kind === "codes" || parsed.kind === "refresh") {
+    if (chatType !== "private") {
+      const groupOk = await isGroupAllowed(sb, chatId);
+      if (!groupOk) {
+        await answer("Nhóm này chưa được phép dùng bot.", true);
+        return;
+      }
+    }
+    const codesRole = await getUserRole(sb, Number(presser.id), env.adminId);
+    if (codesRole === "none") {
+      await answer(DENIED_TEXT, true);
+      return;
+    }
+    if (parsed.kind === "codes") {
+      const ok = await sendTrackingChunks(env, sb, chatId, parsed.logId);
+      if (ok) await answer();
+      else await answer("Không tìm thấy file in này.", true);
+      return;
+    }
+    await refreshPrintRequestOrders(env, sb, chatId, parsed.logId, answer);
+    return;
+  }
+
   const { data: row } = await sb
     .from("bot_command_log")
     .select("*")
@@ -1308,7 +1510,7 @@ async function handleMessage(env: Env, sb: any, msg: any) {
       await handleIn(env, sb, msg, parsed);
       return;
     }
-    if (parsed.name === "kiemtra" || parsed.name === "inlai") {
+    if (parsed.name === "kiemtra" || parsed.name === "inlai" || parsed.name === "mavandon") {
       if (role === "none") {
         await insertLog(sb, {
           telegram_id: from.id,
@@ -1321,7 +1523,8 @@ async function handleMessage(env: Env, sb: any, msg: any) {
         return;
       }
       if (parsed.name === "kiemtra") await handleKiemtra(env, sb, msg, parsed);
-      else await handleInlai(env, sb, msg, parsed);
+      else if (parsed.name === "inlai") await handleInlai(env, sb, msg, parsed);
+      else await handleMaVanDon(env, sb, msg, parsed);
       return;
     }
     return; // Lệnh khác trong nhóm thì bỏ qua cho đỡ ồn.
@@ -1358,6 +1561,10 @@ async function handleMessage(env: Env, sb: any, msg: any) {
   }
   if (parsed.name === "inlai") {
     await handleInlai(env, sb, msg, parsed);
+    return;
+  }
+  if (parsed.name === "mavandon") {
+    await handleMaVanDon(env, sb, msg, parsed);
     return;
   }
   if (
