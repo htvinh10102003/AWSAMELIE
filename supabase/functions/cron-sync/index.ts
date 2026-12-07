@@ -5,9 +5,6 @@ import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
 const supabaseUrl = Deno.env.get('SUPABASE_URL') ?? ''
 const supabaseServiceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? ''
 
-function safeDate(value: any) {
-  if (!value) return null;
-
 // === BEGIN SHARED AUTH (copied from supabase/functions/_shared/auth.ts + permissions.ts — keep in sync, do not hand-edit) ===
 // ============================================================================
 // PHAN QUYEN AWSAMELIE — BAN MIRROR TS CHO EDGE FUNCTIONS.
@@ -373,6 +370,8 @@ export async function requirePermission(
 }
 // === END SHARED AUTH ===
 
+function safeDate(value: any) {
+  if (!value) return null;
   if (!isNaN(value)) return new Date(Number(value) * 1000).toISOString();
   const d = new Date(value);
   return isNaN(d.getTime()) ? null : d.toISOString();
