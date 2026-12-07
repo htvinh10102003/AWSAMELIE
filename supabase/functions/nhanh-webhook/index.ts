@@ -24,32 +24,29 @@ serve(async (req) => {
     const supabase = createClient(supabaseUrl, supabaseAnonKey)
 
     // --------------------------------------------
-    // KIỂM TRA VERIFY TOKEN (fail open khi chưa cấu hình)
+    // KIỂM TRA VERIFY TOKEN (fail CLOSED — Batch 2+3, 2026-12-07)
     // Nhanh gửi token ở header Authorization; bản cũ gửi trong body
-    // với key webhooksVerifyToken. Token lưu ở system_configs key
-    // 'nhanh_webhook_verify_token' (nhập ở Admin). Chưa lưu mã thì
-    // cho qua hết để khỏi chặn đồng bộ (sự cố 2026-11-04: webhook
-    // lỗi mà vẫn trả 200 nên mất dữ liệu lặng lẽ). Event 'verify'
-    // là bắt tay đăng ký URL nên không kiểm tra.
+    // với key webhooksVerifyToken. Token đọc từ Edge Secret
+    // NHANH_WEBHOOK_VERIFY_TOKEN (cài trong Dashboard), KHÔNG đọc
+    // system_configs nữa. Chưa cài secret (trống/thiếu) thì TỪ CHỐI
+    // TẤT CẢ sự kiện với 401 — trừ event 'verify' (bắt tay đăng ký URL
+    // nên không kiểm tra). Trước đây fail open khi chưa cấu hình (sự cố
+    // 2026-11-04: webhook lỗi mà vẫn trả 200 nên mất dữ liệu lặng lẽ
+    // — nhưng fail open cũng cho phép bất kỳ ai cũng đẩy đơn/tồn giả
+    // vào DB, nên giờ đóng lại).
     // --------------------------------------------
     if (event !== 'verify') {
-      let storedToken: string | null = null;
-      try {
-        const { data: cfg } = await supabase
-          .from('system_configs')
-          .select('value')
-          .eq('key', 'nhanh_webhook_verify_token')
-          .maybeSingle();
-        storedToken = typeof cfg?.value === 'string' && cfg.value !== '' ? cfg.value : null;
-      } catch (_e) { storedToken = null; }
-      if (storedToken) {
-        const headerToken = (req.headers.get('authorization') || '').replace(/^Bearer\s+/i, '').trim();
-        const bodyToken = typeof (payload as any)?.webhooksVerifyToken === 'string' ? (payload as any).webhooksVerifyToken : '';
-        const gotToken = headerToken || bodyToken;
-        if (!gotToken || gotToken !== storedToken) {
-          console.error(`❌ Webhook ${event}: sai verify token.`);
-          return new Response(JSON.stringify({ error: 'Verify token không đúng.' }), { status: 401 });
-        }
+      const storedToken = (Deno.env.get('NHANH_WEBHOOK_VERIFY_TOKEN') || '').trim() || null;
+      if (!storedToken) {
+        console.error(`❌ Webhook ${event}: chưa cài NHANH_WEBHOOK_VERIFY_TOKEN — từ chối.`);
+        return new Response(JSON.stringify({ error: 'Chưa cấu hình verify token cho webhook.' }), { status: 401 });
+      }
+      const headerToken = (req.headers.get('authorization') || '').replace(/^Bearer\s+/i, '').trim();
+      const bodyToken = typeof (payload as any)?.webhooksVerifyToken === 'string' ? (payload as any).webhooksVerifyToken : '';
+      const gotToken = headerToken || bodyToken;
+      if (!gotToken || gotToken !== storedToken) {
+        console.error(`❌ Webhook ${event}: sai verify token.`);
+        return new Response(JSON.stringify({ error: 'Verify token không đúng.' }), { status: 401 });
       }
     }
 
@@ -290,15 +287,35 @@ serve(async (req) => {
       if (Array.isArray(orderProducts) && orderProducts.length > 0) {
         await supabase.from('order_products').delete().eq('order_id', orderId);
 
-        const productInsertions = orderProducts.map((prod: any) => ({
-          order_id: orderId,
-          product_id: String(prod.id || ''),
-          product_code: String(prod.code || ''),
-          product_name: prod.name || '',
-          quantity: Number(prod.quantity || 0)
-        }));
+        // Gộp các dòng trùng product_id trong cùng 1 payload (Nhanh có thể
+        // gửi trùng dòng SP): cộng dồn số lượng, giữ code/tên của dòng đầu.
+        // Nếu không gộp thì cả INSERT lẫn UPSERT đều lỗi duplicate key
+        // (Postgres: 'ON CONFLICT DO UPDATE command cannot affect row
+        // a second time' khi 2 dòng cùng key nằm trong 1 lần ghi).
+        const deduped = new Map<string, any>();
+        for (const prod of orderProducts) {
+          const pid = String(prod.id || '');
+          const qty = Number(prod.quantity || 0);
+          const existing = deduped.get(pid);
+          if (existing) {
+            existing.quantity += qty;
+          } else {
+            deduped.set(pid, {
+              order_id: orderId,
+              product_id: pid,
+              product_code: String(prod.code || ''),
+              product_name: prod.name || '',
+              quantity: qty
+            });
+          }
+        }
+        const productInsertions = [...deduped.values()];
 
-        const { error: prodError } = await supabase.from('order_products').insert(productInsertions);
+        // Dùng upsert với onConflict 'order_id,product_id' (constraint
+        // unique_order_product — cùng mẫu cron-sync đang dùng): nếu dòng
+        // đã tồn tại (xóa cũ thất bại / 2 webhook chạy song song) thì cập
+        // nhật thay vì lỗi duplicate key làm mất cả lần đồng bộ SP.
+        const { error: prodError } = await supabase.from('order_products').upsert(productInsertions, { onConflict: 'order_id,product_id' });
         if (prodError) console.error(`❌ Lỗi đồng bộ SP vào đơn ${orderId}:`, prodError.message);
       }
     }

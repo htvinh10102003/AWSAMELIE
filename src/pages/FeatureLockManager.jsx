@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { supabase } from '../lib/supabase';
 import { Lock, Unlock, Save, ShieldAlert, Loader2, AlertTriangle, ChevronDown, ChevronRight, FileEdit, Dot } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
+import { hasPermission as hasPerm } from '../lib/permissions';
 
 // CẤU TRÚC ĐƯỢC CHIA LẠI KHỚP 100% VỚI LAYOUT.JSX
 const FEATURES = [
@@ -125,9 +126,12 @@ export default function FeatureLockManager() {
 
   const checkPermissionAndFetch = async () => {
     const { data: { user } } = await supabase.auth.getUser();
-    const isOwner = user?.user_metadata?.is_owner === true;
+    // Batch 4: mo cho Quan ly bang quyen feature_locks.manage (goi Quan
+    // ly co san tu Batch 1); admin/user van khong vao duoc. Alias
+    // hasPerm vi state hasPermission (boolean) trung ten helper.
+    const allowed = hasPerm(user, 'feature_locks.manage');
 
-    if (!isOwner) {
+    if (!allowed) {
       setIsLoading(false);
       setHasPermission(false);
       return;
@@ -231,7 +235,7 @@ export default function FeatureLockManager() {
     <div className="h-[80vh] flex flex-col items-center justify-center animate-fade-in">
       <div className="w-20 h-20 bg-red-100 text-red-500 rounded-full flex items-center justify-center mb-6"><AlertTriangle size={40} /></div>
       <h2 className="text-3xl font-bold text-slate-800 mb-2">Truy cập bị từ chối</h2>
-      <p className="text-slate-500 font-medium mb-6">Chỉ Chủ sở hữu (Owner) mới có quyền truy cập và chỉnh sửa phân hệ này.</p>
+      <p className="text-slate-500 font-medium mb-6">Chỉ Chủ sở hữu (Owner) hoặc Quản lý mới có quyền truy cập và chỉnh sửa phân hệ này.</p>
       <button onClick={() => navigate('/')} className="px-6 py-3 bg-slate-800 text-white rounded-xl font-bold hover:bg-slate-900 transition-colors">Quay lại trang chủ</button>
     </div>
   );
@@ -243,7 +247,7 @@ export default function FeatureLockManager() {
           <div className="p-3 bg-red-100 text-red-600 rounded-2xl shadow-inner"><ShieldAlert size={28} strokeWidth={2.5} /></div>
           <div>
             <h2 className="text-2xl font-bold text-slate-800 tracking-tight">Khóa giới hạn tính năng</h2>
-            <p className="text-sm text-slate-500 font-medium mt-1">Quyền Owner: Tùy chỉnh chi tiết thông báo cho từng phân hệ con.</p>
+            <p className="text-sm text-slate-500 font-medium mt-1">Quyền Owner / Quản lý: Tùy chỉnh chi tiết thông báo cho từng phân hệ con.</p>
           </div>
         </div>
         <button onClick={handleSave} disabled={isSaving} className="flex items-center gap-2 px-6 py-3 bg-slate-700 text-white rounded-xl hover:bg-slate-800 font-bold shadow-lg shadow-blue-500/30 transition-all disabled:opacity-50">

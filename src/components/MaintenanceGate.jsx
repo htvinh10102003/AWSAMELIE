@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useLocation } from 'react-router-dom';
 import { supabase } from '../lib/supabase';
-import { getMaintenanceMode, setMaintenanceMode, isOwnerUser, MAINTENANCE_KEY, hasValidRecovery, clearRecovery } from '../lib/maintenance';
+import { setMaintenanceMode, isOwnerUser, MAINTENANCE_KEY, hasValidRecovery, clearRecovery } from '../lib/maintenance';
 import Maintenance404 from './Maintenance404';
 import MaintenanceMobile from './MaintenanceMobile';
 import BootSplash from './BootSplash';
@@ -40,13 +40,27 @@ export default function MaintenanceGate({ children }) {
     const load = async () => {
       const { data: { user: currentUser } } = await supabase.auth.getUser();
       if (!cancelled) setUser(currentUser);
-      // Màn hình xám ban đầu chỉ để chờ kiểm tra bảo trì, không được kẹt
-      // vĩnh viễn nếu mạng chậm: quá 5 giây thì mặc định là không bảo trì
-      // (đúng tinh thần fail-open của getMaintenanceMode).
-      const on = await Promise.race([
-        getMaintenanceMode(),
-        new Promise(resolve => setTimeout(() => resolve(false), 5000)),
-      ]);
+      // FAIL-CLOSED (Batch 1): cho kiem tra bao tri xong, khong timeout
+      // fail-open nua — luc chua co ket qua thi BootSplash hien o duoi
+      // (maintenance === null). Neu doc loi: giu gia tri cache lan truoc
+      // neu co, khong co cache thi coi nhu DANG BAO TRI (khoa lai cho
+      // chac) thay vi mo cua nhu truoc.
+      // Luu y: getMaintenanceMode() trong maintenance.js nuot loi ve
+      // false (fail-open) nen Gate doc thang system_configs o day de thay
+      // duoc loi; maintenance.js giu nguyen theo yeu cau batch.
+      let on;
+      try {
+        const { data, error } = await supabase
+          .from('system_configs')
+          .select('value')
+          .eq('key', MAINTENANCE_KEY)
+          .maybeSingle();
+        if (error) throw error;
+        on = data?.value === 'true' || data?.value === true;
+      } catch (e) {
+        const cached = readCachedMaintenance();
+        on = cached !== null ? cached : true;
+      }
       if (!cancelled) { setMaintenance(on); writeCachedMaintenance(on); }
     };
     load();

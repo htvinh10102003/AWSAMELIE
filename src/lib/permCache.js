@@ -7,6 +7,10 @@
 // - Key theo user id: doi tai khoan thi khong dung nham cache nguoi khac.
 // - Luu: co role (owner/admin/super_admin), ban do feature_lock_*,
 //   che do bao tri (maintenance_mode) va thoi diem luu (cachedAt).
+// - Role/isOwner/isAdmin/isSuperAdmin ghi vao day PHAI tinh tu
+//   app_metadata (qua permissions.js: getRole/isOwnerUser/isAdminRole/
+//   isSuperAdminRole) — KHONG doc user_metadata (user tu sua duoc).
+//   Xem cac cho goi writePermCache trong Layout.jsx.
 // - Xoa khi dang xuat (xem cac cho goi clearPermCache / clearAllPermCaches).
 
 export const PERM_CACHE_PREFIX = 'wms_perm_cache_';

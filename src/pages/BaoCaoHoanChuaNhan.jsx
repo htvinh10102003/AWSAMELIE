@@ -4,6 +4,7 @@ import { Search, ChevronLeft, ChevronRight, Loader2, Package, Copy, FileDown, Pe
 import { mapReturnProduct, buildInventoryIndex } from '../lib/tiktokProductMap';
 import { loadShopNames, shopDisplayName } from '../lib/shopNames';
 import { useFeatureLocks, isSubLocked } from '../components/FeatureGuard';
+import { isOwnerUser } from '../lib/permissions';
 
 const NHANH_STATUS_NAMES = {
   1: 'Đã hoàn tiền',
@@ -954,13 +955,14 @@ export default function BaoCaoHoanChuaNhan() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [applied]);
 
-  // Owner nhận diện giống TraHangHoanTien: user_metadata.is_owner hoặc email owner.
+  // Owner nhan dien theo permissions.js (app_metadata.role === 'owner'
+  // hoac email super owner) — khong doc user_metadata.is_owner nua.
   useEffect(() => {
     let alive = true;
     supabase.auth.getUser().then(({ data }) => {
       if (!alive) return;
       const u = data?.user;
-      setIsOwner(u?.user_metadata?.is_owner === true || u?.email === 'contact.hotavinh@gmail.com');
+      setIsOwner(isOwnerUser(u));
       setUserEmail(u?.email || '');
     }).catch(() => {});
     return () => { alive = false; };

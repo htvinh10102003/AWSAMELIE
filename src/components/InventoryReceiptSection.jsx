@@ -85,7 +85,7 @@ const Segmented = ({ value, onChange, options }) => (
   </div>
 );
 
-export default function InventoryReceiptSection() {
+export default function InventoryReceiptSection({ canCreate = true }) {
   // --- Lựa chọn phiếu ---
   const [direction, setDirection] = useState('import');
   const [kind, setKind] = useState('supplier');
@@ -784,7 +784,8 @@ export default function InventoryReceiptSection() {
             <button
               type="button"
               onClick={saveReceipt}
-              disabled={!canSave}
+              disabled={!canSave || !canCreate}
+              title={!canCreate ? 'Bạn không có quyền tạo phiếu Nhập / Xuất kho (cần quyền inventory.receipt.create).' : undefined}
               className="px-6 py-3 bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 text-white text-sm font-bold rounded-xl shadow-md transition cursor-pointer flex items-center gap-2"
             >
               {saving ? <Loader2 size={16} className="animate-spin" /> : <Save size={16} />}

@@ -87,14 +87,16 @@ export default function UpdatePacker() {
       const daysParam = diffDays < 1 ? 1 : diffDays; // Đảm bảo tối thiểu cào 1 ngày
 
       const projectUrl = SUPABASE_URL;
-      const anonKey = SUPABASE_ANON_KEY;
 
+      // Batch 4: gui JWT cua user (edge sync-packer doi sync.trigger) —
+      // anon key se 401 sau deploy.
+      const { data: { session } } = await supabase.auth.getSession();
       const res = await fetch(`${projectUrl}/functions/v1/sync-packer`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'Authorization': `Bearer ${anonKey}`,
-          'apikey': anonKey
+          'Authorization': `Bearer ${session?.access_token || ''}`,
+          'apikey': SUPABASE_ANON_KEY
         },
         body: JSON.stringify({ daysToSync: Number(daysParam) })
       });

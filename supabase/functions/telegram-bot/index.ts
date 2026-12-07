@@ -874,6 +874,10 @@ async function refreshPrintRequestOrders(
     for (let i = 0; i < orderIds.length; i += 500) {
       const r = await callEdgeFunction(env, "sync-orders-by-ids", {
         orderIds: orderIds.slice(i, i + 500),
+        // Ma bi mat in chung — edge sync-orders-by-ids chap nhan thay cho
+        // JWT user (bot khong co JWT). Khong co ma nay thi nut Cap nhat
+        // webhook se 401 sau khi khoa edge (Batch 2, 2026-12-07).
+        secret: env.printSecret,
       });
       updated += Number(r?.updated) || 0;
       notFound += Number(r?.notFound) || 0;

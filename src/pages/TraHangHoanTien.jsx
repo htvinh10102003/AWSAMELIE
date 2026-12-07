@@ -3,6 +3,7 @@ import { supabase, SUPABASE_URL, SUPABASE_ANON_KEY } from '../lib/supabase';
 import { Search, X, Trash2, ChevronLeft, ChevronRight, Loader2, ScanLine, Package, DownloadCloud } from 'lucide-react';
 import { mapReturnProduct, buildInventoryIndex } from '../lib/tiktokProductMap';
 import { loadShopNames, shopDisplayName } from '../lib/shopNames';
+import { isOwnerUser } from '../lib/permissions';
 
 const NHANH_STATUS_NAMES = {
   1: 'Đã hoàn tiền',
@@ -186,13 +187,14 @@ export default function TraHangHoanTien() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [applied, page]);
 
-  // Owner nhận diện giống báo cáo đơn: user_metadata.is_owner hoặc email owner.
+  // Owner nhan dien theo permissions.js (app_metadata.role === 'owner'
+  // hoac email super owner) — khong doc user_metadata.is_owner nua.
   useEffect(() => {
     let alive = true;
     supabase.auth.getUser().then(({ data }) => {
       if (!alive) return;
       const u = data?.user;
-      setIsOwner(u?.user_metadata?.is_owner === true || u?.email === 'contact.hotavinh@gmail.com');
+      setIsOwner(isOwnerUser(u));
     }).catch(() => {});
     return () => { alive = false; };
   }, []);
@@ -310,9 +312,12 @@ export default function TraHangHoanTien() {
     setIsSyncing(true);
     setSyncMessage({ text: 'Đang kéo dữ liệu từ Nhanh.vn...', type: 'processing' });
     try {
+      // Batch 4: gui JWT cua user (edge sync-ecom-returns doi
+      // sync.trigger) — anon key se 401 sau deploy.
+      const { data: { session } } = await supabase.auth.getSession();
       const res = await fetch(`${SUPABASE_URL}/functions/v1/sync-ecom-returns`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${SUPABASE_ANON_KEY}`, 'apikey': SUPABASE_ANON_KEY },
+        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${session?.access_token || ''}`, 'apikey': SUPABASE_ANON_KEY },
         body: JSON.stringify({ fromDate: syncFrom || undefined, toDate: syncTo || undefined }),
       });
       const textData = await res.text();

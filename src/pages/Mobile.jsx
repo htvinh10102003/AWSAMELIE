@@ -5,6 +5,7 @@ import { readBarcodesFromImageData, setZXingModuleOverrides } from 'zxing-wasm/r
 import zxingReaderWasmUrl from 'zxing-wasm/reader/zxing_reader.wasm?url';
 import { supabase } from '../lib/supabase';
 import { getUserRole, isAdminRole, roleLabel } from '../lib/roles';
+import { getExtraGrants, hasPermission, isOwnerUser } from '../lib/permissions';
 import { sessionRevokedKey, isRevokedAfterLogin } from '../lib/session';
 import { reportPresence, recordLoginHistory } from '../lib/presence';
 import { getMaintenanceMode, setMaintenanceMode } from '../lib/maintenance';
@@ -64,8 +65,6 @@ const CHANNEL_NAMES = {
     '41': 'Lazada', '42': 'Shopee', '43': 'Sendo', '45': 'Tiki', '48': 'Tiktok Shop',
     '49': 'Zalo OA', '50': 'Shopee chat', '51': 'Lazada chat', '52': 'Zalo cá nhân'
 };
-const SUPER_OWNER_EMAIL = 'contact.hotavinh@gmail.com';
-
 // Tên khách chỉ nằm trong raw_data (không có cột riêng): thử dạng envelope
 // raw_data.data.shippingAddress trước, rồi dạng trần raw_data.shippingAddress.
 // Không có tên thì trả về '' — giao diện bỏ hẳn hậu tố, không bịa tên.
@@ -318,8 +317,8 @@ export default function Mobile() {
 
     const user = session?.user || null;
     const role = getUserRole(user);
-    const isOwnerUser = user?.user_metadata?.is_owner === true || user?.email === SUPER_OWNER_EMAIL;
-    const isAdminOrOwner = isOwnerUser || isAdminRole(role);
+    const isOwner = isOwnerUser(user);
+    const isAdminOrOwner = isOwner || isAdminRole(role);
     const canEditLocation = isAdminOrOwner;
 
     useEffect(() => {
@@ -330,12 +329,26 @@ export default function Mobile() {
         });
         // Hien dien (5 phut/lan) + kiem tra bi kick (session_revoked)
         // de nut Kick cua Owner co tac dung ca tren mobile, nhu desktop.
+        // Them snapshot role/quyen (app_metadata) kieu Layout desktop:
+        // role hoac quyen le doi tren server thi dang xuat + tai lai.
         reportPresence();
         const presenceIntervalId = setInterval(() => { reportPresence(); }, 5 * 60 * 1000);
+        const snapshotRef = { current: null };
         const checkRevoked = async () => {
             try {
                 const { data: { user } } = await supabase.auth.getUser();
                 if (!user) return;
+                if (!snapshotRef.current) {
+                    snapshotRef.current = { role: getUserRole(user), isOwner: isOwnerUser(user), perms: getExtraGrants(user).join(',') };
+                } else {
+                    const snap = snapshotRef.current;
+                    if (getUserRole(user) !== snap.role || isOwnerUser(user) !== snap.isOwner || getExtraGrants(user).join(',') !== snap.perms) {
+                        clearPermCache(user.id);
+                        await supabase.auth.signOut();
+                        setSession(null);
+                        return;
+                    }
+                }
                 const { data: revoked } = await supabase.from('system_configs').select('value').eq('key', sessionRevokedKey(user.id)).maybeSingle();
                 if (revoked && isRevokedAfterLogin(revoked.value, user)) {
                     clearPermCache(user.id);
@@ -346,6 +359,8 @@ export default function Mobile() {
         };
         checkRevoked();
         const revokedIntervalId = setInterval(() => { checkRevoked(); }, 60000);
+        const onFocus = () => { checkRevoked(); };
+        window.addEventListener('focus', onFocus);
         // Giao diện Tết: đọc trạng thái bật/tắt + cài đặt ngày/năm/can chi,
         // nghe realtime để Owner đổi trong Admin thì mobile đổi ngay, không cần F5.
         const fetchTet = async () => {
@@ -375,7 +390,7 @@ export default function Mobile() {
                 }
             })
             .subscribe();
-        return () => { subscription.unsubscribe(); clearInterval(presenceIntervalId); clearInterval(revokedIntervalId); supabase.removeChannel(tetChannel); };
+        return () => { subscription.unsubscribe(); clearInterval(presenceIntervalId); clearInterval(revokedIntervalId); window.removeEventListener('focus', onFocus); supabase.removeChannel(tetChannel); };
     }, []);
 
     useEffect(() => {
@@ -777,7 +792,7 @@ export default function Mobile() {
     const loadSettings = async () => {
         setSettingsLoaded(true);
         try {
-            if (isOwnerUser) {
+            if (isOwner) {
                 setMaintenanceOn(await getMaintenanceMode());
                 const { data } = await supabase.from('system_configs').select('key, value').in('key', ['global_banner', 'global_notification']);
                 data?.forEach(row => {
@@ -803,7 +818,7 @@ export default function Mobile() {
     // --- BAO TRI (404) tren mobile: chi Owner moi duoc bat/tat, dung chung
     // ham setMaintenanceMode voi Admin desktop (ghi system_configs).
     const handleToggleMaintenance = async () => {
-        if (!isOwnerUser) return;
+        if (!isOwner) return;
         const turningOn = !maintenanceOn;
         if (turningOn && !window.confirm('Bật chế độ bảo trì? Khi bật, tất cả mọi người trừ Owner sẽ chỉ thấy màn hình 404, kể cả trang đăng nhập. Owner vẫn vào được để tắt lại.')) return;
         setMaintenanceLoading(true);
@@ -1231,7 +1246,7 @@ export default function Mobile() {
                     <div className="space-y-3">
                         <Section icon={User} title="Tài khoản">
                             <div className="text-sm"><span className="text-slate-500">Email: </span><span className="font-bold text-slate-900 break-all">{user.email}</span></div>
-                            <div className="text-sm"><span className="text-slate-500">Vai trò: </span><span className="font-bold text-slate-900">{roleLabel(role)}{isOwnerUser ? ' (Owner)' : ''}</span></div>
+                            <div className="text-sm"><span className="text-slate-500">Vai trò: </span><span className="font-bold text-slate-900">{roleLabel(role)}{isOwner ? ' (Owner)' : ''}</span></div>
                             <button onClick={() => setShowPwForm(v => !v)} className="w-full py-3 bg-white border border-slate-300 hover:bg-slate-50 rounded-xl text-sm font-bold text-slate-700 flex items-center justify-center gap-2"><Lock size={16} /> Đổi mật khẩu</button>
                             {showPwForm && (
                                 <form onSubmit={handleChangePassword} className="space-y-2">
@@ -1245,7 +1260,7 @@ export default function Mobile() {
                             <button onClick={handleLogout} className="w-full py-3 bg-red-50 border border-red-200 rounded-xl text-sm font-bold text-red-700 flex items-center justify-center gap-2"><LogOut size={16} /> Đăng xuất</button>
                         </Section>
 
-                        {isOwnerUser && (
+                        {isOwner && (
                             <Section icon={AlertTriangle} title="Bảo trì (404)">
                                 <div className="flex items-center justify-between gap-2">
                                     <span className="text-sm font-medium text-slate-800">Trạng thái</span>
@@ -1261,7 +1276,15 @@ export default function Mobile() {
                             </Section>
                         )}
 
-                        {isAdminOrOwner && (
+                        {/* Batch 4: nut quet sheet doi quyen sheets.scan
+                            (goi admin co tu Batch 4; tap hop bang
+                            isAdminOrOwner cu: admin/super_admin/manager/
+                            owner). Nut bao tri ben tren VAN giu isOwner —
+                            setMaintenanceMode ghi thang system_configs
+                            (khong qua edge, RLS tat) nen mo cho Quan ly
+                            bang hasPermission se la leo thang quyen moi;
+                            muon mo thi phai gate phia server truoc. */}
+                        {hasPermission(user, 'sheets.scan') && (
                             <Section icon={FileSpreadsheet} title="Quét Google Sheet">
                                 <button onClick={() => handleSheetScan('daily')} disabled={sheetDailyLoading} className="w-full py-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-sm font-bold disabled:opacity-50">Quét đơn đi</button>
                                 {sheetDailyMsg && <div className="text-sm font-medium text-slate-700">{sheetDailyMsg}</div>}
@@ -1270,7 +1293,7 @@ export default function Mobile() {
                             </Section>
                         )}
 
-                        {isOwnerUser && (
+                        {isOwner && (
                             <>
                                 <Section icon={Bell} title="Dải thông báo chạy ngang">
                                     <div className="flex items-center justify-between gap-2">

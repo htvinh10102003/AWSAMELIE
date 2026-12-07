@@ -3,7 +3,8 @@ import { Link, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { supabase } from '../lib/supabase';
 import { dropStaleDoneIds, filterPendingQueue, markPrintRequestDoneLocal, readDonePrintRequestIds, remainingQueueCount, toPrintRequestView } from '../utils/printQueue';
 import UserAvatar from './UserAvatar';
-import { isAdminRole, isSuperAdminRole } from '../lib/roles';
+import { getUserRole, isAdminRole, isSuperAdminRole, roleLabel } from '../lib/roles';
+import { getExtraGrants, isOwnerUser } from '../lib/permissions';
 import { sessionRevokedKey, isRevokedAfterLogin } from '../lib/session';
 import { readPermCache, writePermCache, updatePermCache, clearPermCache, clearAllPermCaches, FOCUS_REVALIDATE_MS } from '../lib/permCache';
 import BootSplash from './BootSplash';
@@ -105,7 +106,8 @@ export default function Layout() {
     navigate('/login?session_expired=1', { replace: true });
   };
 
-  // Kiem tra phien con hop le khong: tai khoan bi xoa, hoac role/is_owner bi doi, hoac co dong thu hoi moi hon lan dang nhap.
+  // Kiem tra phien con hop le khong: tai khoan bi xoa, hoac role/quyen
+  // (app_metadata) bi doi, hoac co dong thu hoi moi hon lan dang nhap.
   const checkSessionValid = async (currentUser) => {
     const me = currentUser || userRef.current;
     if (!me) return;
@@ -118,7 +120,7 @@ export default function Layout() {
     setUser(fresh);
     userRef.current = fresh;
     const snap = sessionSnapshotRef.current;
-    if (snap && (fresh.user_metadata?.role !== snap.role || (fresh.user_metadata?.is_owner === true) !== snap.isOwner)) {
+    if (snap && (getUserRole(fresh) !== snap.role || isOwnerUser(fresh) !== snap.isOwner || getExtraGrants(fresh).join(',') !== snap.perms)) {
       await kickSession(); return;
     }
     const { data: revoked } = await supabase.from('system_configs').select('value').eq('key', sessionRevokedKey(fresh.id)).maybeSingle();
@@ -218,10 +220,10 @@ export default function Layout() {
       const maintenanceOn = maint?.data?.value === 'true' || maint?.data?.value === true;
       setFeatureLocks(loadedLocks);
       updatePermCache(me.id, {
-        role: me.user_metadata?.role || 'user',
-        isOwner: me.user_metadata?.is_owner === true,
-        isAdmin: isAdminRole(me.user_metadata?.role),
-        isSuperAdmin: isSuperAdminRole(me.user_metadata?.role),
+        role: getUserRole(me),
+        isOwner: isOwnerUser(me),
+        isAdmin: isAdminRole(getUserRole(me)),
+        isSuperAdmin: isSuperAdminRole(getUserRole(me)),
         featureLocks: loadedLocks,
         maintenance: maintenanceOn,
       });
@@ -258,7 +260,7 @@ export default function Layout() {
       setUser(user);
       userRef.current = user;
       if (user) {
-        sessionSnapshotRef.current = { role: user.user_metadata?.role, isOwner: user.user_metadata?.is_owner === true };
+        sessionSnapshotRef.current = { role: getUserRole(user), isOwner: isOwnerUser(user), perms: getExtraGrants(user).join(',') };
         // Neu tai khoan da bi thu hoi truoc khi vao trang (va chua dang nhap lai sau do) thi da ra ngay.
         const { data: revoked } = await supabase.from('system_configs').select('value').eq('key', sessionRevokedKey(user.id)).maybeSingle();
         if (revoked && isRevokedAfterLogin(revoked.value, user)) { await kickSession(); return; }
@@ -336,10 +338,10 @@ export default function Layout() {
         loadPrintQueue();
         // Luu cache quyen hien thi cho lan load sau (key theo user id).
         writePermCache(user.id, {
-          role: user.user_metadata?.role || 'user',
-          isOwner: user.user_metadata?.is_owner === true,
-          isAdmin: isAdminRole(user.user_metadata?.role),
-          isSuperAdmin: isSuperAdminRole(user.user_metadata?.role),
+          role: getUserRole(user),
+          isOwner: isOwnerUser(user),
+          isAdmin: isAdminRole(getUserRole(user)),
+          isSuperAdmin: isSuperAdminRole(getUserRole(user)),
           featureLocks: loadedLocks,
           maintenance: maintenanceOn,
         });
@@ -381,7 +383,7 @@ export default function Layout() {
         if (event !== 'INITIAL_SESSION' || !userRef.current) {
           setUser(session.user); userRef.current = session.user;
         }
-        if (!sessionSnapshotRef.current) sessionSnapshotRef.current = { role: session.user.user_metadata?.role, isOwner: session.user.user_metadata?.is_owner === true };
+        if (!sessionSnapshotRef.current) sessionSnapshotRef.current = { role: getUserRole(session.user), isOwner: isOwnerUser(session.user), perms: getExtraGrants(session.user).join(',') };
         // Chi ghi khi dang nhap that (SIGNED_IN), khong ghi khi load lai
         // trang (INITIAL_SESSION) hay refresh token (TOKEN_REFRESHED).
         if (event === 'SIGNED_IN') { recordLoginHistory(); reportPresence(); }
@@ -574,9 +576,10 @@ export default function Layout() {
   const userEmail = user?.email || '';
   const displayName = user?.user_metadata?.full_name || userEmail.split('@')[0] || '...';
   const avatarUrl = user?.user_metadata?.avatar_url || null;
-  const isAdmin = isAdminRole(user?.user_metadata?.role);
-  const isSuperAdmin = isSuperAdminRole(user?.user_metadata?.role);
-  const isOwner = user?.user_metadata?.is_owner === true;
+  const userRole = getUserRole(user);
+  const isAdmin = isAdminRole(userRole);
+  const isSuperAdmin = isSuperAdminRole(userRole);
+  const isOwner = isOwnerUser(user);
   
   const adminRoutes = ['/admin', '/kpi-management', '/kpi-data-entry', '/update-packers', '/update-work-schedule', '/update-products', '/update-warehouse-map', '/update-shelf-zones', '/webhook-retry', '/upload-return-videos'];
   const ownerRoutes = ['/feature-locks'];
@@ -1142,7 +1145,7 @@ export default function Layout() {
               <div className={`flex flex-col transition-all duration-300 overflow-hidden ${sidebarExpanded || isTopLayout ? 'opacity-100 w-auto' : 'opacity-0 w-0 hidden'}`}>
                 <span className={`text-sm font-bold truncate leading-tight whitespace-nowrap max-w-[120px] ${themeVars.textPrimary}`}>{displayName}</span>
                 <span className={`text-xs font-bold uppercase tracking-widest mt-0.5 ${themeVars.textMuted}`}>
-  {isOwner ? 'Owner' : isSuperAdmin ? 'Super Admin' : isAdmin ? 'Admin' : 'User'}
+  {roleLabel(userRole)}
 </span>
               </div>
             </div>

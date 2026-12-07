@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef } from 'react';
 import { supabase, SUPABASE_URL, SUPABASE_ANON_KEY } from '../lib/supabase';
-import { isAdminRole, isSuperAdminRole, roleLabel } from '../lib/roles';
+import { getUserRole, isAdminRole, isSuperAdminRole, roleLabel } from '../lib/roles';
+import { isOwnerUser, hasPermission, getExtraGrants, effectivePermissions, PERMISSIONS, ROLE_PACKAGES } from '../lib/permissions';
 import { sessionRevokedKey } from '../lib/session';
 import { getMaintenanceMode, setMaintenanceMode } from '../lib/maintenance';
 import {
@@ -62,6 +63,11 @@ export default function Admin() {
   const [isAuthLoading, setIsAuthLoading] = useState(true);
   const [activeTab, setActiveTab] = useState('configs'); 
   const [currentUserMeta, setCurrentUserMeta] = useState({});
+  // app_metadata cua user hien tai (role + quyen le) — moi quyet dinh
+  // quyen trong trang nay doc tu day (xem src/lib/permissions.js), khong
+  // doc user_metadata (user tu sua duoc). currentUserMeta chi giu ten
+  // hien thi (full_name).
+  const [currentUserAppMeta, setCurrentUserAppMeta] = useState({});
   const [currentUserEmail, setCurrentUserEmail] = useState('');
   
   // --- CUSTOM DIALOG STATE ---
@@ -99,22 +105,24 @@ export default function Admin() {
   const [editAvatarUrl, setEditAvatarUrl] = useState(null);
   const [editAvatarBlob, setEditAvatarBlob] = useState(null);
   const [editAvatarRemoved, setEditAvatarRemoved] = useState(false);
-  const [showUpgradeConfirm, setShowUpgradeConfirm] = useState(false);
-  const [upgradePassword, setUpgradePassword] = useState('');
+  // --- PHAN QUYEN TAI KHOAN (chi Owner, muc moi) ---
+  const [permTargetId, setPermTargetId] = useState('');
+  const [permRole, setPermRole] = useState('user');
+  const [permGrants, setPermGrants] = useState([]);
+  const [permSaving, setPermSaving] = useState(false);
+  const [permMsg, setPermMsg] = useState('');
 
   // --- CONFIGS API ---
-  const [apiConfigs, setApiConfigs] = useState(() => ({ nhanh_app_id: '', nhanh_business_id: '', nhanh_secret_key: '', nhanh_access_code: '', nhanh_verify_code: loadStoredVerifyCode() }));
+  const [apiConfigs, setApiConfigs] = useState(() => ({ nhanh_app_id: '', nhanh_business_id: '', nhanh_access_code: '', nhanh_verify_code: loadStoredVerifyCode() }));
   const [authLinkCopied, setAuthLinkCopied] = useState(false);
   const [apiLoading, setApiLoading] = useState(false);
   const [apiMessage, setApiMessage] = useState('');
   const [nhanhDaysLeft, setNhanhDaysLeft] = useState(null);
+  const [nhanhTokenUpdatedAt, setNhanhTokenUpdatedAt] = useState(null);
   const hasWarnedNhanh = useRef(false);
 
-  // --- MÃ VERIFY WEBHOOK NHANH.VN (edge nhanh-webhook đối chiếu) ---
-  const [webhookToken, setWebhookToken] = useState('');
-  const [webhookTokenSaved, setWebhookTokenSaved] = useState(false);
-  const [webhookTokenMsg, setWebhookTokenMsg] = useState('');
-  const [webhookTokenLoading, setWebhookTokenLoading] = useState(false);
+  // --- MÃ VERIFY WEBHOOK NHANH.VN (Batch 3: da chuyen sang Edge Secret
+  // NHANH_WEBHOOK_VERIFY_TOKEN — khong luu/hien o day nua) ---
 
   // --- NCC MẶC ĐỊNH CHO PHIẾU NHẬP / XUẤT KHO ---
   // API Nhanh loại NCC bắt buộc supplierId nhưng tab Nhập/Xuất kho không
@@ -280,6 +288,7 @@ export default function Admin() {
     if (user) {
       setCurrentUserEmail(user.email || '');
       setCurrentUserMeta(user.user_metadata || {});
+      setCurrentUserAppMeta(user.app_metadata || {});
       setProfileName(user.user_metadata?.full_name || '');
     }
     setIsAuthLoading(false);
@@ -321,20 +330,19 @@ export default function Admin() {
       if (configMap['tet_can_chi']) setTetCanChi(configMap['tet_can_chi']);
       if (configMap['urge_back_days']) setUrgeDays(configMap['urge_back_days']);
       
-      setApiConfigs(prev => ({ 
-          ...prev, 
+      // Batch 3: KHONG doc nhanh_secret_key tu system_configs nua —
+      // secret nam o Edge Secret NHANH_SECRET_KEY (Dashboard), khong
+      // hien thi o day. Chi nap App ID / Business ID (dinh danh).
+      setApiConfigs(prev => ({
+          ...prev,
           nhanh_app_id: configMap['nhanh_app_id'] || '',
-          nhanh_business_id: configMap['nhanh_business_id'] || '',
-          nhanh_secret_key: configMap['nhanh_secret_key'] || ''
+          nhanh_business_id: configMap['nhanh_business_id'] || ''
       }));
 
-      if (configMap['nhanh_webhook_verify_token']) {
-        setWebhookToken(configMap['nhanh_webhook_verify_token']);
-        setWebhookTokenSaved(true);
-      }
       setDefaultSupplierId(configMap['default_supplier_id'] || '');
 
       if (configMap['nhanh_token_updated_at']) {
+        setNhanhTokenUpdatedAt(configMap['nhanh_token_updated_at']);
         const updatedDate = new Date(configMap['nhanh_token_updated_at']);
         const now = new Date();
         const diffTime = now - updatedDate;
@@ -543,11 +551,10 @@ export default function Admin() {
 
   const handleOpenEditModal = (targetUser) => {
     setEditingUser(targetUser);
-    setEditForm({ fullName: targetUser.user_metadata?.full_name || '', role: targetUser.user_metadata?.role || 'user' });
+    setEditForm({ fullName: targetUser.user_metadata?.full_name || '', role: getUserRole(targetUser) });
     setEditAvatarUrl(targetUser.user_metadata?.avatar_url || null);
     setEditAvatarBlob(null);
     setEditAvatarRemoved(false);
-    setShowUpgradeConfirm(false); setUpgradePassword('');
   };
 
   const handleSaveEditedInfo = async (e) => {
@@ -558,7 +565,6 @@ export default function Admin() {
     }
     setLoading(true);
     try {
-      const oldRole = editingUser.user_metadata?.role || 'user';
       let avatarUrl;
       let removeAvatar;
       if (editAvatarRemoved) {
@@ -566,8 +572,10 @@ export default function Admin() {
       } else if (editAvatarBlob) {
         avatarUrl = await uploadAvatarBlob(supabase, editingUser.id, editAvatarBlob);
       }
-      await callUserManagementApi({ action: 'update_info', userId: editingUser.id, fullName: editForm.fullName, role: isOwner ? editForm.role : undefined, avatarUrl, removeAvatar });
-      if (isOwner && editForm.role && editForm.role !== oldRole) await notifySessionRevoked(editingUser.id);
+      // Chi doi ten + anh. Vai tro/quyen KHONG doi o day nua: edge
+      // update_info da cam role (400 neu gui role/is_owner); doi vai tro
+      // chi qua muc "Phan quyen tai khoan" (action set_role_permissions).
+      await callUserManagementApi({ action: 'update_info', userId: editingUser.id, fullName: editForm.fullName, avatarUrl, removeAvatar });
       setUserMessage(` Đã cập nhật thông tin thành công.`);
       setEditingUser(null); await fetchSystemUsers();
     } catch (err) { 
@@ -575,31 +583,40 @@ export default function Admin() {
     } finally { setLoading(false); }
   };
 
-  const handleToggleOwnerStatus = async (e, makeOwner) => {
-    e.preventDefault();
-    if (!upgradePassword) { 
-      await showCustomDialog('alert', 'Bảo mật', 'Vui lòng nhập mật khẩu của bạn để xác nhận thao tác!');
-      return; 
+  // --- PHAN QUYEN TAI KHOAN (chi Owner) ---
+  // Doi vai tro + quyen le cua 1 user qua edge manage-users action
+  // 'set_role_permissions'. Khong bao gio cap 'owner' qua duong nay (edge
+  // chan); Owner duy nhat la contact.hotavinh@gmail.com. Sau khi luu,
+  // edge tu ghi session_revoked de user doi phai dang nhap lai.
+  const handlePermTargetChange = (userId) => {
+    setPermTargetId(userId);
+    setPermMsg('');
+    const target = users.find((u) => u.id === userId);
+    if (target) {
+      setPermRole(getUserRole(target));
+      setPermGrants(getExtraGrants(target));
+    } else {
+      setPermRole('user');
+      setPermGrants([]);
     }
-    setLoading(true);
+  };
+
+  const handlePermGrantToggle = (permId) => {
+    setPermGrants((prev) => (prev.includes(permId) ? prev.filter((p) => p !== permId) : [...prev, permId]));
+  };
+
+  const handleSavePerms = async () => {
+    const target = users.find((u) => u.id === permTargetId);
+    if (!target) { setPermMsg('Chưa chọn tài khoản cần phân quyền.'); return; }
+    if (isOwnerUser(target)) { setPermMsg('Không đổi quyền của tài khoản Owner qua mục này.'); return; }
+    setPermSaving(true); setPermMsg('');
     try {
-      const { error: verifyError } = await supabase.auth.signInWithPassword({ email: currentUserEmail, password: upgradePassword });
-      if (verifyError) throw new Error('Mật khẩu xác nhận không chính xác!');
-      
-      await callUserManagementApi({ 
-        action: 'update_info', 
-        userId: editingUser.id, 
-        role: makeOwner ? 'admin' : editForm.role,
-        isOwner: makeOwner 
-      });
-      
-      await notifySessionRevoked(editingUser.id);
-      setUserMessage(makeOwner ? ` Đã cấp quyền Owner cho [${editingUser.email}]` : ` Đã gỡ quyền Owner của [${editingUser.email}]`);
-      setEditingUser(null); 
+      await callUserManagementApi({ action: 'set_role_permissions', userId: target.id, role: permRole, permissions: permGrants });
+      setPermMsg(` Đã lưu phân quyền cho [${target.email}]. Tài khoản này sẽ phải đăng nhập lại.`);
       await fetchSystemUsers();
-    } catch (err) { 
-      await showCustomDialog('alert', 'Lỗi phân quyền', ` Lỗi thao tác: ${err.message}`); 
-    } finally { setLoading(false); }
+    } catch (err) {
+      setPermMsg(` Lỗi lưu phân quyền: ${err.message}`);
+    } finally { setPermSaving(false); }
   };
 
   const handleDeleteUser = async (targetUser) => {
@@ -661,27 +678,10 @@ export default function Admin() {
     } catch (error) { setApiMessage(' Lỗi: ' + error.message); } finally { setApiLoading(false); }
   };
 
-  // Lưu / xóa mã verify webhook (lưu thẳng system_configs, không qua nhanh-auth).
-  const handleSaveWebhookToken = async () => {
-    const token = (webhookToken || '').trim();
-    if (!token) { setWebhookTokenMsg('Nhập mã trước khi lưu.'); return; }
-    setWebhookTokenLoading(true); setWebhookTokenMsg('');
-    try {
-      const { error } = await supabase.from('system_configs').upsert({ key: 'nhanh_webhook_verify_token', value: token }, { onConflict: 'key' });
-      if (error) throw error;
-      setWebhookTokenSaved(true);
-      setWebhookTokenMsg('Đã lưu mã verify webhook.');
-    } catch (e) { setWebhookTokenMsg('Lỗi: ' + (e.message || e)); } finally { setWebhookTokenLoading(false); }
-  };
-  const handleClearWebhookToken = async () => {
-    setWebhookTokenLoading(true); setWebhookTokenMsg('');
-    try {
-      const { error } = await supabase.from('system_configs').delete().eq('key', 'nhanh_webhook_verify_token');
-      if (error) throw error;
-      setWebhookToken(''); setWebhookTokenSaved(false);
-      setWebhookTokenMsg('Đã xóa mã — webhook chạy không kiểm tra.');
-    } catch (e) { setWebhookTokenMsg('Lỗi: ' + (e.message || e)); } finally { setWebhookTokenLoading(false); }
-  };
+  // Batch 3: ma verify webhook da chuyen sang Edge Secret
+  // NHANH_WEBHOOK_VERIFY_TOKEN (cai trong Supabase Dashboard) — khong
+  // luu/xoa o day nua. Edge nhanh-webhook doi ma tu env va fail closed
+  // khi chua cai.
 
   // Lưu NCC mặc định cho phiếu Nhập/Xuất kho loại Nhà cung cấp
   // (edge nhanh-inventory đọc key default_supplier_id). Để trống = chưa cài.
@@ -744,9 +744,12 @@ export default function Admin() {
   const handleSyncOrdersData = async () => {
     setIsSyncingOrder(true); setSyncOrderStatus('idle'); setSyncOrderMessage(`Đang kéo dữ liệu Đơn hàng ${syncDays} ngày qua...`);
     try {
+      // Batch 4: gui JWT cua user (edge sync-nhanh doi sync.trigger) —
+      // anon key se 401 sau deploy. Mau giong handleTriggerSyncSheets.
+      const { data: { session } } = await supabase.auth.getSession();
       const res = await fetch(`${projectUrl}/functions/v1/sync-nhanh`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${anonKey}`, 'apikey': anonKey },
+        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${session?.access_token || ''}`, 'apikey': anonKey },
         body: JSON.stringify({ daysToSync: Number(syncDays) })
       });
       const textData = await res.text();
@@ -762,9 +765,11 @@ export default function Admin() {
   const handleSyncInventoryOnly = async () => {
     setIsSyncingInventory(true); setSyncInventoryStatus('idle'); setSyncProductMessage(`Đang kéo Tồn Kho...`);
     try {
+      // Batch 4: gui JWT cua user (edge sync-products doi inventory.sync).
+      const { data: { session } } = await supabase.auth.getSession();
       const res = await fetch(`${projectUrl}/functions/v1/sync-products`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${anonKey}`, 'apikey': anonKey },
+        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${session?.access_token || ''}`, 'apikey': anonKey },
         body: JSON.stringify({ mode: 'inventory' }) 
       });
       const data = await res.json();
@@ -779,9 +784,11 @@ export default function Admin() {
     
     setIsSyncingMaster(true); setSyncMasterStatus('idle'); setSyncProductMessage(`Đang cào Master Data...`);
     try {
+      // Batch 4: gui JWT cua user (edge sync-products doi inventory.sync).
+      const { data: { session } } = await supabase.auth.getSession();
       const res = await fetch(`${projectUrl}/functions/v1/sync-products`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${anonKey}`, 'apikey': anonKey },
+        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${session?.access_token || ''}`, 'apikey': anonKey },
         body: JSON.stringify({ mode: 'master' }) 
       });
       const data = await res.json();
@@ -932,6 +939,10 @@ export default function Admin() {
     setIsSyncingReturns(true);
     const platforms = [{ id: 8195, name: 'Shopee' }, { id: 8855, name: 'TikTok' }, { id: 8142, name: 'Lazada' }];
     let total = 0; let hasError = false;
+    // Batch 4: gui JWT cua user (edge sync-ecom-returns doi sync.trigger
+    // neu khong co x-cron-secret) — lay 1 lan truoc vong lap.
+    const { data: { session: syncReturnsSession } } = await supabase.auth.getSession();
+    const syncReturnsToken = syncReturnsSession?.access_token || '';
 
     try {
       for (const platform of platforms) {
@@ -939,7 +950,7 @@ export default function Admin() {
         while (hasMoreData) {
             setSyncReturnsMessage({ text: `Đang cào dữ liệu ${platform.name} (Trang ${currentPage})... Đã kéo: ${total} đơn`, type: 'processing' });
             const res = await fetch(`${projectUrl}/functions/v1/sync-ecom-returns`, {
-                method: 'POST', headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${anonKey}`, 'apikey': anonKey },
+                method: 'POST', headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${syncReturnsToken}`, 'apikey': anonKey },
                 body: JSON.stringify({ platformId: platform.id, page: currentPage, fromDate: syncReturnsFrom || undefined, toDate: syncReturnsTo || undefined }) 
             });
             const textData = await res.text();
@@ -1064,7 +1075,7 @@ export default function Admin() {
       setTotpSecret(data.secret);
       setTotpQr(qr);
       setTotpConfigured(true);
-      setTotpMsg('Đã tạo mã khôi phục mới — quét QR ngay, mã cũ hết hiệu lực.');
+      setTotpMsg('Đã tạo mã khôi phục mới — quét QR ngay, rồi cài secret này vào Edge Secret MAINTENANCE_TOTP_SECRET trong Supabase Dashboard thì mã mới có hiệu lực (mã cũ hết hiệu lực ngay khi Edge Secret đổi).');
     } catch (err) {
       setTotpMsg('Lỗi: ' + (err.message || err));
     } finally {
@@ -1228,14 +1239,21 @@ export default function Admin() {
     }
   };
 
+  // Tai khoan dang chon trong muc Phan quyen (null neu chua chon).
+  const permTarget = users.find((u) => u.id === permTargetId) || null;
+
   const dbUsagePercent = Math.min((dbUsage.used / dbUsage.total) * 100, 100).toFixed(1);
   let barColor = 'bg-emerald-500';
   if (dbUsagePercent > 60) barColor = 'bg-amber-500';
   if (dbUsagePercent > 85) barColor = 'bg-red-500';
 
-  const isOwner = currentUserMeta.is_owner === true || currentUserEmail === SUPER_OWNER_EMAIL;
-  const isSuperAdmin = isSuperAdminRole(currentUserMeta.role);
-  const isAdminOrOwner = isOwner || isAdminRole(currentUserMeta.role);
+  // Quyen doc tu app_metadata (permissions.js) — KHONG doc user_metadata.
+  const isOwner = isOwnerUser({ email: currentUserEmail, app_metadata: currentUserAppMeta });
+  // Batch 4: user dang xem trang, dung cho hasPermission o cac nut
+  // dong bo/quet ben duoi (cung du lieu isOwner o tren dung).
+  const permUser = { email: currentUserEmail, app_metadata: currentUserAppMeta };
+  const isSuperAdmin = isSuperAdminRole(currentUserAppMeta.role);
+  const isAdminOrOwner = isOwner || isAdminRole(currentUserAppMeta.role);
   // Super admin = admin + 3 quyen rieng: Nhanh.vn, Google Sheet don in/don di, nen giao dien.
   // Khong bao gom cac quyen owner khac (don dep DB, cap/xoa tai khoan, thong bao global).
   const canEditSensitiveConfig = isOwner || isSuperAdmin;
@@ -1488,11 +1506,20 @@ export default function Admin() {
           <div className="bg-white p-6 sm:p-8 rounded-2xl shadow-sm border border-slate-200/80">
             <h2 className="text-xl font-bold text-slate-900 flex items-center gap-2 pb-4 mb-6 border-b border-slate-200"><Settings size={20} className="text-blue-600"/> Cài đặt kết nối Nhanh.vn</h2>
             
-            {/* THÔNG BÁO THỜI GIAN TOKEN */}
-            {nhanhDaysLeft !== null && (
+            {/* THÔNG BÁO THỜI GIAN TOKEN — chi hien trang thai + lan cap
+                nhat cuoi (nhanh_token_updated_at), khong hien gia tri token. */}
+            {nhanhDaysLeft !== null ? (
               <div className={`mb-6 p-4 rounded-xl border flex items-center gap-3 text-sm font-bold shadow-sm ${nhanhDaysLeft < 15 ? 'bg-red-50 text-red-700 border-red-200' : 'bg-emerald-50 text-emerald-700 border-emerald-200'}`}>
                 {nhanhDaysLeft < 15 ? <AlertTriangle size={20} className="animate-pulse flex-shrink-0"/> : <CheckCircle2 size={20} className="flex-shrink-0"/>}
-                Trạng thái liên kết API: {nhanhDaysLeft < 0 ? 'Đã hết hạn! Vui lòng thay Token mới.' : `Hợp lệ (Còn lại ${nhanhDaysLeft} ngày)`}
+                <span>
+                  Trạng thái liên kết API: {nhanhDaysLeft < 0 ? 'Đã hết hạn! Vui lòng thay Token mới.' : `Hợp lệ (Còn lại ${nhanhDaysLeft} ngày)`}
+                  {nhanhTokenUpdatedAt && <span className="block text-xs font-medium opacity-80 mt-1">Access Token cập nhật lần cuối: {new Date(nhanhTokenUpdatedAt).toLocaleString('vi-VN')}</span>}
+                </span>
+              </div>
+            ) : (
+              <div className="mb-6 p-4 rounded-xl border flex items-center gap-3 text-sm font-bold shadow-sm bg-slate-50 text-slate-600 border-slate-200">
+                <AlertTriangle size={20} className="flex-shrink-0"/>
+                Trạng thái liên kết API: Chưa cài — bấm Lưu Token mới sau khi lấy Access Code.
               </div>
             )}
 
@@ -1511,9 +1538,13 @@ export default function Admin() {
                       <input type="text" name="nhanh_business_id" value={apiConfigs.nhanh_business_id} onChange={handleApiChange} className="w-full px-4 py-3 border border-slate-200 rounded-xl text-sm outline-none focus:ring-2 focus:ring-slate-500/20 focus:border-slate-700 font-medium transition" />
                     </div>
                 </div>
+                {/* Batch 3: Secret Key khong hien thi / khong nhap o day
+                    nua — nam o Edge Secret NHANH_SECRET_KEY trong Supabase
+                    Dashboard. Doi Secret Key thi sua Edge Secret do, roi
+                    chay lai luong cap quyen + Luu Token moi o duoi. */}
                 <div>
                   <label className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-2 block">Secret Key</label>
-                  <input type="password" name="nhanh_secret_key" value={apiConfigs.nhanh_secret_key} onChange={handleApiChange} className="w-full px-4 py-3 border border-slate-200 rounded-xl text-sm outline-none focus:ring-2 focus:ring-slate-500/20 focus:border-slate-700 font-medium transition" />
+                  <p className="px-4 py-3 border border-slate-200 rounded-xl text-sm bg-slate-50 text-slate-600 leading-relaxed">Đã cài trong Edge Secret <span className="font-mono font-bold text-slate-800">NHANH_SECRET_KEY</span> (Supabase Dashboard) — không hiển thị ở đây.</p>
                 </div>
                 
                 <div className="bg-amber-50/50 p-5 sm:p-6 border border-amber-200/60 rounded-2xl flex flex-col gap-4">
@@ -1539,24 +1570,25 @@ export default function Admin() {
                       <label className="text-xs font-bold text-amber-800 uppercase tracking-wider mb-2 block flex items-center gap-1.5"><KeyRound size={14}/> Mã Access Code mới (Hạn 15p)</label>
                       <input type="text" name="nhanh_access_code" value={apiConfigs.nhanh_access_code} onChange={handleApiChange} className="w-full px-4 py-3 border border-amber-300/60 rounded-xl text-sm bg-white outline-none focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500 font-medium transition placeholder:text-amber-300" placeholder="Paste access code lấy từ Nhanh.vn vào đây..." />
                     </div>
-                    <button type="submit" disabled={apiLoading} className="w-full md:w-auto px-8 py-3 bg-emerald-600 text-white font-bold rounded-xl shadow-md hover:bg-emerald-700 transition-all cursor-pointer text-sm disabled:opacity-50 flex items-center justify-center gap-2 whitespace-nowrap">
+                    {/* Batch 4: nut Luu Token moi goi edge nhanh-auth doi
+                        quyen owner.view_rotate_secrets (chi Owner) —
+                        muc nay hien cho ca Super Admin/Quan ly nen khoa
+                        nut lai thay vi de bam roi moi 403. */}
+                    <button type="submit" disabled={apiLoading || !hasPermission(permUser, 'owner.view_rotate_secrets')} title={!hasPermission(permUser, 'owner.view_rotate_secrets') ? 'Chỉ Owner mới được lưu token Nhanh mới (cần quyền owner.view_rotate_secrets).' : undefined} className="w-full md:w-auto px-8 py-3 bg-emerald-600 text-white font-bold rounded-xl shadow-md hover:bg-emerald-700 transition-all cursor-pointer text-sm disabled:opacity-50 flex items-center justify-center gap-2 whitespace-nowrap">
                       {apiLoading ? <Loader2 size={16} className="animate-spin" /> : <SaveIcon />} Lưu Token mới
                     </button>
                   </div>
                 </div>
               </form>
-              {/* Mã verify webhook Nhanh.vn: edge nhanh-webhook đối chiếu header
-                  Authorization (hoặc body webhooksVerifyToken) với mã này.
-                  Chưa lưu mã thì webhook chạy không kiểm tra (fail open). */}
+              {/* Batch 3: Ma verify webhook da chuyen sang Edge Secret
+                  NHANH_WEBHOOK_VERIFY_TOKEN (Supabase Dashboard > Edge
+                  Functions > Secrets) — khong luu/hien o day nua. Edge
+                  nhanh-webhook doi ma tu env; chua cai secret thi webhook
+                  tu choi moi su kien (fail closed), tru event 'verify'. */}
               <div className="mt-5 p-5 sm:p-6 bg-slate-50 border border-slate-200 rounded-2xl flex flex-col gap-3">
                 <div>
                   <label className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-2 block flex items-center gap-1.5"><KeyRound size={14}/> Mã Verify Webhook (Nhanh.vn)</label>
-                  <div className="flex flex-col sm:flex-row gap-2">
-                    <input type="password" value={webhookToken} onChange={(e) => setWebhookToken(e.target.value)} placeholder="Dán mã verify token trong cài đặt app Nhanh.vn..." className="flex-1 px-4 py-3 border border-slate-200 rounded-xl text-sm bg-white outline-none font-mono focus:ring-2 focus:ring-slate-500/20 focus:border-slate-700" />
-                    <button type="button" onClick={handleSaveWebhookToken} disabled={webhookTokenLoading} className="px-4 py-3 bg-slate-900 text-white text-sm font-bold rounded-xl hover:bg-slate-800 transition whitespace-nowrap disabled:opacity-50 flex items-center justify-center gap-2">{webhookTokenLoading ? <Loader2 size={15} className="animate-spin" /> : <SaveIcon />} Lưu mã</button>
-                    {webhookTokenSaved && <button type="button" onClick={handleClearWebhookToken} disabled={webhookTokenLoading} className="px-4 py-3 bg-white border border-slate-300 text-slate-700 text-sm font-bold rounded-xl hover:bg-slate-50 transition whitespace-nowrap disabled:opacity-50">Xóa mã</button>}
-                  </div>
-                  <p className="text-xs text-slate-500 mt-2 leading-relaxed">{webhookTokenSaved ? 'Đã lưu mã — webhook sẽ từ chối mọi yêu cầu không đúng mã này.' : 'Chưa lưu mã — webhook đang chạy không kiểm tra (mọi sự kiện đều được nhận).'} {webhookTokenMsg}</p>
+                  <p className="text-sm text-slate-600 leading-relaxed">Đã chuyển sang Edge Secret <span className="font-mono font-bold text-slate-800">NHANH_WEBHOOK_VERIFY_TOKEN</span> — cài trong Supabase Dashboard, không hiển thị ở đây. Webhook chỉ nhận sự kiện đúng mã này; chưa cài thì mọi sự kiện đều bị từ chối.</p>
                 </div>
               </div>
               {/* NCC mặc định cho phiếu Nhập/Xuất kho: API Nhanh loại NCC bắt
@@ -1582,12 +1614,12 @@ export default function Admin() {
           <div className="bg-white p-6 sm:p-8 rounded-2xl shadow-sm border border-slate-200/80">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6 border-b border-slate-200 pb-4">
               <h2 className="text-xl font-bold text-slate-900 flex items-center gap-2"><Database size={20} className="text-indigo-600"/> Liên kết Google Sheets</h2>
-              {isAdminOrOwner && (
+              {hasPermission(permUser, 'sheets.scan') && (
                 <div className="flex gap-2">
-                  <button onClick={() => handleTriggerSyncSheets('daily')} disabled={syncDailyLoading || syncPrintLoading} className="px-4 py-2 bg-white border border-slate-300 text-slate-700 hover:bg-slate-50 text-sm font-bold rounded-lg transition-colors flex items-center gap-2 disabled:opacity-50 cursor-pointer">
+                  <button onClick={() => handleTriggerSyncSheets('daily')} disabled={syncDailyLoading || syncPrintLoading} title="Quét sheet đơn đi (cần quyền sheets.scan)." className="px-4 py-2 bg-white border border-slate-300 text-slate-700 hover:bg-slate-50 text-sm font-bold rounded-lg transition-colors flex items-center gap-2 disabled:opacity-50 cursor-pointer">
                     {syncDailyLoading ? <Loader2 size={16} className="animate-spin"/> : <RefreshCcw size={16}/>} Quét đơn đi
                   </button>
-                  <button onClick={() => handleTriggerSyncSheets('print')} disabled={syncDailyLoading || syncPrintLoading} className="px-4 py-2 bg-white border border-slate-300 text-slate-700 hover:bg-slate-50 text-sm font-bold rounded-lg transition-colors flex items-center gap-2 disabled:opacity-50 cursor-pointer">
+                  <button onClick={() => handleTriggerSyncSheets('print')} disabled={syncDailyLoading || syncPrintLoading} title="Quét sheet đơn in (cần quyền sheets.scan)." className="px-4 py-2 bg-white border border-slate-300 text-slate-700 hover:bg-slate-50 text-sm font-bold rounded-lg transition-colors flex items-center gap-2 disabled:opacity-50 cursor-pointer">
                     {syncPrintLoading ? <Loader2 size={16} className="animate-spin"/> : <RefreshCcw size={16}/>} Quét đơn in
                   </button>
                 </div>
@@ -1777,7 +1809,7 @@ export default function Admin() {
                     <option value={7}>7 ngày qua</option>
                     <option value={30}>30 ngày qua</option>
                   </select>
-                  <button onClick={handleSyncOrdersData} disabled={isSyncingOrder} className="px-5 py-2.5 bg-emerald-600 text-white text-sm font-bold rounded-xl shadow-sm hover:bg-emerald-700 transition disabled:opacity-50 cursor-pointer flex items-center justify-center gap-2">
+                  <button onClick={handleSyncOrdersData} disabled={isSyncingOrder || !hasPermission(permUser, 'sync.trigger')} title={!hasPermission(permUser, 'sync.trigger') ? 'Bạn không có quyền đồng bộ đơn hàng (cần quyền sync.trigger).' : undefined} className="px-5 py-2.5 bg-emerald-600 text-white text-sm font-bold rounded-xl shadow-sm hover:bg-emerald-700 transition disabled:opacity-50 cursor-pointer flex items-center justify-center gap-2">
                     {isSyncingOrder ? <Loader2 size={16} className="animate-spin" /> : <DownloadCloud size={16} />} Kéo
                   </button>
                 </div>
@@ -1791,10 +1823,10 @@ export default function Admin() {
                   <p className="text-xs text-slate-500 mb-4">Cập nhật nhanh Tồn kho thực tế hoặc Quét toàn bộ Danh bạ SP.</p>
                 </div>
                 <div className="flex items-center gap-3">
-                  <button onClick={handleSyncInventoryOnly} disabled={isSyncingInventory || isSyncingMaster} className="flex-1 px-4 py-2.5 bg-amber-500 hover:bg-amber-600 text-white text-sm font-bold rounded-xl shadow-md transition disabled:opacity-50 cursor-pointer flex justify-center gap-2">
+                  <button onClick={handleSyncInventoryOnly} disabled={isSyncingInventory || isSyncingMaster || !hasPermission(permUser, 'inventory.sync')} title={!hasPermission(permUser, 'inventory.sync') ? 'Bạn không có quyền đồng bộ tồn kho (cần quyền inventory.sync).' : undefined} className="flex-1 px-4 py-2.5 bg-amber-500 hover:bg-amber-600 text-white text-sm font-bold rounded-xl shadow-md transition disabled:opacity-50 cursor-pointer flex justify-center gap-2">
                     {isSyncingInventory ? <Loader2 size={16} className="animate-spin"/> : <Zap size={16}/>} Tồn kho
                   </button>
-                  <button onClick={handleSyncMasterData} disabled={isSyncingInventory || isSyncingMaster} className="flex-1 px-4 py-2.5 bg-slate-800 hover:bg-slate-900 text-white text-sm font-bold rounded-xl shadow-md transition disabled:opacity-50 cursor-pointer flex justify-center gap-2">
+                  <button onClick={handleSyncMasterData} disabled={isSyncingInventory || isSyncingMaster || !hasPermission(permUser, 'inventory.sync')} title={!hasPermission(permUser, 'inventory.sync') ? 'Bạn không có quyền đồng bộ danh mục sản phẩm (cần quyền inventory.sync).' : undefined} className="flex-1 px-4 py-2.5 bg-slate-800 hover:bg-slate-900 text-white text-sm font-bold rounded-xl shadow-md transition disabled:opacity-50 cursor-pointer flex justify-center gap-2">
                     {isSyncingMaster ? <Loader2 size={16} className="animate-spin"/> : <PackageSearch size={16}/>} Master
                   </button>
                 </div>
@@ -1823,7 +1855,7 @@ export default function Admin() {
               )}
 
               {isOwner ? (
-                  <button onClick={handleSyncReturns} disabled={isSyncingReturns} className="w-full sm:w-auto px-6 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-bold rounded-xl shadow-sm transition disabled:opacity-50 cursor-pointer flex justify-center items-center gap-2 whitespace-nowrap">
+                  <button onClick={handleSyncReturns} disabled={isSyncingReturns || !hasPermission(permUser, 'sync.trigger')} title={!hasPermission(permUser, 'sync.trigger') ? 'Bạn không có quyền đồng bộ đơn trả hàng (cần quyền sync.trigger).' : undefined} className="w-full sm:w-auto px-6 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-bold rounded-xl shadow-sm transition disabled:opacity-50 cursor-pointer flex justify-center items-center gap-2 whitespace-nowrap">
                     {isSyncingReturns ? <Loader2 size={16} className="animate-spin"/> : <DownloadCloud size={16}/>} Kéo Hoàn Hàng
                   </button>
                 ) : (
@@ -2191,6 +2223,7 @@ export default function Admin() {
                     <option value="user">Nhân viên (User)</option>
                     <option value="admin">Quản trị (Admin)</option>
                     <option value="super_admin">Super Admin (Admin + Nhanh / Sheet / Giao diện)</option>
+                    <option value="manager">Quản lý (Gần full, trừ 3 việc chỉ Owner)</option>
                   </select>
                 </div>
                 <button type="submit" disabled={loading} className="w-full py-3.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl shadow-sm transition cursor-pointer mt-2 flex items-center justify-center gap-2 disabled:opacity-50 text-sm">
@@ -2229,9 +2262,9 @@ export default function Admin() {
                   </thead>
                   <tbody className="divide-y divide-slate-100 text-slate-700">
                     {users.map(u => {
-                      const uRole = u.user_metadata?.role || 'user';
+                      const uRole = getUserRole(u);
                       const uName = u.user_metadata?.full_name || 'Chưa cập nhật';
-                      const isTargetOwner = u.user_metadata?.is_owner === true || u.email === SUPER_OWNER_EMAIL;
+                      const isTargetOwner = isOwnerUser(u);
                       const isMe = u.email === currentUserEmail;
 
                       return (
@@ -2249,7 +2282,7 @@ export default function Admin() {
                             </div>
                           </td>
                           <td className="py-3.5 px-4 text-center">
-                            <span className={`px-3 py-1 border rounded-lg text-xs font-bold uppercase tracking-widest inline-block ${isTargetOwner ? 'bg-amber-50 text-amber-700 border-amber-200' : uRole === 'super_admin' ? 'bg-rose-50 text-rose-700 border-rose-200' : uRole === 'admin' ? 'bg-purple-50 text-purple-700 border-purple-200' : 'bg-slate-50 text-slate-600 border-slate-200'}`}>
+                            <span className={`px-3 py-1 border rounded-lg text-xs font-bold uppercase tracking-widest inline-block ${isTargetOwner ? 'bg-amber-50 text-amber-700 border-amber-200' : uRole === 'manager' ? 'bg-sky-50 text-sky-700 border-sky-200' : uRole === 'super_admin' ? 'bg-rose-50 text-rose-700 border-rose-200' : uRole === 'admin' ? 'bg-purple-50 text-purple-700 border-purple-200' : 'bg-slate-50 text-slate-600 border-slate-200'}`}>
                               {isTargetOwner ? 'Owner' : roleLabel(uRole)}
                             </span>
                           </td>
@@ -2286,6 +2319,103 @@ export default function Admin() {
         </div>
       )}
 
+      {/* PHÂN QUYỀN TÀI KHOẢN (chỉ Owner) — đổi vai trò + cấp quyền lẻ.
+          Luu qua edge manage-users action 'set_role_permissions'; user bi
+          doi se phai dang nhap lai (edge ghi session_revoked). */}
+      {activeTab === 'users_management' && isOwner && (
+        <div className="bg-white p-6 sm:p-8 border border-slate-200/80 rounded-2xl shadow-sm animate-in fade-in slide-in-from-bottom-4 duration-500">
+          <h3 className="text-base font-bold text-slate-900 flex items-center gap-2 pb-4 mb-6 border-b border-slate-200">
+            <ShieldAlert size={20} className="text-amber-600" /> Phân quyền tài khoản
+            <span className="text-xs font-bold px-2 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200">CHỈ OWNER</span>
+          </h3>
+          <p className="text-sm text-slate-500 font-medium mb-6">
+            Đổi vai trò và cấp quyền lẻ cho từng tài khoản. Quyền lẻ cộng thêm ngoài gói vai trò; tài khoản bị đổi sẽ phải đăng nhập lại.
+          </p>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-6">
+            <div>
+              <label className="block mb-1.5 text-xs font-bold text-slate-500 uppercase tracking-wider">Tài khoản</label>
+              <select value={permTargetId} onChange={e => handlePermTargetChange(e.target.value)} className="w-full px-4 py-3 border border-slate-200 rounded-xl outline-none focus:ring-2 focus:ring-slate-500/20 bg-slate-50 text-sm font-bold cursor-pointer transition focus:bg-white">
+                <option value="">— Chọn tài khoản —</option>
+                {users.map(u => (
+                  <option key={u.id} value={u.id}>{u.user_metadata?.full_name || u.email} — {u.email} ({isOwnerUser(u) ? 'Owner' : roleLabel(getUserRole(u))})</option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block mb-1.5 text-xs font-bold text-slate-500 uppercase tracking-wider">Vai trò mới</label>
+              <select
+                value={permRole}
+                onChange={e => { const r = e.target.value; setPermRole(r); setPermGrants(prev => prev.filter(id => !(ROLE_PACKAGES[r] || []).includes(id))); }}
+                disabled={!permTarget || isOwnerUser(permTarget)}
+                className="w-full px-4 py-3 border border-slate-200 rounded-xl outline-none focus:ring-2 focus:ring-slate-500/20 bg-slate-50 text-sm font-bold cursor-pointer transition focus:bg-white disabled:bg-slate-100 disabled:cursor-not-allowed"
+              >
+                <option value="user">Nhân viên (User)</option>
+                <option value="admin">Quản trị (Admin)</option>
+                <option value="super_admin">Super Admin (Admin + Nhanh / Sheet / Giao diện)</option>
+                <option value="manager">Quản lý (Gần full, trừ 3 việc chỉ Owner)</option>
+              </select>
+              <p className="text-xs text-slate-500 font-medium mt-2">Không cấp được vai trò Owner qua đây — Owner duy nhất là contact.hotavinh@gmail.com.</p>
+            </div>
+          </div>
+
+          {permTarget && (
+            <>
+              {isOwnerUser(permTarget) ? (
+                <p className="text-sm font-bold text-amber-700 bg-amber-50 border border-amber-200 rounded-xl px-4 py-3">Tài khoản Owner có toàn bộ quyền — không đổi vai trò / quyền ở đây.</p>
+              ) : (
+                <>
+                  {['Trang', 'Tác vụ'].map(group => (
+                    <div key={group} className="mb-5">
+                      <h4 className="text-sm font-bold text-slate-800 uppercase tracking-wide mb-3 border-b border-slate-200 pb-2">{group === 'Trang' ? 'Quyền trang' : 'Quyền tác vụ'}</h4>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                        {PERMISSIONS.filter(p => p.group === group && !p.id.startsWith('owner.')).map(p => {
+                          const inPackage = (ROLE_PACKAGES[permRole] || []).includes(p.id);
+                          const checked = inPackage || permGrants.includes(p.id);
+                          return (
+                            <label key={p.id} className={`flex items-start gap-2 px-3 py-2 rounded-lg border text-sm font-medium cursor-pointer transition ${inPackage ? 'bg-slate-50 border-slate-200 text-slate-500' : 'bg-white border-slate-200 text-slate-700 hover:border-slate-400'}`}>
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                disabled={inPackage}
+                                onChange={() => handlePermGrantToggle(p.id)}
+                                className="mt-0.5 accent-emerald-600 cursor-pointer disabled:cursor-not-allowed"
+                              />
+                              <span>{p.label}{inPackage && <span className="block text-xs text-slate-400 font-medium">Có sẵn theo gói {roleLabel(permRole)}</span>}</span>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ))}
+
+                  <div className="bg-slate-50 border border-slate-200 rounded-xl px-4 py-3 mb-4 text-sm">
+                    {(() => {
+                      const eff = effectivePermissions({ email: permTarget.email, app_metadata: { role: permRole, permissions: permGrants } });
+                      return (
+                        <>
+                          <p className="font-medium text-slate-700">Quyền hiệu lực sau khi lưu: <span className="font-bold text-slate-900">{eff.length} quyền</span> <span className="text-slate-500">(gói {roleLabel(permRole)}: {(ROLE_PACKAGES[permRole] || []).length} + quyền lẻ: {permGrants.length})</span></p>
+                          {permGrants.length > 0 && (
+                            <p className="font-medium text-slate-600 mt-1">Quyền lẻ đã cấp: {permGrants.map(id => PERMISSIONS.find(p => p.id === id)?.label || id).join(', ')}</p>
+                          )}
+                        </>
+                      );
+                    })()}
+                  </div>
+
+                  {permMsg && (
+                    <p className={`text-sm font-bold mb-4 ${permMsg.includes('Lỗi') ? 'text-red-600' : 'text-emerald-600'}`}>{permMsg}</p>
+                  )}
+                  <button onClick={handleSavePerms} disabled={permSaving || !permTarget} className="px-6 py-3 bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-bold rounded-xl shadow-sm transition cursor-pointer disabled:opacity-50 flex items-center gap-2">
+                    {permSaving ? <Loader2 size={16} className="animate-spin" /> : <SaveIcon />} Lưu phân quyền
+                  </button>
+                </>
+              )}
+            </>
+          )}
+        </div>
+      )}
+
       {/* MODAL: CHI TIET USER (OWNER ONLY) */}
       {detailUser && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50" onClick={() => setDetailUser(null)}>
@@ -2313,7 +2443,7 @@ export default function Admin() {
                   <section>
                     <h4 className="text-sm font-bold text-slate-800 uppercase tracking-wide mb-2 border-b border-slate-200 pb-2">Thông tin</h4>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 text-sm">
-                      <p className="py-1"><span className="text-slate-500">Vai trò: </span><span className="font-bold">{detailData.user.user_metadata?.is_owner ? 'Owner' : roleLabel(detailData.user.user_metadata?.role)}</span></p>
+                      <p className="py-1"><span className="text-slate-500">Vai trò: </span><span className="font-bold">{isOwnerUser(detailData.user) ? 'Owner' : roleLabel(getUserRole(detailData.user))}</span></p>
                       <p className="py-1"><span className="text-slate-500">Trạng thái: </span><span className={`font-bold ${isUserBanned(detailData.user) ? 'text-red-600' : 'text-emerald-600'}`}>{isUserBanned(detailData.user) ? 'Đã khóa' : 'Đang hoạt động'}</span></p>
                       <p className="py-1"><span className="text-slate-500">Ngày tạo: </span><span className="font-bold">{detailData.user.created_at ? new Date(detailData.user.created_at).toLocaleString('vi-VN') : 'Chưa có'}</span></p>
                       <p className="py-1"><span className="text-slate-500">Lần cuối đăng nhập: </span><span className="font-bold">{detailData.user.last_sign_in_at ? new Date(detailData.user.last_sign_in_at).toLocaleString('vi-VN') : 'Chưa đăng nhập lần nào'}</span></p>
@@ -2459,8 +2589,8 @@ export default function Admin() {
                 <h2 className="text-2xl font-bold text-slate-800">{currentUserMeta.full_name || 'Chưa cập nhật tên'}</h2>
                 <p className="text-sm font-medium text-slate-500 mt-1">{currentUserEmail}</p>
                 <div className="mt-3 flex flex-wrap justify-center sm:justify-start gap-2">
-                  <span className={`px-3 py-1 border rounded-lg text-xs font-bold uppercase tracking-widest ${currentUserMeta.role === 'super_admin' ? 'bg-rose-50 text-rose-700 border-rose-200' : currentUserMeta.role === 'admin' ? 'bg-purple-50 text-purple-700 border-purple-200' : 'bg-slate-50 text-slate-600 border-slate-200'}`}>
-                    {`Quyền: ${roleLabel(currentUserMeta.role)}`}
+                  <span className={`px-3 py-1 border rounded-lg text-xs font-bold uppercase tracking-widest ${currentUserAppMeta.role === 'manager' ? 'bg-sky-50 text-sky-700 border-sky-200' : currentUserAppMeta.role === 'super_admin' ? 'bg-rose-50 text-rose-700 border-rose-200' : currentUserAppMeta.role === 'admin' ? 'bg-purple-50 text-purple-700 border-purple-200' : 'bg-slate-50 text-slate-600 border-slate-200'}`}>
+                    {`Quyền: ${roleLabel(currentUserAppMeta.role || 'user')}`}
                   </span>
                   {isOwner && <span className="px-3 py-1 border rounded-lg text-xs font-bold uppercase tracking-widest bg-amber-50 text-amber-700 border-amber-200 flex items-center gap-1 shadow-sm"><ShieldAlert size={12} /> Cấp cao nhất (Owner)</span>}
                 </div>
@@ -2556,58 +2686,11 @@ export default function Admin() {
                   <p className="text-xs text-slate-500 font-medium mt-2">Ảnh chỉ được tải lên khi bấm “Lưu”.</p>
                 </div>
 
-                <div>
-                  <label className="block mb-2 text-xs font-bold text-slate-500 uppercase tracking-wider">Cấp bậc</label>
-                  <select 
-                    value={editForm.role} 
-                    onChange={e => setEditForm({...editForm, role: e.target.value})}
-                    disabled={!isOwner || (editingUser.user_metadata?.is_owner === true)} 
-                    className="w-full px-4 py-3 border border-slate-200 rounded-xl outline-none focus:ring-2 focus:ring-slate-500/20 focus:border-slate-700 transition font-bold bg-white disabled:bg-slate-50 cursor-pointer disabled:cursor-not-allowed"
-                  >
-                    <option value="user">Nhân viên (User)</option>
-                    <option value="admin">Quản trị (Admin)</option>
-                    <option value="super_admin">Super Admin (Admin + Nhanh / Sheet / Giao diện)</option>
-                  </select>
+                <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 text-sm font-medium text-slate-600">
+                  Vai trò hiện tại: <span className="font-bold text-slate-800">{isOwnerUser(editingUser) ? 'Owner' : roleLabel(getUserRole(editingUser))}</span>
+                  <span className="block text-xs text-slate-500 mt-1">Đổi vai trò / cấp quyền lẻ trong mục “Phân quyền tài khoản” ở tab Quản lý Users (chỉ Owner). Không đổi ở đây nữa.</span>
                 </div>
-                
-                {/* VÙNG NÂNG CẤP/HẠ CẤP OWNER */}
-                {isOwner && editingUser.email !== SUPER_OWNER_EMAIL && (() => {
-                  const isTargetOwner = editingUser.user_metadata?.is_owner === true;
-                  if (editForm.role !== 'admin' && editForm.role !== 'super_admin' && !isTargetOwner) return null;
 
-                  return (
-                    <div className={`mt-6 p-5 rounded-2xl space-y-4 border ${isTargetOwner ? 'border-red-200 bg-red-50/50' : 'border-amber-200 bg-amber-50/50'}`}>
-                      <div className="flex items-start justify-between gap-2">
-                        <div>
-                          <h4 className={`text-sm font-bold flex items-center gap-1.5 ${isTargetOwner ? 'text-red-800' : 'text-amber-800'}`}>
-                            <ShieldAlert size={16}/> {isTargetOwner ? 'Hạ cấp Owner' : 'Nâng cấp Owner'}
-                          </h4>
-                          <p className={`text-xs font-medium mt-1 leading-relaxed ${isTargetOwner ? 'text-red-700/70' : 'text-amber-700/70'}`}>
-                            {isTargetOwner ? 'Thu hồi quyền cao nhất.' : 'Cấp toàn quyền hệ thống. Cẩn thận!'}
-                          </p>
-                        </div>
-                        <button type="button" onClick={() => setShowUpgradeConfirm(!showUpgradeConfirm)} className={`text-xs bg-white border px-3 py-1.5 rounded-lg shadow-sm font-bold whitespace-nowrap cursor-pointer transition ${isTargetOwner ? 'border-red-300 text-red-700 hover:bg-red-50' : 'border-amber-300 text-amber-700 hover:bg-amber-50'}`}>
-                          {showUpgradeConfirm ? 'Hủy' : (isTargetOwner ? 'Gỡ quyền' : 'Mở khóa')}
-                        </button>
-                      </div>
-                      
-                      {showUpgradeConfirm && (
-                        <div className={`pt-4 border-t animate-in slide-in-from-top-2 ${isTargetOwner ? 'border-red-200' : 'border-amber-200'}`}>
-                          <input 
-                            type="password" 
-                            value={upgradePassword}
-                            onChange={(e) => setUpgradePassword(e.target.value)}
-                            className={`w-full px-4 py-2.5 border rounded-xl outline-none text-sm font-medium bg-white transition shadow-sm ${isTargetOwner ? 'border-red-300 focus:ring-red-200' : 'border-amber-300 focus:ring-amber-200'}`} 
-                            placeholder="Nhập mật khẩu của BẠN..."
-                          />
-                          <button type="button" onClick={(e) => handleToggleOwnerStatus(e, !isTargetOwner)} disabled={loading} className={`mt-3 w-full text-white py-2.5 rounded-xl shadow-md transition font-bold text-sm flex justify-center items-center gap-2 cursor-pointer disabled:opacity-50 ${isTargetOwner ? 'bg-red-600 hover:bg-red-700' : 'bg-amber-600 hover:bg-amber-700'}`}>
-                            {loading ? <Loader2 size={16} className="animate-spin" /> : <ShieldAlert size={16}/>} {isTargetOwner ? 'Xác nhận Hạ Cấp' : 'Cấp quyền Owner'}
-                          </button>
-                        </div>
-                      )}
-                    </div>
-                  );
-                })()}
               </form>
             </div>
             

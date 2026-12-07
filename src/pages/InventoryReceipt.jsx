@@ -3,29 +3,27 @@ import { useNavigate } from 'react-router-dom';
 import { ArrowLeftRight, AlertTriangle, Loader2 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import InventoryReceiptSection from '../components/InventoryReceiptSection';
-
-const SUPER_OWNER_EMAIL = 'contact.hotavinh@gmail.com';
+import { hasPermission } from '../lib/permissions';
 
 // Trang riêng Nhập / Xuất kho — tách từ mục con trong trang Tồn kho thực tế
-// (theo yêu cầu của Vinh 2026-12-03). Chỉ Tài khoản Chủ mới xem/tạo phiếu.
+// (theo yêu cầu của Vinh 2026-12-03). Batch 4: mo cho Quan ly bang quyen
+// inventory.receipt.create (goi Quan ly co san tu Batch 1); admin/user
+// van khong vao duoc. Edge nhanh-inventory cung doi quyen nay.
 export default function InventoryReceipt() {
   const navigate = useNavigate();
-  const [authState, setAuthState] = useState({ loading: true, isOwner: false });
+  const [authState, setAuthState] = useState({ loading: true, allowed: false });
 
-  // Kiểm tra owner 1 lần lúc mở trang (cùng logic Admin.jsx:
-  // user_metadata.is_owner hoặc email trùng SUPER_OWNER_EMAIL).
+  // Kiem tra quyen 1 lan luc mo trang (app_metadata — xem
+  // src/lib/permissions.js).
   useEffect(() => {
     let cancelled = false;
     (async () => {
       try {
         const { data: { user } } = await supabase.auth.getUser();
-        const isOwner =
-          user?.user_metadata?.is_owner === true ||
-          user?.user_metadata?.is_owner === 'true' ||
-          user?.email === SUPER_OWNER_EMAIL;
-        if (!cancelled) setAuthState({ loading: false, isOwner });
+        const allowed = hasPermission(user, 'inventory.receipt.create');
+        if (!cancelled) setAuthState({ loading: false, allowed });
       } catch (e) {
-        if (!cancelled) setAuthState({ loading: false, isOwner: false });
+        if (!cancelled) setAuthState({ loading: false, allowed: false });
       }
     })();
     return () => { cancelled = true; };
@@ -37,12 +35,12 @@ export default function InventoryReceipt() {
     );
   }
 
-  if (!authState.isOwner) {
+  if (!authState.allowed) {
     return (
       <div className="h-[80vh] flex flex-col items-center justify-center animate-fade-in">
         <div className="w-20 h-20 bg-red-100 text-red-500 rounded-full flex items-center justify-center mb-6"><AlertTriangle size={40} /></div>
         <h2 className="text-3xl font-bold text-slate-800 mb-2">Truy cập bị từ chối</h2>
-        <p className="text-slate-500 font-medium mb-6">Chỉ Tài khoản Chủ mới được tạo phiếu Nhập / Xuất kho.</p>
+        <p className="text-slate-500 font-medium mb-6">Chỉ Tài khoản Chủ hoặc Quản lý mới được tạo phiếu Nhập / Xuất kho.</p>
         <button onClick={() => navigate('/')} className="px-6 py-3 bg-slate-800 text-white rounded-xl font-bold hover:bg-slate-900 transition-colors cursor-pointer">Quay lại trang chủ</button>
       </div>
     );
@@ -60,7 +58,7 @@ export default function InventoryReceipt() {
         </div>
       </div>
 
-      <InventoryReceiptSection />
+      <InventoryReceiptSection canCreate={authState.allowed} />
     </div>
   );
 }

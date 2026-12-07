@@ -1,8 +1,13 @@
 import { useEffect, useState } from 'react';
 import { Navigate } from 'react-router-dom';
 import { supabase } from '../lib/supabase';
-import { isAdminRole } from '../lib/roles';
+import { hasPermission } from '../lib/permissions';
 
+// Cong bao ve cac trang admin (Admin, cap nhat, KPI, webhook, upload
+// video, khoa tinh nang). Quyen can: page.admin.view — co trong goi
+// admin / super_admin / manager, Owner co toan bo. Nhan vien (user) bi
+// da ve trang chu. Cac trang co gate rieng chat hon (vd FeatureLockManager
+// chi Owner, InventoryReceipt chi Owner) tu chan them ben trong.
 export default function ProtectedRoute({ children }) {
     const [session, setSession] = useState(null);
     const [loading, setLoading] = useState(true);
@@ -36,13 +41,15 @@ export default function ProtectedRoute({ children }) {
         return <Navigate to="/login" replace />;
     }
 
-    // ️ VÒNG GỬI XE 2: Đã đăng nhập nhưng KHÔNG PHẢI ADMIN -> Đá văng về trang chủ báo cáo ngay lập tức
-    const isAdmin = isAdminRole(session.user?.user_metadata?.role);
-    if (!isAdmin) {
+    // VÒNG GỬI XE 2: Đã đăng nhập nhưng KHÔNG CÓ page.admin.view
+    // (app_metadata — xem src/lib/permissions.js) -> Đá văng về trang chủ
+    // báo cáo ngay lập tức.
+    const allowed = hasPermission(session.user, 'page.admin.view');
+    if (!allowed) {
         console.warn(` Cảnh báo bảo mật: Tài khoản ${session.user?.email} cố gắng truy cập vùng admin trái phép!`);
         return <Navigate to="/" replace />;
     }
 
-    // Đúng admin thì cho đi tiếp vào ruột
+    // Đúng quyền thì cho đi tiếp vào ruột
     return children;
 }

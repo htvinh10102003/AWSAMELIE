@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { supabase } from '../lib/supabase';
-import { isAdminRole } from '../lib/roles';
+import { getUserRole, isAdminRole } from '../lib/roles';
+import { isOwnerUser } from '../lib/permissions';
 import { 
   BarChart3, RefreshCw, Filter, FileText, CheckCircle2, 
   XCircle, Clock, Video, Loader2, MoreVertical, Edit, Trash2, Calendar
@@ -29,7 +30,7 @@ export default function TongHopKhieuNai() {
   useEffect(() => {
     const init = async () => {
       const { data: { user } } = await supabase.auth.getUser();
-      setIsAdmin(isAdminRole(user?.user_metadata?.role) || user?.user_metadata?.is_owner === true);
+      setIsAdmin(isAdminRole(getUserRole(user)) || isOwnerUser(user));
       fetchComplaints();
     };
     init();

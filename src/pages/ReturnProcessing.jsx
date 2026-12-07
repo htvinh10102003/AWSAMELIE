@@ -5,6 +5,7 @@ import {
   Download, Loader2, ArrowLeftRight, Trash2, XCircle, Camera, CameraOff
 } from 'lucide-react';
 import { Html5Qrcode, Html5QrcodeSupportedFormats } from 'html5-qrcode';
+import { hasPermission } from '../lib/permissions';
 
 // Hàm tạo tiếng "Tít" ngắn khi quét thành công
 const playBeep = () => {
@@ -31,6 +32,10 @@ const playBeep = () => {
 
 export default function ReturnProcessing() {
   const [loading, setLoading] = useState(false);
+  // Batch 4: user hien tai de gate nut chot hoan bang quyen
+  // returns.process (edge process-return doi quyen nay khi submit).
+  const [currentUser, setCurrentUser] = useState(null);
+  const canProcessReturns = hasPermission(currentUser, 'returns.process');
   
   // States quét Vận đơn
   const [trackingCode, setTrackingCode] = useState('');
@@ -57,6 +62,8 @@ export default function ReturnProcessing() {
       setInventoryMap(data || []);
     };
     fetchDict();
+    // Batch 4: lay user 1 lan de gate nut chot hoan (returns.process).
+    supabase.auth.getUser().then(({ data }) => setCurrentUser(data?.user || null));
     trackingInputRef.current?.focus();
   }, []);
 
@@ -372,7 +379,8 @@ export default function ReturnProcessing() {
               <div className="p-4 bg-slate-50 border-t border-slate-100">
                 <button 
                   onClick={submitReturn} 
-                  disabled={loading || scannedItems.length === 0}
+                  disabled={loading || scannedItems.length === 0 || !canProcessReturns}
+                  title={!canProcessReturns ? 'Bạn không có quyền xử lý đơn hoàn (cần quyền returns.process).' : undefined}
                   className="w-full py-3.5 bg-rose-600 hover:bg-rose-700 disabled:bg-slate-300 text-white text-sm font-bold rounded-xl shadow-md transition flex items-center justify-center gap-2"
                 >
                   {loading ? <Loader2 size={18} className="animate-spin" /> : <ArrowLeftRight size={18} />} 

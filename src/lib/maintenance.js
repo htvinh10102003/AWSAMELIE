@@ -1,14 +1,18 @@
 // Che do bao tri: khi bat, moi nguoi (tru Owner) chi thay man hinh xam 404 Not Found.
 // Luu trong system_configs, key maintenance_mode, value 'true' / 'false' (dang string).
-// Owner duoc nhan dien giong Admin.jsx: is_owner = true hoac email super owner.
+// Che do bao tri: khi bat, moi nguoi (tru Owner) chi thay man hinh xam 404 Not Found.
+// Luu trong system_configs, key maintenance_mode, value 'true' / 'false' (dang string).
+// Owner duoc nhan dien theo permissions.js: email super owner hoac
+// app_metadata.role === 'owner' (xem src/lib/permissions.js — KHONG doc
+// user_metadata.is_owner nua, vi user tu sua duoc).
 import { supabase } from './supabase';
+import { isOwnerUser as isOwnerUserFromPermissions, SUPER_OWNER_EMAIL } from './permissions';
 
 export const MAINTENANCE_KEY = 'maintenance_mode';
-export const SUPER_OWNER_EMAIL = 'contact.hotavinh@gmail.com';
+export { SUPER_OWNER_EMAIL };
 
 export function isOwnerUser(user) {
-  if (!user) return false;
-  return user.user_metadata?.is_owner === true || user.email === SUPER_OWNER_EMAIL;
+  return isOwnerUserFromPermissions(user);
 }
 
 export async function getMaintenanceMode() {

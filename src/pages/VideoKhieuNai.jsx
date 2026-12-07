@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { supabase } from '../lib/supabase';
-import { isAdminRole } from '../lib/roles';
+import { getUserRole, isAdminRole } from '../lib/roles';
+import { isOwnerUser } from '../lib/permissions';
 import { 
   Search, Video, Package, Calendar, Loader2, ExternalLink, PlaySquare, 
   AlertCircle, MoreVertical, Trash2, Edit, Filter, CheckCircle2, Clock, XCircle, FileText
@@ -31,7 +32,7 @@ export default function VideoKhieuNai() {
   useEffect(() => {
     const init = async () => {
       const { data: { user } } = await supabase.auth.getUser();
-      setIsAdmin(isAdminRole(user?.user_metadata?.role) || user?.user_metadata?.is_owner === true);
+      setIsAdmin(isAdminRole(getUserRole(user)) || isOwnerUser(user));
       fetchData();
     };
     init();

@@ -1,11 +1,19 @@
 import { useState, useEffect } from 'react';
 import { supabase } from '../lib/supabase';
 import { Loader2, Lock, ShieldAlert, Bug } from 'lucide-react';
+import { isOwnerUser, canAccessLockedPage } from '../lib/permissions';
 
+// Bao tri / khoa tinh nang — FAIL-CLOSED (Batch 1, 2026-12-07):
+// - Doc loi cau hinh hoac parse JSON loi => coi nhu DANG KHOA (tru Owner).
+// - Owner bypass khoa nhu truoc; nguoi co grant le cho dung trang do
+//   (canAccessLockedPage) cung duoc qua khoa — goi vai tro KHONG thang khoa.
+// - Khoi DEBUG INFO chi hien cho Owner (truoc day hien cho moi nguoi bi khoa).
+// - Dang tai thi chi hien spinner, khong flash noi dung con.
 export default function FeatureGuard({ featureId, subFeatureId, children }) {
   const [loading, setLoading] = useState(true);
   const [isLocked, setIsLocked] = useState(false);
   const [isOwner, setIsOwner] = useState(false);
+  const [hasGrantOverride, setHasGrantOverride] = useState(false);
   const [debugInfo, setDebugInfo] = useState('');
 
   useEffect(() => {
@@ -16,12 +24,17 @@ export default function FeatureGuard({ featureId, subFeatureId, children }) {
     setLoading(true);
     try {
       const { data: { user } } = await supabase.auth.getUser();
-      
-      // 1. Kiểm tra Owner
-      const ownerCheck = user?.user_metadata?.is_owner === true || user?.user_metadata?.is_owner === 'true';
+
+      // 1. Kiem tra Owner (app_metadata — xem src/lib/permissions.js).
+      const ownerCheck = isOwnerUser(user);
       setIsOwner(ownerCheck);
 
-      // 2. Lấy dữ liệu từ bảng system_configs chuẩn theo cấu trúc JSON
+      // 1b. Grant le thang khoa: 'page.<featureId>' hoac
+      // 'page.<featureId>.<subFeatureId>' trong app_metadata.permissions.
+      const pageId = subFeatureId ? `page.${featureId}.${subFeatureId}` : `page.${featureId}`;
+      setHasGrantOverride(canAccessLockedPage(user, pageId));
+
+      // 2. Lay du lieu tu bang system_configs chuan theo cau truc JSON
       const configKey = `feature_lock_${featureId}`;
       const { data, error } = await supabase
         .from('system_configs')
@@ -32,28 +45,38 @@ export default function FeatureGuard({ featureId, subFeatureId, children }) {
       let debugText = `Đang check Key: ${configKey} | Sub: ${subFeatureId}\n`;
       if (error) debugText += `Lỗi SQL: ${error.message}\n`;
       debugText += `Value DB: ${data ? data.value : 'null'}`;
-      
+
+      // Doc cau hinh loi (SQL loi) => FAIL-CLOSED: coi nhu dang khoa.
+      if (error) {
+        debugText += `\nKhông đọc được cấu hình khóa -> mặc định KHÓA (fail-closed).`;
+        setIsLocked(true);
+        setDebugInfo(debugText);
+        setLoading(false);
+        return;
+      }
+
       if (data && data.value) {
         try {
           const config = JSON.parse(data.value);
           let locked = false;
 
-          // Kiểm tra khóa Mẹ (Ví dụ khóa nguyên menu Dashboard)
+          // Kiem tra khoa Me (Vi du khoa nguyen menu Dashboard)
           if (config.isLocked === true || config.isLocked === 'true') {
             locked = true;
-          } 
-          // Nếu Mẹ không khóa, thì kiểm tra khóa Con (subs)
+          }
+          // Neu Me khong khoa, thi kiem tra khoa Con (subs)
           else if (subFeatureId && config.subs && config.subs[subFeatureId]) {
             const subConfig = config.subs[subFeatureId];
             if (subConfig.isLocked === true || subConfig.isLocked === 'true') {
               locked = true;
             }
           }
-          
+
           setIsLocked(locked);
         } catch (parseError) {
-          debugText += `\nLỗi Parse JSON: ${parseError.message}`;
-          setIsLocked(false);
+          // Parse JSON loi => FAIL-CLOSED: coi nhu dang khoa.
+          debugText += `\nLỗi Parse JSON: ${parseError.message} -> mặc định KHÓA (fail-closed).`;
+          setIsLocked(true);
         }
       } else {
         setIsLocked(false);
@@ -64,6 +87,8 @@ export default function FeatureGuard({ featureId, subFeatureId, children }) {
     } catch (err) {
       console.error("[FeatureGuard] Lỗi hệ thống:", err);
       setDebugInfo(`Lỗi Try/Catch: ${err.message}`);
+      // Loi khong xac dinh => FAIL-CLOSED (tru Owner, van bypass o duoi).
+      setIsLocked(true);
     }
     setLoading(false);
   };
@@ -77,8 +102,9 @@ export default function FeatureGuard({ featureId, subFeatureId, children }) {
     );
   }
 
-  //  CHẶN TRUY CẬP: Tính năng BỊ KHÓA và người dùng KHÔNG PHẢI OWNER
-  if (isLocked && !isOwner) {
+  //  CHAN TRUY CAP: Tinh nang BI KHOA va nguoi dung KHONG PHAI OWNER va
+  // KHONG CO grant le cho dung trang nay.
+  if (isLocked && !isOwner && !hasGrantOverride) {
     return (
       <div className="w-full h-full min-h-[60vh] flex flex-col items-center justify-center animate-in fade-in zoom-in duration-300">
         <div className="bg-white p-10 rounded-2xl border border-slate-200 shadow-sm text-center max-w-lg">
@@ -89,62 +115,69 @@ export default function FeatureGuard({ featureId, subFeatureId, children }) {
           <p className="text-slate-500 font-medium leading-relaxed mb-6">
             Tính năng này tạm thời bị khóa để nâng cấp hoặc xử lý sự cố. Vui lòng quay lại sau hoặc liên hệ Quản trị viên.
           </p>
-          
-          {/* NẾU LÀ ADMIN MÀ VẪN BỊ KHÓA, HIỆN LỖI ĐỂ CHECK */}
-          <div className="mt-6 text-left bg-slate-800 p-4 rounded-xl overflow-auto text-xs text-emerald-400 font-mono">
-            <div className="flex items-center gap-1 mb-2 text-white"><Bug size={12}/> DEBUG INFO (Dành cho Admin):</div>
-            <pre className="whitespace-pre-wrap">{debugInfo}</pre>
-          </div>
+
+          {/* DEBUG INFO CHI CHO OWNER — khong lo thong tin cau hinh cho nguoi bi khoa. */}
+          {isOwner && (
+            <div className="mt-6 text-left bg-slate-800 p-4 rounded-xl overflow-auto text-xs text-emerald-400 font-mono">
+              <div className="flex items-center gap-1 mb-2 text-white"><Bug size={12}/> DEBUG INFO (Dành cho Admin):</div>
+              <pre className="whitespace-pre-wrap">{debugInfo}</pre>
+            </div>
+          )}
         </div>
       </div>
     );
   }
 
-  //  CHO PHÉP TRUY CẬP
+  //  CHO PHEP TRUY CAP
   return (
     <>
-      {/* Cảnh báo cho Owner biết tính năng này đang khóa với người khác */}
+      {/* Canh bao cho Owner biet tinh nang nay dang khoa voi nguoi khac */}
       {isLocked && isOwner && (
         <div className="mb-4 inline-flex items-center gap-2 px-3 py-1.5 bg-amber-100 text-amber-800 text-xs font-bold rounded-lg border border-amber-200 shadow-sm animate-in slide-in-from-top-2">
           <ShieldAlert size={14} /> CHẾ ĐỘ TEST (OWNER BYPASS): Tính năng này hiện đang bị khóa đối với Admin và User.
         </div>
       )}
-      
+
       {children}
     </>
   );
 }
-// Hook nhẹ cho khóa cấp con TRONG trang (tab / mục / modal con): đọc cùng key
-// feature_lock_<featureId> và cùng cấu trúc JSON như FeatureGuard, owner được
-// bypass. Dùng để ẨN mục con khi bị khóa thay vì hiện cả màn hình bảo trì
-// (màn hình đó chỉ hợp cho khóa cả trang). Trong lúc đang tải thì coi như
-// chưa khóa để không làm mất nội dung trang.
+// Hook nhe cho khoa cap con TRONG trang (tab / muc / modal con): doc cung key
+// feature_lock_<featureId> va cung cau truc JSON nhu FeatureGuard, owner duoc
+// bypass. Dung de AN muc con khi bi khoa thay vi hien ca man hinh bao tri
+// (man hinh do chi hop cho khoa ca trang). FAIL-CLOSED: trong luc dang tai
+// thi coi nhu DANG KHOA doi voi nguoi khong phai Owner (isLocked=true ban
+// dau), de khong flash noi dung chua khoa; doc/parse loi cung coi nhu khoa.
 export function useFeatureLocks(featureId) {
-  const [state, setState] = useState({ loading: true, isOwner: false, isLocked: false, subs: {} });
+  const [state, setState] = useState({ loading: true, isOwner: false, isLocked: true, subs: {} });
 
   useEffect(() => {
     let cancelled = false;
     (async () => {
       try {
         const { data: { user } } = await supabase.auth.getUser();
-        const isOwner = user?.user_metadata?.is_owner === true || user?.user_metadata?.is_owner === 'true';
-        const { data } = await supabase
+        const isOwner = isOwnerUser(user);
+        const { data, error } = await supabase
           .from('system_configs')
           .select('value')
           .eq('key', `feature_lock_${featureId}`)
           .maybeSingle();
         let isLocked = false;
         let subs = {};
-        if (data && data.value) {
+        if (error) {
+          // Doc loi -> fail-closed (tru Owner, van bypass qua isOwner).
+          isLocked = true;
+        } else if (data && data.value) {
           try {
             const config = JSON.parse(data.value);
             isLocked = config.isLocked === true || config.isLocked === 'true';
             subs = config.subs || {};
-          } catch (e) { /* JSON lỗi -> coi như không khóa, giống FeatureGuard */ }
+          } catch (e) { isLocked = true; /* JSON loi -> coi nhu khoa */ }
         }
         if (!cancelled) setState({ loading: false, isOwner, isLocked, subs });
       } catch (err) {
-        if (!cancelled) setState((s) => ({ ...s, loading: false }));
+        // Loi khong xac dinh -> fail-closed, giu isOwner cu (false) de an toan.
+        if (!cancelled) setState((s) => ({ ...s, loading: false, isLocked: true }));
       }
     })();
     return () => { cancelled = true; };
@@ -153,7 +186,7 @@ export function useFeatureLocks(featureId) {
   return state;
 }
 
-// Kiểm tra 1 sub có bị khóa không (chấp nhận true hoặc 'true', như FeatureGuard).
+// Kiem tra 1 sub co bi khoa khong (chap nhan true hoac 'true', nhu FeatureGuard).
 export function isSubLocked(subs, subFeatureId) {
   const sub = subs && subFeatureId ? subs[subFeatureId] : null;
   return sub ? (sub.isLocked === true || sub.isLocked === 'true') : false;

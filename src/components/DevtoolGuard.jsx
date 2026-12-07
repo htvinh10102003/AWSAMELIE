@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import detectorPkg from 'devtools-detector';
 import { supabase, SUPABASE_URL, SUPABASE_ANON_KEY } from '../lib/supabase';
 import { clearPermCache } from '../lib/permCache';
+import { isOwnerUser } from '../lib/permissions';
 
 // Chong mo DevTools tren web bao cao (repo: AEPKILL/devtools-detector,
 // npm devtools-detector 2.0.25, MIT).
@@ -17,8 +18,12 @@ import { clearPermCache } from '../lib/permCache';
 // - Du 3 lan -> goi edge manage-users action 'self_lock' khoa chinh tai
 //   khoan do (ban 10 nam + thu hoi phien), dang xuat ngay. Owner mo lai
 //   trong trang Admin (nut Mo khoa co san).
-// - Tai khoan Chu (is_owner / 2 email cua Vinh) duoc mien khoa: van hien
+// - Tai khoan Chu (Owner theo permissions.js) duoc mien khoa: van hien
 //   man hinh bat, nhung khong dem vi pham, khong bao gio tu khoa.
+//   Email phu contact.hotavinhh@gmail.com la email thu 2 cua Vinh (hien
+//   khong co trong auth.users) — cung duoc mien TU KHOA, nhung KHONG co
+//   quyen Owner (isOwnerUser chi nhan contact.hotavinh@gmail.com hoac
+//   app_metadata.role === 'owner').
 
 const MAX_STRIKES = 3;
 const RESET_DELAY_MS = 2000;
@@ -28,9 +33,9 @@ function isTouchDevice() {
   return typeof window !== 'undefined' && ('ontouchstart' in window || (navigator.maxTouchPoints || 0) > 0);
 }
 
-function isOwnerUser(user) {
+function isExemptFromSelfLock(user) {
   if (!user) return false;
-  return user.user_metadata?.is_owner === true || OWNER_EMAILS.includes(user.email || '');
+  return isOwnerUser(user) || OWNER_EMAILS.includes(user.email || '');
 }
 
 function strikesKey(userId) {
@@ -86,7 +91,7 @@ export default function DevtoolGuard() {
     const resetTimer = setTimeout(() => {
       if (!stateRef.current.openedThisLoad) {
         const u = stateRef.current.user;
-        if (u && !isOwnerUser(u)) {
+        if (u && !isExemptFromSelfLock(u)) {
           writeStrikes(u.id, 0);
           setStrikes(0);
         }
@@ -121,7 +126,7 @@ export default function DevtoolGuard() {
         } catch {}
       }
       // Chua dang nhap hoac tai khoan Chu: chi hien man hinh, khong dem.
-      if (!u || isOwnerUser(u)) return;
+      if (!u || isExemptFromSelfLock(u)) return;
 
       const n = Math.min(MAX_STRIKES, readStrikes(u.id) + 1);
       writeStrikes(u.id, n);

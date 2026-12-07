@@ -5,6 +5,11 @@
 // Storage (best-effort). Khong dung edge manage-users: nguoi dung chi duoc
 // doi anh cua minh, khong can quyen admin.
 //
+// AN TOAN: updateUser o day CHI ghi avatar_url (truong hien thi). Khong
+// bao gio ghi role / is_owner / cac truong quyen — quyen chi nam trong
+// app_metadata va chi service_role (edge manage-users) moi doi duoc.
+// Ten hien thi doc tu user_metadata.full_name cung chi de hien thi.
+//
 // Mount (xem edit spec cho Admin.jsx): dat <ProfileAvatarSection /> trong
 // tab Ca nhan, ngay duoi khoi header ho so (ten + email) va truoc
 // {profileMessage && ...}.

@@ -3,6 +3,7 @@ import { supabase } from '../lib/supabase';
 import { parseIdList, sortRowsByPastedOrder } from '../lib/idListSearch';
 import { logOrderPrint } from '../lib/presence';
 import { useFeatureLocks, isSubLocked } from '../components/FeatureGuard';
+import { isOwnerUser, hasPermission } from '../lib/permissions';
 import { Search, CheckCircle, AlertTriangle, XCircle, RefreshCw, MessageSquare, Lock, User, ChevronDown, Printer, ChevronLeft, ChevronRight, Copy, Send, Settings2, PackageSearch, Pencil, Save, Download } from 'lucide-react';
 
 const SALE_CHANNELS = {
@@ -298,14 +299,25 @@ export default function OrderReport() {
     const [statusDict, setStatusDict] = useState({});
     const [businessId, setBusinessId] = useState('');
     const [userEmail, setUserEmail] = useState('');
-    // Owner được nhận diện giống Admin / maintenance: user_metadata.is_owner
-    // hoặc email super owner. Chỉ owner thấy nút miss mã vận đơn và nút
+    // Owner được nhận diện theo permissions.js (app_metadata) — xem
+    // src/lib/permissions.js. Chỉ owner thấy nút miss mã vận đơn và nút
     // chuyển sang báo cáo đặc biệt (super_admin cũng không thấy).
     const [isOwner, setIsOwner] = useState(false);
+    // Batch 4: user day du (app_metadata) de gate nut ghi bang
+    // hasPermission — edge nhanh-order-actions doi quyen theo action
+    // (send/cancel/edit/print); nut chi hien enable khi du quyen.
+    const [currentUser, setCurrentUser] = useState(null);
     // Khóa cấp con trong trang (manager: print_orders) — đọc cùng key
     // feature_lock_print_orders, owner bypass.
     const printLocks = useFeatureLocks('print_orders');
     const printSubLocked = (id) => !printLocks.isOwner && isSubLocked(printLocks.subs, id);
+    // Batch 4: quyen ghi don theo PERM_BY_ACTION ben edge
+    // nhanh-order-actions (send/cancel/edit/print). User chua load xong
+    // (currentUser null) thi tam khoa nut — init chay ngay khi mo trang.
+    const canSendOrder = hasPermission(currentUser, 'orders.send');
+    const canCancelOrder = hasPermission(currentUser, 'orders.cancel');
+    const canEditOrder = hasPermission(currentUser, 'orders.edit');
+    const canPrintOrder = hasPermission(currentUser, 'orders.print');
     // Trạng thái được chọn ở Admin > Cấu hình Lọc & Ưu tiên Đơn In.
     const [printAllowedStatuses, setPrintAllowedStatuses] = useState(PRINT_ALLOWED_DEFAULT);
 
@@ -541,7 +553,8 @@ export default function OrderReport() {
                 const { data: authData } = await supabase.auth.getUser();
                 const email = authData?.user?.email || 'default_user';
                 setUserEmail(email);
-                const owner = authData?.user?.user_metadata?.is_owner === true || email === 'contact.hotavinh@gmail.com';
+                setCurrentUser(authData?.user || null);
+                const owner = isOwnerUser(authData?.user);
                 setIsOwner(owner);
                 // Owner mở trang là thấy ngay báo cáo đặc biệt, không cần bấm sang.
                 if (owner) setSpecialMode(true);
@@ -3158,10 +3171,10 @@ export default function OrderReport() {
                                             <button onClick={() => executePrint('K80')} className="w-full text-left px-4 py-2 text-sm text-slate-700 hover:bg-blue-50 hover:text-blue-700 flex items-center gap-2"><Printer size={15} /> In khổ K80</button>
                                             
                                             <div className="px-3 py-1.5 mt-1 text-xs font-semibold text-slate-400 uppercase bg-slate-50 border-t border-slate-100">Vận Chuyển</div>
-                                            <button onClick={handleBulkSend} className="w-full text-left px-4 py-2 text-sm text-amber-700 hover:bg-amber-50 flex items-center gap-2"><Send size={15} /> Gửi đơn sang hãng</button>
-                                            {!printSubLocked('gui_don_san') && (<button onClick={openBulkEcom} disabled={selectedMarketplaceIds.length === 0} className={`w-full text-left px-4 py-2 text-sm flex items-center gap-2 ${selectedMarketplaceIds.length > 0 ? 'text-amber-700 hover:bg-amber-50' : 'text-slate-400 cursor-not-allowed'}`}><Send size={15} /> Gửi đơn sàn{selectedMarketplaceIds.length > 0 ? ` (${selectedMarketplaceIds.length})` : ''}</button>)}
-                                            {!printSubLocked('gui_don_san') && (<button onClick={handlePrintLabels} disabled={selectedPrintableEcomIds.length === 0 || printLabelsRunning} className={`w-full text-left px-4 py-2 text-sm flex items-center gap-2 ${selectedPrintableEcomIds.length > 0 ? 'text-amber-700 hover:bg-amber-50' : 'text-slate-400 cursor-not-allowed'}`}><Printer size={15} /> In mã đơn sàn{selectedPrintableEcomIds.length > 0 ? ` (${selectedPrintableEcomIds.length})` : ''}</button>)}
-                                            <button onClick={() => { setShowActionMenu(false); setBulkCancelResult(null); setCancelReasonBulk(''); setShowBulkCancelModal(true); }} className="w-full text-left px-4 py-2 text-sm text-red-600 hover:bg-red-50 flex items-center gap-2"><XCircle size={15} /> Hủy đơn</button>
+                                            <button onClick={handleBulkSend} disabled={!canSendOrder} title={canSendOrder ? undefined : 'Bạn không có quyền gửi đơn (cần quyền orders.send).'} className="w-full text-left px-4 py-2 text-sm text-amber-700 hover:bg-amber-50 disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-2"><Send size={15} /> Gửi đơn sang hãng</button>
+                                            {!printSubLocked('gui_don_san') && (<button onClick={openBulkEcom} disabled={selectedMarketplaceIds.length === 0 || !canPrintOrder} title={!canPrintOrder ? 'Bạn không có quyền gửi đơn sàn (cần quyền orders.print).' : undefined} className={`w-full text-left px-4 py-2 text-sm flex items-center gap-2 ${selectedMarketplaceIds.length > 0 ? 'text-amber-700 hover:bg-amber-50' : 'text-slate-400 cursor-not-allowed'}`}><Send size={15} /> Gửi đơn sàn{selectedMarketplaceIds.length > 0 ? ` (${selectedMarketplaceIds.length})` : ''}</button>)}
+                                            {!printSubLocked('gui_don_san') && (<button onClick={handlePrintLabels} disabled={selectedPrintableEcomIds.length === 0 || printLabelsRunning || !canPrintOrder} title={!canPrintOrder ? 'Bạn không có quyền in mã đơn sàn (cần quyền orders.print).' : undefined} className={`w-full text-left px-4 py-2 text-sm flex items-center gap-2 ${selectedPrintableEcomIds.length > 0 ? 'text-amber-700 hover:bg-amber-50' : 'text-slate-400 cursor-not-allowed'}`}><Printer size={15} /> In mã đơn sàn{selectedPrintableEcomIds.length > 0 ? ` (${selectedPrintableEcomIds.length})` : ''}</button>)}
+                                            <button onClick={() => { setShowActionMenu(false); setBulkCancelResult(null); setCancelReasonBulk(''); setShowBulkCancelModal(true); }} disabled={!canCancelOrder} title={canCancelOrder ? undefined : 'Bạn không có quyền hủy đơn (cần quyền orders.cancel).'} className="w-full text-left px-4 py-2 text-sm text-red-600 hover:bg-red-50 disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-2"><XCircle size={15} /> Hủy đơn</button>
 
                                             <div className="px-3 py-1.5 mt-1 text-xs font-semibold text-slate-400 uppercase bg-slate-50 border-t border-slate-100">Hệ Thống</div>
                                             <button onClick={handleUpdateSelectedWebhooks} className="w-full text-left px-4 py-2 text-sm text-blue-700 hover:bg-blue-50 flex items-center gap-2"><RefreshCw size={15} /> Cập nhật lại Webhook</button>
@@ -3585,12 +3598,12 @@ export default function OrderReport() {
                                     {showDetailActionMenu && (
                                         <div className="absolute right-0 top-full mt-1 w-56 bg-white border border-slate-200 rounded-lg shadow-lg z-20 py-1" onClick={(e) => e.stopPropagation()}>
                                             {isAdminChannel(detailOrder) && (
-                                                <button onClick={() => openDetailAction('send')} className="w-full text-left px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-100">Gửi đơn</button>
+                                                <button onClick={() => openDetailAction('send')} disabled={!canSendOrder} title={canSendOrder ? undefined : 'Bạn không có quyền gửi đơn (cần quyền orders.send).'} className="w-full text-left px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-40 disabled:cursor-not-allowed">Gửi đơn</button>
                                             )}
-                                            <button onClick={() => openDetailAction('edit')} className="w-full text-left px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-100">Sửa đơn</button>
-                                            <button onClick={() => openDetailAction('status')} className="w-full text-left px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-100">Đổi trạng thái</button>
+                                            <button onClick={() => openDetailAction('edit')} disabled={!canEditOrder} title={canEditOrder ? undefined : 'Bạn không có quyền sửa đơn (cần quyền orders.edit).'} className="w-full text-left px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-40 disabled:cursor-not-allowed">Sửa đơn</button>
+                                            <button onClick={() => openDetailAction('status')} disabled={!canEditOrder} title={canEditOrder ? undefined : 'Bạn không có quyền đổi trạng thái đơn (cần quyền orders.edit).'} className="w-full text-left px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-40 disabled:cursor-not-allowed">Đổi trạng thái</button>
                                             <button onClick={() => { setShowDetailActionMenu(false); setShowDetailPrintChooser(true); }} className="w-full text-left px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-100">In đơn</button>
-                                            <button onClick={() => openDetailAction('cancel')} className="w-full text-left px-4 py-2 text-sm font-medium text-red-600 hover:bg-red-50">Hủy đơn</button>
+                                            <button onClick={() => openDetailAction('cancel')} disabled={!canCancelOrder} title={canCancelOrder ? undefined : 'Bạn không có quyền hủy đơn (cần quyền orders.cancel).'} className="w-full text-left px-4 py-2 text-sm font-medium text-red-600 hover:bg-red-50 disabled:opacity-40 disabled:cursor-not-allowed">Hủy đơn</button>
                                         </div>
                                     )}
                                     <button onClick={() => setDetailOrder(null)} className="text-slate-300 hover:text-white"><XCircle size={22} /></button>
@@ -3726,7 +3739,7 @@ export default function OrderReport() {
                                                         <span className="text-sm font-medium text-slate-700">Gửi tại bưu cục</span>
                                                     </label>
                                                     <div className="flex flex-wrap items-center gap-2">
-                                                        <button onClick={handleSendEcom} disabled={ecomSending} className="px-4 py-2 bg-emerald-600 text-white text-sm font-bold rounded-lg hover:bg-emerald-700 disabled:opacity-50 flex items-center gap-2">
+                                                        <button onClick={handleSendEcom} disabled={ecomSending || !canPrintOrder} title={!canPrintOrder ? 'Bạn không có quyền gửi đơn sàn (cần quyền orders.print).' : undefined} className="px-4 py-2 bg-emerald-600 text-white text-sm font-bold rounded-lg hover:bg-emerald-700 disabled:opacity-50 flex items-center gap-2">
                                                             {ecomSending && <RefreshCw size={14} className="animate-spin" />} Gửi đơn sàn
                                                         </button>
                                                         {ecomLabelUrl && (

@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { supabase } from '../lib/supabase';
-import { isAdminRole } from '../lib/roles';
+import { getUserRole, isAdminRole } from '../lib/roles';
+import { isOwnerUser } from '../lib/permissions';
 import { 
   ScanBarcode, Calendar, Trash2, PackagePlus, PackageMinus, AlertCircle, 
   CheckCircle2, XCircle, CheckCircle, Download, Camera, CameraOff, 
@@ -162,6 +163,10 @@ export default function OrderReconciliation() {
   };
   
   const [currentUserMeta, setCurrentUserMeta] = useState({});
+  // Role/Owner tinh tu app_metadata (permissions.js) — user_metadata chi
+  // giu ten hien thi, khong dung de quyet dinh quyen.
+  const [currentUserRole, setCurrentUserRole] = useState('user');
+  const [currentUserIsOwner, setCurrentUserIsOwner] = useState(false);
   const [view, setView] = useState('list');
   
   // ==========================================
@@ -241,12 +246,14 @@ export default function OrderReconciliation() {
         const meta = user.user_metadata || {};
         const displayName = meta.full_name || meta.name || user.email?.split('@')[0] || 'Nhân viên';
         setCurrentUserMeta({ ...meta, displayName });
+        setCurrentUserRole(getUserRole(user));
+        setCurrentUserIsOwner(isOwnerUser(user));
       }
     };
     loadUser();
   }, []);
 
-  const isAdminOrOwner = currentUserMeta.is_owner === true || isAdminRole(currentUserMeta.role);
+  const isAdminOrOwner = currentUserIsOwner || isAdminRole(currentUserRole);
 
   // ==========================================
   // QUẢN LÝ PHIÊN (SESSIONS) VỚI PHÂN TRANG
@@ -291,7 +298,7 @@ export default function OrderReconciliation() {
   // Tải lịch sử đơn quá hạn đã lưu (chỉ owner). Bảng chưa có (chưa chạy
   // migration) thì query lỗi -> hiện danh sách trống, không crash app.
   const fetchOverdueHistory = async () => {
-    if (currentUserMeta.is_owner !== true) return;
+    if (currentUserIsOwner !== true) return;
     setHistLoading(true);
     try {
       let q = supabase
@@ -339,7 +346,7 @@ export default function OrderReconciliation() {
   useEffect(() => {
     if (view === 'list') fetchOverdueHistory();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [view, histDate, histSession, currentUserMeta.is_owner]);
+  }, [view, histDate, histSession, currentUserIsOwner]);
 
   // Xuất Excel lịch sử đơn quá hạn đang hiển thị (theo ngày + buổi đã
   // chọn). Dùng đúng histRows đã tải, không tải lại.
@@ -963,7 +970,7 @@ export default function OrderReconciliation() {
 
         {/* Lịch sử đơn quá hạn — chỉ owner. Đơn đỏ được lưu tự động:
             12h trưa lưu đơn đỏ buổi sáng, 12h đêm lưu đơn đỏ buổi chiều. */}
-        {currentUserMeta.is_owner === true && (
+        {currentUserIsOwner && (
           <div className="bg-white p-6 border border-slate-200 rounded-2xl shadow-sm space-y-4">
             <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
               <h3 className="text-base font-bold text-slate-900 flex items-center gap-2 pb-3 border-b border-slate-100"><Clock size={16}/> Lịch sử đơn quá hạn</h3>
