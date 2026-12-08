@@ -301,7 +301,7 @@ export default function NetpostLookup() {
               type="text"
               value={address}
               onChange={(e) => handleAddressChange(e.target.value)}
-              placeholder="VD: 301 Phạm Ngũ Lão, Phường Phạm Ngũ Lão, Quận 1, Hồ Chí Minh"
+              placeholder="ABC, Phường ABC, Quận BCD, Hồ Chí Minh"
               className="w-full px-3 py-2.5 border border-slate-300 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-red-500"
             />
             {province ? (
@@ -386,8 +386,7 @@ export default function NetpostLookup() {
               )}
             </div>
             <p className="text-xs text-slate-400 mt-1">
-              Cân nặng trung bình: {avgWeightText} kg/sản phẩm (cài trong Admin). Nhập số lượng thì cân nặng tự tính = số lượng × cân trung bình;
-              sửa tay ô cân nặng sẽ xóa số lượng. Số lượng chỉ tính cân nặng thực — khối quy đổi vẫn tính theo kích thước đã nhập.
+              Cân TB: {avgWeightText} kg/sản phẩm (cài trong Admin). Nhập số lượng để tự tính cân nặng; sửa tay cân nặng sẽ xóa số lượng.
             </p>
           </div>
 
@@ -411,8 +410,7 @@ export default function NetpostLookup() {
               ))}
             </div>
             <p className="text-xs text-slate-400 mt-1">
-              Khối quy đổi = Dài × Rộng × Cao / 6000 (CPN/Express/Hỏa tốc/Siêu tốc), / 5000 (Tiết kiệm), / 3000 (Đường bộ).
-              Lấy khối lớn hơn giữa cân thực và khối quy đổi.
+              Khối quy đổi = Dài × Rộng × Cao / 6000 (CPN/Express/Hỏa tốc/Siêu tốc), / 5000 (Tiết kiệm), / 3000 (Đường bộ). Tính theo khối lớn hơn.
             </p>
           </div>
 
@@ -444,11 +442,11 @@ export default function NetpostLookup() {
               </span>
               <span className="block text-xs text-slate-500">
                 {remoteSource === 'auto'
-                  ? 'Đã tự nhận diện từ địa chỉ — bấm để sửa tay nếu sai.'
+                  ? 'Tự nhận từ địa chỉ — bấm để sửa nếu sai.'
                   : remoteSource === 'manual'
-                    ? 'Bạn đã sửa tay — ô tick giữ theo lựa chọn của bạn.'
-                    : 'Chưa nhận ra từ địa chỉ — hãy tick nếu ở huyện/xã, vùng sâu vùng xa hoặc hải đảo.'}
-                {' '}Khi tick: cước chính +30%, thời gian +24h-48h (CPN/Express/Hỏa tốc/Tiết kiệm) hoặc +48h-60h (Đường bộ).
+                    ? 'Bạn đã sửa tay.'
+                    : 'Chưa nhận ra — tick nếu ở huyện/xã, vùng sâu vùng xa, hải đảo.'}
+                {' '}Khi tick: cước chính +30%, thời gian +24h-48h (Đường bộ +48h-60h).
               </span>
             </span>
           </label>
@@ -640,9 +638,8 @@ export default function NetpostLookup() {
               </p>
             )}
             <p className="text-xs text-slate-400 mt-2">
-              Giá theo {NETPOST_TABLE_LABEL} ({NETPOST_FUEL_RATE * 100}% phụ phí nhiên liệu, chưa gồm VAT — tổng cước đã gồm VAT {NETPOST_VAT_RATE * 100}%).
-              Thời gian tính đến trung tâm hành chính tỉnh/thành; huyện/xã, vùng sâu vùng xa, hải đảo cộng thêm thời gian theo bảng.
-              Hotline Netpost: 1900 3351 · netpost.vn
+              Giá theo {NETPOST_TABLE_LABEL} (PPNL {NETPOST_FUEL_RATE * 100}%, tổng cước đã gồm VAT {NETPOST_VAT_RATE * 100}%).
+              Thời gian tính đến trung tâm tỉnh/thành. Hotline: 1900 3351 · netpost.vn
             </p>
           </div>
         )}

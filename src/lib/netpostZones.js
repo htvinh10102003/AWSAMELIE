@@ -5,16 +5,13 @@
 //
 // XAC MINH: moi ma duoi day deu do API TinhGia tra ve truc tiep qua truong
 //   DEST_ZONE_NAME (goi POST voi DEST_ZONE = ma, doc ten tinh API echo lai).
-//   Da xac minh 46/63 tinh ngay 2026-12-08. CHU Y: thu tu hien thi trong
-//   dropdown cua trang netpost.vn KHONG phai thu tu ma — doan ma theo thu
-//   tu dropdown la SAI (vd 11 la Vinh Phuc, khong phai Ho Chi Minh).
-//   17 tinh phia Nam (An Giang, Ba Ria-Vung Tau, Bac Lieu, Ben Tre,
-//   Binh Phuoc, Ca Mau, Can Tho, Dak Nong, Dong Thap, Hau Giang,
-//   Kien Giang, Long An, Soc Trang, Tay Ninh, Tien Giang, Tra Vinh,
-//   Vinh Long) goi ma 10-72 deu tra Object rong — ma cua chung nam ngoai
-//   khoang 10-72, dang quet them 1-9 va 73-130. Khi chua co ma vung cua
-//   tinh dich thi trang bo qua API va tinh theo bang gia trong
-//   src/lib/netpostRates.js.
+//   Da xac minh 63/63 tinh ngay 2026-12-08 (quet 10-72, roi 1-9 va 73-130).
+//   CHU Y: thu tu hien thi trong dropdown cua trang netpost.vn KHONG phai
+//   thu tu ma — doan ma theo thu tu dropdown la SAI (vd 11 la Vinh Phuc,
+//   khong phai Ho Chi Minh). Khi chua co ma vung cua tinh dich thi trang
+//   bo qua API va tinh theo bang gia trong src/lib/netpostRates.js.
+//   Ngoai ra API con co ma 'HX' (huyen/xa): 101 = Ha Noi HX, 111 =
+//   Vinh Phuc HX — hien KHONG dung vi co isDiHuyenxa da ap +30%.
 //
 // CHINH TA: key dung ten CHUAN trong NETPOST_ZONES (vd 'Bac Kan',
 //   'Thanh Hoa', 'Hue'); API Netpost viet khac ('Bac Can', 'Thanh Hoá',
@@ -68,6 +65,23 @@ export const NETPOST_ZONE_IDS = {
   'Hồ Chí Minh': 70,
   'Đồng Nai': 71,
   'Bình Dương': 72,
+  'Tây Ninh': 73,
+  'Vũng Tàu': 74,
+  'Bình Phước': 77,
+  'Long An': 81,
+  'Tiền Giang': 82,
+  'Bến Tre': 83,
+  'Đắk Nông': 84,
+  'Trà Vinh': 90,
+  'Vĩnh Long': 91,
+  'Cần Thơ': 92,
+  'Đồng Tháp': 93,
+  'An Giang': 94,
+  'Kiên Giang': 95,
+  'Cà Mau': 96,
+  'Sóc Trăng': 97,
+  'Hậu Giang': 98,
+  'Bạc Liêu': 99,
 };
 
 export const NETPOST_ORIGIN_ZONE = 10;
