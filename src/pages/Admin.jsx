@@ -124,8 +124,55 @@ export default function Admin() {
   const [nhanhTokenUpdatedAt, setNhanhTokenUpdatedAt] = useState(null);
   const hasWarnedNhanh = useRef(false);
 
-  // --- MÃ VERIFY WEBHOOK NHANH.VN (Batch 3: da chuyen sang Edge Secret
-  // NHANH_WEBHOOK_VERIFY_TOKEN — khong luu/hien o day nua) ---
+  // --- SECRET NHANH + MA VERIFY WEBHOOK (2026-12-08: sua tren web) ---
+  // Bang system_secrets (RLS chi Owner, migration 20261208). Frontend
+  // KHONG BAO GIO doc cot value — chi select('key') de biet "da cai /
+  // chua cai". Gia tri moi chi di 1 chieu: o password -> upsert.
+  // Edge doc value bang service role; chua co trong bang thi dung Edge
+  // Secret cu lam du phong.
+  const [secretInstalled, setSecretInstalled] = useState({ nhanh_secret_key: false, nhanh_webhook_verify_token: false });
+  const [secretMigrationMissing, setSecretMigrationMissing] = useState(false);
+  const [secretInputs, setSecretInputs] = useState({ nhanh_secret_key: '', nhanh_webhook_verify_token: '' });
+  const [secretMsgs, setSecretMsgs] = useState({ nhanh_secret_key: '', nhanh_webhook_verify_token: '' });
+  const [secretSaving, setSecretSaving] = useState({ nhanh_secret_key: false, nhanh_webhook_verify_token: false });
+
+  const SECRET_LABELS = { nhanh_secret_key: 'Secret Key', nhanh_webhook_verify_token: 'Mã verify webhook' };
+
+  const loadSecretStatus = async () => {
+    try {
+      const { data, error } = await supabase.from('system_secrets').select('key');
+      if (error) throw error;
+      const installed = { nhanh_secret_key: false, nhanh_webhook_verify_token: false };
+      (data || []).forEach((r) => { if (r.key in installed) installed[r.key] = true; });
+      setSecretInstalled(installed);
+      setSecretMigrationMissing(false);
+    } catch (e) {
+      // Bang chua ton tai (chua chay migration 20261208) -> coi nhu chua cai.
+      setSecretInstalled({ nhanh_secret_key: false, nhanh_webhook_verify_token: false });
+      setSecretMigrationMissing(true);
+    }
+  };
+
+  const handleSaveSecret = async (key) => {
+    const value = (secretInputs[key] || '').trim();
+    setSecretMsgs((m) => ({ ...m, [key]: '' }));
+    if (!value) { setSecretMsgs((m) => ({ ...m, [key]: 'Chưa nhập giá trị mới.' })); return; }
+    setSecretSaving((s) => ({ ...s, [key]: true }));
+    try {
+      const { error } = await supabase.from('system_secrets').upsert(
+        { key, value, updated_at: new Date().toISOString() },
+        { onConflict: 'key' }
+      );
+      if (error) throw error;
+      setSecretInputs((v) => ({ ...v, [key]: '' }));
+      setSecretMsgs((m) => ({ ...m, [key]: `Đã lưu ${SECRET_LABELS[key]} mới — có hiệu lực ngay lần dùng sau.` }));
+      await loadSecretStatus();
+    } catch (e) {
+      setSecretMsgs((m) => ({ ...m, [key]: 'Lỗi: ' + (e.message || e) }));
+    } finally {
+      setSecretSaving((s) => ({ ...s, [key]: false }));
+    }
+  };
 
   // --- NCC MẶC ĐỊNH CHO PHIẾU NHẬP / XUẤT KHO ---
   // API Nhanh loại NCC bắt buộc supplierId nhưng tab Nhập/Xuất kho không
@@ -333,9 +380,9 @@ export default function Admin() {
       if (configMap['tet_can_chi']) setTetCanChi(configMap['tet_can_chi']);
       if (configMap['urge_back_days']) setUrgeDays(configMap['urge_back_days']);
       
-      // Batch 3: KHONG doc nhanh_secret_key tu system_configs nua —
-      // secret nam o Edge Secret NHANH_SECRET_KEY (Dashboard), khong
-      // hien thi o day. Chi nap App ID / Business ID (dinh danh).
+      // 2026-12-08: KHONG doc nhanh_secret_key tu system_configs nua —
+      // secret sua tren web, luu vao bang system_secrets (RLS chi Owner),
+      // khong hien thi o day. Chi nap App ID / Business ID (dinh danh).
       setApiConfigs(prev => ({
           ...prev,
           nhanh_app_id: configMap['nhanh_app_id'] || '',
@@ -681,10 +728,10 @@ export default function Admin() {
     } catch (error) { setApiMessage(' Lỗi: ' + error.message); } finally { setApiLoading(false); }
   };
 
-  // Batch 3: ma verify webhook da chuyen sang Edge Secret
-  // NHANH_WEBHOOK_VERIFY_TOKEN (cai trong Supabase Dashboard) — khong
-  // luu/xoa o day nua. Edge nhanh-webhook doi ma tu env va fail closed
-  // khi chua cai.
+  // 2026-12-08: ma verify webhook sua tren web, luu vao bang
+  // system_secrets (RLS chi Owner) — khong luu/xoa o day nua. Edge
+  // nhanh-webhook doc ma tu bang truoc, Edge Secret chi la du phong;
+  // fail closed khi chua cai o ca 2 cho.
 
   // Lưu NCC mặc định cho phiếu Nhập/Xuất kho loại Nhà cung cấp
   // (edge nhanh-inventory đọc key default_supplier_id). Để trống = chưa cài.
@@ -1269,6 +1316,7 @@ export default function Admin() {
   // React error #310 "Rendered more hooks than during the previous
   // render", trang Admin trang toan bo (loi that gap 2026-12-02).
   useEffect(() => { if (isOwner) loadTotpStatus(); }, [isOwner]);
+  useEffect(() => { if (isOwner) loadSecretStatus(); }, [isOwner]);
 
   if (isAuthLoading) {
     return (
@@ -1541,13 +1589,27 @@ export default function Admin() {
                       <input type="text" name="nhanh_business_id" value={apiConfigs.nhanh_business_id} onChange={handleApiChange} className="w-full px-4 py-3 border border-slate-200 rounded-xl text-sm outline-none focus:ring-2 focus:ring-slate-500/20 focus:border-slate-700 font-medium transition" />
                     </div>
                 </div>
-                {/* Batch 3: Secret Key khong hien thi / khong nhap o day
-                    nua — nam o Edge Secret NHANH_SECRET_KEY trong Supabase
-                    Dashboard. Doi Secret Key thi sua Edge Secret do, roi
-                    chay lai luong cap quyen + Luu Token moi o duoi. */}
-                <div>
+                {/* 2026-12-08: Secret Key sua tren web — luu vao bang
+                    system_secrets (RLS chi Owner). Gia tri cu khong hien
+                    thi; Edge Secret NHANH_SECRET_KEY giu lam du phong khi
+                    bang chua co gia tri. O nay nam trong form Luu Token
+                    nen chan Enter keo theo submit form (Enter = luu secret). */}
+                <div onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); handleSaveSecret('nhanh_secret_key'); } }}>
                   <label className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-2 block">Secret Key</label>
-                  <p className="px-4 py-3 border border-slate-200 rounded-xl text-sm bg-slate-50 text-slate-600 leading-relaxed">Đã cài trong Edge Secret <span className="font-mono font-bold text-slate-800">NHANH_SECRET_KEY</span> (Supabase Dashboard) — không hiển thị ở đây.</p>
+                  <p className="text-sm text-slate-600 leading-relaxed mb-2">
+                    {isOwner
+                      ? (secretInstalled.nhanh_secret_key
+                        ? 'Đã cài trong bảng system_secrets.'
+                        : 'Chưa cài trong bảng system_secrets — edge đang dùng Edge Secret NHANH_SECRET_KEY dự phòng.')
+                      : 'Chỉ Owner xem được trạng thái và lưu Secret Key.'}
+                    {secretMigrationMissing && isOwner ? ' (Chưa chạy migration 20261208_system_secrets.sql nên chưa lưu được.)' : ''}
+                  </p>
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <input type="password" autoComplete="new-password" value={secretInputs.nhanh_secret_key} onChange={(e) => setSecretInputs((v) => ({ ...v, nhanh_secret_key: e.target.value }))} placeholder="Dán Secret Key mới của app Nhanh (xem trên open.nhanh.vn)..." className="flex-1 px-4 py-3 border border-slate-200 rounded-xl text-sm bg-white outline-none font-mono focus:ring-2 focus:ring-slate-500/20 focus:border-slate-700" />
+                    <button type="button" onClick={() => handleSaveSecret('nhanh_secret_key')} disabled={secretSaving.nhanh_secret_key || !hasPermission(permUser, 'owner.view_rotate_secrets')} title={!hasPermission(permUser, 'owner.view_rotate_secrets') ? 'Chỉ Owner mới được lưu secret (cần quyền owner.view_rotate_secrets).' : undefined} className="px-4 py-3 bg-slate-900 text-white text-sm font-bold rounded-xl hover:bg-slate-800 transition whitespace-nowrap disabled:opacity-50 flex items-center justify-center gap-2">{secretSaving.nhanh_secret_key ? <Loader2 size={15} className="animate-spin" /> : <SaveIcon />} Lưu Secret Key</button>
+                  </div>
+                  {secretMsgs.nhanh_secret_key && <p className="text-xs text-slate-500 mt-2 leading-relaxed">{secretMsgs.nhanh_secret_key}</p>}
+                  <p className="text-xs text-slate-500 mt-2 leading-relaxed">Lưu xong có hiệu lực ngay lần đổi token sau (bấm Lưu Token mới ở dưới). Không cần deploy lại.</p>
                 </div>
                 
                 <div className="bg-amber-50/50 p-5 sm:p-6 border border-amber-200/60 rounded-2xl flex flex-col gap-4">
@@ -1583,15 +1645,29 @@ export default function Admin() {
                   </div>
                 </div>
               </form>
-              {/* Batch 3: Ma verify webhook da chuyen sang Edge Secret
-                  NHANH_WEBHOOK_VERIFY_TOKEN (Supabase Dashboard > Edge
-                  Functions > Secrets) — khong luu/hien o day nua. Edge
-                  nhanh-webhook doi ma tu env; chua cai secret thi webhook
-                  tu choi moi su kien (fail closed), tru event 'verify'. */}
+              {/* 2026-12-08: Ma verify webhook sua tren web — luu vao bang
+                  system_secrets (RLS chi Owner). Gia tri cu khong hien
+                  thi; Edge Secret NHANH_WEBHOOK_VERIFY_TOKEN giu lam du
+                  phong khi bang chua co gia tri. Webhook chi nhan su kien
+                  dung ma nay; chua cai o ca 2 cho thi moi su kien deu bi
+                  tu choi (tru event 'verify'). */}
               <div className="mt-5 p-5 sm:p-6 bg-slate-50 border border-slate-200 rounded-2xl flex flex-col gap-3">
                 <div>
                   <label className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-2 block flex items-center gap-1.5"><KeyRound size={14}/> Mã Verify Webhook (Nhanh.vn)</label>
-                  <p className="text-sm text-slate-600 leading-relaxed">Đã chuyển sang Edge Secret <span className="font-mono font-bold text-slate-800">NHANH_WEBHOOK_VERIFY_TOKEN</span> — cài trong Supabase Dashboard, không hiển thị ở đây. Webhook chỉ nhận sự kiện đúng mã này; chưa cài thì mọi sự kiện đều bị từ chối.</p>
+                  <p className="text-sm text-slate-600 leading-relaxed mb-2">
+                    {isOwner
+                      ? (secretInstalled.nhanh_webhook_verify_token
+                        ? 'Đã cài trong bảng system_secrets.'
+                        : 'Chưa cài trong bảng system_secrets — edge đang dùng Edge Secret NHANH_WEBHOOK_VERIFY_TOKEN dự phòng.')
+                      : 'Chỉ Owner xem được trạng thái và lưu mã verify webhook.'}
+                    {secretMigrationMissing && isOwner ? ' (Chưa chạy migration 20261208_system_secrets.sql nên chưa lưu được.)' : ''}
+                  </p>
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <input type="password" autoComplete="new-password" value={secretInputs.nhanh_webhook_verify_token} onChange={(e) => setSecretInputs((v) => ({ ...v, nhanh_webhook_verify_token: e.target.value }))} placeholder="Dán mã verify webhook mới (xem trên open.nhanh.vn)..." className="flex-1 px-4 py-3 border border-slate-200 rounded-xl text-sm bg-white outline-none font-mono focus:ring-2 focus:ring-slate-500/20 focus:border-slate-700" />
+                    <button type="button" onClick={() => handleSaveSecret('nhanh_webhook_verify_token')} disabled={secretSaving.nhanh_webhook_verify_token || !hasPermission(permUser, 'owner.view_rotate_secrets')} title={!hasPermission(permUser, 'owner.view_rotate_secrets') ? 'Chỉ Owner mới được lưu secret (cần quyền owner.view_rotate_secrets).' : undefined} className="px-4 py-3 bg-slate-900 text-white text-sm font-bold rounded-xl hover:bg-slate-800 transition whitespace-nowrap disabled:opacity-50 flex items-center justify-center gap-2">{secretSaving.nhanh_webhook_verify_token ? <Loader2 size={15} className="animate-spin" /> : <SaveIcon />} Lưu mã verify</button>
+                  </div>
+                  {secretMsgs.nhanh_webhook_verify_token && <p className="text-xs text-slate-500 mt-2 leading-relaxed">{secretMsgs.nhanh_webhook_verify_token}</p>}
+                  <p className="text-xs text-slate-500 mt-2 leading-relaxed">Lưu xong có hiệu lực ngay lần webhook sau, không cần deploy lại. Đổi mã này thì nhớ đổi cả mã verify webhook trong cài đặt app trên Nhanh.vn cho khớp, không webhook sẽ bị từ chối hết.</p>
                 </div>
               </div>
               {/* NCC mặc định cho phiếu Nhập/Xuất kho: API Nhanh loại NCC bắt

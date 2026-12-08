@@ -316,6 +316,20 @@ export async function logDenied(
   }
 }
 
+// Doc 1 secret tu bang system_secrets (RLS chi Owner) bang service-role
+// client (bypass RLS). Tra ve '' khi bang chua co dong / chua chay
+// migration / loi — de caller roi xuong Edge Secret du phong. KHONG bao
+// gio log gia tri tra ve.
+async function getSystemSecret(sb: any, key: string): Promise<string> {
+    try {
+        const { data, error } = await sb.from('system_secrets').select('value').eq('key', key).maybeSingle();
+        if (error || !data?.value) return '';
+        return String(data.value).trim();
+    } catch {
+        return '';
+    }
+}
+
 function jsonError(message: string, status: number): Response {
   return new Response(JSON.stringify({ error: message }), {
     status,
@@ -403,11 +417,14 @@ serve(async (req) => {
         // ⚡️ PHÒNG VỆ VẠN NĂNG: Quét sạch mọi kiểu đặt tên từ Frontend (Camel, Snake, DB Name)
         const appId = body.nhanh_app_id || body.app_id || body.appId;
         const businessId = body.nhanh_business_id || body.business_id || body.businessId;
-        // Batch 3: Secret Key doc tu Edge Secret NHANH_SECRET_KEY (cai trong
-        // Dashboard). Body chi la du phong khi Edge Secret chua duoc cai —
-        // KHONG luu secret vao system_configs nua (truoc day ghi key
-        // nhanh_secret_key; ai co anon key cung doc duoc).
-        const secretKey = Deno.env.get('NHANH_SECRET_KEY') || body.nhanh_secret_key || body.secret_key || body.secretKey;
+        // Batch 2026-12-08: Secret Key doc tu bang system_secrets (RLS chi
+        // Owner, sua tren web Admin) TRUOC — Owner tu sua tren web Admin;
+        // Edge Secret NHANH_SECRET_KEY chi la du phong khi bang chua co
+        // gia tri. Body chi la du phong cuoi (khong luu secret vao
+        // system_configs nua — truoc day ghi key nhanh_secret_key; ai co
+        // anon key cung doc duoc).
+        const dbSecret = await getSystemSecret(supabaseAdmin, 'nhanh_secret_key');
+        const secretKey = (dbSecret || Deno.env.get('NHANH_SECRET_KEY') || body.nhanh_secret_key || body.secret_key || body.secretKey || '').trim();
         const accessCode = body.nhanh_access_code || body.access_code || body.accessCode || body.code;
         const verifyCode = body.nhanh_verify_code || body.verify_code || body.verifyCode || '';
 

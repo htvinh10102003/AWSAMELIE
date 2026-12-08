@@ -4,6 +4,20 @@ import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
 const supabaseUrl = Deno.env.get('SUPABASE_URL') ?? ''
 const supabaseAnonKey = Deno.env.get('SUPABASE_ANON_KEY') ?? ''
 
+// Doc 1 secret tu bang system_secrets (RLS chi Owner) bang service-role
+// client (bypass RLS). Tra ve '' khi bang chua co dong / chua chay
+// migration / loi — de caller roi xuong Edge Secret du phong. KHONG bao
+// gio log gia tri tra ve.
+async function getSystemSecret(sb: any, key: string): Promise<string> {
+  try {
+    const { data, error } = await sb.from('system_secrets').select('value').eq('key', key).maybeSingle()
+    if (error || !data?.value) return ''
+    return String(data.value).trim()
+  } catch {
+    return ''
+  }
+}
+
 serve(async (req) => {
   if (req.method !== 'POST') {
     return new Response('Method Not Allowed', { status: 405 })
@@ -26,17 +40,20 @@ serve(async (req) => {
     // --------------------------------------------
     // KIỂM TRA VERIFY TOKEN (fail CLOSED — Batch 2+3, 2026-12-07)
     // Nhanh gửi token ở header Authorization; bản cũ gửi trong body
-    // với key webhooksVerifyToken. Token đọc từ Edge Secret
-    // NHANH_WEBHOOK_VERIFY_TOKEN (cài trong Dashboard), KHÔNG đọc
-    // system_configs nữa. Chưa cài secret (trống/thiếu) thì TỪ CHỐI
-    // TẤT CẢ sự kiện với 401 — trừ event 'verify' (bắt tay đăng ký URL
-    // nên không kiểm tra). Trước đây fail open khi chưa cấu hình (sự cố
+    // với key webhooksVerifyToken. Token đọc từ bảng system_secrets
+    // (RLS chỉ Owner, sửa trên web Admin) TRƯỚC — Edge Secret
+    // NHANH_WEBHOOK_VERIFY_TOKEN chỉ là dự phòng khi bảng chưa có giá
+    // trị. Chưa cài secret ở cả 2 chỗ (trống/thiếu) thì TỪ CHỐI TẤT CẢ
+    // sự kiện với 401 — trừ event 'verify' (bắt tay đăng ký URL nên
+    // không kiểm tra). Trước đây fail open khi chưa cấu hình (sự cố
     // 2026-11-04: webhook lỗi mà vẫn trả 200 nên mất dữ liệu lặng lẽ
     // — nhưng fail open cũng cho phép bất kỳ ai cũng đẩy đơn/tồn giả
     // vào DB, nên giờ đóng lại).
     // --------------------------------------------
     if (event !== 'verify') {
-      const storedToken = (Deno.env.get('NHANH_WEBHOOK_VERIFY_TOKEN') || '').trim() || null;
+      const supabaseService = createClient(supabaseUrl, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '')
+      const dbToken = await getSystemSecret(supabaseService, 'nhanh_webhook_verify_token')
+      const storedToken = (dbToken || Deno.env.get('NHANH_WEBHOOK_VERIFY_TOKEN') || '').trim() || null;
       if (!storedToken) {
         console.error(`❌ Webhook ${event}: chưa cài NHANH_WEBHOOK_VERIFY_TOKEN — từ chối.`);
         return new Response(JSON.stringify({ error: 'Chưa cấu hình verify token cho webhook.' }), { status: 401 });
