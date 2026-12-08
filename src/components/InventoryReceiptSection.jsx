@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef } from 'react';
 import { supabase } from '../lib/supabase';
+import { LockedButton } from './ui';
 import * as XLSX from 'xlsx';
 import {
   ArrowDownToLine, ArrowUpFromLine, Search, Plus, Trash2, X,
@@ -843,16 +844,21 @@ export default function InventoryReceiptSection({ canCreate = true }) {
             </div>
           )}
           <div className="flex flex-wrap gap-2">
+            {canCreate ? (
             <button
               type="button"
               onClick={saveReceipt}
-              disabled={!canSave || !canCreate}
-              title={!canCreate ? 'Bạn không có quyền tạo phiếu Nhập / Xuất kho (cần quyền inventory.receipt.create).' : undefined}
+              disabled={!canSave}
               className="px-6 py-3 bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 text-white text-sm font-bold rounded-xl shadow-md transition cursor-pointer flex items-center gap-2"
             >
               {saving ? <Loader2 size={16} className="animate-spin" /> : <Save size={16} />}
               {saving ? 'Đang lưu phiếu...' : `Lưu phiếu ${direction === 'import' ? 'nhập' : 'xuất'}`}
             </button>
+            ) : (
+            <LockedButton notice="Bạn không có quyền tạo phiếu Nhập / Xuất kho (cần quyền inventory.receipt.create)." className="px-6 py-3 bg-slate-100 text-slate-400 text-sm font-bold rounded-xl shadow-md justify-center">
+              {`Lưu phiếu ${direction === 'import' ? 'nhập' : 'xuất'}`}
+            </LockedButton>
+            )}
             {result?.ok && (
               <button
                 type="button"

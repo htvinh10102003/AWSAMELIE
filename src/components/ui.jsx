@@ -1,5 +1,36 @@
 // Component giao dien chuan dung chung: Card, PageHeader, StatCard, Loading, EmptyState.
 // Cac trang cu van chay binh thuong; trang nao refactor thi dung cac component nay thay cho class Tailwind roi rac.
+import { Lock } from 'lucide-react';
+
+// Nut bi khoa do khong co quyen — thay cho pattern cu `disabled` + `title`
+// (nut disabled khong nhan click nen bam vao khong bao duoc ly do).
+// - Hien ro la khoa: icon khoa + kieu muted (mau do caller truyen qua
+//   className, vd text-slate-400 / bg-slate-100).
+// - Bam vao thi bao "Khong co quyen" bang alert — co che phan hoi san co
+//   cua codebase (cac trang deu dung alert). Khong tao he thong toast moi.
+// - KHAC voi nut disabled do dang tai / thieu du lieu: nut do van dung
+//   `disabled` + spinner, khong co icon khoa, khong bam duoc.
+// - Luon type="button" de khong submit form vo tinh khi dung trong <form>.
+export function LockedButton({ children, className = '', notice = 'Bạn không có quyền thực hiện thao tác này.' }) {
+  const handleClick = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    alert(notice);
+  };
+  return (
+    <button
+      type="button"
+      aria-disabled={true}
+      title={notice}
+      onClick={handleClick}
+      className={`inline-flex items-center gap-2 cursor-not-allowed select-none ${className}`}
+    >
+      <Lock size={14} className="shrink-0" />
+      {children}
+    </button>
+  );
+}
+
 export function Card({ children, className = '' }) {
   return <div className={`ui-card p-5 sm:p-6 ${className}`}>{children}</div>;
 }

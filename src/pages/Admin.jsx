@@ -11,6 +11,7 @@ import {
   BellRing, Megaphone, MonitorPlay, Ban, History, LogOut, Printer, PartyPopper, TreePine
 } from 'lucide-react';
 import { shortDeviceName } from '../lib/presence';
+import { LockedButton } from '../components/ui';
 import { TET_DEFAULTS } from '../lib/tetConfig';
 import { CHRISTMAS_MUSIC_KEY, CHRISTMAS_MUSIC_EVENT, CHRISTMAS_MUSIC_CREDIT } from '../lib/christmasConfig';
 import PrintSettings from '../components/PrintSettings';
@@ -1600,7 +1601,7 @@ export default function Admin() {
                   </p>
                   <div className="flex flex-col sm:flex-row gap-2">
                     <input type="password" autoComplete="new-password" value={secretInputs.nhanh_secret_key} onChange={(e) => setSecretInputs((v) => ({ ...v, nhanh_secret_key: e.target.value }))} placeholder="Dán Secret Key mới của app Nhanh (xem trên open.nhanh.vn)..." className="flex-1 px-4 py-3 border border-slate-200 rounded-xl text-sm bg-white outline-none font-mono focus:ring-2 focus:ring-slate-500/20 focus:border-slate-700" />
-                    <button type="button" onClick={() => handleSaveSecret('nhanh_secret_key')} disabled={secretSaving.nhanh_secret_key || !hasPermission(permUser, 'owner.view_rotate_secrets')} title={!hasPermission(permUser, 'owner.view_rotate_secrets') ? 'Chỉ Owner mới được lưu secret (cần quyền owner.view_rotate_secrets).' : undefined} className="px-4 py-3 bg-slate-900 text-white text-sm font-bold rounded-xl hover:bg-slate-800 transition whitespace-nowrap disabled:opacity-50 flex items-center justify-center gap-2">{secretSaving.nhanh_secret_key ? <Loader2 size={15} className="animate-spin" /> : <SaveIcon />} Lưu Secret Key</button>
+                    {hasPermission(permUser, 'owner.view_rotate_secrets') ? (<button type="button" onClick={() => handleSaveSecret('nhanh_secret_key')} disabled={secretSaving.nhanh_secret_key} className="px-4 py-3 bg-slate-900 text-white text-sm font-bold rounded-xl hover:bg-slate-800 transition whitespace-nowrap disabled:opacity-50 flex items-center justify-center gap-2">{secretSaving.nhanh_secret_key ? <Loader2 size={15} className="animate-spin" /> : <SaveIcon />} Lưu Secret Key</button>) : (<LockedButton notice="Chỉ Owner mới được lưu secret (cần quyền owner.view_rotate_secrets)." className="px-4 py-3 bg-slate-100 text-slate-400 text-sm font-bold rounded-xl whitespace-nowrap justify-center">Lưu Secret Key</LockedButton>)}
                   </div>
                   {secretMsgs.nhanh_secret_key && <p className="text-xs text-slate-500 mt-2 leading-relaxed">{secretMsgs.nhanh_secret_key}</p>}
                   <p className="text-xs text-slate-500 mt-2 leading-relaxed">Lưu xong có hiệu lực ngay lần đổi token sau (bấm Lưu Token mới ở dưới). Không cần deploy lại.</p>
@@ -1633,9 +1634,9 @@ export default function Admin() {
                         quyen owner.view_rotate_secrets (chi Owner) —
                         muc nay hien cho ca Super Admin/Quan ly nen khoa
                         nut lai thay vi de bam roi moi 403. */}
-                    <button type="submit" disabled={apiLoading || !hasPermission(permUser, 'owner.view_rotate_secrets')} title={!hasPermission(permUser, 'owner.view_rotate_secrets') ? 'Chỉ Owner mới được lưu token Nhanh mới (cần quyền owner.view_rotate_secrets).' : undefined} className="w-full md:w-auto px-8 py-3 bg-emerald-600 text-white font-bold rounded-xl shadow-md hover:bg-emerald-700 transition-all cursor-pointer text-sm disabled:opacity-50 flex items-center justify-center gap-2 whitespace-nowrap">
+                    {hasPermission(permUser, 'owner.view_rotate_secrets') ? (<button type="submit" disabled={apiLoading} className="w-full md:w-auto px-8 py-3 bg-emerald-600 text-white font-bold rounded-xl shadow-md hover:bg-emerald-700 transition-all cursor-pointer text-sm disabled:opacity-50 flex items-center justify-center gap-2 whitespace-nowrap">
                       {apiLoading ? <Loader2 size={16} className="animate-spin" /> : <SaveIcon />} Lưu Token mới
-                    </button>
+                    </button>) : (<LockedButton notice="Chỉ Owner mới được lưu token Nhanh mới (cần quyền owner.view_rotate_secrets)." className="w-full md:w-auto px-8 py-3 bg-slate-100 text-slate-400 text-sm font-bold rounded-xl shadow-md whitespace-nowrap justify-center">Lưu Token mới</LockedButton>)}
                   </div>
                 </div>
               </form>
@@ -1658,7 +1659,7 @@ export default function Admin() {
                   </p>
                   <div className="flex flex-col sm:flex-row gap-2">
                     <input type="password" autoComplete="new-password" value={secretInputs.nhanh_webhook_verify_token} onChange={(e) => setSecretInputs((v) => ({ ...v, nhanh_webhook_verify_token: e.target.value }))} placeholder="Dán mã verify webhook mới (xem trên open.nhanh.vn)..." className="flex-1 px-4 py-3 border border-slate-200 rounded-xl text-sm bg-white outline-none font-mono focus:ring-2 focus:ring-slate-500/20 focus:border-slate-700" />
-                    <button type="button" onClick={() => handleSaveSecret('nhanh_webhook_verify_token')} disabled={secretSaving.nhanh_webhook_verify_token || !hasPermission(permUser, 'owner.view_rotate_secrets')} title={!hasPermission(permUser, 'owner.view_rotate_secrets') ? 'Chỉ Owner mới được lưu secret (cần quyền owner.view_rotate_secrets).' : undefined} className="px-4 py-3 bg-slate-900 text-white text-sm font-bold rounded-xl hover:bg-slate-800 transition whitespace-nowrap disabled:opacity-50 flex items-center justify-center gap-2">{secretSaving.nhanh_webhook_verify_token ? <Loader2 size={15} className="animate-spin" /> : <SaveIcon />} Lưu mã verify</button>
+                    {hasPermission(permUser, 'owner.view_rotate_secrets') ? (<button type="button" onClick={() => handleSaveSecret('nhanh_webhook_verify_token')} disabled={secretSaving.nhanh_webhook_verify_token} className="px-4 py-3 bg-slate-900 text-white text-sm font-bold rounded-xl hover:bg-slate-800 transition whitespace-nowrap disabled:opacity-50 flex items-center justify-center gap-2">{secretSaving.nhanh_webhook_verify_token ? <Loader2 size={15} className="animate-spin" /> : <SaveIcon />} Lưu mã verify</button>) : (<LockedButton notice="Chỉ Owner mới được lưu secret (cần quyền owner.view_rotate_secrets)." className="px-4 py-3 bg-slate-100 text-slate-400 text-sm font-bold rounded-xl whitespace-nowrap justify-center">Lưu mã verify</LockedButton>)}
                   </div>
                   {secretMsgs.nhanh_webhook_verify_token && <p className="text-xs text-slate-500 mt-2 leading-relaxed">{secretMsgs.nhanh_webhook_verify_token}</p>}
                   <p className="text-xs text-slate-500 mt-2 leading-relaxed">Lưu xong có hiệu lực ngay lần webhook sau, không cần deploy lại. Đổi mã này thì nhớ đổi cả mã verify webhook trong cài đặt app trên Nhanh.vn cho khớp, không webhook sẽ bị từ chối hết.</p>
@@ -1674,16 +1675,22 @@ export default function Admin() {
           <div className="bg-white p-6 sm:p-8 rounded-2xl shadow-sm border border-slate-200/80">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6 border-b border-slate-200 pb-4">
               <h2 className="text-xl font-bold text-slate-900 flex items-center gap-2"><Database size={20} className="text-indigo-600"/> Liên kết Google Sheets</h2>
-              {hasPermission(permUser, 'sheets.scan') && (
-                <div className="flex gap-2">
-                  <button onClick={() => handleTriggerSyncSheets('daily')} disabled={syncDailyLoading || syncPrintLoading} title="Quét sheet đơn đi (cần quyền sheets.scan)." className="px-4 py-2 bg-white border border-slate-300 text-slate-700 hover:bg-slate-50 text-sm font-bold rounded-lg transition-colors flex items-center gap-2 disabled:opacity-50 cursor-pointer">
+              <div className="flex gap-2">
+                {hasPermission(permUser, 'sheets.scan') ? (
+                  <button onClick={() => handleTriggerSyncSheets('daily')} disabled={syncDailyLoading || syncPrintLoading} className="px-4 py-2 bg-white border border-slate-300 text-slate-700 hover:bg-slate-50 text-sm font-bold rounded-lg transition-colors flex items-center gap-2 disabled:opacity-50 cursor-pointer">
                     {syncDailyLoading ? <Loader2 size={16} className="animate-spin"/> : <RefreshCcw size={16}/>} Quét đơn đi
                   </button>
-                  <button onClick={() => handleTriggerSyncSheets('print')} disabled={syncDailyLoading || syncPrintLoading} title="Quét sheet đơn in (cần quyền sheets.scan)." className="px-4 py-2 bg-white border border-slate-300 text-slate-700 hover:bg-slate-50 text-sm font-bold rounded-lg transition-colors flex items-center gap-2 disabled:opacity-50 cursor-pointer">
+                ) : (
+                  <LockedButton notice="Bạn không có quyền quét Google Sheet (cần quyền sheets.scan)." className="px-4 py-2 bg-slate-100 border border-slate-200 text-slate-400 text-sm font-bold rounded-lg">Quét đơn đi</LockedButton>
+                )}
+                {hasPermission(permUser, 'sheets.scan') ? (
+                  <button onClick={() => handleTriggerSyncSheets('print')} disabled={syncDailyLoading || syncPrintLoading} className="px-4 py-2 bg-white border border-slate-300 text-slate-700 hover:bg-slate-50 text-sm font-bold rounded-lg transition-colors flex items-center gap-2 disabled:opacity-50 cursor-pointer">
                     {syncPrintLoading ? <Loader2 size={16} className="animate-spin"/> : <RefreshCcw size={16}/>} Quét đơn in
                   </button>
-                </div>
-              )}
+                ) : (
+                  <LockedButton notice="Bạn không có quyền quét Google Sheet (cần quyền sheets.scan)." className="px-4 py-2 bg-slate-100 border border-slate-200 text-slate-400 text-sm font-bold rounded-lg">Quét đơn in</LockedButton>
+                )}
+              </div>
             </div>
 
             {sheetMessage && <div className={`p-4 mb-6 rounded-xl font-bold text-sm shadow-sm flex gap-2 ${sheetMessage.includes('Lỗi') ? 'bg-red-50 text-red-700 border-red-200' : 'bg-emerald-50 text-emerald-700 border-emerald-200'}`}><CheckCircle2 size={18}/> {sheetMessage}</div>}
@@ -1869,9 +1876,9 @@ export default function Admin() {
                     <option value={7}>7 ngày qua</option>
                     <option value={30}>30 ngày qua</option>
                   </select>
-                  <button onClick={handleSyncOrdersData} disabled={isSyncingOrder || !hasPermission(permUser, 'sync.trigger')} title={!hasPermission(permUser, 'sync.trigger') ? 'Bạn không có quyền đồng bộ đơn hàng (cần quyền sync.trigger).' : undefined} className="px-5 py-2.5 bg-emerald-600 text-white text-sm font-bold rounded-xl shadow-sm hover:bg-emerald-700 transition disabled:opacity-50 cursor-pointer flex items-center justify-center gap-2">
+                  {hasPermission(permUser, 'sync.trigger') ? (<button onClick={handleSyncOrdersData} disabled={isSyncingOrder} className="px-5 py-2.5 bg-emerald-600 text-white text-sm font-bold rounded-xl shadow-sm hover:bg-emerald-700 transition disabled:opacity-50 cursor-pointer flex items-center justify-center gap-2">
                     {isSyncingOrder ? <Loader2 size={16} className="animate-spin" /> : <DownloadCloud size={16} />} Kéo
-                  </button>
+                  </button>) : (<LockedButton notice="Bạn không có quyền đồng bộ đơn hàng (cần quyền sync.trigger)." className="px-5 py-2.5 bg-slate-100 text-slate-400 text-sm font-bold rounded-xl shadow-sm justify-center">Kéo</LockedButton>)}
                 </div>
                 {syncOrderMessage && <p className={`mt-3 text-xs font-bold ${syncOrderStatus === 'error' ? 'text-red-500' : 'text-blue-600'}`}>{syncOrderMessage}</p>}
               </div>
@@ -1883,12 +1890,12 @@ export default function Admin() {
                   <p className="text-xs text-slate-500 mb-4">Cập nhật nhanh Tồn kho thực tế hoặc Quét toàn bộ Danh bạ SP.</p>
                 </div>
                 <div className="flex items-center gap-3">
-                  <button onClick={handleSyncInventoryOnly} disabled={isSyncingInventory || isSyncingMaster || !hasPermission(permUser, 'inventory.sync')} title={!hasPermission(permUser, 'inventory.sync') ? 'Bạn không có quyền đồng bộ tồn kho (cần quyền inventory.sync).' : undefined} className="flex-1 px-4 py-2.5 bg-amber-500 hover:bg-amber-600 text-white text-sm font-bold rounded-xl shadow-md transition disabled:opacity-50 cursor-pointer flex justify-center gap-2">
+                  {hasPermission(permUser, 'inventory.sync') ? (<button onClick={handleSyncInventoryOnly} disabled={isSyncingInventory || isSyncingMaster} className="flex-1 px-4 py-2.5 bg-amber-500 hover:bg-amber-600 text-white text-sm font-bold rounded-xl shadow-md transition disabled:opacity-50 cursor-pointer flex justify-center gap-2">
                     {isSyncingInventory ? <Loader2 size={16} className="animate-spin"/> : <Zap size={16}/>} Tồn kho
-                  </button>
-                  <button onClick={handleSyncMasterData} disabled={isSyncingInventory || isSyncingMaster || !hasPermission(permUser, 'inventory.sync')} title={!hasPermission(permUser, 'inventory.sync') ? 'Bạn không có quyền đồng bộ danh mục sản phẩm (cần quyền inventory.sync).' : undefined} className="flex-1 px-4 py-2.5 bg-slate-800 hover:bg-slate-900 text-white text-sm font-bold rounded-xl shadow-md transition disabled:opacity-50 cursor-pointer flex justify-center gap-2">
+                  </button>) : (<LockedButton notice="Bạn không có quyền đồng bộ tồn kho (cần quyền inventory.sync)." className="flex-1 px-4 py-2.5 bg-slate-100 text-slate-400 text-sm font-bold rounded-xl shadow-md justify-center">Tồn kho</LockedButton>)}
+                  {hasPermission(permUser, 'inventory.sync') ? (<button onClick={handleSyncMasterData} disabled={isSyncingInventory || isSyncingMaster} className="flex-1 px-4 py-2.5 bg-slate-800 hover:bg-slate-900 text-white text-sm font-bold rounded-xl shadow-md transition disabled:opacity-50 cursor-pointer flex justify-center gap-2">
                     {isSyncingMaster ? <Loader2 size={16} className="animate-spin"/> : <PackageSearch size={16}/>} Master
-                  </button>
+                  </button>) : (<LockedButton notice="Bạn không có quyền đồng bộ danh mục sản phẩm (cần quyền inventory.sync)." className="flex-1 px-4 py-2.5 bg-slate-100 text-slate-400 text-sm font-bold rounded-xl shadow-md justify-center">Master</LockedButton>)}
                 </div>
                 {syncProductMessage && <p className="mt-3 text-xs font-bold text-slate-600">{syncProductMessage}</p>}
               </div>

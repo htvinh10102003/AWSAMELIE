@@ -20,6 +20,7 @@ import ChristmasHat from '../components/ChristmasHat';
 import ChristmasMusic from '../components/ChristmasMusic';
 import { TET_IMG_LANTERN, TET_IMG_SILK, TET_IMG_FRAME } from '../themes/tet-2027/tetImages';
 import { TET_DEFAULTS } from '../lib/tetConfig';
+import { LockedButton } from '../components/ui';
 
 // Giao diện điện thoại riêng, chỉ xem nhanh và thao tác gọn trên điện thoại.
 // - Đơn in: thẻ đơn chỉ ID, sản phẩm, trạng thái (kèm mã vận đơn nhỏ nếu có
@@ -1151,14 +1152,14 @@ export default function Mobile() {
                         {locLoading && <div className="text-center text-sm text-slate-500 font-medium py-6">Đang tìm...</div>}
                         {!locLoading && locSearched && locResults.length === 0 && <div className="text-center text-sm text-slate-500 py-6">Không tìm thấy sản phẩm nào.</div>}
                         {!locLoading && locResults.map((p, i) => (
-                            <button key={i} type="button" disabled={!canEditLocation} onClick={() => { setLocEdit(p); setLocNew(p.location_code || ''); setLocAllSizes(false); setLocMessage(''); }} className="w-full bg-white rounded-2xl border border-slate-200 shadow-sm p-3 flex items-center justify-between gap-3 text-left">
+                            <button key={i} type="button" aria-disabled={!canEditLocation} title={!canEditLocation ? 'Bạn không có quyền sửa vị trí sản phẩm.' : undefined} onClick={() => { if (!canEditLocation) { alert('Bạn không có quyền sửa vị trí sản phẩm.'); return; } setLocEdit(p); setLocNew(p.location_code || ''); setLocAllSizes(false); setLocMessage(''); }} className={`w-full bg-white rounded-2xl border border-slate-200 shadow-sm p-3 flex items-center justify-between gap-3 text-left ${!canEditLocation ? 'cursor-not-allowed' : ''}`}>
                                 <div className="min-w-0">
                                     <div className="font-bold text-slate-900 text-sm leading-tight">{p.product_name}</div>
                                     <div className="text-xs text-slate-500 font-mono mt-0.5">{p.product_code}</div>
                                     <div className={`text-xs font-bold mt-0.5 ${Number(p.on_hand) > 0 ? 'text-emerald-700' : 'text-red-500'}`}>Tồn trong kho: {p.on_hand ?? '—'}</div>
                                 </div>
                                 <span className="flex items-center gap-1.5 shrink-0">
-                                    {canEditLocation && <Pencil size={14} className="text-slate-400" />}
+                                    {canEditLocation ? <Pencil size={14} className="text-slate-400" /> : <Lock size={14} className="text-slate-400" />}
                                     <span className={`px-3 py-1.5 rounded-lg text-sm font-bold ${p.location_code ? 'bg-blue-100 text-blue-800' : 'bg-slate-100 text-slate-500'}`}>
                                         {p.location_code || 'Chưa gán vị trí'}
                                     </span>
@@ -1284,14 +1285,20 @@ export default function Mobile() {
                             (khong qua edge, RLS tat) nen mo cho Quan ly
                             bang hasPermission se la leo thang quyen moi;
                             muon mo thi phai gate phia server truoc. */}
-                        {hasPermission(user, 'sheets.scan') && (
-                            <Section icon={FileSpreadsheet} title="Quét Google Sheet">
+                        <Section icon={FileSpreadsheet} title="Quét Google Sheet">
+                            {hasPermission(user, 'sheets.scan') ? (
                                 <button onClick={() => handleSheetScan('daily')} disabled={sheetDailyLoading} className="w-full py-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-sm font-bold disabled:opacity-50">Quét đơn đi</button>
-                                {sheetDailyMsg && <div className="text-sm font-medium text-slate-700">{sheetDailyMsg}</div>}
+                            ) : (
+                                <LockedButton notice="Bạn không có quyền quét Google Sheet (cần quyền sheets.scan)." className="w-full py-3 bg-slate-100 text-slate-400 rounded-xl text-sm font-bold justify-center">Quét đơn đi</LockedButton>
+                            )}
+                            {sheetDailyMsg && <div className="text-sm font-medium text-slate-700">{sheetDailyMsg}</div>}
+                            {hasPermission(user, 'sheets.scan') ? (
                                 <button onClick={() => handleSheetScan('print')} disabled={sheetPrintLoading} className="w-full py-3 bg-white border border-slate-300 hover:bg-slate-50 rounded-xl text-sm font-bold text-slate-700 disabled:opacity-50">Quét đơn in</button>
-                                {sheetPrintMsg && <div className="text-sm font-medium text-slate-700">{sheetPrintMsg}</div>}
-                            </Section>
-                        )}
+                            ) : (
+                                <LockedButton notice="Bạn không có quyền quét Google Sheet (cần quyền sheets.scan)." className="w-full py-3 bg-slate-100 border border-slate-200 text-slate-400 rounded-xl text-sm font-bold justify-center">Quét đơn in</LockedButton>
+                            )}
+                            {sheetPrintMsg && <div className="text-sm font-medium text-slate-700">{sheetPrintMsg}</div>}
+                        </Section>
 
                         {isOwner && (
                             <>

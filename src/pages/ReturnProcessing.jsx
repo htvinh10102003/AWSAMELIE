@@ -6,6 +6,7 @@ import {
 } from 'lucide-react';
 import { Html5Qrcode, Html5QrcodeSupportedFormats } from 'html5-qrcode';
 import { hasPermission } from '../lib/permissions';
+import { LockedButton } from '../components/ui';
 
 // Hàm tạo tiếng "Tít" ngắn khi quét thành công
 const playBeep = () => {
@@ -377,15 +378,20 @@ export default function ReturnProcessing() {
 
               {/* NÚT CHỐT HOÀN */}
               <div className="p-4 bg-slate-50 border-t border-slate-100">
-                <button 
-                  onClick={submitReturn} 
-                  disabled={loading || scannedItems.length === 0 || !canProcessReturns}
-                  title={!canProcessReturns ? 'Bạn không có quyền xử lý đơn hoàn (cần quyền returns.process).' : undefined}
+                {canProcessReturns ? (
+                <button
+                  onClick={submitReturn}
+                  disabled={loading || scannedItems.length === 0}
                   className="w-full py-3.5 bg-rose-600 hover:bg-rose-700 disabled:bg-slate-300 text-white text-sm font-bold rounded-xl shadow-md transition flex items-center justify-center gap-2"
                 >
-                  {loading ? <Loader2 size={18} className="animate-spin" /> : <ArrowLeftRight size={18} />} 
+                  {loading ? <Loader2 size={18} className="animate-spin" /> : <ArrowLeftRight size={18} />}
                   XÁC NHẬN CHỐT HOÀN VÀ CỘNG TỒN KHO
                 </button>
+                ) : (
+                <LockedButton notice="Bạn không có quyền xử lý đơn hoàn (cần quyền returns.process)." className="w-full py-3.5 bg-slate-100 text-slate-400 text-sm font-bold rounded-xl shadow-md justify-center">
+                  XÁC NHẬN CHỐT HOÀN VÀ CỘNG TỒN KHO
+                </LockedButton>
+                )}
               </div>
 
             </div>
