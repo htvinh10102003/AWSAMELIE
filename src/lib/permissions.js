@@ -53,7 +53,7 @@
 // --- GOI QUYEN (ROLE_PACKAGES) ---
 // - owner: ['*'] (toan bo).
 // - manager: toan bo catalog TRU 3 owner.* va users.manage_roles (theo
-//   dinh nghia batch: "Quan ly gan full tru 3 viec chi Owner"; muc quan
+//   dinh nghia batch: "Manager gan full tru 3 viec chi Owner"; muc quan
 //   ly vai tro/quyen le la UI chi Owner).
 // - super_admin: goi admin + config.edit_sensitive (roles.js cu:
 //   "admin + 3 quyen rieng"; users.create da co trong goi admin).
@@ -75,12 +75,12 @@
 //    feature_locks.manage, maintenance.toggle, orders.send... nhung 2
 //    trang InventoryReceipt va FeatureLockManager trong batch nay VAN
 //    giu gate owner-only (isOwnerUser) de khong doi hanh vi dot ngot.
-//    Muon mo cho Quan ly thi chi can doi gate 2 trang do sang
+//    Muon mo cho Manager thi chi can doi gate 2 trang do sang
 //    hasPermission(user, 'inventory.receipt.create' /
 //    'feature_locks.manage') — 1 dong moi trang.
 //    -> DA MO O BATCH 4 (2026-12-07): 2 gate doi sang hasPermission;
 //    admin/user van khong vao duoc (khong co 2 quyen nay trong goi).
-// 2. [DA CHOT BATCH 4] Nhan vien hom nay van quet sheet (sheets.scan),
+// 2. [DA CHOT BATCH 4] Staff hom nay van quet sheet (sheets.scan),
 //    bam dong bo (sync.trigger) va xu ly don hoan (returns.process) qua
 //    cac edge khong gate, nhung goi user theo dinh nghia batch CHI co
 //    orders.history + returns.check. Khi Batch 2 bat dau enforce tac vu
@@ -112,10 +112,10 @@ export const ROLES = [ROLE_OWNER, ROLE_MANAGER, ROLE_SUPER_ADMIN, ROLE_ADMIN, RO
 
 export function roleLabel(role) {
   if (role === ROLE_OWNER) return 'Owner';
-  if (role === ROLE_MANAGER) return 'Quản lý';
+  if (role === ROLE_MANAGER) return 'Manager';
   if (role === ROLE_SUPER_ADMIN) return 'Super Admin';
   if (role === ROLE_ADMIN) return 'Admin';
-  return 'Nhân viên';
+  return 'Staff';
 }
 
 // --- DANH MUC QUYEN ---
@@ -205,7 +205,7 @@ export const PERMISSIONS = [
   { id: 'complaints.video_upload', group: 'Tác vụ', label: 'Upload video khiếu nại / hàng hoàn' },
   { id: 'webhook.retry', group: 'Tác vụ', label: 'Chạy lại Webhook' },
   { id: 'owner.change_owner', group: 'Tác vụ', label: 'Owner: Đổi chủ sở hữu' },
-  { id: 'owner.grant_owner_manager', group: 'Tác vụ', label: 'Owner: Cấp / thu hồi vai trò Owner & Quản lý' },
+  { id: 'owner.grant_owner_manager', group: 'Tác vụ', label: 'Owner: Cấp / thu hồi vai trò Owner & Manager' },
   { id: 'owner.view_rotate_secrets', group: 'Tác vụ', label: 'Owner: Xem / xoay secret Nhanh.vn' },
 ];
 
@@ -259,7 +259,7 @@ const ADMIN_EXTRA_ACTION_IDS = [
 const OWNER_ONLY_IDS = ['owner.change_owner', 'owner.grant_owner_manager', 'owner.view_rotate_secrets'];
 
 // Quyền chỉ cấp lẻ theo từng tài khoản (Owner tick trong màn Phân quyền),
-// KHÔNG nằm trong gói mặc định của bất kỳ vai trò nào (kể cả Quản lý).
+// KHÔNG nằm trong gói mặc định của bất kỳ vai trò nào (kể cả Manager).
 const PER_ACCOUNT_ONLY_IDS = ['page.print_orders.bao_cao_dac_biet'];
 
 const ALL_PERMISSION_IDS = PERMISSIONS.map((p) => p.id);
@@ -267,7 +267,7 @@ const ALL_PERMISSION_IDS = PERMISSIONS.map((p) => p.id);
 export const ROLE_PACKAGES = {
   // Owner: toan bo (ky hieu '*' — effectivePermissions giai ra full catalog).
   [ROLE_OWNER]: ['*'],
-  // Quan ly: gan full — tru 3 owner.* va users.manage_roles (UI quan ly
+  // Manager: gan full — tru 3 owner.* va users.manage_roles (UI quan ly
   // vai tro/quyen le chi Owner). Xem phan doan 1 o header.
   [ROLE_MANAGER]: ALL_PERMISSION_IDS.filter(
     (id) => !OWNER_ONLY_IDS.includes(id) && !PER_ACCOUNT_ONLY_IDS.includes(id) && id !== 'users.manage_roles',
@@ -283,7 +283,7 @@ export const ROLE_PACKAGES = {
     ...STAFF_PAGE_IDS, ...ADMIN_EXTRA_PAGE_IDS,
     ...USER_ACTION_IDS, ...ADMIN_EXTRA_ACTION_IDS,
   ],
-  // Nhan vien: trang hang ngay + 3 tac vu (Batch 4: them returns.process).
+  // Staff: trang hang ngay + 3 tac vu (Batch 4: them returns.process).
   [ROLE_USER]: [...STAFF_PAGE_IDS, ...USER_ACTION_IDS],
 };
 
@@ -303,6 +303,16 @@ export function getExtraGrants(user) {
   return [...new Set(perms.filter((p) => typeof p === 'string' && ALL_PERMISSION_IDS.includes(p)))];
 }
 
+// Quyen BI TAT rieng theo tai khoan (app_metadata.revoked_permissions).
+// Tat thang cap: quyen nao vua co (goi vai tro / quyen le) vua bi tat thi
+// coi nhu KHONG CO. Gan theo tai khoan, doi vai tro van giu nguyen.
+// Owner mien tat — effectivePermissions tra full catalog cho Owner.
+export function getRevokedPermissions(user) {
+  const revoked = user?.app_metadata?.revoked_permissions;
+  if (!Array.isArray(revoked)) return [];
+  return [...new Set(revoked.filter((p) => typeof p === 'string' && ALL_PERMISSION_IDS.includes(p)))];
+}
+
 export function isOwnerUser(user) {
   if (!user) return false;
   return user.email === SUPER_OWNER_EMAIL || user?.app_metadata?.role === ROLE_OWNER;
@@ -311,7 +321,8 @@ export function isOwnerUser(user) {
 export function effectivePermissions(user) {
   if (isOwnerUser(user)) return [...ALL_PERMISSION_IDS];
   const pkg = ROLE_PACKAGES[getRole(user)] || [];
-  return [...new Set([...pkg, ...getExtraGrants(user)])];
+  const revoked = new Set(getRevokedPermissions(user));
+  return [...new Set([...pkg, ...getExtraGrants(user)])].filter((id) => !revoked.has(id));
 }
 
 export function hasPermission(user, perm) {
@@ -334,11 +345,14 @@ export function hasPagePermission(user, pageId) {
 // dung quyen trang do (goi vai tro — ke ca co page.* trong goi — KHONG
 // thang khoa). Grant page cha (vd 'page.dashboard') thang ca khoa con
 // ('page.dashboard.*'); grant con khong thang khoa cha.
+// Grant le nao da BI TAT (revoked_permissions) thi KHONG thang khoa nua
+// — tat thang cap (deny wins).
 export function canAccessLockedPage(user, pageId) {
   if (isOwnerUser(user)) return true;
   const wanted = normalizePageId(pageId);
   if (!wanted) return false;
+  const revoked = new Set(getRevokedPermissions(user));
   return getExtraGrants(user).some(
-    (g) => g === wanted || wanted.startsWith(`${g}.`),
+    (g) => !revoked.has(g) && (g === wanted || wanted.startsWith(`${g}.`)),
   );
 }

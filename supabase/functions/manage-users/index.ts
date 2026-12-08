@@ -33,10 +33,10 @@ export type AppUser = {
 
 export function roleLabel(role: string): string {
   if (role === ROLE_OWNER) return 'Owner';
-  if (role === ROLE_MANAGER) return 'Quản lý';
+  if (role === ROLE_MANAGER) return 'Manager';
   if (role === ROLE_SUPER_ADMIN) return 'Super Admin';
   if (role === ROLE_ADMIN) return 'Admin';
-  return 'Nhân viên';
+  return 'Staff';
 }
 
 export type PermissionEntry = { id: string; group: string; label: string };
@@ -124,7 +124,7 @@ export const PERMISSIONS: PermissionEntry[] = [
   { id: 'complaints.video_upload', group: 'Tác vụ', label: 'Upload video khiếu nại / hàng hoàn' },
   { id: 'webhook.retry', group: 'Tác vụ', label: 'Chạy lại Webhook' },
   { id: 'owner.change_owner', group: 'Tác vụ', label: 'Owner: Đổi chủ sở hữu' },
-  { id: 'owner.grant_owner_manager', group: 'Tác vụ', label: 'Owner: Cấp / thu hồi vai trò Owner & Quản lý' },
+  { id: 'owner.grant_owner_manager', group: 'Tác vụ', label: 'Owner: Cấp / thu hồi vai trò Owner & Manager' },
   { id: 'owner.view_rotate_secrets', group: 'Tác vụ', label: 'Owner: Xem / xoay secret Nhanh.vn' },
 ];
 
@@ -169,7 +169,7 @@ const ADMIN_EXTRA_ACTION_IDS: string[] = ['users.create', 'config.edit', 'sync.t
 const OWNER_ONLY_IDS: string[] = ['owner.change_owner', 'owner.grant_owner_manager', 'owner.view_rotate_secrets'];
 
 // Quyền chỉ cấp lẻ theo từng tài khoản (Owner tick trong màn Phân quyền),
-// KHÔNG nằm trong gói mặc định của bất kỳ vai trò nào (kể cả Quản lý).
+// KHÔNG nằm trong gói mặc định của bất kỳ vai trò nào (kể cả Manager).
 const PER_ACCOUNT_ONLY_IDS: string[] = ['page.print_orders.bao_cao_dac_biet'];
 
 const ALL_PERMISSION_IDS: string[] = PERMISSIONS.map((p) => p.id);
@@ -204,6 +204,16 @@ export function getExtraGrants(user: AppUser | null | undefined): string[] {
   return [...new Set(perms.filter((p): p is string => typeof p === 'string' && ALL_PERMISSION_IDS.includes(p)))];
 }
 
+// Quyen BI TAT rieng theo tai khoan (app_metadata.revoked_permissions).
+// Tat thang cap: quyen nao vua co (goi vai tro / quyen le) vua bi tat thi
+// coi nhu KHONG CO. Gan theo tai khoan, doi vai tro van giu nguyen.
+// Owner mien tat — effectivePermissions tra full catalog cho Owner.
+export function getRevokedPermissions(user: AppUser | null | undefined): string[] {
+  const revoked = user?.app_metadata?.['revoked_permissions'];
+  if (!Array.isArray(revoked)) return [];
+  return [...new Set(revoked.filter((p): p is string => typeof p === 'string' && ALL_PERMISSION_IDS.includes(p)))];
+}
+
 export function isOwnerUser(user: AppUser | null | undefined): boolean {
   if (!user) return false;
   return user.email === SUPER_OWNER_EMAIL || user?.app_metadata?.['role'] === ROLE_OWNER;
@@ -212,7 +222,8 @@ export function isOwnerUser(user: AppUser | null | undefined): boolean {
 export function effectivePermissions(user: AppUser | null | undefined): string[] {
   if (isOwnerUser(user)) return [...ALL_PERMISSION_IDS];
   const pkg = ROLE_PACKAGES[getRole(user)] || [];
-  return [...new Set([...pkg, ...getExtraGrants(user)])];
+  const revoked = new Set(getRevokedPermissions(user));
+  return [...new Set([...pkg, ...getExtraGrants(user)])].filter((id) => !revoked.has(id));
 }
 
 export function hasPermission(user: AppUser | null | undefined, perm: string): boolean {
@@ -233,8 +244,9 @@ export function canAccessLockedPage(user: AppUser | null | undefined, pageId: st
   if (isOwnerUser(user)) return true;
   const wanted = normalizePageId(pageId);
   if (!wanted) return false;
+  const revoked = new Set(getRevokedPermissions(user));
   return getExtraGrants(user).some(
-    (g) => g === wanted || wanted.startsWith(`${g}.`),
+    (g) => !revoked.has(g) && (g === wanted || wanted.startsWith(`${g}.`)),
   );
 }
 
@@ -252,6 +264,7 @@ export function canAccessLockedPage(user: AppUser | null | undefined, pageId: st
 // import serve/createClient) va xoa dong import _shared. Khong sua logic.
 // ============================================================================
 
+import { getRole, hasPermission, isOwnerUser } from './permissions.ts';
 
 // Kieu user toi thieu ma cac helper can (khop AppUser ben permissions.ts).
 export type EdgeUser = {
@@ -409,7 +422,7 @@ serve(async (req) => {
     const isReqAdmin = reqRole === 'admin' || reqRole === 'super_admin' || reqRole === 'manager';
     const isReqOwner = isOwnerUser(reqUser); // Kiểm tra Tài khoản chủ
 
-    const { action, email, password, fullName, role, permissions, isOwner, userId, avatarUrl, removeAvatar, filterUserId, filterAction, filterOrderId, logLimit, logOffset } = await req.json();
+    const { action, email, password, fullName, role, permissions, revoked_permissions, isOwner, userId, avatarUrl, removeAvatar, filterUserId, filterAction, filterOrderId, logLimit, logOffset } = await req.json();
 
     // Anh dai dien: chi chap nhan URL public cua bucket Storage `avatars`
     // (xem supabase/20261110_avatars_storage_bucket.sql + src/lib/avatar.js).
@@ -537,13 +550,16 @@ serve(async (req) => {
 
     const SUPER_OWNER_EMAIL = 'contact.hotavinh@gmail.com';
 
-    // 4b. DOI VAI TRO + QUYEN LE (chi Owner — qua quyen users.manage_roles).
-    // Body: { userId, role, permissions[] }. role CHI duoc 1 trong 4 gia
-    // tri duoi — KHONG BAO GIO 'owner' qua duong nay (Owner duy nhat la
-    // SUPER_OWNER_EMAIL; doi chu chi bang migration tay). Quyen le chi
-    // nhan ID co trong catalog, loai owner.* va users.manage_roles.
-    // Sau khi luu: ghi session_revoked de tai khoan doi phai dang nhap
-    // lai + ghi log admin_action_logs (user_role_change).
+    // 4b. DOI VAI TRO + QUYEN LE / TAT QUYEN (chi Owner — qua quyen users.manage_roles).
+    // Body: { userId, role, permissions[], revoked_permissions[] }. role CHI
+    // duoc 1 trong 4 gia tri duoi — KHONG BAO GIO 'owner' qua duong nay
+    // (Owner duy nhat la SUPER_OWNER_EMAIL; doi chu chi bang migration
+    // tay). Quyen le chi nhan ID co trong catalog, loai owner.* va
+    // users.manage_roles. Quyen bi tat (revoked_permissions) cung chi nhan
+    // ID co trong catalog; quyen nao vua cap vua tat thi TAT thang (bo
+    // khoi quyen le). Tat KHONG ap dung cho Owner — tu choi neu target la
+    // Owner. Sau khi luu: ghi session_revoked de tai khoan doi phai dang
+    // nhap lai + ghi log admin_action_logs (user_role_change).
     if (action === 'set_role_permissions') {
       const gate = await requirePermission(req, supabaseAdmin, 'users.manage_roles');
       if (gate instanceof Response) return gate;
@@ -560,17 +576,29 @@ serve(async (req) => {
       if (!Array.isArray(permissions)) {
         return new Response(JSON.stringify({ error: 'permissions phải là một mảng!' }), { status: 400, headers: corsHeaders });
       }
+      if (revoked_permissions !== undefined && !Array.isArray(revoked_permissions)) {
+        return new Response(JSON.stringify({ error: 'revoked_permissions phải là một mảng!' }), { status: 400, headers: corsHeaders });
+      }
       const CATALOG_IDS = new Set(PERMISSIONS.map((p) => p.id));
       const cleanPerms = [...new Set(
         (permissions as unknown[]).filter((p): p is string =>
           typeof p === 'string' && CATALOG_IDS.has(p) && !p.startsWith('owner.') && p !== 'users.manage_roles',
         ),
       )];
+      // Quyen bi tat: chi giu ID co trong catalog; vang mat thi [].
+      const cleanRevoked = [...new Set(
+        ((revoked_permissions ?? []) as unknown[]).filter((p): p is string =>
+          typeof p === 'string' && CATALOG_IDS.has(p),
+        ),
+      )];
+      // Tat thang cap: quyen vua cap vua tat thi bo khoi quyen le.
+      const revokedSet = new Set(cleanRevoked);
+      const finalPerms = cleanPerms.filter((p) => !revokedSet.has(p));
       const { data: { user: target } } = await supabaseAdmin.auth.admin.getUserById(userId);
       if (!target) {
         return new Response(JSON.stringify({ error: 'Không tìm thấy tài khoản!' }), { status: 404, headers: corsHeaders });
       }
-      if (target.email === SUPER_OWNER_EMAIL) {
+      if (target.email === SUPER_OWNER_EMAIL || getRole(target as any) === 'owner') {
         return new Response(JSON.stringify({ error: 'Không thể đổi quyền tài khoản Chủ sở hữu!' }), { status: 400, headers: corsHeaders });
       }
       const oldRole = getRole(target as any);
@@ -579,7 +607,7 @@ serve(async (req) => {
       delete strippedMeta.is_owner;
       delete strippedMeta.role;
       const { data: { user: updated }, error } = await supabaseAdmin.auth.admin.updateUserById(userId, {
-        app_metadata: { role, permissions: cleanPerms },
+        app_metadata: { role, permissions: finalPerms, revoked_permissions: cleanRevoked },
         user_metadata: strippedMeta,
       });
       if (error) throw error;
@@ -591,11 +619,11 @@ serve(async (req) => {
         action: 'user_role_change',
         target_type: 'user',
         target_id: userId,
-        details: { target_email: target.email, old_role: oldRole, new_role: role, permissions: cleanPerms },
+        details: { target_email: target.email, old_role: oldRole, new_role: role, permissions: finalPerms, revoked_permissions: cleanRevoked },
         result: 'ok',
       });
       if (logErr) console.error('set_role_permissions: khong ghi duoc admin_action_logs:', logErr.message);
-      return new Response(JSON.stringify({ success: true, user: updated }), {
+      return new Response(JSON.stringify({ success: true, user: updated, saved: { role, permissions: finalPerms, revoked_permissions: cleanRevoked } }), {
         headers: { ...corsHeaders, 'Content-Type': 'application/json' }
       });
     }

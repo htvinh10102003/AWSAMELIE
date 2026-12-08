@@ -33,10 +33,10 @@ export type AppUser = {
 
 export function roleLabel(role: string): string {
   if (role === ROLE_OWNER) return 'Owner';
-  if (role === ROLE_MANAGER) return 'Quản lý';
+  if (role === ROLE_MANAGER) return 'Manager';
   if (role === ROLE_SUPER_ADMIN) return 'Super Admin';
   if (role === ROLE_ADMIN) return 'Admin';
-  return 'Nhân viên';
+  return 'Staff';
 }
 
 export type PermissionEntry = { id: string; group: string; label: string };
@@ -124,7 +124,7 @@ export const PERMISSIONS: PermissionEntry[] = [
   { id: 'complaints.video_upload', group: 'Tác vụ', label: 'Upload video khiếu nại / hàng hoàn' },
   { id: 'webhook.retry', group: 'Tác vụ', label: 'Chạy lại Webhook' },
   { id: 'owner.change_owner', group: 'Tác vụ', label: 'Owner: Đổi chủ sở hữu' },
-  { id: 'owner.grant_owner_manager', group: 'Tác vụ', label: 'Owner: Cấp / thu hồi vai trò Owner & Quản lý' },
+  { id: 'owner.grant_owner_manager', group: 'Tác vụ', label: 'Owner: Cấp / thu hồi vai trò Owner & Manager' },
   { id: 'owner.view_rotate_secrets', group: 'Tác vụ', label: 'Owner: Xem / xoay secret Nhanh.vn' },
 ];
 
@@ -169,7 +169,7 @@ const ADMIN_EXTRA_ACTION_IDS: string[] = ['users.create', 'config.edit', 'sync.t
 const OWNER_ONLY_IDS: string[] = ['owner.change_owner', 'owner.grant_owner_manager', 'owner.view_rotate_secrets'];
 
 // Quyền chỉ cấp lẻ theo từng tài khoản (Owner tick trong màn Phân quyền),
-// KHÔNG nằm trong gói mặc định của bất kỳ vai trò nào (kể cả Quản lý).
+// KHÔNG nằm trong gói mặc định của bất kỳ vai trò nào (kể cả Manager).
 const PER_ACCOUNT_ONLY_IDS: string[] = ['page.print_orders.bao_cao_dac_biet'];
 
 const ALL_PERMISSION_IDS: string[] = PERMISSIONS.map((p) => p.id);
@@ -204,6 +204,16 @@ export function getExtraGrants(user: AppUser | null | undefined): string[] {
   return [...new Set(perms.filter((p): p is string => typeof p === 'string' && ALL_PERMISSION_IDS.includes(p)))];
 }
 
+// Quyen BI TAT rieng theo tai khoan (app_metadata.revoked_permissions).
+// Tat thang cap: quyen nao vua co (goi vai tro / quyen le) vua bi tat thi
+// coi nhu KHONG CO. Gan theo tai khoan, doi vai tro van giu nguyen.
+// Owner mien tat — effectivePermissions tra full catalog cho Owner.
+export function getRevokedPermissions(user: AppUser | null | undefined): string[] {
+  const revoked = user?.app_metadata?.['revoked_permissions'];
+  if (!Array.isArray(revoked)) return [];
+  return [...new Set(revoked.filter((p): p is string => typeof p === 'string' && ALL_PERMISSION_IDS.includes(p)))];
+}
+
 export function isOwnerUser(user: AppUser | null | undefined): boolean {
   if (!user) return false;
   return user.email === SUPER_OWNER_EMAIL || user?.app_metadata?.['role'] === ROLE_OWNER;
@@ -212,7 +222,8 @@ export function isOwnerUser(user: AppUser | null | undefined): boolean {
 export function effectivePermissions(user: AppUser | null | undefined): string[] {
   if (isOwnerUser(user)) return [...ALL_PERMISSION_IDS];
   const pkg = ROLE_PACKAGES[getRole(user)] || [];
-  return [...new Set([...pkg, ...getExtraGrants(user)])];
+  const revoked = new Set(getRevokedPermissions(user));
+  return [...new Set([...pkg, ...getExtraGrants(user)])].filter((id) => !revoked.has(id));
 }
 
 export function hasPermission(user: AppUser | null | undefined, perm: string): boolean {
@@ -233,8 +244,9 @@ export function canAccessLockedPage(user: AppUser | null | undefined, pageId: st
   if (isOwnerUser(user)) return true;
   const wanted = normalizePageId(pageId);
   if (!wanted) return false;
+  const revoked = new Set(getRevokedPermissions(user));
   return getExtraGrants(user).some(
-    (g) => g === wanted || wanted.startsWith(`${g}.`),
+    (g) => !revoked.has(g) && (g === wanted || wanted.startsWith(`${g}.`)),
   );
 }
 
@@ -252,6 +264,7 @@ export function canAccessLockedPage(user: AppUser | null | undefined, pageId: st
 // import serve/createClient) va xoa dong import _shared. Khong sua logic.
 // ============================================================================
 
+import { getRole, hasPermission, isOwnerUser } from './permissions.ts';
 
 // Kieu user toi thieu ma cac helper can (khop AppUser ben permissions.ts).
 export type EdgeUser = {
@@ -382,7 +395,7 @@ export async function requirePermission(
 // cho 2 loại NCC). KHÔNG gửi giá / chiết khấu / VAT / thanh toán.
 // supplierId lấy từ system_configs key default_supplier_id (cài trong
 // Admin); chưa cài mà gọi loại NCC thì trả lỗi, không tự bịa ID.
-// Chỉ Tài khoản Chủ / Quản lý được gọi (quyền inventory.receipt.create,
+// Chỉ Owner / Manager được gọi (quyền inventory.receipt.create,
 // ghi kho là thao tác nhạy cảm).
 
 const corsHeaders = {

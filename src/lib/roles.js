@@ -4,7 +4,7 @@
 // het import. Mọi quyet dinh quyen deu doc tu app_metadata (xem
 // permissions.js); user_metadata KHONG duoc dung de quyet dinh quyen nua
 // (user tu sua duoc qua auth.updateUser).
-// - user: nhan vien, chi vao cac trang FeatureGuard cho phep.
+// - user: Staff, chi vao cac trang FeatureGuard cho phep.
 // - admin: vao duoc cac trang ProtectedRoute, Admin, KPI, cap nhat...
 // - super_admin: giong het admin, CONG THEM quyen config.edit_sensitive
 //   (thay doi lien ket Nhanh.vn, link Google Sheet don in / don di, va
@@ -39,14 +39,14 @@ export function isOwnerUser(user) {
   return isOwnerUserFromPermissions(user);
 }
 
-// "Admin tro len": admin / super_admin / manager / owner. Quan ly gan
+// "Admin tro len": admin / super_admin / manager / owner. Manager gan
 // full nen di qua moi gate admin cu; Owner cung qua (truoc day Owner di
 // qua nho check isOwner rieng o tung cho — gio gom chung vao day).
 export function isAdminRole(role) {
   return role === ROLE_ADMIN || role === ROLE_SUPER_ADMIN || role === ROLE_MANAGER || role === ROLE_OWNER;
 }
 
-// "Super Admin tro len": super_admin / manager / owner. Quan ly co
+// "Super Admin tro len": super_admin / manager / owner. Manager co
 // config.edit_sensitive trong goi nen cung qua gate cau hinh nhay cam.
 export function isSuperAdminRole(role) {
   return role === ROLE_SUPER_ADMIN || role === ROLE_MANAGER || role === ROLE_OWNER;

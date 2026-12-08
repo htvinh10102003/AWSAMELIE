@@ -1247,7 +1247,7 @@ export default function Layout() {
                   <div className="mb-4 p-3 bg-amber-100 border border-amber-300 text-amber-800 rounded-xl flex items-start gap-3 text-sm font-bold shadow-sm animate-in fade-in slide-in-from-top-4">
                     <Lock size={20} className="text-amber-600 shrink-0 mt-0.5" />
                     <div>
-                      <p>Tính năng này đang bị KHÓA đối với Admin và Nhân viên.</p>
+                      <p>Tính năng này đang bị KHÓA đối với Admin và Staff.</p>
                       <p className="text-xs font-medium text-amber-700 mt-0.5 whitespace-pre-wrap">Lời nhắn: "{lockMessage}"</p>
                     </div>
                   </div>

@@ -806,19 +806,19 @@ export function buildTrackingSheetRows(
   return { filename: buildTrackingExcelFilename(label), rows };
 }
 
-// Nhãn vai trò tiếng Việt cho danh sách chọn tài khoản (/setting).
+// Nhãn vai trò (tiếng Anh, đồng bộ roleLabel bên web) cho danh sách chọn tài khoản (/setting).
 export function warehouseRoleLabel(role: string | null | undefined): string {
   switch (String(role || "").trim().toLowerCase()) {
     case "owner":
       return "Owner";
     case "manager":
-      return "Quản lý";
+      return "Manager";
     case "super_admin":
       return "Super Admin";
     case "admin":
       return "Admin";
     case "user":
-      return "User";
+      return "Staff";
     default:
       return String(role || "").trim() || "User";
   }

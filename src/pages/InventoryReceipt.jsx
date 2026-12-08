@@ -40,7 +40,7 @@ export default function InventoryReceipt() {
       <div className="h-[80vh] flex flex-col items-center justify-center animate-fade-in">
         <div className="w-20 h-20 bg-red-100 text-red-500 rounded-full flex items-center justify-center mb-6"><AlertTriangle size={40} /></div>
         <h2 className="text-3xl font-bold text-slate-800 mb-2">Truy cập bị từ chối</h2>
-        <p className="text-slate-500 font-medium mb-6">Chỉ Tài khoản Chủ hoặc Quản lý mới được tạo phiếu Nhập / Xuất kho.</p>
+        <p className="text-slate-500 font-medium mb-6">Chỉ Owner hoặc Manager mới được tạo phiếu Nhập / Xuất kho.</p>
         <button onClick={() => navigate('/')} className="px-6 py-3 bg-slate-800 text-white rounded-xl font-bold hover:bg-slate-900 transition-colors cursor-pointer">Quay lại trang chủ</button>
       </div>
     );

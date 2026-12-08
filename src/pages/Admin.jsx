@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef } from 'react';
 import { supabase, SUPABASE_URL, SUPABASE_ANON_KEY } from '../lib/supabase';
 import { getUserRole, isAdminRole, isSuperAdminRole, roleLabel } from '../lib/roles';
-import { isOwnerUser, hasPermission, getExtraGrants, effectivePermissions, PERMISSIONS, ROLE_PACKAGES } from '../lib/permissions';
+import { isOwnerUser, hasPermission, getExtraGrants, getRevokedPermissions, effectivePermissions, PERMISSIONS, ROLE_PACKAGES } from '../lib/permissions';
 import { sessionRevokedKey } from '../lib/session';
 import { getMaintenanceMode, setMaintenanceMode } from '../lib/maintenance';
 import {
@@ -112,6 +112,7 @@ export default function Admin() {
   const [permTargetId, setPermTargetId] = useState('');
   const [permRole, setPermRole] = useState('user');
   const [permGrants, setPermGrants] = useState([]);
+  const [permRevoked, setPermRevoked] = useState([]);
   const [permSaving, setPermSaving] = useState(false);
   const [permMsg, setPermMsg] = useState('');
 
@@ -645,14 +646,29 @@ export default function Admin() {
     if (target) {
       setPermRole(getUserRole(target));
       setPermGrants(getExtraGrants(target));
+      setPermRevoked(getRevokedPermissions(target));
     } else {
       setPermRole('user');
       setPermGrants([]);
+      setPermRevoked([]);
     }
   };
 
   const handlePermGrantToggle = (permId) => {
     setPermGrants((prev) => (prev.includes(permId) ? prev.filter((p) => p !== permId) : [...prev, permId]));
+  };
+
+  // Toggle chung cho moi checkbox quyen: quyen trong goi vai tro thi
+  // bat/tat "quyen bi tat" (revoked — tat thang cap); quyen ngoai goi
+  // thi bat/tat quyen le (grants). Doi vai tro khong loc permRevoked —
+  // quyen da tat gan theo tai khoan, doi vai tro van giu.
+  const handlePermToggle = (permId) => {
+    const inPackage = (ROLE_PACKAGES[permRole] || []).includes(permId);
+    if (inPackage) {
+      setPermRevoked((prev) => (prev.includes(permId) ? prev.filter((p) => p !== permId) : [...prev, permId]));
+    } else {
+      handlePermGrantToggle(permId);
+    }
   };
 
   const handleSavePerms = async () => {
@@ -661,7 +677,7 @@ export default function Admin() {
     if (isOwnerUser(target)) { setPermMsg('Không đổi quyền của tài khoản Owner qua mục này.'); return; }
     setPermSaving(true); setPermMsg('');
     try {
-      await callUserManagementApi({ action: 'set_role_permissions', userId: target.id, role: permRole, permissions: permGrants });
+      await callUserManagementApi({ action: 'set_role_permissions', userId: target.id, role: permRole, permissions: permGrants, revoked_permissions: permRevoked });
       setPermMsg(` Đã lưu phân quyền cho [${target.email}]. Tài khoản này sẽ phải đăng nhập lại.`);
       await fetchSystemUsers();
     } catch (err) {
@@ -2299,10 +2315,10 @@ export default function Admin() {
                 <div>
                   <label className="block mb-1.5 text-xs font-bold text-slate-500 uppercase tracking-wider">Cấp bậc ban đầu</label>
                   <select value={userForm.role} onChange={e => setUserForm({...userForm, role: e.target.value})} className="w-full px-4 py-3 border border-slate-200 rounded-xl outline-none focus:ring-2 focus:ring-slate-500/20 bg-slate-50 text-sm font-bold cursor-pointer transition focus:bg-white">
-                    <option value="user">Nhân viên (User)</option>
-                    <option value="admin">Quản trị (Admin)</option>
+                    <option value="user">Staff</option>
+                    <option value="admin">Admin</option>
                     <option value="super_admin">Super Admin (Admin + Nhanh / Sheet / Giao diện)</option>
-                    <option value="manager">Quản lý (Gần full, trừ 3 việc chỉ Owner)</option>
+                    <option value="manager">Manager (Gần full, trừ 3 việc chỉ Owner)</option>
                   </select>
                 </div>
                 <button type="submit" disabled={loading} className="w-full py-3.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl shadow-sm transition cursor-pointer mt-2 flex items-center justify-center gap-2 disabled:opacity-50 text-sm">
@@ -2408,7 +2424,7 @@ export default function Admin() {
             <span className="text-xs font-bold px-2 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200">CHỈ OWNER</span>
           </h3>
           <p className="text-sm text-slate-500 font-medium mb-6">
-            Đổi vai trò và cấp quyền lẻ cho từng tài khoản. Quyền lẻ cộng thêm ngoài gói vai trò; tài khoản bị đổi sẽ phải đăng nhập lại.
+            Đổi vai trò và cấp / tắt quyền cho từng tài khoản. Quyền lẻ cộng thêm ngoài gói vai trò; quyền trong gói vai trò cũng tắt được riêng từng tài khoản (bỏ tick là tắt — tắt thắng cấp). Tài khoản bị đổi sẽ phải đăng nhập lại.
           </p>
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-6">
@@ -2429,10 +2445,10 @@ export default function Admin() {
                 disabled={!permTarget || isOwnerUser(permTarget)}
                 className="w-full px-4 py-3 border border-slate-200 rounded-xl outline-none focus:ring-2 focus:ring-slate-500/20 bg-slate-50 text-sm font-bold cursor-pointer transition focus:bg-white disabled:bg-slate-100 disabled:cursor-not-allowed"
               >
-                <option value="user">Nhân viên (User)</option>
-                <option value="admin">Quản trị (Admin)</option>
+                <option value="user">Staff</option>
+                <option value="admin">Admin</option>
                 <option value="super_admin">Super Admin (Admin + Nhanh / Sheet / Giao diện)</option>
-                <option value="manager">Quản lý (Gần full, trừ 3 việc chỉ Owner)</option>
+                <option value="manager">Manager (Gần full, trừ 3 việc chỉ Owner)</option>
               </select>
               <p className="text-xs text-slate-500 font-medium mt-2">Không cấp được vai trò Owner qua đây — Owner duy nhất là contact.hotavinh@gmail.com.</p>
             </div>
@@ -2450,17 +2466,17 @@ export default function Admin() {
                       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
                         {PERMISSIONS.filter(p => p.group === group && !p.id.startsWith('owner.')).map(p => {
                           const inPackage = (ROLE_PACKAGES[permRole] || []).includes(p.id);
-                          const checked = inPackage || permGrants.includes(p.id);
+                          const isRevoked = inPackage && permRevoked.includes(p.id);
+                          const checked = inPackage ? !isRevoked : permGrants.includes(p.id);
                           return (
-                            <label key={p.id} className={`flex items-start gap-2 px-3 py-2 rounded-lg border text-sm font-medium cursor-pointer transition ${inPackage ? 'bg-slate-50 border-slate-200 text-slate-500' : 'bg-white border-slate-200 text-slate-700 hover:border-slate-400'}`}>
+                            <label key={p.id} className={`flex items-start gap-2 px-3 py-2 rounded-lg border text-sm font-medium cursor-pointer transition ${isRevoked ? 'bg-amber-50 border-amber-300 text-amber-800' : inPackage ? 'bg-slate-50 border-slate-200 text-slate-500' : 'bg-white border-slate-200 text-slate-700 hover:border-slate-400'}`}>
                               <input
                                 type="checkbox"
                                 checked={checked}
-                                disabled={inPackage}
-                                onChange={() => handlePermGrantToggle(p.id)}
-                                className="mt-0.5 accent-emerald-600 cursor-pointer disabled:cursor-not-allowed"
+                                onChange={() => handlePermToggle(p.id)}
+                                className={`mt-0.5 cursor-pointer ${isRevoked ? 'accent-amber-600' : 'accent-emerald-600'}`}
                               />
-                              <span>{p.label}{inPackage && <span className="block text-xs text-slate-400 font-medium">Có sẵn theo gói {roleLabel(permRole)}</span>}</span>
+                              <span>{p.label}{isRevoked && <span className="ml-1 text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-100 text-amber-700 border border-amber-200 align-middle">Đã tắt</span>}{inPackage && <span className="block text-xs text-slate-400 font-medium">Có sẵn theo gói {roleLabel(permRole)}</span>}</span>
                             </label>
                           );
                         })}
@@ -2470,12 +2486,15 @@ export default function Admin() {
 
                   <div className="bg-slate-50 border border-slate-200 rounded-xl px-4 py-3 mb-4 text-sm">
                     {(() => {
-                      const eff = effectivePermissions({ email: permTarget.email, app_metadata: { role: permRole, permissions: permGrants } });
+                      const eff = effectivePermissions({ email: permTarget.email, app_metadata: { role: permRole, permissions: permGrants, revoked_permissions: permRevoked } });
                       return (
                         <>
-                          <p className="font-medium text-slate-700">Quyền hiệu lực sau khi lưu: <span className="font-bold text-slate-900">{eff.length} quyền</span> <span className="text-slate-500">(gói {roleLabel(permRole)}: {(ROLE_PACKAGES[permRole] || []).length} + quyền lẻ: {permGrants.length})</span></p>
+                          <p className="font-medium text-slate-700">Quyền hiệu lực sau khi lưu: <span className="font-bold text-slate-900">{eff.length} quyền</span> <span className="text-slate-500">(gói {roleLabel(permRole)}: {(ROLE_PACKAGES[permRole] || []).length} + quyền lẻ: {permGrants.length} − đã tắt: {permRevoked.length})</span></p>
                           {permGrants.length > 0 && (
                             <p className="font-medium text-slate-600 mt-1">Quyền lẻ đã cấp: {permGrants.map(id => PERMISSIONS.find(p => p.id === id)?.label || id).join(', ')}</p>
+                          )}
+                          {permRevoked.length > 0 && (
+                            <p className="font-medium text-amber-700 mt-1">Quyền đã tắt: {permRevoked.map(id => PERMISSIONS.find(p => p.id === id)?.label || id).join(', ')}</p>
                           )}
                         </>
                       );
