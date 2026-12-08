@@ -21,7 +21,7 @@
 //   PPNL 28% + VAT 8% — hien dung so API tra ve, khong cong them gi.
 //   Duong fallback theo bang thi tu cong 30% truoc khi nhan PPNL va VAT.
 // ============================================================================
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { supabase } from '../lib/supabase';
 import {
@@ -67,7 +67,8 @@ export default function NetpostLookup() {
   const [province, setProvince] = useState(null); // tinh tu nhan dien tu dia chi
   const [manualProvince, setManualProvince] = useState('');
   const [showManualSelect, setShowManualSelect] = useState(false);
-  const [weight, setWeight] = useState('1');
+  const [weight, setWeight] = useState(String(NETPOST_DEFAULT_AVG_PRODUCT_WEIGHT_KG));
+  const weightTouchedRef = useRef(false); // nguoi dung da sua tay can nang / so luong chua
   const [productQuantity, setProductQuantity] = useState('');
   const [avgProductWeight, setAvgProductWeight] = useState(NETPOST_DEFAULT_AVG_PRODUCT_WEIGHT_KG);
   const [dims, setDims] = useState({ length: '', width: '', height: '' });
@@ -86,6 +87,8 @@ export default function NetpostLookup() {
 
   // Lay can nang trung binh 1 san pham (cai trong Admin) de uoc luong
   // can nang tu so luong san pham. Edge chua deploy / loi thi giu 0,7 kg.
+  // O can nang mac dinh theo con so nay (1 san pham); chi cap nhat khi
+  // nguoi dung chua sua tay can nang / so luong.
   useEffect(() => {
     (async () => {
       try {
@@ -93,7 +96,9 @@ export default function NetpostLookup() {
           body: { action: 'get-config' },
         });
         if (!error && data && Number.isFinite(Number(data.avgProductWeightKg))) {
-          setAvgProductWeight(parseAvgProductWeight(data.avgProductWeightKg));
+          const avg = parseAvgProductWeight(data.avgProductWeightKg);
+          setAvgProductWeight(avg);
+          if (!weightTouchedRef.current) setWeight(String(avg));
         }
       } catch {
         // Giu mac dinh 0,7 kg/san pham.
@@ -137,6 +142,7 @@ export default function NetpostLookup() {
   // Nhap so luong san pham -> tu tinh can nang = so luong x can TB
   // (chi tinh CAN NANG THUC; khoi quy doi van theo kich thuoc da nhap).
   function handleQuantityChange(v) {
+    weightTouchedRef.current = true;
     const digits = String(v).replace(/[^0-9]/g, '');
     setProductQuantity(digits);
     const q = parseInt(digits, 10);
@@ -147,6 +153,7 @@ export default function NetpostLookup() {
 
   // Sua tay o can nang -> xoa o so luong (tranh mau thuan 2 chieu).
   function handleWeightChange(v) {
+    weightTouchedRef.current = true;
     setWeight(v);
     setProductQuantity('');
   }
