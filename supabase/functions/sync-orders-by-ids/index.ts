@@ -48,6 +48,7 @@ export const PERMISSIONS: PermissionEntry[] = [
   { id: 'page.dashboard.tra_cuu_luan_chuyen', group: 'Trang', label: 'Dashboard / Tra cứu luân chuyển' },
   { id: 'page.print_orders', group: 'Trang', label: 'Đơn in' },
   { id: 'page.print_orders.bao_cao_don', group: 'Trang', label: 'Đơn in / Đơn có thể in' },
+  { id: 'page.print_orders.bao_cao_dac_biet', group: 'Trang', label: 'Đơn in / Báo cáo đặc biệt' },
   { id: 'page.print_orders.check_don', group: 'Trang', label: 'Đơn in / Check đơn' },
   { id: 'page.print_orders.check_hang_giuc_ve', group: 'Trang', label: 'Đơn in / Check hàng giục về' },
   { id: 'page.print_orders.don_da_in', group: 'Trang', label: 'Đơn in / Đơn đã in hôm nay' },
@@ -165,12 +166,16 @@ const ADMIN_EXTRA_ACTION_IDS: string[] = ['users.create', 'config.edit', 'sync.t
 
 const OWNER_ONLY_IDS: string[] = ['owner.change_owner', 'owner.grant_owner_manager', 'owner.view_rotate_secrets'];
 
+// Quyền chỉ cấp lẻ theo từng tài khoản (Owner tick trong màn Phân quyền),
+// KHÔNG nằm trong gói mặc định của bất kỳ vai trò nào (kể cả Quản lý).
+const PER_ACCOUNT_ONLY_IDS: string[] = ['page.print_orders.bao_cao_dac_biet'];
+
 const ALL_PERMISSION_IDS: string[] = PERMISSIONS.map((p) => p.id);
 
 export const ROLE_PACKAGES: Record<string, string[]> = {
   [ROLE_OWNER]: ['*'],
   [ROLE_MANAGER]: ALL_PERMISSION_IDS.filter(
-    (id) => !OWNER_ONLY_IDS.includes(id) && id !== 'users.manage_roles',
+    (id) => !OWNER_ONLY_IDS.includes(id) && !PER_ACCOUNT_ONLY_IDS.includes(id) && id !== 'users.manage_roles',
   ),
   [ROLE_SUPER_ADMIN]: [
     ...STAFF_PAGE_IDS, ...ADMIN_EXTRA_PAGE_IDS,

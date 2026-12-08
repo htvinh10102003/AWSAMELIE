@@ -300,8 +300,10 @@ export default function OrderReport() {
     const [businessId, setBusinessId] = useState('');
     const [userEmail, setUserEmail] = useState('');
     // Owner được nhận diện theo permissions.js (app_metadata) — xem
-    // src/lib/permissions.js. Chỉ owner thấy nút miss mã vận đơn và nút
-    // chuyển sang báo cáo đặc biệt (super_admin cũng không thấy).
+    // src/lib/permissions.js. Chỉ owner thấy nút miss mã vận đơn.
+    // Nút chuyển sang báo cáo đặc biệt thì theo quyền riêng
+    // 'page.print_orders.bao_cao_dac_biet' (Owner có sẵn; tài khoản
+    // khác do Owner tick trong màn Phân quyền tài khoản).
     const [isOwner, setIsOwner] = useState(false);
     // Batch 4: user day du (app_metadata) de gate nut ghi bang
     // hasPermission — edge nhanh-order-actions doi quyen theo action
@@ -321,8 +323,9 @@ export default function OrderReport() {
     // Trạng thái được chọn ở Admin > Cấu hình Lọc & Ưu tiên Đơn In.
     const [printAllowedStatuses, setPrintAllowedStatuses] = useState(PRINT_ALLOWED_DEFAULT);
 
-    // --- Báo cáo đặc biệt (chỉ owner; mặc định bật với owner, nút gạt
-    // chuyển sang báo cáo cũ) ---
+    // --- Báo cáo đặc biệt (quyền riêng 'page.print_orders.bao_cao_dac_biet';
+    // Owner có sẵn, tài khoản khác do Owner tick; mặc định bật với ai có
+    // quyền, nút gạt chuyển sang báo cáo cũ) ---
     const [specialMode, setSpecialMode] = useState(false);
     const [specialTab, setSpecialTab] = useState('all'); // all | confirm | print | transit
     // Phân trang thật phía server: tổng số load đúng bằng count query,
@@ -556,8 +559,10 @@ export default function OrderReport() {
                 setCurrentUser(authData?.user || null);
                 const owner = isOwnerUser(authData?.user);
                 setIsOwner(owner);
-                // Owner mở trang là thấy ngay báo cáo đặc biệt, không cần bấm sang.
-                if (owner) setSpecialMode(true);
+                // Ai co quyen rieng 'page.print_orders.bao_cao_dac_biet'
+                // (Owner co san; tai khoan khac do Owner tick trong man
+                // Phan quyen) mo trang la thay ngay bao cao dac biet.
+                if (hasPermission(authData?.user, 'page.print_orders.bao_cao_dac_biet')) setSpecialMode(true);
 
                 const dict = await fetchSystemData(email);
                 await fetchAllocation(dict);
@@ -2858,10 +2863,10 @@ export default function OrderReport() {
                                     : `Cập nhật lại đơn miss Mã vận đơn (${missingCarrierOrders.length})`}
                             </button>
                         )}
-                        {isOwner && (
+                        {hasPermission(currentUser, 'page.print_orders.bao_cao_dac_biet') && (
                             <div
                                 className={`flex items-center gap-2 border rounded-xl px-3 py-2 bg-white/10 border-white/20`}
-                                title="Chỉ Owner thấy nút gạt này. Bật để xem báo cáo đặc biệt, tắt để quay về báo cáo cũ."
+                                title="Chỉ tài khoản được Owner cấp quyền Báo cáo đặc biệt mới thấy nút gạt này. Bật để xem báo cáo đặc biệt, tắt để quay về báo cáo cũ."
                             >
                                 <span className={`text-sm font-bold ${specialMode ? 'text-slate-400' : 'text-white'}`}>Báo cáo cũ</span>
                                 <button
