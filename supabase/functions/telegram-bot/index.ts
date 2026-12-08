@@ -1,5 +1,6 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import * as XLSX from "https://esm.sh/xlsx@0.18.5";
 import {
   BOT_USERNAME,
   NO_PRINTER_EMAIL_TEXT,
@@ -12,6 +13,8 @@ import {
   buildConfirmKeyboard,
   buildDetailedHelpText,
   buildTrackingCodesText,
+  buildTrackingSheetRows,
+  buildSettingPickerKeyboard,
   splitMessageText,
   buildCreatedText,
   buildResendKeyboard,
@@ -129,6 +132,38 @@ async function sendMessage(
   return r?.ok ? Number(r.result?.message_id) || null : null;
 }
 
+// Gửi 1 file cho người dùng (Bot API sendDocument, multipart).
+// Không bao giờ ném lỗi — trả false khi thiếu token/lỗi mạng/API.
+async function sendDocument(
+  env: Env,
+  chatId: number,
+  bytes: Uint8Array,
+  filename: string,
+  caption?: string,
+): Promise<boolean> {
+  if (!env.botToken) return false;
+  try {
+    const form = new FormData();
+    form.append("chat_id", String(chatId));
+    form.append(
+      "document",
+      new Blob([bytes as unknown as BlobPart], {
+        type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      }),
+      filename,
+    );
+    if (caption) form.append("caption", caption);
+    const res = await fetch(
+      `https://api.telegram.org/bot${env.botToken}/sendDocument`,
+      { method: "POST", body: form },
+    );
+    const r = await res.json().catch(() => null);
+    return !!r?.ok;
+  } catch {
+    return false;
+  }
+}
+
 // Đặt bảng lệnh "/" riêng cho 1 chat (Telegram setMyCommands scope
 // chat): admin thấy đủ lệnh, người thường chỉ thấy lệnh thường.
 // Chat riêng thì chat_id = ID người dùng nên đặt được cho từng người;
@@ -244,6 +279,52 @@ async function setDefaultPrinterEmail(sb: any, email: string): Promise<boolean> 
     return !error;
   } catch {
     return false;
+  }
+}
+
+// Danh sách tài khoản kho để chọn email máy in (/setting không kèm
+// email): ưu tiên liệt kê user Auth qua Admin API (client service
+// role); nếu không lấy được thì dùng các email đã từng nhận file in
+// (mới nhất trước). source cho biết danh sách lấy từ đâu.
+async function listPrinterUsers(
+  sb: any,
+): Promise<{
+  entries: Array<{ key: string; email: string; role: string | null }>;
+  source: "auth" | "print_requests" | "none";
+}> {
+  try {
+    const { data, error } = await sb.auth.admin.listUsers({ perPage: 50 });
+    if (!error && Array.isArray(data?.users)) {
+      const entries = data.users
+        .map((u: any) => ({
+          key: String(u?.id || ""),
+          email: typeof u?.email === "string" ? u.email.trim().toLowerCase() : "",
+          role: typeof u?.app_metadata?.role === "string" ? u.app_metadata.role : null,
+        }))
+        .filter((e: { key: string; email: string }) => e.key && isValidEmail(e.email))
+        .sort((a: { email: string }, b: { email: string }) => a.email.localeCompare(b.email));
+      if (entries.length > 0) return { entries, source: "auth" };
+    }
+  } catch {
+    /* Rớt xuống danh sách dự phòng bên dưới */
+  }
+  try {
+    const { data } = await sb
+      .from("print_requests")
+      .select("target_email, created_at")
+      .order("created_at", { ascending: false })
+      .limit(50);
+    const seen = new Set<string>();
+    const entries: Array<{ key: string; email: string; role: string | null }> = [];
+    for (const r of Array.isArray(data) ? data : []) {
+      const email = String(r?.target_email || "").trim().toLowerCase();
+      if (!isValidEmail(email) || seen.has(email)) continue;
+      seen.add(email);
+      entries.push({ key: email, email, role: null });
+    }
+    return { entries, source: entries.length > 0 ? "print_requests" : "none" };
+  } catch {
+    return { entries: [], source: "none" };
   }
 }
 
@@ -845,6 +926,46 @@ async function sendTrackingChunks(
   return true;
 }
 
+// Đổi mảng dòng (logic.ts buildTrackingSheetRows) thành bytes file
+// .xlsx thật qua SheetJS; null khi tạo file lỗi.
+function buildTrackingExcelBytes(rows: Array<Array<string | number>>): Uint8Array | null {
+  try {
+    const ws = XLSX.utils.aoa_to_sheet(rows);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, "Mã vận đơn");
+    const out = XLSX.write(wb, { bookType: "xlsx", type: "array" });
+    return new Uint8Array(out as ArrayLike<number>);
+  } catch {
+    return null;
+  }
+}
+
+// Nút Xuất Excel trong /mavandon: lấy lại mã vận đơn của file rồi
+// gửi file .xlsx (4 cột STT | Mã đơn | Hãng vận chuyển | Mã vận
+// đơn) về chat. Tin nhắn chữ vẫn giữ nguyên như cũ.
+async function sendTrackingExcel(
+  env: Env,
+  sb: any,
+  chatId: number,
+  requestId: string,
+  answer: (text?: string, showAlert?: boolean) => Promise<void>,
+): Promise<void> {
+  const found = await fetchTrackingItems(sb, requestId);
+  if (!found) {
+    await answer("Không tìm thấy file in này.", true);
+    return;
+  }
+  const { filename, rows } = buildTrackingSheetRows(found.label, found.items);
+  const bytes = buildTrackingExcelBytes(rows);
+  if (!bytes) {
+    await answer("Không tạo được file Excel, thử lại sau.", true);
+    return;
+  }
+  await answer("Đang tạo file Excel...");
+  const ok = await sendDocument(env, chatId, bytes, filename, `Mã vận đơn — ${found.label}`);
+  await answer(ok ? "Đã gửi file Excel." : "Không gửi được file Excel, thử lại sau.", !ok);
+}
+
 // Nút Cập nhật webhook trong /mavandon: kéo lại dữ liệu mới nhất từ
 // Nhanh cho các đơn trong file (edge sync-orders-by-ids, tối đa
 // 500 mã/lần), rồi liệt kê lại mã vận đơn.
@@ -1120,17 +1241,19 @@ async function handleAdmin(
     if (parsed.kind === "show") {
       const current = await getDefaultPrinterEmail(sb);
       const filterOn = await getOnlyNoTracking(sb);
-      await sendMessage(
-        env,
-        chatId,
-        [
-          current
-            ? `Email máy in mặc định: ${current}`
-            : "Chưa cài email máy in mặc định. Dùng /setting <email> để đặt.",
-          `Lọc chỉ in đơn chưa có mã vận đơn: ${filterOn ? "đang bật" : "đang tắt"} (đổi bằng /setting loc on|off)`,
-        ].join("\n"),
-        DISMISS_KEYBOARD,
-      );
+      const { entries } = await listPrinterUsers(sb);
+      const lines = [
+        current
+          ? `Email máy in mặc định: ${current}`
+          : "Chưa cài email máy in mặc định. Dùng /setting <email> để đặt.",
+        `Lọc chỉ in đơn chưa có mã vận đơn: ${filterOn ? "đang bật" : "đang tắt"} (đổi bằng /setting loc on|off)`,
+      ];
+      if (entries.length > 0) {
+        lines.push("", "Bấm vào 1 tài khoản bên dưới để đặt làm email máy in mặc định.");
+        await sendMessage(env, chatId, lines.join("\n"), buildSettingPickerKeyboard(entries, current));
+      } else {
+        await sendMessage(env, chatId, lines.join("\n"), DISMISS_KEYBOARD);
+      }
       return;
     }
     if (parsed.kind === "filter") {
@@ -1257,9 +1380,10 @@ async function handleCallback(env: Env, sb: any, query: any) {
     return;
   }
 
-  // Nút Mã vận đơn / Cập nhật webhook (/mavandon): logId mang id
-  // dòng print_requests — rẽ nhánh riêng trước khi tra bảng log.
-  if (parsed.kind === "codes" || parsed.kind === "refresh") {
+  // Nút Mã vận đơn / Cập nhật webhook / Xuất Excel (/mavandon):
+  // logId mang id dòng print_requests — rẽ nhánh riêng trước khi
+  // tra bảng log.
+  if (parsed.kind === "codes" || parsed.kind === "refresh" || parsed.kind === "excel") {
     if (chatType !== "private") {
       const groupOk = await isGroupAllowed(sb, chatId);
       if (!groupOk) {
@@ -1278,7 +1402,56 @@ async function handleCallback(env: Env, sb: any, query: any) {
       else await answer("Không tìm thấy file in này.", true);
       return;
     }
+    if (parsed.kind === "excel") {
+      await sendTrackingExcel(env, sb, chatId, parsed.logId, answer);
+      return;
+    }
     await refreshPrintRequestOrders(env, sb, chatId, parsed.logId, answer);
+    return;
+  }
+
+  // Nút chọn tài khoản máy in (/setting): logId mang id user Auth
+  // hoặc trực tiếp email — rẽ nhánh riêng trước khi tra bảng log,
+  // chỉ admin mới được đổi email máy in mặc định.
+  if (parsed.kind === "setprinter") {
+    const printerRole = await getUserRole(sb, Number(presser.id), env.adminId);
+    if (printerRole !== "admin") {
+      await answer(NO_ADMIN_TEXT, true);
+      return;
+    }
+    const key = String(parsed.logId || "").trim();
+    let email = "";
+    if (key.includes("@")) {
+      email = key.toLowerCase();
+    } else {
+      try {
+        const { data } = await sb.auth.admin.getUserById(key);
+        email = typeof data?.user?.email === "string" ? data.user.email.trim().toLowerCase() : "";
+      } catch {
+        email = "";
+      }
+    }
+    if (!isValidEmail(email)) {
+      await answer("Không tìm thấy tài khoản này, chọn lại.", true);
+      return;
+    }
+    const ok = await setDefaultPrinterEmail(sb, email);
+    try {
+      await insertLog(sb, {
+        telegram_id: Number(presser.id),
+        username: typeof presser.username === "string" ? presser.username : null,
+        chat_id: chatId,
+        command: "setting",
+        target_email: email,
+        result: ok ? "ok" : "failed",
+      });
+    } catch {
+      /* Bỏ qua lỗi ghi log */
+    }
+    await answer(ok ? `Đã đặt email máy in mặc định: ${email}` : "Không lưu được email, thử lại sau.", !ok);
+    if (ok) {
+      await sendMessage(env, chatId, `Đã đặt email máy in mặc định: ${email}`, DISMISS_KEYBOARD);
+    }
     return;
   }
 

@@ -251,7 +251,7 @@ export function buildStartText(userId: number, role: Role): string {
     "<code>/removeadmin</code> &lt;id&gt; — hạ quyền admin về người dùng",
     "<code>/listusers</code> — xem danh sách người dùng",
     "<code>/lichsu</code> — xem 20 lệnh gần nhất",
-    "<code>/setting</code> &lt;email&gt; — đặt email máy in mặc định (không kèm email thì xem email hiện tại)",
+    "<code>/setting</code> &lt;email&gt; — đặt email máy in mặc định (không kèm email thì xem và chọn từ danh sách tài khoản)",
     "<code>/setting loc on|off</code> — chỉ in đơn chưa có mã vận đơn (bật/tắt lọc)",
     "<code>/setnhom</code> — gửi trong nhóm để cho phép bot hoạt động trong nhóm đó",
   );
@@ -280,7 +280,7 @@ export function buildHelpText(role: Role): string {
     "<code>/removeadmin</code> &lt;id&gt; — hạ quyền admin về người dùng",
     "<code>/listusers</code> — xem danh sách người dùng",
     "<code>/lichsu</code> — xem 20 lệnh gần nhất",
-    "<code>/setting</code> &lt;email&gt; — đặt email máy in mặc định (không kèm email thì xem email hiện tại)",
+    "<code>/setting</code> &lt;email&gt; — đặt email máy in mặc định (không kèm email thì xem và chọn từ danh sách tài khoản)",
     "<code>/setting loc on|off</code> — chỉ in đơn chưa có mã vận đơn (bật/tắt lọc)",
     "<code>/setnhom</code> — gửi trong nhóm để cho phép bot hoạt động trong nhóm đó",
   );
@@ -314,7 +314,7 @@ export function buildDetailedHelpText(role: Role): string {
     "<code>/removeadmin</code> &lt;id&gt; — hạ quyền admin về người dùng",
     "<code>/listusers</code> — xem danh sách người dùng",
     "<code>/lichsu</code> — xem 20 lệnh gần nhất",
-    "<code>/setting</code> &lt;email&gt; — đặt email máy in mặc định (không kèm email thì xem email hiện tại)",
+    "<code>/setting</code> &lt;email&gt; — đặt email máy in mặc định (không kèm email thì xem và chọn từ danh sách tài khoản)",
     "<code>/setting loc on|off</code> — chỉ in đơn chưa có mã vận đơn (bật/tắt lọc)",
     "",
     "RIÊNG CHO NHÓM — chỉ admin, gửi trong nhóm cần đăng ký:",
@@ -599,19 +599,22 @@ export function buildCreatedText(
   return lines.join("\n");
 }
 
-export type CallbackKind = "confirm" | "cancel" | "carrier_yes" | "carrier_no" | "resend" | "codes" | "refresh";
+export type CallbackKind = "confirm" | "cancel" | "carrier_yes" | "carrier_no" | "resend" | "codes" | "refresh" | "excel" | "setprinter";
 
 export function parseCallbackData(
   data: string,
 ): { kind: CallbackKind; logId: string; pickupType: 1 | 2 | null } | null {
-  const m = /^(confirm|cancel|carrier_yes|carrier_no|resend|codes|refresh):([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?::([12]))?$/.exec(
+  const m = /^(confirm|cancel|carrier_yes|carrier_no|resend|codes|refresh|excel|setprinter):([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[^:\s@]+@[^:\s@]+\.[^:\s@]+)(?::([12]))?$/.exec(
     data || "",
   );
   if (!m) return null;
   return {
     kind: m[1] as CallbackKind,
-    // Với kind 'resend', logId mang id của dòng print_requests (không
-    // phải id log lệnh) — bên gọi rẽ nhánh trước khi tra bảng log.
+    // Với kind 'resend'/'codes'/'refresh'/'excel', logId mang id của
+    // dòng print_requests (không phải id log lệnh) — bên gọi rẽ nhánh
+    // trước khi tra bảng log. Với kind 'setprinter', logId mang id
+    // user Auth (UUID) hoặc trực tiếp email (khi lấy từ danh sách
+    // email đã từng nhận file in) — bên gọi tự phân biệt bằng "@".
     logId: m[2],
     // Chỉ nút Xác nhận mới mang kiểu gửi (:1 hãng tới lấy, :2 gửi
     // tại bưu cục); nút cũ chưa có hậu tố -> null, bên gọi mặc định 1.
@@ -710,13 +713,15 @@ export function buildCodesListKeyboard(rows: PrintRequestRow[]): {
 }
 
 // Bàn phím dưới tin liệt kê mã vận đơn: cập nhật lại từ Nhanh
-// (cho các đơn trong file) rồi liệt kê lại; Hủy thì xóa tin.
+// (cho các đơn trong file) rồi liệt kê lại; xuất file Excel mã vận
+// đơn; Hủy thì xóa tin.
 export function buildCodesKeyboard(requestId: string): {
   inline_keyboard: Array<Array<{ text: string; callback_data: string }>>;
 } {
   return {
     inline_keyboard: [
       [{ text: "Cập nhật webhook", callback_data: `refresh:${requestId}` }],
+      [{ text: "Xuất Excel", callback_data: `excel:${requestId}` }],
       [{ text: "Hủy", callback_data: "dismiss" }],
     ],
   };
@@ -763,4 +768,101 @@ export function splitMessageText(text: string, maxChars = 3800): string[] {
   }
   if (cur) chunks.push(cur);
   return chunks.length > 0 ? chunks : [text];
+}
+
+// Tên file Excel mã vận đơn từ nhãn (kênh + ngày, vd "Shopee —
+// 14:30 05/12"): chỉ giữ chữ/số, còn lại thành "-", gọn lại.
+export function buildTrackingExcelFilename(label: string): string {
+  const slug = String(label || "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/-+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 60)
+    .replace(/-+$/, "");
+  return `ma-van-don${slug ? `-${slug}` : ""}.xlsx`;
+}
+
+// Dữ liệu sheet Excel mã vận đơn (mảng các dòng, dòng đầu là tiêu
+// đề): cùng thứ tự đơn như tin nhắn chữ; đơn chưa có mã ghi
+// "chưa có mã". index.ts chỉ việc đưa mảng này vào SheetJS để ra
+// file .xlsx — logic.ts giữ nguyên tắc không import gì để test
+// offline được.
+export function buildTrackingSheetRows(
+  label: string,
+  items: TrackingItem[],
+): { filename: string; rows: Array<Array<string | number>> } {
+  const rows: Array<Array<string | number>> = [
+    ["STT", "Mã đơn", "Hãng vận chuyển", "Mã vận đơn"],
+  ];
+  (items || []).forEach((it, i) => {
+    rows.push([
+      i + 1,
+      String(it.orderId || ""),
+      it.carrierName ? String(it.carrierName) : "—",
+      it.carrierCode ? String(it.carrierCode) : "chưa có mã",
+    ]);
+  });
+  return { filename: buildTrackingExcelFilename(label), rows };
+}
+
+// Nhãn vai trò tiếng Việt cho danh sách chọn tài khoản (/setting).
+export function warehouseRoleLabel(role: string | null | undefined): string {
+  switch (String(role || "").trim().toLowerCase()) {
+    case "owner":
+      return "Owner";
+    case "manager":
+      return "Quản lý";
+    case "super_admin":
+      return "Super Admin";
+    case "admin":
+      return "Admin";
+    case "user":
+      return "User";
+    default:
+      return String(role || "").trim() || "User";
+  }
+}
+
+export interface PrinterUserEntry {
+  // key: id user Auth (UUID) để tra email phía server, hoặc trực
+  // tiếp email khi danh sách lấy từ email đã từng nhận file in.
+  key: string;
+  email: string;
+  role: string | null;
+}
+
+// callback_data cho nút chọn tài khoản máy in; null khi vượt quá
+// giới hạn 64 byte của Telegram (email quá dài) — bên gọi bỏ nút đó.
+export function buildSettingPickerCallbackData(key: string): string | null {
+  const data = `setprinter:${key}`;
+  if (new TextEncoder().encode(data).length > CALLBACK_DATA_MAX_BYTES) return null;
+  return data;
+}
+
+// Bàn phím chọn tài khoản nhận file in (/setting không kèm email):
+// 1 nút / tài khoản, bấm là đặt làm email máy in mặc định.
+// currentEmail (nếu có) được đánh dấu ✓ ở nút tương ứng.
+export function buildSettingPickerKeyboard(
+  entries: PrinterUserEntry[],
+  currentEmail?: string | null,
+): {
+  inline_keyboard: Array<Array<{ text: string; callback_data: string }>>;
+} {
+  const rows: Array<Array<{ text: string; callback_data: string }>> = [];
+  const current = String(currentEmail || "").trim().toLowerCase();
+  for (const e of entries || []) {
+    const email = String(e.email || "").trim();
+    if (!email || !isValidEmail(email.toLowerCase())) continue;
+    const cb = buildSettingPickerCallbackData(String(e.key || "").trim());
+    if (!cb) continue;
+    rows.push([
+      {
+        text: `${email} (${warehouseRoleLabel(e.role)})${email.toLowerCase() === current ? " ✓" : ""}`,
+        callback_data: cb,
+      },
+    ]);
+  }
+  rows.push([{ text: "Hủy", callback_data: "dismiss" }]);
+  return { inline_keyboard: rows };
 }

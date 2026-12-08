@@ -1,7 +1,7 @@
 import { useEffect, useState, useRef } from 'react';
 import { Link, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { supabase } from '../lib/supabase';
-import { dropStaleDoneIds, filterPendingQueue, markPrintRequestDoneLocal, readDonePrintRequestIds, remainingQueueCount, toPrintRequestView } from '../utils/printQueue';
+import { dropStaleDoneIds, filterPendingQueue, markPrintRequestDoneLocal, readDonePrintRequestIds, remainingQueueCount, toPrintRequestView, buildNhanhPrintUrl } from '../utils/printQueue';
 import UserAvatar from './UserAvatar';
 import { getUserRole, isAdminRole, isSuperAdminRole, roleLabel } from '../lib/roles';
 import { getExtraGrants, isOwnerUser } from '../lib/permissions';
@@ -138,6 +138,9 @@ export default function Layout() {
   const [printQueue, setPrintQueue] = useState([]);
   const printRequest = printQueue.length > 0 ? printQueue[0] : null;
   const [isPrintClosing, setIsPrintClosing] = useState(false);
+  // Business ID Nhanh.vn (system_configs key 'nhanh_business_id') —
+  // để mở trang in Nhanh khổ K80 / A4/A5 cho đơn sàn trong popup in.
+  const [printBusinessId, setPrintBusinessId] = useState('');
   const [dontShowAgain, setDontShowAgain] = useState(false);
   const [isNotifClosing, setIsNotifClosing] = useState(false);
   const [bannerNotif, setBannerNotif] = useState(null);
@@ -253,6 +256,19 @@ export default function Layout() {
       setPrintQueue(filterPendingQueue(mine.map(toPrintRequestView), readDonePrintRequestIds()));
     } catch { /* Giữ queue cũ, không crash giao diện */ }
   };
+
+  // Business ID Nhanh.vn cho nút in qua Nhanh K80 / A4/A5 trong
+  // popup in đơn sàn (cùng key OrderReport dùng). Lỗi thì để trống,
+  // bấm nút sẽ báo chưa cấu hình.
+  useEffect(() => {
+    let alive = true;
+    supabase.from('system_configs').select('value').eq('key', 'nhanh_business_id').maybeSingle()
+      .then(({ data }) => {
+        if (alive && data?.value) setPrintBusinessId(String(data.value).trim());
+      })
+      .catch(() => { /* Giữ trống */ });
+    return () => { alive = false; };
+  }, []);
 
   useEffect(() => {
     const fetchUserAndConfigs = async () => {
@@ -566,6 +582,26 @@ export default function Layout() {
       ? printRequest.printUrls
       : (printRequest.printUrl ? [printRequest.printUrl] : []);
     urls.forEach((u) => window.open(u, '_blank'));
+    setIsPrintClosing(true);
+    setTimeout(async () => {
+      await markPrintRequestDone();
+      setIsPrintClosing(false);
+    }, 300);
+  };
+
+  // In đơn sàn qua trang in Nhanh.vn (phiếu lấy hàng): chọn khổ K80
+  // hoặc A4/A5. Mở trang Nhanh với các mã đơn trong file rồi đánh
+  // dấu file đã in như nút In ngay (file nhãn PDF gộp sẵn vẫn mở
+  // bằng In ngay, không đổi). Đơn admin không dùng nút này.
+  const handlePrintViaNhanh = (printSize) => {
+    if (!printRequest) return;
+    const url = buildNhanhPrintUrl(printBusinessId, printRequest.orderIds, printSize);
+    if (!url) {
+      if (!printBusinessId) alert('Chưa cấu hình Business ID Nhanh.vn!');
+      else alert('Không có mã đơn trong file in này.');
+      return;
+    }
+    window.open(url, '_blank');
     setIsPrintClosing(true);
     setTimeout(async () => {
       await markPrintRequestDone();
@@ -1358,7 +1394,7 @@ export default function Layout() {
                     <div className="text-slate-600 text-[15px] font-medium leading-relaxed mb-6">
                       {printRequest.channel === 'admin'
                         ? `Có ${printRequest.count} đơn admin — bấm In ngay để mở trang in Nhanh.vn khổ K80 và in.`
-                        : `Có ${printRequest.count} đơn sàn đã gửi xong, nhãn đã gộp sẵn thành file PDF — bấm In ngay để mở file và in.`}
+                        : `Có ${printRequest.count} đơn sàn đã gửi xong, nhãn đã gộp sẵn thành file PDF — bấm In ngay để mở file và in, hoặc in qua trang Nhanh.vn khổ K80 / A4/A5.`}
                     </div>
 
                     {printRequest.channel === 'admin' ? (
@@ -1408,12 +1444,30 @@ export default function Layout() {
                       Đóng
                     </button>
                   ) : (
-                    <button
-                      onClick={handlePrintNow}
-                      className="w-full sm:w-auto px-8 py-3.5 text-white font-bold rounded-2xl shadow-lg transition-all duration-300 hover:shadow-xl active:scale-95 bg-gradient-to-r from-slate-700 to-slate-800 hover:from-slate-800 hover:to-slate-900"
-                    >
-                      In ngay
-                    </button>
+                    <>
+                      {printRequest.channel !== 'admin' && (
+                        <>
+                          <button
+                            onClick={() => handlePrintViaNhanh('K80')}
+                            className="w-full sm:w-auto px-6 py-3.5 bg-white border border-slate-300 text-slate-700 font-bold rounded-2xl shadow-sm transition-all hover:bg-slate-50 active:scale-95 flex items-center justify-center gap-2"
+                          >
+                            <Printer size={18} /> In qua Nhanh K80
+                          </button>
+                          <button
+                            onClick={() => handlePrintViaNhanh('A4')}
+                            className="w-full sm:w-auto px-6 py-3.5 bg-white border border-slate-300 text-slate-700 font-bold rounded-2xl shadow-sm transition-all hover:bg-slate-50 active:scale-95 flex items-center justify-center gap-2"
+                          >
+                            <Printer size={18} /> In qua Nhanh A4/A5
+                          </button>
+                        </>
+                      )}
+                      <button
+                        onClick={handlePrintNow}
+                        className="w-full sm:w-auto px-8 py-3.5 text-white font-bold rounded-2xl shadow-lg transition-all duration-300 hover:shadow-xl active:scale-95 bg-gradient-to-r from-slate-700 to-slate-800 hover:from-slate-800 hover:to-slate-900"
+                      >
+                        In ngay
+                      </button>
+                    </>
                   )}
                 </div>
               </div>

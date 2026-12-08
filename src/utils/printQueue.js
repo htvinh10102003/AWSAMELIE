@@ -84,6 +84,24 @@ export function remainingQueueCount(queue) {
   return Math.max(0, (queue || []).length - 1);
 }
 
+// Link trang in của Nhanh cho đúng các đơn truyền vào (mẫu từ
+// OrderReport.openNhanhPrint): 1 đơn thì dạng pickup đầy đủ, nhiều
+// đơn thì dạng rút gọn; khổ K80 thêm &typePrint=k80, khổ A4/A5 thì
+// không. Trả "" khi thiếu businessId hoặc không có mã đơn.
+export function buildNhanhPrintUrl(businessId, orderIds, printSize) {
+  const biz = String(businessId || "").trim();
+  const ids = (Array.isArray(orderIds) ? orderIds : [])
+    .map((x) => String(x ?? "").trim())
+    .filter(Boolean);
+  if (!biz || ids.length === 0) return "";
+  const idString = ids.join(",");
+  const k80 = printSize === "K80" ? "&typePrint=k80" : "";
+  if (ids.length === 1) {
+    return `https://pos.nhanh.vn/order/manage/pickup?storeId=${biz}&businessId=${biz}&ids=${idString}&emptyLayout=true&printDialogMode=manual&format=print${k80}`;
+  }
+  return `https://pos.nhanh.vn/order/manage/pickup?ids=${idString}&storeId=${biz}&format=print&printDialogMode=manual&noclose=1${k80}`;
+}
+
 // Link in het han chua (expires_at qua gio hien tai).
 export function isPrintRowExpired(row, nowMs = Date.now()) {
   if (!row?.expires_at) return false;
