@@ -35,9 +35,12 @@ const formatBytes = (bytes, decimals = 2) => {
 // - verifyCode: random 12-64 ký tự [a-zA-Z0-9], tạo ở Admin, gắn vào link
 //   rồi gửi kèm lúc đổi access code lấy token (chống CSRF, giống OAuth state).
 // - returnLink: domain chính của app, phải nằm trong Redirect URL của app
-//   trên open.nhanh.vn thì Nhanh mới chịu cấp quyền.
+//   trên open.nhanh.vn thì Nhanh mới chịu cấp quyền. PHẢI KHỚP CHÍNH XÁC
+//   ký tự với Redirect URL đã đăng ký (app WMS đăng ký
+//   https://ameliebaocaokho.site/ — KHÔNG có www; thừa www là Nhanh báo
+//   "Invalid appId or returnLink or service or verifyCode", 2026-12-08).
 // Hàm thuần (module-level) để test Node trích xuất được.
-const NHANH_AUTH_RETURN_LINK = 'https://www.ameliebaocaokho.site/';
+const NHANH_AUTH_RETURN_LINK = 'https://ameliebaocaokho.site/';
 const buildNhanhAuthLink = (appId, verifyCode) => `https://pos.nhanh.vn/oauth?appId=${appId || 'YOUR_APPID'}&service=pos&verifyCode=${verifyCode || 'YOUR_VERIFY_CODE'}&returnLink=${NHANH_AUTH_RETURN_LINK}`;
 const makeVerifyCode = (len = 32) => {
   const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
