@@ -355,13 +355,29 @@ export function canAccessRoute(user, pageId, allowPermissions) {
   // truong hop chua co user o loc menu (fail-open UI, gate se chan).
   if (!user) return false;
   if (isOwnerUser(user)) return true;
+  return canAccessRouteFromPermissions(effectivePermissions(user), false, pageId, allowPermissions);
+}
+
+// Ban list cua canAccessRoute: quyet dinh tu 1 danh sach ID quyen
+// thuong (vd doc tu cache localStorage) thay vi user object — pure,
+// test duoc. ID la ngoai catalog bi loai (cache bi sua them ID la thi
+// khong co tac dung); ID trong catalog bi sua them thi qua duoc gate
+// cache cho toi khi background revalidation sua lai (xem FeatureGuard).
+// Owner luon qua.
+export function canAccessRouteFromPermissions(permissionIds, isOwner, pageId, allowPermissions) {
+  if (isOwner === true) return true;
+  const set = new Set(
+    (Array.isArray(permissionIds) ? permissionIds : []).filter(
+      (p) => typeof p === 'string' && ALL_PERMISSION_IDS.includes(p),
+    ),
+  );
   if (Array.isArray(allowPermissions) && allowPermissions.length > 0) {
-    return allowPermissions.some((id) => hasPermission(user, id));
+    return allowPermissions.some((id) => set.has(id));
   }
   if (!pageId) return true;
   const id = normalizePageId(pageId);
   if (!ALL_PERMISSION_IDS.includes(id)) return true;
-  return hasPermission(user, id);
+  return set.has(id);
 }
 
 
@@ -373,10 +389,21 @@ export function canAccessRoute(user, pageId, allowPermissions) {
 // — tat thang cap (deny wins).
 export function canAccessLockedPage(user, pageId) {
   if (isOwnerUser(user)) return true;
+  return canAccessLockedPageFromLists(getExtraGrants(user), getRevokedPermissions(user), pageId, false);
+}
+
+// Ban list cua canAccessLockedPage: quyet dinh tu danh sach quyen le
+// (grants) + danh sach quyen bi tat (revoked) thay vi user object —
+// pure, test duoc. Nguon goc cua 2 danh sach nay la app_metadata
+// (xem getExtraGrants / getRevokedPermissions). Owner luon qua.
+export function canAccessLockedPageFromLists(grants, revoked, pageId, isOwner) {
+  if (isOwner === true) return true;
   const wanted = normalizePageId(pageId);
   if (!wanted) return false;
-  const revoked = new Set(getRevokedPermissions(user));
-  return getExtraGrants(user).some(
-    (g) => !revoked.has(g) && (g === wanted || wanted.startsWith(`${g}.`)),
+  const revokedSet = new Set(
+    (Array.isArray(revoked) ? revoked : []).filter((p) => typeof p === 'string'),
+  );
+  return (Array.isArray(grants) ? grants : []).some(
+    (g) => typeof g === 'string' && !revokedSet.has(g) && (g === wanted || wanted.startsWith(`${g}.`)),
   );
 }

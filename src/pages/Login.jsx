@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useNavigate, useSearchParams, useLocation } from 'react-router-dom';
 import { supabase } from '../lib/supabase';
+import { writeGateCache, markBrowserSessionStarted } from '../lib/permCache';
 import TurnstileWidget, { TURNSTILE_SITE_KEY } from '../components/TurnstileWidget';
 import {
   Lock,
@@ -72,6 +73,16 @@ export default function Login() {
           : error.message
       );
     } else {
+      // Dang nhap xong: tai cung quyen vao cache (ghi de cache cu) de
+      // cac trang sau mo tu cache ngay, khong doi server. Loi thi bo qua
+      // — Layout se tai tuoi lai luc mount, gate se tai blocking khi miss.
+      try {
+        const { data: { user } } = await supabase.auth.getUser();
+        if (user) {
+          writeGateCache(user.id, user, {});
+          markBrowserSessionStarted();
+        }
+      } catch (e) { /* bo qua, tai lai o Layout/gate */ }
       // Trả về đúng nơi người dùng tới từ đó (ví dụ /mobile khi đăng xuất
       // từ giao diện điện thoại), nếu không thì điện thoại tự về /mobile,
       // còn máy tính giữ nguyên về /admin như trước.

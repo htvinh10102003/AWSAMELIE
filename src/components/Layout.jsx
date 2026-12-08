@@ -4,9 +4,9 @@ import { supabase } from '../lib/supabase';
 import { dropStaleDoneIds, filterPendingQueue, markPrintRequestDoneLocal, readDonePrintRequestIds, remainingQueueCount, toPrintRequestView, buildNhanhPrintUrl } from '../utils/printQueue';
 import UserAvatar from './UserAvatar';
 import { getUserRole, isAdminRole, isSuperAdminRole, roleLabel } from '../lib/roles';
-import { getExtraGrants, isOwnerUser, canAccessRoute } from '../lib/permissions';
+import { getExtraGrants, isOwnerUser, canAccessRoute, effectivePermissions, getRevokedPermissions } from '../lib/permissions';
 import { sessionRevokedKey, isRevokedAfterLogin } from '../lib/session';
-import { readPermCache, writePermCache, updatePermCache, clearPermCache, clearAllPermCaches, FOCUS_REVALIDATE_MS } from '../lib/permCache';
+import { readPermCache, writePermCache, writeGateCache, updatePermCache, clearPermCache, clearAllPermCaches, markBrowserSessionStarted, FOCUS_REVALIDATE_MS } from '../lib/permCache';
 import BootSplash from './BootSplash';
 import { reportPresence, recordLoginHistory } from '../lib/presence';
 import TetCountdown from './TetCountdown';
@@ -120,6 +120,9 @@ export default function Layout() {
     // tab nen tu chua duoc avatar cu.
     setUser(fresh);
     userRef.current = fresh;
+    // Dong bo cache quyen bang user tuoi (gioi han cu toi da 60s neu
+    // revalidation o gate bi lo): ghi de quyen, giu lai ban do khoa.
+    writeGateCache(fresh.id, fresh, {});
     const snap = sessionSnapshotRef.current;
     if (snap && (getUserRole(fresh) !== snap.role || isOwnerUser(fresh) !== snap.isOwner || getExtraGrants(fresh).join(',') !== snap.perms)) {
       await kickSession(); return;
@@ -353,12 +356,15 @@ export default function Layout() {
         setFeatureLocks(loadedLocks);
         // Hàng đợi in: tải 1 lần lúc đăng nhập, realtime cập nhật sau.
         loadPrintQueue();
-        // Luu cache quyen hien thi cho lan load sau (key theo user id).
+        // Luu cache quyen hien thi + gate cho lan load sau (key theo user id).
         writePermCache(user.id, {
           role: getUserRole(user),
           isOwner: isOwnerUser(user),
           isAdmin: isAdminRole(getUserRole(user)),
           isSuperAdmin: isSuperAdminRole(getUserRole(user)),
+          permissions: effectivePermissions(user),
+          grants: getExtraGrants(user),
+          revoked: getRevokedPermissions(user),
           featureLocks: loadedLocks,
           maintenance: maintenanceOn,
         });
@@ -403,7 +409,13 @@ export default function Layout() {
         if (!sessionSnapshotRef.current) sessionSnapshotRef.current = { role: getUserRole(session.user), isOwner: isOwnerUser(session.user), perms: getExtraGrants(session.user).join(',') };
         // Chi ghi khi dang nhap that (SIGNED_IN), khong ghi khi load lai
         // trang (INITIAL_SESSION) hay refresh token (TOKEN_REFRESHED).
-        if (event === 'SIGNED_IN') { recordLoginHistory(); reportPresence(); }
+        if (event === 'SIGNED_IN') {
+          recordLoginHistory(); reportPresence();
+          // Dang nhap that: tai cung quyen vao cache (ghi de cache cu).
+          supabase.auth.getUser().then(({ data: { user: u } }) => {
+            if (u) { writeGateCache(u.id, u, {}); markBrowserSessionStarted(); }
+          }).catch(() => {});
+        }
       }
     });
 
