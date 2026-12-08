@@ -391,7 +391,7 @@ export async function requirePermission(
 // - exportsupplier : xuất (trả) hàng cho nhà cung cấp
 // - importother    : nhập kho khác (không qua NCC)
 // - exportother    : xuất kho khác
-// - suppliers      : danh sách NCC (POST /business/supplier/list, trả
+// - suppliers      : danh sách NCC (POST /business/supplier, trả
 //   {id, name, mobile}, phân trang bằng paginator.next). Đường dẫn này
 //   suy ra từ cấu trúc tài liệu Nhanh (developers.nhanh.group) —
 //   CẦN kiểm chứng live 1 lần sau deploy: sai thì Nhanh trả lỗi và
@@ -418,7 +418,7 @@ const ACTIONS: Record<string, string> = {
 
 // Đường dẫn API danh sách NCC (xem ghi chú ở header: suy ra từ cấu trúc
 // tài liệu Nhanh, cần kiểm chứng live 1 lần sau deploy).
-const SUPPLIER_LIST_PATH = '/business/supplier/list';
+const SUPPLIER_LIST_PATH = '/business/supplier';
 
 // --- Helpers thuần (export để test) ---
 // Chuẩn hoá 1 trang danh sách NCC của Nhanh → [{id, name, mobile}].
