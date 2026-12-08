@@ -85,12 +85,12 @@ export default function App() {
           {/* 🖨️ TAB ĐƠN IN - Cụm featureId="print_orders" */}
           <Route path="order-report" element={
             <FeatureGuard featureId="print_orders" subFeatureId="bao_cao_don" allowPermissions={['page.print_orders.bao_cao_don', 'page.print_orders.bao_cao_dac_biet']}>
-              <OrderReport />
+              <OrderReport key="order-report" />
             </FeatureGuard>
           } />
           <Route path="order-report-special" element={
             <FeatureGuard featureId="print_orders" subFeatureId="bao_cao_dac_biet">
-              <OrderReport initialSpecialMode />
+              <OrderReport key="order-report-special" initialSpecialMode />
             </FeatureGuard>
           } />
           <Route path="check-don" element={
