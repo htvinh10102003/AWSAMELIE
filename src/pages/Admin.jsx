@@ -8,7 +8,8 @@ import {
   Settings, DownloadCloud, Loader2, CheckCircle2, AlertCircle, PackageSearch,
   Users, UserPlus, UserX, Eye, EyeOff, KeyRound, Pencil, X, Zap, Lock, RefreshCcw, User, ShieldAlert,
   Database, HardDrive, Trash2, AlertTriangle, Info, Copy, Check, ExternalLink,
-  BellRing, Megaphone, MonitorPlay, Ban, History, LogOut, Printer, PartyPopper, TreePine
+  BellRing, Megaphone, MonitorPlay, Ban, History, LogOut, Printer, PartyPopper, TreePine,
+  Truck
 } from 'lucide-react';
 import { shortDeviceName } from '../lib/presence';
 import { LockedButton } from '../components/ui';
@@ -278,6 +279,12 @@ export default function Admin() {
   const [urgeDays, setUrgeDays] = useState('7');
   const [urgeDaysLoading, setUrgeDaysLoading] = useState(false);
   const [urgeDaysMessage, setUrgeDaysMessage] = useState('');
+  // Tra cuu cuoc Netpost: can nang trung binh 1 san pham (kg) — trang
+  // tra cuu cong khai dung so nay de uoc luong can nang tu so luong
+  // san pham (can = so luong x can TB). Mac dinh 0,7 kg.
+  const [netpostAvgProductWeight, setNetpostAvgProductWeight] = useState('0.7');
+  const [netpostAvgProductWeightLoading, setNetpostAvgProductWeightLoading] = useState(false);
+  const [netpostAvgProductWeightMessage, setNetpostAvgProductWeightMessage] = useState('');
 
   // --- DB CLEANUP & STORAGE ---
   const [cleanDays, setCleanDays] = useState('180');
@@ -374,6 +381,7 @@ export default function Admin() {
       if (configMap['tet_year_label']) setTetYearLabel(configMap['tet_year_label']);
       if (configMap['tet_can_chi']) setTetCanChi(configMap['tet_can_chi']);
       if (configMap['urge_back_days']) setUrgeDays(configMap['urge_back_days']);
+      if (configMap['netpost_avg_product_weight_kg']) setNetpostAvgProductWeight(configMap['netpost_avg_product_weight_kg']);
       
       // 2026-12-08: KHONG doc nhanh_secret_key tu system_configs nua —
       // secret sua tren web, luu vao bang system_secrets (RLS chi Owner),
@@ -1197,6 +1205,37 @@ export default function Admin() {
       setUrgeDaysMessage('Lỗi: ' + (err.message || err));
     } finally {
       setUrgeDaysLoading(false);
+    }
+  };
+
+  // Luu can nang trung binh 1 san pham cho trang tra cuu cuoc Netpost
+  // (key system_configs netpost_avg_product_weight_kg). Trang cong khai
+  // doc so nay qua edge netpost-quote (action get-config) de uoc luong
+  // can nang tu so luong san pham: can = so luong x can TB.
+  const handleSaveNetpostAvgProductWeight = async () => {
+    if (!isOwner) {
+      setNetpostAvgProductWeightMessage('Chỉ Chủ sở hữu (Owner) mới được đổi cài đặt này.');
+      return;
+    }
+    const n = parseFloat(String(netpostAvgProductWeight || '').replace(',', '.'));
+    if (!Number.isFinite(n) || n < 0.1) {
+      setNetpostAvgProductWeightMessage('Cân nặng trung bình phải là số từ 0,1 kg trở lên.');
+      return;
+    }
+    setNetpostAvgProductWeightLoading(true);
+    setNetpostAvgProductWeightMessage('');
+    try {
+      const { error } = await supabase.from('system_configs').upsert(
+        { key: 'netpost_avg_product_weight_kg', value: String(n) },
+        { onConflict: 'key' }
+      );
+      if (error) throw error;
+      setNetpostAvgProductWeight(String(n));
+      setNetpostAvgProductWeightMessage(`Đã lưu: cân nặng trung bình 1 sản phẩm là ${String(n).replace('.', ',')} kg. Trang tra cứu cước sẽ tính cân nặng = số lượng sản phẩm × ${String(n).replace('.', ',')} kg.`);
+    } catch (err) {
+      setNetpostAvgProductWeightMessage('Lỗi: ' + (err.message || err));
+    } finally {
+      setNetpostAvgProductWeightLoading(false);
     }
   };
 
@@ -2099,6 +2138,33 @@ export default function Admin() {
               </label>
               <button onClick={handleSaveUrgeDays} disabled={urgeDaysLoading} className="px-4 py-2 rounded-lg bg-[#8F1420] text-white text-sm font-bold hover:bg-[#6d0e18] disabled:opacity-50">
                 {urgeDaysLoading ? 'Đang lưu...' : 'Lưu số ngày'}
+              </button>
+            </div>
+          </div>
+          )}
+
+          {/* SECTION: CÀI ĐẶT TRA CỨU CƯỚC NETPOST — CÂN NẶNG TRUNG BÌNH 1 SẢN PHẨM (CHỈ OWNER) */}
+          {isOwner && (
+          <div className="bg-white p-6 sm:p-8 rounded-2xl shadow-sm border border-slate-200/80 mt-8">
+            <h2 className="text-xl font-bold mb-1 text-slate-900 flex items-center gap-2">
+              <Truck size={22} className="text-[#8F1420]" /> Tra cứu cước Netpost — Cân nặng trung bình 1 sản phẩm
+            </h2>
+            <p className="text-sm text-slate-500 mb-4 font-medium max-w-3xl leading-relaxed">
+              Trang tra cứu cước công khai có ô "Số lượng sản phẩm": nhập số lượng thì cân nặng tự tính bằng số lượng × cân nặng trung bình ở đây
+              (ví dụ 10 sản phẩm × 0,7 kg = 7 kg) rồi tính cước theo cân nặng đó. Đổi số ở đây thì trang tra cứu lấy số mới ngay lần mở sau.
+            </p>
+            {netpostAvgProductWeightMessage && (
+              <div className="p-4 mb-6 rounded-xl font-bold text-sm bg-slate-50 border border-slate-200 text-slate-700">
+                {netpostAvgProductWeightMessage}
+              </div>
+            )}
+            <div className="flex flex-wrap items-end gap-3">
+              <label className="block">
+                <span className="text-xs font-bold text-slate-700">Cân nặng trung bình 1 sản phẩm (kg)</span>
+                <input type="number" min="0.1" step="0.1" value={netpostAvgProductWeight} onChange={(e) => setNetpostAvgProductWeight(e.target.value)} className="mt-1 w-32 px-3 py-2 rounded-lg border border-slate-300 text-sm font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#8F1420]" />
+              </label>
+              <button onClick={handleSaveNetpostAvgProductWeight} disabled={netpostAvgProductWeightLoading} className="px-4 py-2 rounded-lg bg-[#8F1420] text-white text-sm font-bold hover:bg-[#6d0e18] disabled:opacity-50">
+                {netpostAvgProductWeightLoading ? 'Đang lưu...' : 'Lưu cân nặng'}
               </button>
             </div>
           </div>

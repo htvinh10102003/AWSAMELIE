@@ -45,6 +45,7 @@ const UploadVideoHoan = lazy(() => import('./pages/UploadVideoHoan'));
 const VideoKhieuNai = lazy(() => import('./pages/VideoKhieuNai'));
 const TongHopKhieuNai = lazy(() => import('./pages/TongHopKhieuNai'));
 const Mobile = lazy(() => import('./pages/Mobile'));
+const NetpostLookup = lazy(() => import('./pages/NetpostLookup'));
 
 export default function App() {
   return (
@@ -57,6 +58,11 @@ export default function App() {
 
         {/* Giao diện điện thoại riêng, ngoài Layout desktop, tự kiểm tra đăng nhập trong trang */}
         <Route path="/mobile" element={<Mobile />} />
+
+        {/* Tra cứu cước Netpost — TRANG CÔNG KHAI, không cần đăng nhập,
+            ngoài Layout và ngoài mọi guard (giống /login, /mobile).
+            Link rút gọn: ameliebaocaokho.site/tra-cuu-cuoc */}
+        <Route path="/tra-cuu-cuoc" element={<NetpostLookup />} />
 
         <Route path="/" element={<Layout />}>
 

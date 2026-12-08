@@ -27,7 +27,7 @@ import {
   Filter, FileEdit, LayoutGrid, Webhook, History, ShieldAlert, Settings2, Info,
   AlignLeft, AlignRight, AlignVerticalSpaceAround, Settings as SettingsIcon,
   Megaphone, Bell, Sparkles, Gift, Rocket, Flame, Star, Zap, Lock,
-  MessageSquareWarning, Video, UploadCloud, ArrowLeftRight
+  MessageSquareWarning, Video, UploadCloud, ArrowLeftRight, Truck
 } from 'lucide-react';
 
 // === MAP URL VỚI TÍNH NĂNG ===
@@ -718,7 +718,8 @@ export default function Layout() {
             { path: '/printed-today', label: 'Đơn đã in hôm nay', icon: CheckCircle2 },
             { path: '/filter-by-zone', label: 'Lọc đơn chia theo dãy kệ', icon: Filter },
             { path: '/awb-locations', label: 'Chèn vị trí SP vào AWB', icon: FileEdit },
-            { path: '/print-spx-orders', label: 'In Đơn SPX Tự Động', icon: Printer, highlight: true }
+            { path: '/print-spx-orders', label: 'In Đơn SPX Tự Động', icon: Printer, highlight: true },
+            { path: '/tra-cuu-cuoc', label: 'Tra cứu cước Netpost', icon: Truck }
           ]
         },
         {
