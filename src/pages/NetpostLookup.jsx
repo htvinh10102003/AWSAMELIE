@@ -120,6 +120,12 @@ export default function NetpostLookup() {
     if (remote !== null) {
       setIsRemote(remote);
       setRemoteSource('auto');
+    } else if (remoteSource !== 'manual') {
+      // Khong nhan ra nua (vd xoa chu Xa/Huyen khoi dia chi): neu truoc
+      // do la tu dong thi reset ve trung tam, tranh tick cu dinh lai.
+      // Nguoi dung da sua tay thi giu nguyen lua chon tay cua ho.
+      setIsRemote(false);
+      setRemoteSource(null);
     }
   }
 
@@ -262,6 +268,11 @@ export default function NetpostLookup() {
     ? weightFromQuantity(quantityNum, avgProductWeight)
     : null;
   const avgWeightText = avgProductWeight.toLocaleString('vi-VN', { maximumFractionDigits: 2 });
+
+  // Dich vu re nhat (tinh theo tong cuoc da gom phi gia tang neu co).
+  const cheapestTotal = results && results.rows.length > 0
+    ? Math.min(...results.rows.map((r) => r.total))
+    : null;
 
   return (
     <div className="min-h-screen bg-slate-100 font-sans text-slate-800">
@@ -413,13 +424,30 @@ export default function NetpostLookup() {
               className="mt-0.5 h-4 w-4 accent-red-600"
             />
             <span className="text-sm">
-              <b>Huyện/xã, vùng sâu vùng xa, hải đảo (+30% cước)</b>
+              <span className="flex flex-wrap items-center gap-2">
+                <b>Huyện/xã, vùng sâu vùng xa, hải đảo (+30% cước)</b>
+                {remoteSource === 'auto' && isRemote && (
+                  <span className="text-[11px] font-bold bg-amber-100 text-amber-800 px-2 py-0.5 rounded-full whitespace-nowrap">
+                    Đã tự nhận: Huyện/xã (+30%)
+                  </span>
+                )}
+                {remoteSource === 'auto' && !isRemote && (
+                  <span className="text-[11px] font-bold bg-emerald-100 text-emerald-700 px-2 py-0.5 rounded-full whitespace-nowrap">
+                    Đã tự nhận: Trung tâm (không +30%)
+                  </span>
+                )}
+                {remoteSource === 'manual' && (
+                  <span className="text-[11px] font-bold bg-slate-200 text-slate-600 px-2 py-0.5 rounded-full whitespace-nowrap">
+                    Đã sửa tay
+                  </span>
+                )}
+              </span>
               <span className="block text-xs text-slate-500">
                 {remoteSource === 'auto'
                   ? 'Đã tự nhận diện từ địa chỉ — bấm để sửa tay nếu sai.'
                   : remoteSource === 'manual'
-                    ? 'Bạn đã sửa tay.'
-                    : 'Tick nếu địa chỉ nhận ở huyện/xã, vùng sâu vùng xa hoặc hải đảo.'}
+                    ? 'Bạn đã sửa tay — ô tick giữ theo lựa chọn của bạn.'
+                    : 'Chưa nhận ra từ địa chỉ — hãy tick nếu ở huyện/xã, vùng sâu vùng xa hoặc hải đảo.'}
                 {' '}Khi tick: cước chính +30%, thời gian +24h-48h (CPN/Express/Hỏa tốc/Tiết kiệm) hoặc +48h-60h (Đường bộ).
               </span>
             </span>
@@ -503,28 +531,32 @@ export default function NetpostLookup() {
               <br />{results.note}
             </p>
 
-            <div className="overflow-x-auto -mx-1 px-1">
-              <table className="w-full text-sm min-w-[640px]">
+            {/* Bang desktop — header nen dam, vien ro, xen ke mau hang, tong cuoc noi bat */}
+            <div className="hidden sm:block overflow-x-auto rounded-xl border border-slate-300">
+              <table className="w-full text-sm min-w-[680px] border-collapse">
                 <thead>
-                  <tr className="text-left text-slate-500 border-b border-slate-200">
-                    <th className="py-2 pr-2 font-semibold">Dịch vụ</th>
-                    <th className="py-2 pr-2 font-semibold text-right">KL tính cước</th>
-                    <th className="py-2 pr-2 font-semibold text-right">Cước chính</th>
-                    <th className="py-2 pr-2 font-semibold text-right">PPNL {Math.round(NETPOST_FUEL_RATE * 100)}%</th>
-                    <th className="py-2 pr-2 font-semibold text-right">VAT {Math.round(NETPOST_VAT_RATE * 100)}%</th>
-                    <th className="py-2 pr-2 font-semibold text-right">Tổng cước</th>
-                    <th className="py-2 font-semibold">Thời gian dự kiến</th>
+                  <tr className="bg-slate-900 text-white text-left">
+                    <th className="px-3 py-3 font-bold">Dịch vụ</th>
+                    <th className="px-3 py-3 font-bold text-right">KL tính cước</th>
+                    <th className="px-3 py-3 font-bold text-right">Cước chính</th>
+                    <th className="px-3 py-3 font-bold text-right">PPNL {Math.round(NETPOST_FUEL_RATE * 100)}%</th>
+                    <th className="px-3 py-3 font-bold text-right">VAT {Math.round(NETPOST_VAT_RATE * 100)}%</th>
+                    <th className="px-3 py-3 font-bold text-right">Tổng cước</th>
+                    <th className="px-3 py-3 font-bold">Thời gian dự kiến</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {results.rows.map((r) => (
-                    <tr key={r.serviceId} className="border-b border-slate-100 align-top">
-                      <td className="py-2.5 pr-2 font-semibold">
+                  {results.rows.map((r, idx) => (
+                    <tr key={r.serviceId} className={`align-top border-t border-slate-200 ${idx % 2 === 1 ? 'bg-slate-50' : 'bg-white'}`}>
+                      <td className="px-3 py-3 font-semibold">
                         {r.serviceName}
+                        {r.total === cheapestTotal && (
+                          <span className="ml-1.5 align-middle text-[11px] font-bold bg-emerald-100 text-emerald-700 px-1.5 py-0.5 rounded-full whitespace-nowrap">Rẻ nhất</span>
+                        )}
                         {r.fuelIncluded && <span className="block text-xs font-normal text-slate-400">Đã gồm PPNL</span>}
                       </td>
-                      <td className="py-2.5 pr-2 text-right">{r.chargeableKg ? formatKg(r.chargeableKg) : '—'}</td>
-                      <td className="py-2.5 pr-2 text-right">
+                      <td className="px-3 py-3 text-right">{r.chargeableKg ? formatKg(r.chargeableKg) : '—'}</td>
+                      <td className="px-3 py-3 text-right">
                         {formatVnd(r.base)}
                         {isRemote && r.source === 'table' && r.remoteFee > 0 && (
                           <span className="block text-xs text-amber-600">+30% vùng xa: {formatVnd(r.remoteFee)}</span>
@@ -533,10 +565,10 @@ export default function NetpostLookup() {
                           <span className="block text-xs text-amber-600">Đã gồm +30% vùng xa</span>
                         )}
                       </td>
-                      <td className="py-2.5 pr-2 text-right">{r.fuelIncluded ? '—' : formatVnd(r.fuel)}</td>
-                      <td className="py-2.5 pr-2 text-right">{formatVnd(r.vat)}</td>
-                      <td className="py-2.5 pr-2 text-right font-bold text-red-600">{formatVnd(r.total)}</td>
-                      <td className="py-2.5">
+                      <td className="px-3 py-3 text-right">{r.fuelIncluded ? '—' : formatVnd(r.fuel)}</td>
+                      <td className="px-3 py-3 text-right">{formatVnd(r.vat)}</td>
+                      <td className="px-3 py-3 text-right font-extrabold text-base text-red-600 bg-red-50">{formatVnd(r.total)}</td>
+                      <td className="px-3 py-3">
                         {r.timeText}
                         {r.timeExtra && <span className="block text-xs text-amber-600">Vùng xa: {r.timeExtra}</span>}
                       </td>
@@ -544,6 +576,60 @@ export default function NetpostLookup() {
                   ))}
                 </tbody>
               </table>
+            </div>
+
+            {/* The mobile — moi dich vu 1 the rieng */}
+            <div className="sm:hidden space-y-3">
+              {results.rows.map((r) => (
+                <div key={r.serviceId} className="border border-slate-200 rounded-xl p-4 bg-white shadow-sm">
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <p className="font-bold text-sm">
+                        {r.serviceName}
+                        {r.total === cheapestTotal && (
+                          <span className="ml-1.5 align-middle text-[11px] font-bold bg-emerald-100 text-emerald-700 px-1.5 py-0.5 rounded-full whitespace-nowrap">Rẻ nhất</span>
+                        )}
+                      </p>
+                      {r.fuelIncluded && <p className="text-xs text-slate-400 mt-0.5">Đã gồm PPNL</p>}
+                    </div>
+                    <p className="font-extrabold text-lg text-red-600 whitespace-nowrap">{formatVnd(r.total)}</p>
+                  </div>
+                  <dl className="mt-3 space-y-1 text-sm">
+                    <div className="flex justify-between gap-2">
+                      <dt className="text-slate-500">KL tính cước</dt>
+                      <dd className="font-semibold">{r.chargeableKg ? formatKg(r.chargeableKg) : '—'}</dd>
+                    </div>
+                    <div className="flex justify-between gap-2">
+                      <dt className="text-slate-500">Cước chính</dt>
+                      <dd className="font-semibold text-right">{formatVnd(r.base)}</dd>
+                    </div>
+                    {isRemote && r.source === 'table' && r.remoteFee > 0 && (
+                      <div className="flex justify-between gap-2">
+                        <dt className="text-amber-600 text-xs">+30% vùng xa</dt>
+                        <dd className="font-semibold text-xs text-amber-600">{formatVnd(r.remoteFee)}</dd>
+                      </div>
+                    )}
+                    {isRemote && r.source === 'api' && (
+                      <p className="text-xs text-amber-600">Đã gồm +30% vùng xa trong cước chính.</p>
+                    )}
+                    <div className="flex justify-between gap-2">
+                      <dt className="text-slate-500">PPNL {Math.round(NETPOST_FUEL_RATE * 100)}%</dt>
+                      <dd className="font-semibold">{r.fuelIncluded ? '—' : formatVnd(r.fuel)}</dd>
+                    </div>
+                    <div className="flex justify-between gap-2">
+                      <dt className="text-slate-500">VAT {Math.round(NETPOST_VAT_RATE * 100)}%</dt>
+                      <dd className="font-semibold">{formatVnd(r.vat)}</dd>
+                    </div>
+                    <div className="flex justify-between gap-2">
+                      <dt className="text-slate-500">Thời gian dự kiến</dt>
+                      <dd className="font-semibold text-right">
+                        {r.timeText}
+                        {r.timeExtra && <span className="block text-xs text-amber-600">Vùng xa: {r.timeExtra}</span>}
+                      </dd>
+                    </div>
+                  </dl>
+                </div>
+              ))}
             </div>
 
             {addons > 0 && (
