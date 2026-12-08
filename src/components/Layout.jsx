@@ -4,7 +4,7 @@ import { supabase } from '../lib/supabase';
 import { dropStaleDoneIds, filterPendingQueue, markPrintRequestDoneLocal, readDonePrintRequestIds, remainingQueueCount, toPrintRequestView, buildNhanhPrintUrl } from '../utils/printQueue';
 import UserAvatar from './UserAvatar';
 import { getUserRole, isAdminRole, isSuperAdminRole, roleLabel } from '../lib/roles';
-import { getExtraGrants, isOwnerUser } from '../lib/permissions';
+import { getExtraGrants, isOwnerUser, canAccessRoute } from '../lib/permissions';
 import { sessionRevokedKey, isRevokedAfterLogin } from '../lib/session';
 import { readPermCache, writePermCache, updatePermCache, clearPermCache, clearAllPermCaches, FOCUS_REVALIDATE_MS } from '../lib/permCache';
 import BootSplash from './BootSplash';
@@ -38,6 +38,7 @@ const ROUTE_TO_FEATURE_MAP = {
   '/status-transitions': { parent: 'dashboard', sub: 'tra_cuu_luan_chuyen' },
   
   '/order-report': { parent: 'print_orders', sub: 'bao_cao_don' },
+  '/order-report-special': { parent: 'print_orders', sub: 'bao_cao_dac_biet' },
   '/check-don': { parent: 'print_orders', sub: 'check_don' },
   '/check-hang-giuc-ve': { parent: 'print_orders', sub: 'check_hang_giuc_ve' },
   '/printed-today': { parent: 'print_orders', sub: 'don_da_in' },
@@ -192,7 +193,7 @@ export default function Layout() {
     setMenuStates(prev => ({
       ...prev,
       dashboard: prev.dashboard || ['/', '/dashboard-', '/status-transitions'].some(m => p.includes(m)),
-      print_orders: prev.print_orders || ['/order-report', '/printed-today', '/filter-by-zone', '/awb-locations', '/print-spx-orders'].some(m => p.includes(m)),
+      print_orders: prev.print_orders || ['/order-report', '/order-report-special', '/printed-today', '/filter-by-zone', '/awb-locations', '/print-spx-orders'].some(m => p.includes(m)),
       packing: prev.packing || ['/packing-'].some(m => p.includes(m)),
       return_orders: prev.return_orders || ['/returns-summary', '/check-returns', '/process-returns', '/returns-refunds', '/unreceived-returns'].some(m => p.includes(m)),
       inventory_check: prev.inventory_check || ['/inventory-count-stats', '/inventory-count-list'].some(m => p.includes(m)),
@@ -696,9 +697,10 @@ export default function Layout() {
         },
         {
           id: 'print_orders', label: 'Đơn in', icon: Printer,
-          matchRoutes: ['/order-report', '/check-don', '/check-hang-giuc-ve', '/printed-today', '/filter-by-zone', '/awb-locations', '/print-spx-orders'],
+          matchRoutes: ['/order-report', '/order-report-special', '/check-don', '/check-hang-giuc-ve', '/printed-today', '/filter-by-zone', '/awb-locations', '/print-spx-orders'],
           subItems: [
             { path: '/order-report', label: 'Đơn có thể in', icon: Printer },
+            { path: '/order-report-special', label: 'Báo cáo đặc biệt', icon: Printer },
             { path: '/check-don', label: 'Check đơn', icon: ClipboardCheck },
             { path: '/check-hang-giuc-ve', label: 'Check hàng giục về', icon: PackageSearch },
             { path: '/printed-today', label: 'Đơn đã in hôm nay', icon: CheckCircle2 },
@@ -801,15 +803,39 @@ export default function Layout() {
     if (mapping.sub && isLockedConfig(lock.subs?.[mapping.sub])) return true;
     return false;
   };
+
+  // An khoi menu muc ma user khong co quyen mo — phai KHOP voi gate o
+  // App.jsx (FeatureGuard / ProtectedRoute). Tra ve danh sach quyen chap
+  // nhan (bat ky 1 la du); null = duong dan khong map quyen -> hien nhu
+  // cu (fail-open, giong logic khoa). Chi an UI, khong thay the gate o
+  // route: user mo link truc tiep van bi gate chan.
+  const routePagePermissions = (path) => {
+    // /order-report mo duoc khi co 1 trong 2 quyen bao cao (giong gate).
+    if (path === '/order-report') return ['page.print_orders.bao_cao_don', 'page.print_orders.bao_cao_dac_biet'];
+    // /admin gate theo page.admin.view, khong phai page.admin_sys (chi la
+    // parent khoa). /feature-locks khong co trong ROUTE_TO_FEATURE_MAP
+    // (co tinh loai khoi FEATURES de Owner khong tu khoa chinh minh).
+    if (path === '/admin') return ['page.admin.view'];
+    if (path === '/feature-locks') return ['page.feature_locks'];
+    const mapping = ROUTE_TO_FEATURE_MAP[path];
+    if (!mapping) return null;
+    return [mapping.sub ? `page.${mapping.parent}.${mapping.sub}` : `page.${mapping.parent}`];
+  };
+  const isMenuPathAllowed = (path) => {
+    if (!user) return true; // chua co user thi khong an gi (gate o route se chan)
+    const perms = routePagePermissions(path);
+    if (!perms) return true;
+    return canAccessRoute(user, null, perms);
+  };
   const visibleMenuConfig = isOwner ? MENU_CONFIG : MENU_CONFIG.map(group => ({
     ...group,
     items: group.items.map(item => {
       if (item.subItems) {
         if (isLockedConfig(featureLocks[item.id])) return null;
-        const visibleSubs = item.subItems.filter(sub => !isMenuPathLocked(sub.path));
+        const visibleSubs = item.subItems.filter(sub => !isMenuPathLocked(sub.path) && isMenuPathAllowed(sub.path));
         return visibleSubs.length ? { ...item, subItems: visibleSubs } : null;
       }
-      return isMenuPathLocked(item.path) ? null : item;
+      return (isMenuPathLocked(item.path) || !isMenuPathAllowed(item.path)) ? null : item;
     }).filter(Boolean)
   })).filter(group => group.items.length > 0);
 

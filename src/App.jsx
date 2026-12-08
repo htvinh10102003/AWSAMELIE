@@ -84,8 +84,13 @@ export default function App() {
           
           {/* 🖨️ TAB ĐƠN IN - Cụm featureId="print_orders" */}
           <Route path="order-report" element={
-            <FeatureGuard featureId="print_orders" subFeatureId="bao_cao_don">
+            <FeatureGuard featureId="print_orders" subFeatureId="bao_cao_don" allowPermissions={['page.print_orders.bao_cao_don', 'page.print_orders.bao_cao_dac_biet']}>
               <OrderReport />
+            </FeatureGuard>
+          } />
+          <Route path="order-report-special" element={
+            <FeatureGuard featureId="print_orders" subFeatureId="bao_cao_dac_biet">
+              <OrderReport initialSpecialMode />
             </FeatureGuard>
           } />
           <Route path="check-don" element={
@@ -224,25 +229,25 @@ export default function App() {
           } />
           
           {/* 🔒 KHÓA CỔNG CÀI ĐẶT ADMIN: Bọc ProtectedRoute bảo vệ nghiêm ngặt */}
-          <Route path="admin" element={<ProtectedRoute><Admin /></ProtectedRoute>} />
+          <Route path="admin" element={<ProtectedRoute pageId="page.admin.view"><Admin /></ProtectedRoute>} />
 
           {/* 🔒 KHÓA CỔNG HIỆU CHỈNH: Được bảo vệ nghiêm ngặt bằng ProtectedRoute */}
-          <Route path="update-packers" element={<ProtectedRoute><UpdatePacker /></ProtectedRoute>} />
-          <Route path="update-work-schedule" element={<ProtectedRoute><UpdateSchedule /></ProtectedRoute>} /> 
-          <Route path="update-products" element={<ProtectedRoute><UpdateProduct /></ProtectedRoute>} />
-          <Route path="update-warehouse-map" element={<ProtectedRoute><UpdateWarehouseMap /></ProtectedRoute>} />
+          <Route path="update-packers" element={<ProtectedRoute pageId="page.system_adjust.cap_nhat_nguoi_dong_goi"><UpdatePacker /></ProtectedRoute>} />
+          <Route path="update-work-schedule" element={<ProtectedRoute pageId="page.system_adjust.cap_nhat_lich_lam_viec"><UpdateSchedule /></ProtectedRoute>} /> 
+          <Route path="update-products" element={<ProtectedRoute pageId="page.system_adjust.cap_nhat_san_pham"><UpdateProduct /></ProtectedRoute>} />
+          <Route path="update-warehouse-map" element={<ProtectedRoute pageId="page.system_adjust.cap_nhat_so_do_kho"><UpdateWarehouseMap /></ProtectedRoute>} />
           
-          <Route path="kpi-management" element={<ProtectedRoute><KPI_Management /></ProtectedRoute>} />
-          <Route path="kpi-data-entry" element={<ProtectedRoute><KPI_DataEntry /></ProtectedRoute>} />
+          <Route path="kpi-management" element={<ProtectedRoute pageId="page.kpi.quan_ly_kpi"><KPI_Management /></ProtectedRoute>} />
+          <Route path="kpi-data-entry" element={<ProtectedRoute pageId="page.kpi.nhap_lieu_kpi"><KPI_DataEntry /></ProtectedRoute>} />
           
-          <Route path="update-shelf-zones" element={<ProtectedRoute><SetupZone /></ProtectedRoute>} />
-          <Route path="webhook-retry" element={<ProtectedRoute><WebhookRetrier /></ProtectedRoute>} />
+          <Route path="update-shelf-zones" element={<ProtectedRoute pageId="page.system_adjust.cap_nhat_day_ke"><SetupZone /></ProtectedRoute>} />
+          <Route path="webhook-retry" element={<ProtectedRoute pageId="page.system_adjust.cap_nhat_webhook"><WebhookRetrier /></ProtectedRoute>} />
 
           {/* === TRANG UPLOAD VIDEO CHO ADMIN === */}
-          <Route path="upload-return-videos" element={<ProtectedRoute><UploadVideoHoan /></ProtectedRoute>} />
+          <Route path="upload-return-videos" element={<ProtectedRoute pageId="page.system_adjust.upload_video_hoan"><UploadVideoHoan /></ProtectedRoute>} />
 
           {/* 🛡️ TRANG QUẢN LÝ KHÓA TÍNH NĂNG (DÀNH RIÊNG CHO OWNER) */}
-          <Route path="feature-locks" element={<ProtectedRoute><FeatureLockManager /></ProtectedRoute>} />
+          <Route path="feature-locks" element={<ProtectedRoute pageId="page.feature_locks"><FeatureLockManager /></ProtectedRoute>} />
 
 
           {/* === LEGACY REDIRECTS: old Vietnamese slugs -> new English slugs (bookmarks/shared links keep working) === */}

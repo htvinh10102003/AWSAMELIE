@@ -1,7 +1,8 @@
 import { useState, useEffect } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { supabase } from '../lib/supabase';
-import { Loader2, Lock, ShieldAlert, Bug } from 'lucide-react';
-import { isOwnerUser, canAccessLockedPage } from '../lib/permissions';
+import { Loader2, Lock, ShieldAlert, Bug, ShieldX } from 'lucide-react';
+import { isOwnerUser, canAccessLockedPage, canAccessRoute } from '../lib/permissions';
 
 // Bao tri / khoa tinh nang — FAIL-CLOSED (Batch 1, 2026-12-07):
 // - Doc loi cau hinh hoac parse JSON loi => coi nhu DANG KHOA (tru Owner).
@@ -9,11 +10,22 @@ import { isOwnerUser, canAccessLockedPage } from '../lib/permissions';
 //   (canAccessLockedPage) cung duoc qua khoa — goi vai tro KHONG thang khoa.
 // - Khoi DEBUG INFO chi hien cho Owner (truoc day hien cho moi nguoi bi khoa).
 // - Dang tai thi chi hien spinner, khong flash noi dung con.
-export default function FeatureGuard({ featureId, subFeatureId, children }) {
+//
+// Gate quyen trang (2026-12-08): ngoai khoa bao tri, trang chi mo khi
+// user co quyen trang tuong ung ('page.<featureId>.<subFeatureId>' neu
+// co sub, khong thi 'page.<featureId>') — tinh theo effectivePermissions
+// (goi vai tro + quyen le - quyen bi tat). Route nao chua map quyen trong
+// catalog thi khong chan (fail-open). Prop allowPermissions (mang) cho
+// route mo duoc bang bat ky 1 trong nhieu quyen (vd /order-report: co 1
+// trong 2 quyen bao cao la vao duoc). Man "khong co quyen" khong hien
+// debug info cho ai (Owner luon qua gate nen khong gap man nay).
+export default function FeatureGuard({ featureId, subFeatureId, allowPermissions, children }) {
+  const navigate = useNavigate();
   const [loading, setLoading] = useState(true);
   const [isLocked, setIsLocked] = useState(false);
   const [isOwner, setIsOwner] = useState(false);
   const [hasGrantOverride, setHasGrantOverride] = useState(false);
+  const [hasPageAccess, setHasPageAccess] = useState(false);
   const [debugInfo, setDebugInfo] = useState('');
 
   useEffect(() => {
@@ -33,6 +45,12 @@ export default function FeatureGuard({ featureId, subFeatureId, children }) {
       // 'page.<featureId>.<subFeatureId>' trong app_metadata.permissions.
       const pageId = subFeatureId ? `page.${featureId}.${subFeatureId}` : `page.${featureId}`;
       setHasGrantOverride(canAccessLockedPage(user, pageId));
+
+      // 1c. Gate quyen trang: phai co quyen trang tuong ung moi mo duoc
+      // (tinh tu user moi lay tu server — getUser() nen tat quyen co
+      // hieu luc ngay, khong doi dang nhap lai). Kiem tra doc lap voi
+      // khoa bao tri o duoi.
+      setHasPageAccess(canAccessRoute(user, pageId, allowPermissions));
 
       // 2. Lay du lieu tu bang system_configs chuan theo cau truc JSON
       const configKey = `feature_lock_${featureId}`;
@@ -123,6 +141,26 @@ export default function FeatureGuard({ featureId, subFeatureId, children }) {
               <pre className="whitespace-pre-wrap">{debugInfo}</pre>
             </div>
           )}
+        </div>
+      </div>
+    );
+  }
+
+  //  CHAN TRUY CAP: Khong khoa bao tri nhung user KHONG CO quyen trang
+  // nay (bi tat quyen le, hoac vai tro khong co). Owner luon qua gate
+  // nen khong gap man nay; khong hien debug info.
+  if (!hasPageAccess) {
+    return (
+      <div className="w-full h-full min-h-[60vh] flex flex-col items-center justify-center animate-in fade-in zoom-in duration-300">
+        <div className="bg-white p-10 rounded-2xl border border-slate-200 shadow-sm text-center max-w-lg">
+          <div className="w-20 h-20 bg-red-50 text-red-400 flex items-center justify-center rounded-full mx-auto mb-6 shadow-inner border border-red-100">
+            <ShieldX size={36} strokeWidth={2.5} />
+          </div>
+          <h2 className="text-2xl font-bold text-slate-800 tracking-tight mb-2">Không có quyền truy cập</h2>
+          <p className="text-slate-500 font-medium leading-relaxed mb-6">
+            Tài khoản của bạn không có quyền mở trang này. Vui lòng liên hệ Owner để được cấp quyền.
+          </p>
+          <button onClick={() => navigate('/')} className="px-6 py-3 bg-slate-800 text-white rounded-xl font-bold hover:bg-slate-900 transition-colors">Quay lại trang chủ</button>
         </div>
       </div>
     );

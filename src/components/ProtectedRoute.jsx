@@ -8,7 +8,13 @@ import { hasPermission } from '../lib/permissions';
 // admin / super_admin / manager, Owner co toan bo. Nhan vien (user) bi
 // da ve trang chu. Cac trang co gate rieng chat hon (vd FeatureLockManager
 // chi Owner, InventoryReceipt chi Owner) tu chan them ben trong.
-export default function ProtectedRoute({ children }) {
+//
+// Gate quyen trang rieng (2026-12-08): neu route truyen them pageId thi
+// phai co dung quyen trang do moi vao duoc (tinh theo
+// effectivePermissions: goi vai tro + quyen le - quyen bi tat). Vi du tat
+// 'page.kpi.quan_ly_kpi' cua 1 Manager thi mo /kpi-management bi da ve
+// trang chu ngay ca khi van co page.admin.view.
+export default function ProtectedRoute({ children, pageId }) {
     const [session, setSession] = useState(null);
     const [loading, setLoading] = useState(true);
 
@@ -47,6 +53,14 @@ export default function ProtectedRoute({ children }) {
     const allowed = hasPermission(session.user, 'page.admin.view');
     if (!allowed) {
         console.warn(` Cảnh báo bảo mật: Tài khoản ${session.user?.email} cố gắng truy cập vùng admin trái phép!`);
+        return <Navigate to="/" replace />;
+    }
+
+    // VÒNG GỬI XE 3: Route co pageId rieng ma user khong co quyen trang
+    // do (vd bi tat quyen le) -> da ve trang chu. Khong co pageId thi
+    // chi can page.admin.view o tren la du.
+    if (pageId && !hasPermission(session.user, pageId)) {
+        console.warn(` Cảnh báo bảo mật: Tài khoản ${session.user?.email} cố gắng truy cập ${pageId} khi không có quyền!`);
         return <Navigate to="/" replace />;
     }
 

@@ -293,7 +293,21 @@ const MultiSelect = ({ options, selected, onChange, placeholder }) => {
     );
 };
 
-export default function OrderReport() {
+// Quyet dinh che do bao cao ban dau — pure, test duoc.
+// Loi vao (route) quyet dinh: initialSpecialMode=false (/order-report)
+// -> bao cao cu, true (/order-report-special) -> bao cao dac biet.
+// Ngoai le: user khong co quyen xem bao cao cua loi vao nhung co quyen
+// bao cao kia (vd mo bookmark cu /order-report trong khi chi co quyen
+// dac biet) thi hien bao cao ho co quyen thay vi bao cao bi cam. Gate o
+// App.jsx da chan truong hop khong co ca 2 quyen.
+export function resolveInitialSpecialMode(user, initialSpecialMode) {
+    const canOld = hasPermission(user, 'page.print_orders.bao_cao_don');
+    const canSpecial = hasPermission(user, 'page.print_orders.bao_cao_dac_biet');
+    if (initialSpecialMode) return canSpecial ? true : false;
+    return canOld ? false : true;
+}
+
+export default function OrderReport({ initialSpecialMode = false }) {
     const [data, setData] = useState({ printable: [], holding: [], outOfStock: [], invalidCount: 0 });
     const [loading, setLoading] = useState(true);
     const [statusDict, setStatusDict] = useState({});
@@ -326,7 +340,9 @@ export default function OrderReport() {
     // --- Báo cáo đặc biệt (quyền riêng 'page.print_orders.bao_cao_dac_biet';
     // Owner có sẵn, tài khoản khác do Owner tick; mặc định bật với ai có
     // quyền, nút gạt chuyển sang báo cáo cũ) ---
-    const [specialMode, setSpecialMode] = useState(false);
+    // Loi vao (route) quyet dinh bao cao hien dau: /order-report -> cu
+    // (false), /order-report-special -> dac biet (true).
+    const [specialMode, setSpecialMode] = useState(initialSpecialMode);
     const [specialTab, setSpecialTab] = useState('all'); // all | confirm | print | transit
     // Phân trang thật phía server: tổng số load đúng bằng count query,
     // dữ liệu chỉ tải đúng số đơn của trang đang mở (theo số dòng đã
@@ -559,10 +575,13 @@ export default function OrderReport() {
                 setCurrentUser(authData?.user || null);
                 const owner = isOwnerUser(authData?.user);
                 setIsOwner(owner);
-                // Ai co quyen rieng 'page.print_orders.bao_cao_dac_biet'
-                // (Owner co san; tai khoan khac do Owner tick trong man
-                // Phan quyen) mo trang la thay ngay bao cao dac biet.
-                if (hasPermission(authData?.user, 'page.print_orders.bao_cao_dac_biet')) setSpecialMode(true);
+                // Loi vao (route) quyet dinh bao cao hien dau (xem
+                // resolveInitialSpecialMode): /order-report -> cu,
+                // /order-report-special -> dac biet; chi doi sang bao
+                // cao kia khi user khong co quyen xem bao cao cua loi
+                // vao (vd mo bookmark cu). Khong tu bat dac biet chi vi
+                // co quyen dac biet nua — muc menu da tach rieng.
+                setSpecialMode(resolveInitialSpecialMode(authData?.user, initialSpecialMode));
 
                 const dict = await fetchSystemData(email);
                 await fetchAllocation(dict);
@@ -2863,10 +2882,13 @@ export default function OrderReport() {
                                     : `Cập nhật lại đơn miss Mã vận đơn (${missingCarrierOrders.length})`}
                             </button>
                         )}
-                        {hasPermission(currentUser, 'page.print_orders.bao_cao_dac_biet') && (
+                        {/* Nut gat chi hien khi co CA 2 quyen bao cao: 1 quyen
+                            thi chi thay dung bao cao cua minh, khong co nut
+                            gat de chuyen sang bao cao kia. */}
+                        {hasPermission(currentUser, 'page.print_orders.bao_cao_don') && hasPermission(currentUser, 'page.print_orders.bao_cao_dac_biet') && (
                             <div
                                 className={`flex items-center gap-2 border rounded-xl px-3 py-2 bg-white/10 border-white/20`}
-                                title="Chỉ tài khoản được Owner cấp quyền Báo cáo đặc biệt mới thấy nút gạt này. Bật để xem báo cáo đặc biệt, tắt để quay về báo cáo cũ."
+                                title="Chỉ tài khoản được cấp cả 2 quyền báo cáo mới thấy nút gạt này. Bật để xem báo cáo đặc biệt, tắt để quay về báo cáo cũ."
                             >
                                 <span className={`text-sm font-bold ${specialMode ? 'text-slate-400' : 'text-white'}`}>Báo cáo cũ</span>
                                 <button

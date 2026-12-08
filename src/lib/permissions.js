@@ -341,6 +341,30 @@ export function hasPagePermission(user, pageId) {
   return hasPermission(user, normalizePageId(pageId));
 }
 
+// Quyet dinh gate quyen trang cho 1 route (dung chung FeatureGuard,
+// ProtectedRoute va loc menu Layout) — pure, test duoc.
+// - allowPermissions (mang, bat ky 1 la du) thang pageId mac dinh.
+//   Dung cho route mo duoc bang 1 trong nhieu quyen (vd /order-report:
+//   co 1 trong 2 quyen bao cao la vao duoc).
+// - pageId khong co trong catalog -> fail-open (route chua map quyen thi
+//   khong chan, tranh khoa nham trang moi them sau nay).
+// - Owner luon qua (hasPermission tra true cho Owner).
+export function canAccessRoute(user, pageId, allowPermissions) {
+  // Khong co user (het phien) thi chan — fail-closed o diem gate. Cac
+  // cho goi deu co user that (getUser / session); Layout tu xu ly
+  // truong hop chua co user o loc menu (fail-open UI, gate se chan).
+  if (!user) return false;
+  if (isOwnerUser(user)) return true;
+  if (Array.isArray(allowPermissions) && allowPermissions.length > 0) {
+    return allowPermissions.some((id) => hasPermission(user, id));
+  }
+  if (!pageId) return true;
+  const id = normalizePageId(pageId);
+  if (!ALL_PERMISSION_IDS.includes(id)) return true;
+  return hasPermission(user, id);
+}
+
+
 // Grant le THANG khoa tinh nang: true CHI khi la Owner hoac co grant le
 // dung quyen trang do (goi vai tro — ke ca co page.* trong goi — KHONG
 // thang khoa). Grant page cha (vd 'page.dashboard') thang ca khoa con
