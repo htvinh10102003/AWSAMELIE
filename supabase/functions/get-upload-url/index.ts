@@ -274,7 +274,6 @@ export function canAccessLockedPage(user: AppUser | null | undefined, pageId: st
 // import serve/createClient) va xoa dong import _shared. Khong sua logic.
 // ============================================================================
 
-import { getRole, hasPermission, isOwnerUser } from './permissions.ts';
 
 // Kieu user toi thieu ma cac helper can (khop AppUser ben permissions.ts).
 export type EdgeUser = {
