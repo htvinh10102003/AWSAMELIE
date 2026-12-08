@@ -243,13 +243,17 @@ export default function NetpostLookup() {
               const bi = NETPOST_SERVICE_ORDER.indexOf(b.serviceId);
               return (ai < 0 ? 99 : ai) - (bi < 0 ? 99 : bi);
             });
-          setResults({
-            rows,
-            source: 'api',
-            note: `Giá live từ Netpost (${destProvince} · ${formatKg(weightKg)}). Thời gian theo ${NETPOST_TABLE_LABEL}.`,
-          });
-          setLoading(false);
-          return;
+          // Luoi an toan: API tra toan 0d (vd gui sai dinh dang can nang)
+          // thi coi nhu API loi, roi ve tinh theo bang chu khong hien 0d.
+          if (rows.some((r) => r.total > 0)) {
+            setResults({
+              rows,
+              source: 'api',
+              note: `Giá live từ Netpost (${destProvince} · ${formatKg(weightKg)}). Thời gian theo ${NETPOST_TABLE_LABEL}.`,
+            });
+            setLoading(false);
+            return;
+          }
         }
       } catch (err) {
         // Roi xuong fallback bang ben duoi.
@@ -645,7 +649,7 @@ export default function NetpostLookup() {
               </p>
             )}
             <p className="text-xs text-slate-400 mt-2">
-              Giá theo {NETPOST_TABLE_LABEL} (PPNL {NETPOST_FUEL_RATE * 100}%, tổng cước đã gồm VAT {NETPOST_VAT_RATE * 100}%).
+              Giá theo {NETPOST_TABLE_LABEL} (PPNL {Math.round(NETPOST_FUEL_RATE * 100)}%, tổng cước đã gồm VAT {Math.round(NETPOST_VAT_RATE * 100)}%).
               Thời gian tính đến trung tâm tỉnh/thành. Hotline: 1900 3351 · netpost.vn
             </p>
           </div>

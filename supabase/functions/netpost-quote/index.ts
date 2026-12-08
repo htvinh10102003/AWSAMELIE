@@ -92,8 +92,14 @@ serve(async (req) => {
       CHIEU_CAO: Number(d.height ?? d.CHIEU_CAO ?? 0) || 0,
     }));
 
+    // API Netpost doc so kieu Viet Nam (dau phay thap phan): gui "0.7"
+    // (dau cham) thi API doc thanh 0kg va tra toan 0d. Da kiem chung
+    // 08/12: WEIGHT "0,7" -> CPN Tay Ninh 82.668d (khop trang
+    // netpost.vn), "0.7" -> 0d, "1,5" -> 107.827d. Trang Netpost gui
+    // nguyen gia tri o nhap (GetValue) nen cung la dau phay.
+    const weightStr = String(weight).replace('.', ',');
     const form = new FormData();
-    form.append('WEIGHT', String(weight));
+    form.append('WEIGHT', weightStr);
     form.append('NO_PIECES', String(pieces));
     form.append('DEST_ZONE', String(destZone));
     form.append('ORIGIN_ZONE', String(originZone));
