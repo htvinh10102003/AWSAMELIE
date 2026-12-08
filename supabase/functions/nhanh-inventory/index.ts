@@ -385,15 +385,21 @@ export async function requirePermission(
 
 
 // Tạo phiếu Nhập / Xuất kho trên Nhanh.vn (tab Nhập / Xuất kho trong
-// trang Tồn kho thực tế). Gọi 4 API POS inventory của Nhanh:
+// trang Tồn kho thực tế). Gọi 4 API POS inventory của Nhanh + 1 API
+// danh sách nhà cung cấp:
 // - importsupplier  : nhập hàng từ nhà cung cấp
 // - exportsupplier : xuất (trả) hàng cho nhà cung cấp
 // - importother    : nhập kho khác (không qua NCC)
 // - exportother    : xuất kho khác
+// - suppliers      : danh sách NCC (POST /business/supplier/list, trả
+//   {id, name, mobile}, phân trang bằng paginator.next). Đường dẫn này
+//   suy ra từ cấu trúc tài liệu Nhanh (developers.nhanh.group) —
+//   CẦN kiểm chứng live 1 lần sau deploy: sai thì Nhanh trả lỗi và
+//   sửa theo lỗi đó.
 // Chỉ gửi depotId + products[{id, quantity}] + description (+ supplierId
 // cho 2 loại NCC). KHÔNG gửi giá / chiết khấu / VAT / thanh toán.
-// supplierId lấy từ system_configs key default_supplier_id (cài trong
-// Admin); chưa cài mà gọi loại NCC thì trả lỗi, không tự bịa ID.
+// supplierId lấy từ body request (người dùng chọn NCC trong phiếu);
+// chưa chọn mà gọi loại NCC thì trả lỗi, không tự bịa ID.
 // Chỉ Owner / Manager được gọi (quyền inventory.receipt.create,
 // ghi kho là thao tác nhạy cảm).
 
@@ -409,6 +415,40 @@ const ACTIONS: Record<string, string> = {
   importother: '/inventory/importother',
   exportother: '/inventory/exportother',
 };
+
+// Đường dẫn API danh sách NCC (xem ghi chú ở header: suy ra từ cấu trúc
+// tài liệu Nhanh, cần kiểm chứng live 1 lần sau deploy).
+const SUPPLIER_LIST_PATH = '/business/supplier/list';
+
+// --- Helpers thuần (export để test) ---
+// Chuẩn hoá 1 trang danh sách NCC của Nhanh → [{id, name, mobile}].
+export function normalizeSuppliers(data: unknown): Array<{ id: number; name: string; mobile: string }> {
+  if (!Array.isArray(data)) return [];
+  return data
+    .map((s: any) => ({
+      id: parseInt(String(s?.id ?? ''), 10),
+      name: String(s?.name ?? '').trim(),
+      mobile: String(s?.mobile ?? '').trim(),
+    }))
+    .filter((s) => !Number.isNaN(s.id) && s.name !== '');
+}
+
+// Cursor trang tiếp theo của Nhanh (paginator.next) — hết trang thì null.
+// next có thể là string, số, hoặc object {next: ...} (Nhanh trả nhiều dạng).
+export function supplierListNext(result: any): string | null {
+  const raw = result?.paginator?.next ?? null;
+  if (raw === null || raw === undefined || raw === '') return null;
+  if (typeof raw === 'string' || typeof raw === 'number') return String(raw);
+  if (typeof raw === 'object' && raw.next !== undefined && raw.next !== null && raw.next !== '') return String(raw.next);
+  return null;
+}
+
+// supplierId gửi từ body phiếu: phải là số nguyên > 0, còn lại là null.
+export function parseBodySupplierId(value: unknown): number | null {
+  const n = parseInt(String(value ?? ''), 10);
+  if (Number.isNaN(n) || n <= 0) return null;
+  return n;
+}
 
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
@@ -437,20 +477,23 @@ serve(async (req) => {
 
     const payload = await req.json().catch(() => ({}));
     const { action } = payload;
-    const path = ACTIONS[String(action || '')];
-    if (!path) {
+    const isSuppliersList = String(action) === 'suppliers';
+    const path = isSuppliersList ? null : ACTIONS[String(action || '')];
+    if (!path && !isSuppliersList) {
       return json({ success: false, message: 'Loại phiếu không hợp lệ.' }, 400);
     }
 
+    // suppliers: chỉ liệt kê NCC, không cần kho/sản phẩm — 2 check dưới
+    // bỏ qua cho action này (xem cờ isSuppliersList).
     const depotId = parseInt(String(payload.depotId ?? ''), 10);
-    if (Number.isNaN(depotId)) {
+    if (!isSuppliersList && Number.isNaN(depotId)) {
       return json({ success: false, message: 'Chưa chọn kho.' }, 400);
     }
     const rawProducts: unknown[] = Array.isArray(payload.products) ? payload.products : [];
     const products = rawProducts
       .map((p: any) => ({ id: parseInt(String(p?.id ?? ''), 10), quantity: Number(p?.quantity ?? 0) }))
       .filter((p) => !Number.isNaN(p.id) && p.quantity > 0);
-    if (products.length === 0) {
+    if (!isSuppliersList && products.length === 0) {
       return json({ success: false, message: 'Phiếu chưa có sản phẩm nào (cần ID sản phẩm và số lượng > 0).' }, 400);
     }
     const description = typeof payload.description === 'string' ? payload.description : '';
@@ -458,7 +501,7 @@ serve(async (req) => {
     const { data: configs } = await supabaseAdmin
       .from('system_configs')
       .select('key, value')
-      .in('key', ['nhanh_app_id', 'nhanh_business_id', 'nhanh_access_token', 'default_supplier_id']);
+      .in('key', ['nhanh_app_id', 'nhanh_business_id', 'nhanh_access_token']);
     const configMap: Record<string, string> = {};
     configs?.forEach((c) => { configMap[c.key] = c.value; });
     const accessToken = configMap['nhanh_access_token'];
@@ -471,9 +514,10 @@ serve(async (req) => {
     const isSupplierAction = action === 'importsupplier' || action === 'exportsupplier';
     let supplierId: number | null = null;
     if (isSupplierAction) {
-      supplierId = parseInt(String(configMap['default_supplier_id'] ?? ''), 10);
-      if (Number.isNaN(supplierId)) {
-        return json({ success: false, message: 'Chưa cài NCC mặc định trong Admin' });
+      // supplierId do người dùng chọn NCC trong phiếu gửi lên.
+      supplierId = parseBodySupplierId(payload.supplierId);
+      if (supplierId === null) {
+        return json({ success: false, message: 'Chưa chọn nhà cung cấp.' });
       }
     }
 
@@ -485,6 +529,35 @@ serve(async (req) => {
     };
     const nhanhErr = (r: any) =>
       Array.isArray(r.messages) ? r.messages.join(', ') : (r.messages || r.message || r.errorCode || 'Nhanh.vn từ chối yêu cầu.');
+
+    if (isSuppliersList) {
+      // Danh sách NCC — lật hết các trang (paginator.next), tối đa
+      // 10 trang / 1000 NCC để dropdown chọn đủ.
+      const suppliers: Array<{ id: number; name: string; mobile: string }> = [];
+      let next: string | null = null;
+      for (let page = 0; page < 10 && suppliers.length < 1000; page++) {
+        const listBody: any = { paginator: { size: 100 } };
+        if (next) listBody.paginator.next = next;
+        let listResult: any;
+        try {
+          const res = await fetch(`https://pos.open.nhanh.vn/v3.0${SUPPLIER_LIST_PATH}?appId=${appId}&businessId=${bizId}`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'Authorization': accessToken },
+            body: JSON.stringify(listBody),
+          });
+          listResult = await parseNhanh(res);
+        } catch (e: any) {
+          return json({ success: false, message: `Không gọi được Nhanh.vn: ${e?.message || e}` });
+        }
+        if (listResult?.code !== 1) {
+          return json({ success: false, message: nhanhErr(listResult) });
+        }
+        suppliers.push(...normalizeSuppliers(listResult?.data));
+        next = supplierListNext(listResult);
+        if (!next) break;
+      }
+      return json({ success: true, suppliers });
+    }
 
     const body: Record<string, unknown> = { depotId, products, description };
     if (supplierId !== null) body.supplierId = supplierId;
@@ -514,7 +587,7 @@ serve(async (req) => {
         target_type: 'inventory_receipt',
         target_id: receiptId,
         details: {
-          direction, kind, depotId,
+          direction, kind, depotId, supplierId,
           productCount: products.length, totalQuantity, description,
           nhanhAction: action,
         },

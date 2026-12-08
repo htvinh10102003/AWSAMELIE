@@ -17,8 +17,8 @@ import {
 // Chỉ Tài khoản Chủ thấy (InventoryReport chỉ render khi isOwner).
 // Luồng: chọn Nhập/Xuất → chọn Nhà cung cấp/Khác → thêm SP bằng
 // upload file (mã + SL) / tìm kiếm / upload ảnh phiếu (OCR) → chọn
-// kho → ghi chú → Lưu phiếu. Không nhập giá, không chọn NCC/khách:
-// phiếu loại NCC dùng NCC mặc định đã cài trong Admin.
+// kho → ghi chú → Lưu phiếu. Không nhập giá; phiếu loại NCC chọn
+// NCC trong phiếu (danh sách lấy từ Nhanh.vn).
 const DEPOTS = [
   { id: '180540', name: 'AMELIE' },
   { id: '225005', name: 'LUNARA' },
@@ -91,6 +91,12 @@ export default function InventoryReceiptSection({ canCreate = true }) {
   const [kind, setKind] = useState('supplier');
   const [depot, setDepot] = useState('180540');
   const [note, setNote] = useState('');
+
+  // --- Nhà cung cấp (chỉ khi kind === 'supplier') ---
+  const [suppliers, setSuppliers] = useState(null); // null = chưa tải
+  const [suppliersLoading, setSuppliersLoading] = useState(false);
+  const [suppliersError, setSuppliersError] = useState('');
+  const [supplierId, setSupplierId] = useState('');
 
   // --- Dòng phiếu ---
   const [lines, setLines] = useState([]);
@@ -179,6 +185,31 @@ export default function InventoryReceiptSection({ canCreate = true }) {
       setIndexLoading(false);
     }
   };
+
+  // Tải danh sách NCC từ Nhanh (lười: chỉ khi loại phiếu là NCC,
+  // cache lại trong phiên — không tải cho loại Khác).
+  const loadSuppliers = async () => {
+    if (suppliers || suppliersLoading) return;
+    setSuppliersLoading(true);
+    setSuppliersError('');
+    try {
+      const { data, error } = await supabase.functions.invoke('nhanh-inventory', {
+        body: { action: 'suppliers' },
+      });
+      if (error) throw error;
+      if (!data?.success) throw new Error(data?.message || 'Không tải được danh sách nhà cung cấp.');
+      setSuppliers(Array.isArray(data.suppliers) ? data.suppliers : []);
+    } catch (e) {
+      setSuppliersError(e.message || String(e));
+    } finally {
+      setSuppliersLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (kind === 'supplier') loadSuppliers();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [kind]);
 
   const addLine = (newline) => {
     setLines((prev) => mergeLineInto(prev, { ...newline, key: nextLineKey() }));
@@ -397,6 +428,10 @@ export default function InventoryReceiptSection({ canCreate = true }) {
   const saveReceipt = async () => {
     setSaveProblems([]);
     setResult(null);
+    if (kind === 'supplier' && !supplierId) {
+      setResult({ ok: false, message: 'Chưa chọn nhà cung cấp.' });
+      return;
+    }
     const v = validateReceiptLines(lines);
     if (!v.ok) { setSaveProblems(v.problems); return; }
     setSaving(true);
@@ -407,6 +442,7 @@ export default function InventoryReceiptSection({ canCreate = true }) {
           depotId: Number(depot),
           products: buildReceiptProducts(lines),
           description: note.trim(),
+          ...(kind === 'supplier' ? { supplierId: Number(supplierId) } : {}),
         },
       });
       if (error) throw error;
@@ -434,7 +470,7 @@ export default function InventoryReceiptSection({ canCreate = true }) {
   };
 
   const totalQty = lines.reduce((s, l) => s + (Number(l.quantity) || 0), 0);
-  const canSave = lines.length > 0 && lines.every((l) => l.product_id && Number(l.quantity) > 0) && !saving && !ocrBusy;
+  const canSave = lines.length > 0 && lines.every((l) => l.product_id && Number(l.quantity) > 0) && !saving && !ocrBusy && (kind !== 'supplier' || !!supplierId);
   const actionLabel = direction === 'import' ? 'nhập kho' : 'xuất kho';
 
   return (
@@ -475,6 +511,32 @@ export default function InventoryReceiptSection({ canCreate = true }) {
               ))}
             </select>
           </div>
+          {kind === 'supplier' && (
+            <div>
+              <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-2">Nhà cung cấp</label>
+              <select
+                value={supplierId}
+                onChange={(e) => setSupplierId(e.target.value)}
+                disabled={suppliersLoading || !!suppliersError}
+                className="px-4 py-2.5 bg-white border border-slate-200 rounded-xl text-sm font-bold text-slate-800 outline-none focus:border-emerald-600 focus:ring-4 focus:ring-emerald-600/15 transition cursor-pointer min-w-[220px] disabled:opacity-50"
+              >
+                <option value="">— Chọn nhà cung cấp —</option>
+                {(suppliers || []).map((s) => (
+                  <option key={s.id} value={s.id}>{s.name}{s.mobile ? ` — ${s.mobile}` : ''}</option>
+                ))}
+              </select>
+              {suppliersLoading && <p className="text-xs text-slate-400 font-medium mt-1.5 flex items-center gap-1"><Loader2 size={12} className="animate-spin" /> Đang tải danh sách NCC...</p>}
+              {suppliersError && (
+                <p className="text-xs text-red-600 font-medium mt-1.5">
+                  {suppliersError}{' '}
+                  <button type="button" onClick={loadSuppliers} className="underline font-bold cursor-pointer">Thử lại</button>
+                </p>
+              )}
+              {suppliers && suppliers.length === 0 && !suppliersLoading && !suppliersError && (
+                <p className="text-xs text-slate-400 font-medium mt-1.5">Nhanh.vn chưa có nhà cung cấp nào.</p>
+              )}
+            </div>
+          )}
         </div>
 
         {/* Bước 3: thêm sản phẩm — 3 cách */}
@@ -801,11 +863,15 @@ export default function InventoryReceiptSection({ canCreate = true }) {
               </button>
             )}
             {!canSave && lines.length > 0 && (
-              <span className="self-center text-xs text-slate-400 font-medium">Cần khớp hết SP và nhập số lượng &gt; 0 cho mọi dòng mới lưu được.</span>
+              <span className="self-center text-xs text-slate-400 font-medium">
+                {kind === 'supplier' && !supplierId
+                  ? 'Chọn nhà cung cấp ở trên trước khi lưu.'
+                  : 'Cần khớp hết SP và nhập số lượng > 0 cho mọi dòng mới lưu được.'}
+              </span>
             )}
           </div>
           <p className="text-xs text-slate-400 leading-relaxed">
-            Phiếu loại Nhà cung cấp dùng NCC mặc định đã cài trong Admin (Nhanh bắt buộc supplierId).
+            Phiếu loại Nhà cung cấp cần chọn NCC ở trên (Nhanh bắt buộc supplierId).
             Phiếu tạo xong sẽ trừ/cộng tồn kho trên Nhanh.vn ngay — kiểm tra kỹ số lượng trước khi lưu.
           </p>
         </div>
