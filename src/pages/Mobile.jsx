@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Navigate, useNavigate } from 'react-router-dom';
-import { Printer, AlertTriangle, MapPin, Search, ScanLine, Settings, ClipboardList, RefreshCw, Package, Pencil, X, LogOut, Save, Lock, Bell, FileSpreadsheet, User, Clock, Check } from 'lucide-react';
+import { Printer, AlertTriangle, MapPin, Search, ScanLine, Settings, ClipboardList, RefreshCw, Package, Pencil, X, LogOut, Lock, Bell, FileSpreadsheet, User, Clock, Check } from 'lucide-react';
 import { readBarcodesFromImageData, setZXingModuleOverrides } from 'zxing-wasm/reader';
 import zxingReaderWasmUrl from 'zxing-wasm/reader/zxing_reader.wasm?url';
 import { supabase } from '../lib/supabase';
@@ -172,14 +172,6 @@ const applyPrintFilters = (orders, { stale, overdue, status, channel }) => (orde
     (status === 'all' || String(o.status ?? '') === status) &&
     (channel === 'all' || String(o.sale_channel ?? '') === channel)
 );
-const FEATURE_PARENTS = [
-    { id: 'dashboard', name: 'Dashboard' }, { id: 'print_orders', name: 'Đơn in' },
-    { id: 'packing', name: 'Đóng gói' }, { id: 'return_orders', name: 'Báo cáo đơn hoàn' },
-    { id: 'inventory_check', name: 'Báo cáo kiểm kê' }, { id: 'standalone_doi_soat', name: 'Đối soát đơn cuối ngày' },
-    { id: 'inventory_report', name: 'Báo cáo tồn kho' }, { id: 'complaints', name: 'Khiếu nại' },
-    { id: 'standalone_khai_gia', name: 'Đơn không khai giá' }, { id: 'admin_sys', name: 'Quản trị Hệ thống' },
-    { id: 'kpi', name: 'Quản lý KPI & Lỗi' }, { id: 'system_adjust', name: 'Cập nhật & Hiệu chỉnh' },
-];
 const TABS = [
     { id: 'print', label: 'Đơn in', icon: Printer },
     { id: 'location', label: 'Vị trí', icon: MapPin },
@@ -308,9 +300,6 @@ export default function Mobile() {
     const [popupNotif, setPopupNotif] = useState({ enabled: false, type: 'info', title: '', content: '' });
     const [notifMessage, setNotifMessage] = useState('');
     const [notifSaving, setNotifSaving] = useState(false);
-    const [locks, setLocks] = useState({});
-    const [locksMessage, setLocksMessage] = useState('');
-    const [locksSaving, setLocksSaving] = useState(false);
     const [settingsLoaded, setSettingsLoaded] = useState(false);
     const [maintenanceOn, setMaintenanceOn] = useState(false);
     const [maintenanceLoading, setMaintenanceLoading] = useState(false);
@@ -803,15 +792,6 @@ export default function Mobile() {
                         if (row.key === 'global_notification') setPopupNotif({ enabled: !!parsed.enabled, type: parsed.type || 'info', title: parsed.title || '', content: parsed.content || '' });
                     } catch (e) {}
                 });
-                const { data: lockRows } = await supabase.from('system_configs').select('key, value').ilike('key', 'feature_lock_%');
-                const initialLocks = {};
-                FEATURE_PARENTS.forEach(p => {
-                    const row = lockRows?.find(r => r.key === `feature_lock_${p.id}`);
-                    let parsed = { isLocked: false, message: 'Tính năng đang bảo trì.', subs: {} };
-                    if (row?.value) { try { parsed = JSON.parse(row.value); } catch (e) {} }
-                    initialLocks[p.id] = !!parsed.isLocked;
-                });
-                setLocks(initialLocks);
             }
         } catch (e) {}
     };
@@ -855,30 +835,6 @@ export default function Mobile() {
             setNotifMessage('Đã lưu và phát thông báo popup toàn hệ thống.');
         } catch (err) { setNotifMessage('Lỗi: ' + err.message); }
         finally { setNotifSaving(false); }
-    };
-
-    const saveLocks = async () => {
-        setLocksSaving(true); setLocksMessage('');
-        try {
-            // Giữ nguyên subs + message đã lưu ở Desktop (FeatureLockManager):
-            // bản cũ ghi đè subs: {} nên 1 lần lưu trên mobile sẽ xóa sạch
-            // mọi khóa cấp con đã cấu hình. Chỉ đổi isLocked cấp cha.
-            const { data: currentRows } = await supabase.from('system_configs').select('key, value').ilike('key', 'feature_lock_%');
-            const rows = FEATURE_PARENTS.map(p => {
-                let prev = { isLocked: false, message: 'Tính năng đang bảo trì.', subs: {} };
-                const row = currentRows?.find(r => r.key === `feature_lock_${p.id}`);
-                if (row?.value) { try { prev = JSON.parse(row.value); } catch (e) {} }
-                return {
-                    key: `feature_lock_${p.id}`,
-                    value: JSON.stringify({ ...prev, isLocked: !!locks[p.id], subs: prev.subs || {} }),
-                    description: `Cấu hình khóa tính năng ${p.id}`,
-                };
-            });
-            const { error } = await supabase.from('system_configs').upsert(rows, { onConflict: 'key' });
-            if (error) throw error;
-            setLocksMessage('Đã lưu khóa tính năng.');
-        } catch (err) { setLocksMessage('Lỗi: ' + err.message); }
-        finally { setLocksSaving(false); }
     };
 
     const handleSheetScan = async (type) => {
@@ -1333,17 +1289,6 @@ export default function Mobile() {
                                     <textarea rows={3} value={popupNotif.content} onChange={(e) => setPopupNotif({ ...popupNotif, content: e.target.value })} placeholder="Nội dung chi tiết" className="w-full px-3 py-3 text-base border border-slate-300 rounded-xl outline-none focus:border-slate-700 bg-white resize-none" />
                                     <button onClick={savePopupNotif} disabled={notifSaving} className="w-full py-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-sm font-bold disabled:opacity-50">Phát thông báo</button>
                                     {notifMessage && <div className="text-sm font-medium text-slate-700">{notifMessage}</div>}
-                                </Section>
-
-                                <Section icon={Lock} title="Khóa tính năng">
-                                    {FEATURE_PARENTS.map(p => (
-                                        <div key={p.id} className="flex items-center justify-between gap-2 py-1">
-                                            <span className="text-sm font-medium text-slate-800">{p.name}</span>
-                                            <Toggle checked={!!locks[p.id]} onChange={(c) => setLocks(prev => ({ ...prev, [p.id]: c }))} />
-                                        </div>
-                                    ))}
-                                    {locksMessage && <div className="text-sm font-medium text-slate-700">{locksMessage}</div>}
-                                    <button onClick={saveLocks} disabled={locksSaving} className="w-full py-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-sm font-bold disabled:opacity-50 flex items-center justify-center gap-2"><Save size={16} /> Lưu khóa tính năng</button>
                                 </Section>
                             </>
                         )}

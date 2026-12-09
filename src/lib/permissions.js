@@ -18,11 +18,13 @@
 // --- DANH MUC QUYEN (PERMISSIONS) — SUY RA TU CODE NHU SAU ---
 // Trang (page.*): moi parent/sub trong FEATURES cua
 //   src/pages/FeatureLockManager.jsx (12 parent, 44 sub) -> page.<parent>
-//   va page.<parent>.<sub>. Them page.admin.view (/admin) va
-//   page.feature_locks (/feature-locks) vi 2 route nay co trong App.jsx
-//   nhung khong nam trong FEATURES (admin_sys chi la parent khoa, khong
-//   phai route; feature-locks duoc co tinh loai khoi FEATURES de Owner
-//   khong tu khoa chinh minh).
+//   va page.<parent>.<sub>. Them page.admin.view (/admin) vi route nay co
+//   trong App.jsx nhung khong nam trong FEATURES (admin_sys chi la parent
+//   khoa, khong phai route).
+//   (2026-12-09: da XOA tinh nang khoa theo yeu cau cua Vinh — trang
+//   /feature-locks, quyen page.feature_locks + feature_locks.manage va
+//   cac helper canAccessLockedPage* deu da go; chi con phan quyen tick
+//   theo tai khoan.)
 // Tac vu (derive tu edge + Admin + Mobile):
 // - orders.send/cancel/edit/print: edge nhanh-order-actions chi cho Owner
 //   (tru action 'history' duoc mien) — xem index.ts ~330.
@@ -44,7 +46,6 @@
 //   roles.js cu — link Nhanh.vn, link Google Sheet don in/don di, cai
 //   dat in (Admin canEditSensitiveConfig = owner || super_admin).
 // - maintenance.toggle: Admin handleToggleMaintenance chi Owner.
-// - feature_locks.manage: trang FeatureLockManager chi Owner.
 // - kpi.manage / kpi.enter: 2 trang KPI deu ProtectedRoute (admin+).
 // - complaints.video_upload: /upload-return-videos ProtectedRoute.
 // - webhook.retry: /webhook-retry ProtectedRoute.
@@ -72,14 +73,9 @@
 //
 // --- PHAN DOAN (JUDGMENT CALLS) — CAN VINH/PARENT CHOT O BATCH SAU ---
 // 1. Manager theo cong thuc tren CO ca inventory.receipt.create,
-//    feature_locks.manage, maintenance.toggle, orders.send... nhung 2
-//    trang InventoryReceipt va FeatureLockManager trong batch nay VAN
-//    giu gate owner-only (isOwnerUser) de khong doi hanh vi dot ngot.
-//    Muon mo cho Manager thi chi can doi gate 2 trang do sang
-//    hasPermission(user, 'inventory.receipt.create' /
-//    'feature_locks.manage') — 1 dong moi trang.
-//    -> DA MO O BATCH 4 (2026-12-07): 2 gate doi sang hasPermission;
-//    admin/user van khong vao duoc (khong co 2 quyen nay trong goi).
+//    maintenance.toggle, orders.send... nhung trang InventoryReceipt
+//    trong batch nay VAN giu gate hasPermission (xem InventoryReceipt.jsx).
+//    (2026-12-09: gate FeatureLockManager da go cung tinh nang khoa.)
 // 2. [DA CHOT BATCH 4] Staff hom nay van quet sheet (sheets.scan),
 //    bam dong bo (sync.trigger) va xu ly don hoan (returns.process) qua
 //    cac edge khong gate, nhung goi user theo dinh nghia batch CHI co
@@ -181,7 +177,6 @@ export const PERMISSIONS = [
   { id: 'page.system_adjust.cap_nhat_webhook', group: 'Trang', label: 'Cập nhật & Hiệu chỉnh / Chạy lại Webhook' },
   { id: 'page.system_adjust.upload_video_hoan', group: 'Trang', label: 'Cập nhật & Hiệu chỉnh / Upload video hàng hoàn' },
   { id: 'page.admin.view', group: 'Trang', label: 'Trang Quản trị hệ thống (/admin)' },
-  { id: 'page.feature_locks', group: 'Trang', label: 'Trang Khóa tính năng (/feature-locks)' },
   // --- Nhom 'Tac vu' ---
   { id: 'orders.send', group: 'Tác vụ', label: 'Gửi đơn sang hãng / sàn' },
   { id: 'orders.cancel', group: 'Tác vụ', label: 'Hủy đơn' },
@@ -200,7 +195,6 @@ export const PERMISSIONS = [
   { id: 'config.edit', group: 'Tác vụ', label: 'Sửa cấu hình chung' },
   { id: 'config.edit_sensitive', group: 'Tác vụ', label: 'Sửa cấu hình nhạy cảm (link Nhanh / Sheet / cài đặt in)' },
   { id: 'maintenance.toggle', group: 'Tác vụ', label: 'Bật / tắt chế độ bảo trì' },
-  { id: 'feature_locks.manage', group: 'Tác vụ', label: 'Quản lý khóa tính năng' },
   { id: 'kpi.manage', group: 'Tác vụ', label: 'Cấu hình KPI' },
   { id: 'kpi.enter', group: 'Tác vụ', label: 'Nhập liệu KPI hàng ngày' },
   { id: 'complaints.video_upload', group: 'Tác vụ', label: 'Upload video khiếu nại / hàng hoàn' },
@@ -212,8 +206,8 @@ export const PERMISSIONS = [
 
 // --- GOI QUYEN THEO VAI TRO ---
 // Trang nhan vien dung hang ngay (9 parent + subs). Cac trang con lai
-// (admin_sys, kpi, system_adjust + page.admin.view + page.feature_locks)
-// nam ngoai goi user vi bi ProtectedRoute / gate Owner chan.
+// (admin_sys, kpi, system_adjust + page.admin.view) nam ngoai goi user
+// vi bi ProtectedRoute chan.
 const STAFF_PAGE_IDS = [
   'page.dashboard', 'page.dashboard.don_di_hang_ngay', 'page.dashboard.dashboard_don_hoan',
   'page.dashboard.dashboard_kpi', 'page.dashboard.tra_cuu_luan_chuyen',
@@ -379,32 +373,4 @@ export function canAccessRouteFromPermissions(permissionIds, isOwner, pageId, al
   const id = normalizePageId(pageId);
   if (!ALL_PERMISSION_IDS.includes(id)) return true;
   return set.has(id);
-}
-
-
-// Grant le THANG khoa tinh nang: true CHI khi la Owner hoac co grant le
-// dung quyen trang do (goi vai tro — ke ca co page.* trong goi — KHONG
-// thang khoa). Grant page cha (vd 'page.dashboard') thang ca khoa con
-// ('page.dashboard.*'); grant con khong thang khoa cha.
-// Grant le nao da BI TAT (revoked_permissions) thi KHONG thang khoa nua
-// — tat thang cap (deny wins).
-export function canAccessLockedPage(user, pageId) {
-  if (isOwnerUser(user)) return true;
-  return canAccessLockedPageFromLists(getExtraGrants(user), getRevokedPermissions(user), pageId, false);
-}
-
-// Ban list cua canAccessLockedPage: quyet dinh tu danh sach quyen le
-// (grants) + danh sach quyen bi tat (revoked) thay vi user object —
-// pure, test duoc. Nguon goc cua 2 danh sach nay la app_metadata
-// (xem getExtraGrants / getRevokedPermissions). Owner luon qua.
-export function canAccessLockedPageFromLists(grants, revoked, pageId, isOwner) {
-  if (isOwner === true) return true;
-  const wanted = normalizePageId(pageId);
-  if (!wanted) return false;
-  const revokedSet = new Set(
-    (Array.isArray(revoked) ? revoked : []).filter((p) => typeof p === 'string'),
-  );
-  return (Array.isArray(grants) ? grants : []).some(
-    (g) => typeof g === 'string' && !revokedSet.has(g) && (g === wanted || wanted.startsWith(`${g}.`)),
-  );
 }

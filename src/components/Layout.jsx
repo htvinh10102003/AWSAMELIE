@@ -26,7 +26,7 @@ import {
   LayoutDashboard, Target, Box, ListChecks, MapPin, BarChart2,
   Filter, FileEdit, LayoutGrid, Webhook, History, ShieldAlert, Settings2, Info,
   AlignLeft, AlignRight, AlignVerticalSpaceAround, Settings as SettingsIcon,
-  Megaphone, Bell, Sparkles, Gift, Rocket, Flame, Star, Zap, Lock,
+  Megaphone, Bell, Sparkles, Gift, Rocket, Flame, Star, Zap,
   MessageSquareWarning, Video, UploadCloud, ArrowLeftRight, Truck
 } from 'lucide-react';
 
@@ -91,9 +91,6 @@ export default function Layout() {
   const userRef = useRef(null);
   const sessionSnapshotRef = useRef(null);
   const kickingRef = useRef(false);
-  // Ban sao locks hien tai de realtime handler (dong 1 lan) luon thay duoc
-  // ban moi nhat khi cap nhat cache, tranh closure cu.
-  const featureLocksRef = useRef({});
   // Ham revalidate nen, gan lai moi lan render de onFocus dang ky 1 lan
   // van goi duoc ban moi nhat.
   const refreshPermsRef = useRef(null);
@@ -159,9 +156,6 @@ export default function Layout() {
   // Mặc định tắt; bật thì ưu tiên hơn Tết khi cả 2 cùng bật.
   const [christmasEnabled, setChristmasEnabled] = useState(false);
 
-  // === STATE CẤU HÌNH KHÓA TÍNH NĂNG ===
-  const [featureLocks, setFeatureLocks] = useState({});
-
   const [layoutPrefs, setLayoutPrefs] = useState(() => {
     try {
       const cached = localStorage.getItem('amelie_layout_prefs');
@@ -203,35 +197,24 @@ export default function Layout() {
       inventory_report: prev.inventory_report || ['/inventory-report', '/nhap-xuat-kho', '/product-locations'].some(m => p.includes(m)),
       complaints: prev.complaints || ['/complaints', '/complaint-videos'].some(m => p.includes(m)),
       kpi: prev.kpi || ['/kpi-management', '/kpi-data-entry'].some(m => p.includes(m)),
-      system_adjust: prev.system_adjust || ['/update-', '/webhook-retry', '/upload-return-videos', '/feature-locks'].some(m => p.includes(m))
+      system_adjust: prev.system_adjust || ['/update-', '/webhook-retry', '/upload-return-videos'].some(m => p.includes(m))
     }));
   }, [location.pathname]);
 
-  useEffect(() => { featureLocksRef.current = featureLocks; }, [featureLocks]);
-
-  // Tai lai quyen/locks tuoi tu server, khong doi isInitializing: dung cho
+  // Tai lai quyen tuoi tu server, khong doi isInitializing: dung cho
   // revalidate nen (sau khi ve menu tu cache) va khi quay lai tab (chi khi
   // cache cu hon 5 phut). That bai thi giu cache cu, khong crash giao dien.
   const refreshPermsFromServer = async () => {
     const me = userRef.current;
     if (!me) return;
     try {
-      const [lockConfigs, maint] = await Promise.all([
-        supabase.from('system_configs').select('key, value').ilike('key', 'feature_lock_%'),
-        supabase.from('system_configs').select('value').eq('key', 'maintenance_mode').maybeSingle(),
-      ]);
-      const loadedLocks = {};
-      (lockConfigs.data || []).forEach(item => {
-        try { loadedLocks[item.key.replace('feature_lock_', '')] = JSON.parse(item.value); } catch (e) {}
-      });
-      const maintenanceOn = maint?.data?.value === 'true' || maint?.data?.value === true;
-      setFeatureLocks(loadedLocks);
+      const { data: maint } = await supabase.from('system_configs').select('value').eq('key', 'maintenance_mode').maybeSingle();
+      const maintenanceOn = maint?.value === 'true' || maint?.value === true;
       updatePermCache(me.id, {
         role: getUserRole(me),
         isOwner: isOwnerUser(me),
         isAdmin: isAdminRole(getUserRole(me)),
         isSuperAdmin: isSuperAdminRole(getUserRole(me)),
-        featureLocks: loadedLocks,
         maintenance: maintenanceOn,
       });
     } catch (e) { /* giu cache cu */ }
@@ -293,7 +276,6 @@ export default function Layout() {
       if (user) {
         const cachedPerms = readPermCache(user.id);
         if (cachedPerms) {
-          setFeatureLocks(cachedPerms.featureLocks || {});
           setIsInitializing(false);
         }
       }
@@ -303,14 +285,10 @@ export default function Layout() {
         const keys = ['global_notification', 'global_banner', 'maintenance_mode', 'tet_theme_enabled', 'tet_date', 'tet_year_label', 'tet_can_chi', 'christmas_theme_enabled', userConfigKey];
 
         // CÁCH FETCH AN TOÀN ĐỂ KHÔNG BAO GIỜ BỊ CRASH GIAO DIỆN
-        const [normalConfigs, lockConfigs] = await Promise.all([
-          supabase.from('system_configs').select('key, value').in('key', keys),
-          supabase.from('system_configs').select('key, value').ilike('key', 'feature_lock_%')
-        ]);
+        const { data: normalConfigs } = await supabase.from('system_configs').select('key, value').in('key', keys);
 
-        const data = [...(normalConfigs.data || []), ...(lockConfigs.data || [])];
+        const data = [...(normalConfigs || [])];
 
-        const loadedLocks = {};
         let maintenanceOn = false;
         if (data.length > 0) {
           data.forEach(item => {
@@ -344,16 +322,11 @@ export default function Layout() {
                 const val = String(item.value || '').trim();
                 if (val) setTetConfig(prev => ({ ...prev, [field]: val }));
               }
-              else if (item.key.startsWith('feature_lock_')) {
-                const parentId = item.key.replace('feature_lock_', '');
-                loadedLocks[parentId] = JSON.parse(item.value);
-              }
             } catch(e) {
               console.error("Lỗi parse config:", item.key, e);
             }
           });
         }
-        setFeatureLocks(loadedLocks);
         // Hàng đợi in: tải 1 lần lúc đăng nhập, realtime cập nhật sau.
         loadPrintQueue();
         // Luu cache quyen hien thi + gate cho lan load sau (key theo user id).
@@ -365,7 +338,6 @@ export default function Layout() {
           permissions: effectivePermissions(user),
           grants: getExtraGrants(user),
           revoked: getRevokedPermissions(user),
-          featureLocks: loadedLocks,
           maintenance: maintenanceOn,
         });
       }
@@ -432,22 +404,13 @@ export default function Layout() {
               }
               return;
             }
-            // Row khoa tinh nang bi xoa -> coi nhu da go khoa (mo lai),
-            // cap nhat ca state lan cache hien thi.
+            // Row bi xoa -> reset cac cai dat giao dien ve mac dinh.
             if (!payload.new) {
               if (changedKey === 'tet_theme_enabled') setTetEnabled(false);
               if (changedKey === 'christmas_theme_enabled') setChristmasEnabled(false);
               if (changedKey === 'tet_date' || changedKey === 'tet_year_label' || changedKey === 'tet_can_chi') {
                 const field = { tet_date: 'date', tet_year_label: 'yearLabel', tet_can_chi: 'canChi' }[changedKey];
                 setTetConfig(prev => ({ ...prev, [field]: TET_DEFAULTS[field] }));
-              }
-              if (changedKey && changedKey.startsWith('feature_lock_')) {
-                const parentId = changedKey.replace('feature_lock_', '');
-                const me = userRef.current;
-                const next = { ...(featureLocksRef.current || {}) };
-                delete next[parentId];
-                setFeatureLocks(next);
-                if (me) updatePermCache(me.id, { featureLocks: next });
               }
               return;
             }
@@ -462,23 +425,6 @@ export default function Layout() {
                 setIsNotifClosing(false);
               } else {
                 setGlobalNotif(null);
-              }
-            }
-            // REALTIME KHÓA TÍNH NĂNG: doi ca UI lan cache hien thi,
-            // khong can F5. Khong doi viec chan that (FeatureGuard van
-            // fetch tuoi moi lan mo trang).
-            else if (payload.new.key.startsWith('feature_lock_')) {
-              const parentId = payload.new.key.replace('feature_lock_', '');
-              const parsed = JSON.parse(payload.new.value);
-              const me = userRef.current;
-              setFeatureLocks(prev => ({
-                ...prev,
-                [parentId]: parsed
-              }));
-              if (me) {
-                updatePermCache(me.id, {
-                  featureLocks: { ...(featureLocksRef.current || {}), [parentId]: parsed },
-                });
               }
             }
             // REALTIME BAO TRI: chi dong bo vao cache hien thi; viec chan
@@ -631,29 +577,9 @@ export default function Layout() {
   const isOwner = isOwnerUser(user);
   
   const adminRoutes = ['/admin', '/kpi-management', '/kpi-data-entry', '/update-packers', '/update-work-schedule', '/update-products', '/update-warehouse-map', '/update-shelf-zones', '/webhook-retry', '/upload-return-videos'];
-  const ownerRoutes = ['/feature-locks'];
 
   let hasAccess = true;
-  if (ownerRoutes.some(route => location.pathname.startsWith(route))) hasAccess = isOwner;
-  else if (adminRoutes.some(route => location.pathname.startsWith(route))) hasAccess = isAdmin || isOwner;
-
-  // === KIỂM TRA TRẠNG THÁI KHÓA ===
-  let isFeatureLocked = false;
-  let lockMessage = '';
-  
-  const currentRouteMapping = ROUTE_TO_FEATURE_MAP[location.pathname];
-  if (currentRouteMapping) {
-    const parentLockConfig = featureLocks[currentRouteMapping.parent];
-    if (parentLockConfig) {
-      if (parentLockConfig.isLocked) {
-        isFeatureLocked = true;
-        lockMessage = parentLockConfig.message;
-      } else if (currentRouteMapping.sub && parentLockConfig.subs?.[currentRouteMapping.sub]?.isLocked) {
-        isFeatureLocked = true;
-        lockMessage = parentLockConfig.subs[currentRouteMapping.sub].message;
-      }
-    }
-  }
+  if (adminRoutes.some(route => location.pathname.startsWith(route))) hasAccess = isAdmin || isOwner;
 
   const getThemeVars = () => {
     // Giáng sinh 2026: sidebar xanh lá đậm, nút đỏ, icon/chữ vàng kim.
@@ -785,9 +711,8 @@ export default function Layout() {
         },
         {
           id: 'system_adjust', label: 'Cập nhật & Hiệu chỉnh', icon: Wrench,
-          matchRoutes: ['/update-', '/webhook-retry', '/upload-return-videos', '/feature-locks'],
+          matchRoutes: ['/update-', '/webhook-retry', '/upload-return-videos'],
           subItems: [
-            ...(isOwner ? [{ path: '/feature-locks', label: 'Khóa tính năng', icon: ShieldAlert }] : []),
             { path: '/update-packers', label: 'Người đóng gói', icon: UserCog },
             { path: '/update-work-schedule', label: 'Lịch làm việc', icon: CalendarDays },
             { path: '/update-products', label: 'Hiệu chỉnh sản phẩm', icon: PackageSearch },
@@ -801,35 +726,17 @@ export default function Layout() {
     }] : [])
   ];
 
-  // Ẩn khỏi menu với người không phải Owner khi tính năng bị khóa: khóa cấp
-  // cha thì ẩn cả mục cha, khóa cấp con thì chỉ ẩn mục con đó; mục cha nào
-  // không còn mục con nào thì ẩn luôn. Dùng đúng bảng ROUTE_TO_FEATURE_MAP
-  // như màn hình khóa bên dưới, nên nút bị ẩn đúng với những trang mà mở
-  // trực tiếp sẽ hiện bảo trì. Owner vẫn thấy đủ để kiểm tra.
-  const isLockedConfig = (cfg) => cfg?.isLocked === true || cfg?.isLocked === 'true';
-  const isMenuPathLocked = (path) => {
-    const mapping = ROUTE_TO_FEATURE_MAP[path];
-    if (!mapping) return false;
-    const lock = featureLocks[mapping.parent];
-    if (!lock) return false;
-    if (isLockedConfig(lock)) return true;
-    if (mapping.sub && isLockedConfig(lock.subs?.[mapping.sub])) return true;
-    return false;
-  };
-
   // An khoi menu muc ma user khong co quyen mo — phai KHOP voi gate o
   // App.jsx (FeatureGuard / ProtectedRoute). Tra ve danh sach quyen chap
   // nhan (bat ky 1 la du); null = duong dan khong map quyen -> hien nhu
-  // cu (fail-open, giong logic khoa). Chi an UI, khong thay the gate o
-  // route: user mo link truc tiep van bi gate chan.
+  // cu (fail-open). Chi an UI, khong thay the gate o route: user mo link
+  // truc tiep van bi gate chan.
   const routePagePermissions = (path) => {
     // /order-report mo duoc khi co 1 trong 2 quyen bao cao (giong gate).
     if (path === '/order-report') return ['page.print_orders.bao_cao_don', 'page.print_orders.bao_cao_dac_biet'];
     // /admin gate theo page.admin.view, khong phai page.admin_sys (chi la
-    // parent khoa). /feature-locks khong co trong ROUTE_TO_FEATURE_MAP
-    // (co tinh loai khoi FEATURES de Owner khong tu khoa chinh minh).
+    // parent nhom menu).
     if (path === '/admin') return ['page.admin.view'];
-    if (path === '/feature-locks') return ['page.feature_locks'];
     const mapping = ROUTE_TO_FEATURE_MAP[path];
     if (!mapping) return null;
     return [mapping.sub ? `page.${mapping.parent}.${mapping.sub}` : `page.${mapping.parent}`];
@@ -844,11 +751,10 @@ export default function Layout() {
     ...group,
     items: group.items.map(item => {
       if (item.subItems) {
-        if (isLockedConfig(featureLocks[item.id])) return null;
-        const visibleSubs = item.subItems.filter(sub => !isMenuPathLocked(sub.path) && isMenuPathAllowed(sub.path));
+        const visibleSubs = item.subItems.filter(sub => isMenuPathAllowed(sub.path));
         return visibleSubs.length ? { ...item, subItems: visibleSubs } : null;
       }
-      return (isMenuPathLocked(item.path) || !isMenuPathAllowed(item.path)) ? null : item;
+      return (!isMenuPathAllowed(item.path)) ? null : item;
     }).filter(Boolean)
   })).filter(group => group.items.length > 0);
 
@@ -1269,28 +1175,8 @@ export default function Layout() {
                    <Undo2 size={18} /> Quay lại trang chủ
                  </button>
                </div>
-            ) : !isOwner && isFeatureLocked ? (
-               <div className="flex flex-col items-center justify-center m-auto text-center animate-in fade-in zoom-in-95 duration-500 max-w-md w-full">
-                 <div className="w-24 h-24 bg-red-50 rounded-full flex items-center justify-center mb-6 border-[8px] border-white/40 shadow-inner">
-                   <Lock size={40} className="text-red-600" />
-                 </div>
-                 <h2 className="text-2xl font-bold text-slate-800 mb-2 uppercase tracking-tight bg-white/90 backdrop-blur-md px-4 py-1.5 rounded-xl shadow-sm">Bảo trì hệ thống</h2>
-                 <p className="text-slate-800 mb-8 text-sm leading-relaxed font-bold bg-white/90 backdrop-blur-md px-5 py-3 rounded-xl shadow-sm">{lockMessage || 'Tính năng này hiện đang được khóa để bảo trì.'}</p>
-                 <button onClick={() => navigate('/')} className="px-6 py-3 bg-slate-700 text-white text-sm font-bold rounded-xl hover:bg-slate-800 shadow-md transition-all flex items-center gap-2">
-                   <Undo2 size={18} /> Quay về Trang chủ
-                 </button>
-               </div>
             ) : (
               <>
-                {isOwner && isFeatureLocked && (
-                  <div className="mb-4 p-3 bg-amber-100 border border-amber-300 text-amber-800 rounded-xl flex items-start gap-3 text-sm font-bold shadow-sm animate-in fade-in slide-in-from-top-4">
-                    <Lock size={20} className="text-amber-600 shrink-0 mt-0.5" />
-                    <div>
-                      <p>Tính năng này đang bị KHÓA đối với Admin và Staff.</p>
-                      <p className="text-xs font-medium text-amber-700 mt-0.5 whitespace-pre-wrap">Lời nhắn: "{lockMessage}"</p>
-                    </div>
-                  </div>
-                )}
                 <Outlet />
               </>
             )}

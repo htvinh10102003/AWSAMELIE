@@ -2,7 +2,6 @@ import { useState, useEffect, useRef, useMemo } from 'react';
 import { supabase } from '../lib/supabase';
 import { parseIdList, sortRowsByPastedOrder } from '../lib/idListSearch';
 import { logOrderPrint } from '../lib/presence';
-import { useFeatureLocks, isSubLocked } from '../components/FeatureGuard';
 import { LockedButton } from '../components/ui';
 import CreateOrderPopup from '../components/CreateOrderPopup';
 import { isOwnerUser, hasPermission } from '../lib/permissions';
@@ -325,10 +324,6 @@ export default function OrderReport({ initialSpecialMode = false }) {
     // hasPermission — edge nhanh-order-actions doi quyen theo action
     // (send/cancel/edit/print); nut chi hien enable khi du quyen.
     const [currentUser, setCurrentUser] = useState(null);
-    // Khóa cấp con trong trang (manager: print_orders) — đọc cùng key
-    // feature_lock_print_orders, owner bypass.
-    const printLocks = useFeatureLocks('print_orders');
-    const printSubLocked = (id) => !printLocks.isOwner && isSubLocked(printLocks.subs, id);
     // Batch 4: quyen ghi don theo PERM_BY_ACTION ben edge
     // nhanh-order-actions (send/cancel/edit/print). User chua load xong
     // (currentUser null) thi tam khoa nut — init chay ngay khi mo trang.
@@ -2986,7 +2981,7 @@ export default function OrderReport({ initialSpecialMode = false }) {
                                 { id: 'print', label: 'In và đóng gói' },
                                 { id: 'transit', label: 'Đang chuyển' },
                                 { id: 'deleted', label: 'Đơn đã xóa' },
-                            ].filter(tab => tab.id !== 'deleted' || !printSubLocked('don_da_xoa')).map(tab => {
+                            ].map(tab => {
                                 const count = specialTabCount(tab.id);
                                 return (
                                     <button
@@ -3235,8 +3230,8 @@ export default function OrderReport({ initialSpecialMode = false }) {
                                             
                                             <div className="px-3 py-1.5 mt-1 text-xs font-semibold text-slate-400 uppercase bg-slate-50 border-t border-slate-100">Vận Chuyển</div>
                                             {canSendOrder ? (<button onClick={handleBulkSend} className="w-full text-left px-4 py-2 text-sm text-amber-700 hover:bg-amber-50 flex items-center gap-2"><Send size={15} /> Gửi đơn sang hãng</button>) : (<LockedButton notice="Bạn không có quyền gửi đơn (cần quyền orders.send)." className="w-full text-left px-4 py-2 text-sm text-slate-400">Gửi đơn sang hãng</LockedButton>)}
-                                            {!printSubLocked('gui_don_san') && (canPrintOrder ? (<button onClick={openBulkEcom} disabled={selectedMarketplaceIds.length === 0} className={`w-full text-left px-4 py-2 text-sm flex items-center gap-2 ${selectedMarketplaceIds.length > 0 ? 'text-amber-700 hover:bg-amber-50' : 'text-slate-400 cursor-not-allowed'}`}><Send size={15} /> Gửi đơn sàn{selectedMarketplaceIds.length > 0 ? ` (${selectedMarketplaceIds.length})` : ''}</button>) : (<LockedButton notice="Bạn không có quyền gửi đơn sàn (cần quyền orders.print)." className="w-full text-left px-4 py-2 text-sm text-slate-400">Gửi đơn sàn{selectedMarketplaceIds.length > 0 ? ` (${selectedMarketplaceIds.length})` : ''}</LockedButton>))}
-                                            {!printSubLocked('gui_don_san') && (canPrintOrder ? (<button onClick={handlePrintLabels} disabled={selectedPrintableEcomIds.length === 0 || printLabelsRunning} className={`w-full text-left px-4 py-2 text-sm flex items-center gap-2 ${selectedPrintableEcomIds.length > 0 ? 'text-amber-700 hover:bg-amber-50' : 'text-slate-400 cursor-not-allowed'}`}><Printer size={15} /> In mã đơn sàn{selectedPrintableEcomIds.length > 0 ? ` (${selectedPrintableEcomIds.length})` : ''}</button>) : (<LockedButton notice="Bạn không có quyền in mã đơn sàn (cần quyền orders.print)." className="w-full text-left px-4 py-2 text-sm text-slate-400">In mã đơn sàn{selectedPrintableEcomIds.length > 0 ? ` (${selectedPrintableEcomIds.length})` : ''}</LockedButton>))}
+                                            {(canPrintOrder ? (<button onClick={openBulkEcom} disabled={selectedMarketplaceIds.length === 0} className={`w-full text-left px-4 py-2 text-sm flex items-center gap-2 ${selectedMarketplaceIds.length > 0 ? 'text-amber-700 hover:bg-amber-50' : 'text-slate-400 cursor-not-allowed'}`}><Send size={15} /> Gửi đơn sàn{selectedMarketplaceIds.length > 0 ? ` (${selectedMarketplaceIds.length})` : ''}</button>) : (<LockedButton notice="Bạn không có quyền gửi đơn sàn (cần quyền orders.print)." className="w-full text-left px-4 py-2 text-sm text-slate-400">Gửi đơn sàn{selectedMarketplaceIds.length > 0 ? ` (${selectedMarketplaceIds.length})` : ''}</LockedButton>))}
+                                            {(canPrintOrder ? (<button onClick={handlePrintLabels} disabled={selectedPrintableEcomIds.length === 0 || printLabelsRunning} className={`w-full text-left px-4 py-2 text-sm flex items-center gap-2 ${selectedPrintableEcomIds.length > 0 ? 'text-amber-700 hover:bg-amber-50' : 'text-slate-400 cursor-not-allowed'}`}><Printer size={15} /> In mã đơn sàn{selectedPrintableEcomIds.length > 0 ? ` (${selectedPrintableEcomIds.length})` : ''}</button>) : (<LockedButton notice="Bạn không có quyền in mã đơn sàn (cần quyền orders.print)." className="w-full text-left px-4 py-2 text-sm text-slate-400">In mã đơn sàn{selectedPrintableEcomIds.length > 0 ? ` (${selectedPrintableEcomIds.length})` : ''}</LockedButton>))}
                                             {canCancelOrder ? (<button onClick={() => { setShowActionMenu(false); setBulkCancelResult(null); setCancelReasonBulk(''); setShowBulkCancelModal(true); }} className="w-full text-left px-4 py-2 text-sm text-red-600 hover:bg-red-50 flex items-center gap-2"><XCircle size={15} /> Hủy đơn</button>) : (<LockedButton notice="Bạn không có quyền hủy đơn (cần quyền orders.cancel)." className="w-full text-left px-4 py-2 text-sm text-slate-400">Hủy đơn</LockedButton>)}
 
                                             <div className="px-3 py-1.5 mt-1 text-xs font-semibold text-slate-400 uppercase bg-slate-50 border-t border-slate-100">Hệ Thống</div>
@@ -3789,7 +3784,7 @@ export default function OrderReport({ initialSpecialMode = false }) {
                                             </div>
                                         </section>
 
-                                        {isMarketplaceChannel(base) && !printSubLocked('gui_don_san') && (
+                                        {isMarketplaceChannel(base) && (
                                             <section className="border border-slate-200 rounded-2xl overflow-hidden">
                                                 <h4 className="px-5 py-3 bg-slate-100 border-b border-slate-200 text-base font-bold text-slate-900">Gửi đơn sàn</h4>
                                                 <div className="px-4 py-3 space-y-3">

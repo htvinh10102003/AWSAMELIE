@@ -15,7 +15,8 @@ import {
 } from '../lib/inventoryReceipt';
 
 // Tab Nhập / Xuất kho — tạo phiếu nhập/xuất trên Nhanh.vn.
-// Chỉ Tài khoản Chủ thấy (InventoryReport chỉ render khi isOwner).
+// Ai co quyen 'inventory.receipt.create' (Owner tick theo tai khoan;
+// Manager co san trong goi) thi thay va luu duoc phieu.
 // Luồng: chọn Nhập/Xuất → chọn Nhà cung cấp/Khác → thêm SP bằng
 // upload file (mã + SL) / tìm kiếm / upload ảnh phiếu (OCR) → chọn
 // kho → ghi chú → Lưu phiếu. Không nhập giá; phiếu loại NCC chọn
@@ -486,7 +487,6 @@ export default function InventoryReceiptSection({ canCreate = true }) {
             <p className="text-xs text-slate-500 font-medium">Tạo phiếu nhập/xuất trên Nhanh.vn — không nhập giá, chỉ cần mã SP + số lượng.</p>
           </div>
         </div>
-        <span className="text-xs font-bold text-slate-500 bg-white border border-slate-200 rounded-full px-3 py-1.5">Chỉ Tài khoản Chủ</span>
       </div>
 
       <div className="p-5 space-y-5">

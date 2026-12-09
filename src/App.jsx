@@ -39,7 +39,6 @@ const AWBProcessor = lazy(() => import('./pages/AWBProcessor'));
 const SpxPrinter = lazy(() => import('./pages/SpxPrinter'));
 const BillPrint = lazy(() => import('./pages/BillPrint'));
 const StatusTransitionTracker = lazy(() => import('./pages/StatusTransitionTracker'));
-const FeatureLockManager = lazy(() => import('./pages/FeatureLockManager'));
 const NotFound = lazy(() => import('./pages/NotFound'));
 const UploadVideoHoan = lazy(() => import('./pages/UploadVideoHoan'));
 const VideoKhieuNai = lazy(() => import('./pages/VideoKhieuNai'));
@@ -252,10 +251,6 @@ export default function App() {
           {/* === TRANG UPLOAD VIDEO CHO ADMIN === */}
           <Route path="upload-return-videos" element={<ProtectedRoute pageId="page.system_adjust.upload_video_hoan"><UploadVideoHoan /></ProtectedRoute>} />
 
-          {/* 🛡️ TRANG QUẢN LÝ KHÓA TÍNH NĂNG (DÀNH RIÊNG CHO OWNER) */}
-          <Route path="feature-locks" element={<ProtectedRoute pageId="page.feature_locks"><FeatureLockManager /></ProtectedRoute>} />
-
-
           {/* === LEGACY REDIRECTS: old Vietnamese slugs -> new English slugs (bookmarks/shared links keep working) === */}
           <Route path="bao-cao-don" element={<Navigate to="/order-report" replace />} />
           <Route path="bao-cao-hoan-chua-nhan" element={<Navigate to="/unreceived-returns" replace />} />
@@ -266,7 +261,6 @@ export default function App() {
           <Route path="cap-nhat-nguoi-dong-goi" element={<Navigate to="/update-packers" replace />} />
           <Route path="cap-nhat-san-pham" element={<Navigate to="/update-products" replace />} />
           <Route path="cap-nhat-so-do-kho" element={<Navigate to="/update-warehouse-map" replace />} />
-          <Route path="cap-nhat-tinh-nang" element={<Navigate to="/feature-locks" replace />} />
           <Route path="cap-nhat-webhook" element={<Navigate to="/webhook-retry" replace />} />
           <Route path="chen-vi-tri-awb" element={<Navigate to="/awb-locations" replace />} />
           <Route path="danh-sach-kiem-ke" element={<Navigate to="/inventory-count-list" replace />} />

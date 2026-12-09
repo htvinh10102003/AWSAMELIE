@@ -22,6 +22,8 @@
 //   version khac -> coi nhu miss, tai tuoi lai (tu dong migrate).
 // - Xoa khi dang xuat / bi kick (xem cac cho goi clearPermCache /
 //   clearAllPermCaches).
+// (2026-12-09: da go tinh nang khoa — cache khong con truong featureLocks;
+//  cache cu co truong nay thi doc van qua, truong thua bi bo qua.)
 
 import {
   getRole,
@@ -41,7 +43,7 @@ export const PERM_CACHE_VERSION = 1;
 export const PERM_SESSION_MARKER_KEY = 'wms_perm_session_started';
 
 // Nguong tuoi cache cho safety net khi quay lai tab: cu hon 5 phut thi
-// tai lai quyen/locks ngam; moi hon thi giu nguyen, tranh spam server.
+// tai lai quyen ngam; moi hon thi giu nguyen, tranh spam server.
 export const FOCUS_REVALIDATE_MS = 5 * 60 * 1000;
 
 export function permCacheKey(userId) {
@@ -59,8 +61,7 @@ function isValidCache(value) {
     value.version === PERM_CACHE_VERSION &&
     typeof value.userId === 'string' &&
     value.userId.length > 0 &&
-    typeof value.cachedAt === 'number' &&
-    (!value.featureLocks || typeof value.featureLocks === 'object')
+    typeof value.cachedAt === 'number'
   );
 }
 
@@ -88,9 +89,8 @@ export function readPermCache(userId) {
 }
 
 // Ghi cache gate day du tu 1 user object tuoi (lay tu server). extra
-// co the bo sung featureLocks / maintenance; khong truyen thi giu lai
-// gia tri cu trong cache (tranh ghi de mat ban do khoa khi chi cap nhat
-// quyen). Chi ghi permission IDs + role + flags — khong ghi token.
+// co the bo sung maintenance; khong truyen thi giu lai gia tri cu trong
+// cache. Chi ghi permission IDs + role + flags — khong ghi token.
 export function writeGateCache(userId, user, extra) {
   if (!userId || !user) return;
   try {
@@ -106,10 +106,6 @@ export function writeGateCache(userId, user, extra) {
       permissions: [...effectivePermissions(user)],
       grants: [...getExtraGrants(user)],
       revoked: [...getRevokedPermissions(user)],
-      featureLocks:
-        extra && typeof extra.featureLocks === 'object' && extra.featureLocks !== null
-          ? extra.featureLocks
-          : existing?.featureLocks || {},
       maintenance: extra && extra.maintenance !== undefined ? extra.maintenance === true : existing?.maintenance === true,
       cachedAt: Date.now(),
     };
@@ -129,14 +125,13 @@ export function writePermCache(userId, perm) {
       isAdmin: perm?.isAdmin === true,
       isSuperAdmin: perm?.isSuperAdmin === true,
       // Quyen hieu luc: uu tien gia tri goi ham truyen vao; khong co thi
-      // giu lai cache cu (vd chi cap nhat locks) — khong bao gio ghi de
-      // bang rong, tranh bien cache gate thanh miss oan.
+      // giu lai cache cu — khong bao gio ghi de bang rong, tranh bien
+      // cache gate thanh miss oan.
       permissions: Array.isArray(perm?.permissions)
         ? [...perm.permissions]
         : existing?.permissions || [],
       grants: Array.isArray(perm?.grants) ? [...perm.grants] : existing?.grants || [],
       revoked: Array.isArray(perm?.revoked) ? [...perm.revoked] : existing?.revoked || [],
-      featureLocks: perm?.featureLocks || existing?.featureLocks || {},
       maintenance: perm?.maintenance !== undefined ? perm.maintenance === true : existing?.maintenance === true,
       cachedAt: Date.now(),
     };
@@ -144,9 +139,9 @@ export function writePermCache(userId, perm) {
   } catch (e) {}
 }
 
-// Cap nhat 1 phan cache hien co (vd realtime doi 1 khoa): giu cac truong
-// con lai, chi doi thoi diem luu. Khong co cache san thi khong tao moi
-// (tranh luu ban cache thieu truong tu 1 su kien realtime don le).
+// Cap nhat 1 phan cache hien co (vd realtime doi maintenance): giu cac
+// truong con lai, chi doi thoi diem luu. Khong co cache san thi khong tao
+// moi (tranh luu ban cache thieu truong tu 1 su kien realtime don le).
 export function updatePermCache(userId, patch) {
   if (!userId) return;
   const current = readGateCache(userId);

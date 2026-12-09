@@ -2,7 +2,10 @@
 // PHAN QUYEN AWSAMELIE — BAN MIRROR TS CHO EDGE FUNCTIONS.
 // Mirror byte-identical cua src/lib/permissions.js (frontend). Moi thay doi
 // danh muc/goi quyen PHAI sua ca 2 file giong nhau — test
-// /tmp/test-permissions.cjs se assert parity (set + thu tu PERMISSIONS).
+// ~/workspace/test-permissions.cjs se assert parity (set + thu tu PERMISSIONS).
+// (2026-12-09: da go tinh nang khoa — page.feature_locks +
+// feature_locks.manage + canAccessLockedPage da xoa; dong bo them
+// orders.create sang mirror vi frontend co tu 09/12 ma mirror chua co.)
 //
 // NOTE TRIỂN KHAI (Dashboard single-file deploys): cac edge function deploy
 // len Supabase Dashboard duoi dang 1 file don le, khong kem duoc _shared.
@@ -97,10 +100,10 @@ export const PERMISSIONS: PermissionEntry[] = [
   { id: 'page.system_adjust.cap_nhat_webhook', group: 'Trang', label: 'Cập nhật & Hiệu chỉnh / Chạy lại Webhook' },
   { id: 'page.system_adjust.upload_video_hoan', group: 'Trang', label: 'Cập nhật & Hiệu chỉnh / Upload video hàng hoàn' },
   { id: 'page.admin.view', group: 'Trang', label: 'Trang Quản trị hệ thống (/admin)' },
-  { id: 'page.feature_locks', group: 'Trang', label: 'Trang Khóa tính năng (/feature-locks)' },
   { id: 'orders.send', group: 'Tác vụ', label: 'Gửi đơn sang hãng / sàn' },
   { id: 'orders.cancel', group: 'Tác vụ', label: 'Hủy đơn' },
   { id: 'orders.edit', group: 'Tác vụ', label: 'Sửa đơn' },
+  { id: 'orders.create', group: 'Tác vụ', label: 'Tạo đơn hàng' },
   { id: 'orders.print', group: 'Tác vụ', label: 'In đơn / nhãn' },
   { id: 'orders.history', group: 'Tác vụ', label: 'Xem lịch sử thao tác đơn (chỉ đọc)' },
   { id: 'inventory.receipt.create', group: 'Tác vụ', label: 'Tạo phiếu Nhập / Xuất kho' },
@@ -114,7 +117,6 @@ export const PERMISSIONS: PermissionEntry[] = [
   { id: 'config.edit', group: 'Tác vụ', label: 'Sửa cấu hình chung' },
   { id: 'config.edit_sensitive', group: 'Tác vụ', label: 'Sửa cấu hình nhạy cảm (link Nhanh / Sheet / cài đặt in)' },
   { id: 'maintenance.toggle', group: 'Tác vụ', label: 'Bật / tắt chế độ bảo trì' },
-  { id: 'feature_locks.manage', group: 'Tác vụ', label: 'Quản lý khóa tính năng' },
   { id: 'kpi.manage', group: 'Tác vụ', label: 'Cấu hình KPI' },
   { id: 'kpi.enter', group: 'Tác vụ', label: 'Nhập liệu KPI hàng ngày' },
   { id: 'complaints.video_upload', group: 'Tác vụ', label: 'Upload video khiếu nại / hàng hoàn' },
@@ -166,7 +168,7 @@ const OWNER_ONLY_IDS: string[] = ['owner.change_owner', 'owner.grant_owner_manag
 
 // Quyền chỉ cấp lẻ theo từng tài khoản (Owner tick trong màn Phân quyền),
 // KHÔNG nằm trong gói mặc định của bất kỳ vai trò nào (kể cả Manager).
-const PER_ACCOUNT_ONLY_IDS: string[] = ['page.print_orders.bao_cao_dac_biet'];
+const PER_ACCOUNT_ONLY_IDS: string[] = ['page.print_orders.bao_cao_dac_biet', 'orders.create'];
 
 const ALL_PERMISSION_IDS: string[] = PERMISSIONS.map((p) => p.id);
 
@@ -234,14 +236,4 @@ export function normalizePageId(pageId: string): string {
 
 export function hasPagePermission(user: AppUser | null | undefined, pageId: string): boolean {
   return hasPermission(user, normalizePageId(pageId));
-}
-
-export function canAccessLockedPage(user: AppUser | null | undefined, pageId: string): boolean {
-  if (isOwnerUser(user)) return true;
-  const wanted = normalizePageId(pageId);
-  if (!wanted) return false;
-  const revoked = new Set(getRevokedPermissions(user));
-  return getExtraGrants(user).some(
-    (g) => !revoked.has(g) && (g === wanted || wanted.startsWith(`${g}.`)),
-  );
 }
