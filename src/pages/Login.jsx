@@ -2,7 +2,6 @@ import { useState } from 'react';
 import { useNavigate, useSearchParams, useLocation } from 'react-router-dom';
 import { supabase } from '../lib/supabase';
 import { writeGateCache, markBrowserSessionStarted } from '../lib/permCache';
-import TurnstileWidget, { TURNSTILE_SITE_KEY } from '../components/TurnstileWidget';
 import {
   Lock,
   Mail,
@@ -40,7 +39,6 @@ export default function Login() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
-  const [captchaToken, setCaptchaToken] = useState(null);
   const [searchParams] = useSearchParams();
   const sessionExpired = searchParams.get('session_expired') === '1';
 
@@ -54,16 +52,9 @@ export default function Login() {
     setError('');
     setMessage('');
 
-    if (TURNSTILE_SITE_KEY && !captchaToken) {
-      setError('Vui lòng hoàn tất xác minh trước khi đăng nhập.');
-      setLoading(false);
-      return;
-    }
-
     const { error } = await supabase.auth.signInWithPassword({
       email,
       password,
-      ...(captchaToken ? { options: { captchaToken } } : {}),
     });
 
     if (error) {
@@ -106,12 +97,6 @@ export default function Login() {
     setError('');
     setMessage('');
 
-    if (TURNSTILE_SITE_KEY && !captchaToken) {
-      setError('Vui lòng hoàn tất xác minh trước khi gửi yêu cầu.');
-      setLoading(false);
-      return;
-    }
-
     const timeoutMs = 20000;
     let timeoutId;
     const timeoutPromise = new Promise((_, reject) => {
@@ -122,7 +107,6 @@ export default function Login() {
       const { error } = await Promise.race([
         supabase.auth.resetPasswordForEmail(email, {
           redirectTo: `${window.location.origin}/admin`,
-          ...(captchaToken ? { captchaToken } : {}),
         }),
         timeoutPromise,
       ]);
@@ -316,10 +300,6 @@ export default function Login() {
                     </label>
                   </div>
 
-                  {TURNSTILE_SITE_KEY ? (
-                    <TurnstileWidget onToken={setCaptchaToken} onExpire={() => setCaptchaToken(null)} />
-                  ) : null}
-
                   <button
                     type="submit"
                     disabled={loading}
@@ -399,10 +379,6 @@ export default function Login() {
                       />
                     </div>
                   </div>
-
-                  {TURNSTILE_SITE_KEY ? (
-                    <TurnstileWidget onToken={setCaptchaToken} onExpire={() => setCaptchaToken(null)} />
-                  ) : null}
 
                   <button
                     type="submit"
