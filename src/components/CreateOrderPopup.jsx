@@ -9,7 +9,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { XCircle, Plus, Trash2, Search, Wand2 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
-import { parseQuickOrder, resolveQuickProduct, splitAddress, resolveAddressIds } from '../lib/quickOrderParse';
+import { parseQuickOrder, resolveQuickProduct, splitAddress, resolveAddressIds, productSearchTerm } from '../lib/quickOrderParse';
 
 const DEPOTS = [
   { id: '180540', label: 'AMELIE' },
@@ -20,10 +20,13 @@ const escapeLike = (s) => String(s || '').replace(/[\\%_]/g, (c) => `\\${c}`);
 const searchProducts = async (term) => {
   const t = String(term || '').trim();
   if (t.length < 2) return [];
+  // Tim theo ten goc (bo hau to size): "Brenna S" -> "Brenna", vi ten
+  // luu trong Nhanh chen ma so + mau o giua ("BRENNA 774 - Xanh mint - S").
+  const q = productSearchTerm(t);
   const { data, error } = await supabase
     .from('product_inventories')
     .select('product_id, product_code, product_name')
-    .or(`product_name.ilike.%${escapeLike(t)}%,product_code.ilike.%${escapeLike(t)}%`)
+    .or(`product_name.ilike.%${escapeLike(q)}%,product_code.ilike.%${escapeLike(q)}%`)
     .limit(20);
   if (error) return [];
   return data || [];
@@ -255,7 +258,7 @@ export default function CreateOrderPopup({ onClose, onCreated, callNhanhActionRa
               value={quickText}
               onChange={(e) => setQuickText(e.target.value)}
               rows={5}
-              placeholder={'- 1 Astra S:749k\n- Ship:0\n- Tổng:3116k\n- Hình thức tt: cod\n- Tên: Quỳnh\n- Sdt:0966949818\n- D/C: C28, An Phú, Thuận An, Bình Dương'}
+              placeholder={'- 1 Tên sản phẩm S:100k\n- Ship:0\n- Tổng:100k\n- Hình thức tt: cod\n- Tên: VinhStudio\n- Sdt:0999999999\n- D/C: example, phường abc, quận abc, Hà Nội'}
               className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm outline-none focus:border-slate-700"
             />
             <div className="flex items-center gap-2">

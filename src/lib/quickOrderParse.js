@@ -20,7 +20,7 @@
 // - Tong trong text chi de doi chieu (bao lech neu sai), khong dung de
 //   tao don — don tao theo gia tung san pham + ship that.
 
-import { nameContainsPhrase, sizeOfProductName } from './inventoryReceipt.js';
+import { nameContainsPhrase, sizeOfProductName, SLIP_SIZES } from './inventoryReceipt.js';
 
 const stripDiacritics = (s) => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '');
 const normKey = (s) => stripDiacritics(s).toLowerCase().replace(/\s+/g, ' ').trim();
@@ -114,8 +114,13 @@ export function parseQuickOrder(text) {
       continue;
     }
 
-    // Dong san pham: "- 1 Astra S:749k" (so luong + ten + gia).
-    const m = line.match(/^(\d+)\s+(.+?)\s*:\s*([\d.,]+\s*[kK]?)\s*$/);
+    // Dong san pham: "- 1 Astra S:749k" (co dau hai cham) hoac
+    // "- 1 Brenna S 756k" (khong dau hai cham, gia o cuoi dong).
+    // Dang khong dau hai cham chi nhan gia co hau to "k" hoac co phan
+    // cach nghin (749.000) — so tran nhu "342" khong duoc tinh la gia
+    // (de khong an nham ma so trong ten SP nhu "CHRISTA 342").
+    const m = line.match(/^(\d+)\s+(.+?)\s*:\s*([\d.,]+\s*[kK]?)\s*$/)
+      || line.match(/^(\d+)\s+(.+?)\s+([\d.,]+\s*[kK]|[\d]{1,3}(?:[.,]\d{3})+)\s*$/);
     if (m) {
       const qty = parseInt(m[1], 10);
       const price = parseMoney(m[3]);
@@ -141,6 +146,15 @@ export function parseQuickOrder(text) {
     customer: { name: customerName, mobile: customerMobile, address: customerAddress },
     productsTotal, computedTotal, warnings,
   };
+}
+
+// Tu khoa tim SP: bo hau to size cuoi ten ("Brenna S" -> "Brenna") vi
+// ten luu trong Nhanh chen ma so + mau o giua ("BRENNA 774 - Xanh mint - S"),
+// tim ca cum "Brenna S" se khong trung gi. Chi bo khi dung la size.
+const SIZE_SUFFIX_RE = new RegExp(`\\s+(${SLIP_SIZES.join('|')})$`, 'i');
+export function productSearchTerm(name) {
+  const t = String(name || '').trim();
+  return t.replace(SIZE_SUFFIX_RE, '').trim() || t;
 }
 
 // Khop ten san pham da tach voi danh sach SP Nhanh (product_inventories).
@@ -187,13 +201,23 @@ export function splitAddress(address) {
   return out;
 }
 
+// Ten viet tat hay gap trong tin chat: HCM -> Ho Chi Minh, q1 -> Quan 1.
+const expandLocationAlias = (s) => {
+  const k = normKey(s || '');
+  if (k === 'hcm' || k === 'tp hcm' || k === 'tphcm' || k === 'tp ho chi minh' || k === 'sai gon' || k === 'sg') return 'ho chi minh';
+  if (k === 'hn' || k === 'tp ha noi') return 'ha noi';
+  const qm = k.match(/^q\s?(\d+)$/);
+  if (qm) return `quan ${qm[1]}`;
+  return k;
+};
+
 // Doi ten hanh chinh thanh ID Nhanh (v1, 3 cap) qua ham fetchLocations
 // do giao dien truyen vao: fetchLocations(type, parentId?) -> [{id, name}].
 // Khop khong dau + khong phan biet hoa/thuong; cap nao khong khop thi
 // de null va ghi vao unmatched — khong chan tao don, dia chi text van giu.
 export async function resolveAddressIds(split, fetchLocations) {
   const findByName = (list, want) => {
-    const w = normKey(want || '');
+    const w = expandLocationAlias(want || '');
     if (!w) return null;
     const arr = Array.isArray(list) ? list : [];
     return arr.find((x) => normKey(x.name) === w)
