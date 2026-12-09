@@ -196,19 +196,62 @@ export function splitAddress(address) {
   if (segs.length === 0) return out;
   if (segs.length >= 1) out.provinceName = stripPrefix(segs[segs.length - 1], ['tỉnh', 'thanh pho', 'thành phố', 'tp']);
   if (segs.length >= 2) out.districtName = stripPrefix(segs[segs.length - 2], ['thanh pho', 'thành phố', 'quan', 'quận', 'huyen', 'huyện', 'thi xa', 'thị xã', 'tp']);
-  if (segs.length >= 3) out.wardName = stripPrefix(segs[segs.length - 3], ['phuong', 'phường', 'xa', 'xã', 'thi tran', 'thị trấn']);
+  if (segs.length >= 3) out.wardName = stripPrefix(segs[segs.length - 3], ['phuong', 'phường', 'xa', 'xã', 'thi tran', 'thị trấn', 'p.', 'p', 'x.']);
   out.street = segs.slice(0, Math.max(0, segs.length - 3)).join(', ');
   return out;
 }
 
+// Khoa so sanh dia chi: bo dau, viet thuong, dau cham/phay thanh khoang
+// trang ("TP.HCM" -> "tp hcm", "Q.1" -> "q1").
+const normAddrKey = (s) => normKey(s).replace(/[.,]/g, ' ').replace(/\s+/g, ' ').trim();
+
 // Ten viet tat hay gap trong tin chat: HCM -> Ho Chi Minh, q1 -> Quan 1.
 const expandLocationAlias = (s) => {
-  const k = normKey(s || '');
+  const k = normAddrKey(s || '');
   if (k === 'hcm' || k === 'tp hcm' || k === 'tphcm' || k === 'tp ho chi minh' || k === 'sai gon' || k === 'sg') return 'ho chi minh';
   if (k === 'hn' || k === 'tp ha noi') return 'ha noi';
   const qm = k.match(/^q\s?(\d+)$/);
   if (qm) return `quan ${qm[1]}`;
   return k;
+};
+
+// Cac cach viet tat cua 1 ten hanh chinh trong danh sach Nhanh (de quet
+// dia chi tho khong co dau phay). Chi them cai chac chan, khong them cai
+// mo ho (vd "BD" vua Binh Duong vua Binh Dinh thi khong them).
+const cityAliasKeys = (name) => {
+  const k = normAddrKey(name);
+  if (k === 'ho chi minh') return ['hcm', 'tp hcm', 'tphcm', 'tp ho chi minh', 'sai gon', 'sg'];
+  if (k === 'ha noi') return ['hn', 'tp ha noi'];
+  return [];
+};
+const districtAliasKeys = (name) => {
+  const k = normAddrKey(name);
+  const out = [];
+  const qm = k.match(/^quan (\d+)$/);
+  if (qm) out.push(`q${qm[1]}`, `q ${qm[1]}`);
+  if (k === 'thanh pho thu duc') out.push('thu duc', 'tp thu duc');
+  return out;
+};
+const wardAliasKeys = (name) => {
+  const k = normAddrKey(name);
+  const out = [];
+  const pm = k.match(/^phuong (\d+)$/);
+  if (pm) out.push(`p${pm[1]}`, `p ${pm[1]}`);
+  const xm = k.match(/^xa (.+)$/);
+  if (xm) out.push(`x ${xm[1]}`);
+  const base = k.replace(/^(phuong|xa|thi tran)\s+/, '');
+  if (base && base !== k) out.push(base);
+  return out;
+};
+
+// Chuoi `needle` co xuat hien nhu 1 cum tu doc lap trong `haystack`
+// khong? (ranh gioi tu Unicode — "quan 1" khong dinh vao "quan 10").
+const escRe = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const containsToken = (haystack, needle) => {
+  const h = normAddrKey(haystack);
+  const n = normAddrKey(needle);
+  if (!h || !n) return false;
+  return new RegExp(`(^|[^\\p{L}\\p{N}])${escRe(n)}($|[^\\p{L}\\p{N}])`, 'iu').test(h);
 };
 
 // Doi ten hanh chinh thanh ID Nhanh (v1, 3 cap) qua ham fetchLocations
@@ -224,9 +267,41 @@ export async function resolveAddressIds(split, fetchLocations) {
       || arr.find((x) => normKey(x.name).includes(w) || w.includes(normKey(x.name)))
       || null;
   };
+  // Quet dia chi tho (khong dau phay / viet tat): tim ten hanh chinh
+  // trong toan bo dia chi goc. Tinh/thanh pho phai nam o cuoi dia chi;
+  // quan/huyen, phuong/xa chi can xuat hien nhu 1 cum tu doc lap.
+  // Neu nhieu cai trung thi lay ten dai nhat.
+  const scanRawForCity = (list, raw) => {
+    const rawKey = normAddrKey(raw);
+    if (!rawKey) return null;
+    let best = null;
+    for (const x of (Array.isArray(list) ? list : [])) {
+      const keys = [normAddrKey(x.name), ...cityAliasKeys(x.name)];
+      for (const k of keys) {
+        if (k && (rawKey === k || rawKey.endsWith(` ${k}`))) {
+          if (!best || k.length > best.k.length) best = { item: x, k };
+        }
+      }
+    }
+    return best?.item || null;
+  };
+  const scanRawForChild = (list, raw, aliasFn) => {
+    let best = null;
+    for (const x of (Array.isArray(list) ? list : [])) {
+      const keys = [normAddrKey(x.name), ...aliasFn(x.name)];
+      for (const k of keys) {
+        if (k && containsToken(raw, k)) {
+          if (!best || k.length > best.k.length) best = { item: x, k };
+        }
+      }
+    }
+    return best?.item || null;
+  };
   const result = { cityId: null, districtId: null, wardId: null, matched: {}, unmatched: [] };
+  const raw = split.raw || '';
   const cities = await fetchLocations('CITY');
-  const city = findByName(cities, split.provinceName);
+  let city = findByName(cities, split.provinceName);
+  if (!city) city = scanRawForCity(cities, raw);
   if (city) {
     result.cityId = city.id;
     result.matched.province = city.name;
@@ -235,7 +310,8 @@ export async function resolveAddressIds(split, fetchLocations) {
   }
   if (result.cityId) {
     const districts = await fetchLocations('DISTRICT', result.cityId);
-    const d = findByName(districts, split.districtName);
+    let d = findByName(districts, split.districtName);
+    if (!d) d = scanRawForChild(districts, raw, districtAliasKeys);
     if (d) {
       result.districtId = d.id;
       result.matched.district = d.name;
@@ -245,7 +321,8 @@ export async function resolveAddressIds(split, fetchLocations) {
   }
   if (result.districtId) {
     const wards = await fetchLocations('WARD', result.districtId);
-    const w = findByName(wards, split.wardName);
+    let w = findByName(wards, split.wardName);
+    if (!w) w = scanRawForChild(wards, raw, wardAliasKeys);
     if (w) {
       result.wardId = w.id;
       result.matched.ward = w.name;
