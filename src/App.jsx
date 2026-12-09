@@ -1,6 +1,5 @@
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { lazy, Suspense } from 'react';
-import { AlertTriangle } from 'lucide-react';
 import Layout from './components/Layout';
 import ProtectedRoute from './components/ProtectedRoute';
 import FeatureGuard from './components/FeatureGuard';
@@ -48,35 +47,7 @@ const TongHopKhieuNai = lazy(() => import('./pages/TongHopKhieuNai'));
 const Mobile = lazy(() => import('./pages/Mobile'));
 const NetpostLookup = lazy(() => import('./pages/NetpostLookup'));
 
-// Ten mien cu da ngung su dung: ai vao bang ten mien cu chi thay thong bao het han,
-// khong vao duoc app nua. Ten mien moi: wms.vinhstudio.io.vn
-const RETIRED_DOMAINS = ['ameliebaocaokho.site', 'www.ameliebaocaokho.site'];
-
-function isRetiredDomain(hostname) {
-  return RETIRED_DOMAINS.includes((hostname || '').toLowerCase());
-}
-
-function RetiredDomainNotice() {
-  return (
-    <div className="min-h-screen flex items-center justify-center bg-slate-100 px-4 font-sans">
-      <div className="w-full max-w-3xl rounded-3xl bg-white px-6 py-16 sm:px-12 text-center shadow-md">
-        <AlertTriangle size={96} className="mx-auto text-red-500" />
-        <h1 className="mt-8 text-4xl sm:text-5xl lg:text-6xl font-extrabold leading-tight text-slate-900">
-          Opps, tên miền này đã hết hạn.
-        </h1>
-        <p className="mt-6 text-xl sm:text-2xl text-slate-600">
-          Vui lòng liên hệ chủ website.
-        </p>
-      </div>
-    </div>
-  );
-}
-
 export default function App() {
-  if (typeof window !== 'undefined' && isRetiredDomain(window.location.hostname)) {
-    return <RetiredDomainNotice />;
-  }
-
   return (
     <BrowserRouter>
       <DevtoolGuard />
