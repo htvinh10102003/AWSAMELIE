@@ -814,12 +814,13 @@ serve(async (req) => {
         send: 'orders.send',
         cancel: 'orders.cancel',
         edit: 'orders.edit',
+        create: 'orders.create',
         ecomReadyToShip: 'orders.print',
         ecomGetLabel: 'orders.print',
         ecomMergeLabels: 'orders.print',
         syncDeleted: 'sync.trigger',
       };
-      const READ_ONLY_ACTIONS = ['history', 'shopList', 'sendHistory', 'tags'];
+      const READ_ONLY_ACTIONS = ['history', 'shopList', 'sendHistory', 'tags', 'locations'];
       if (action === 'productDetail') {
         const roleGate = await requireRole(req, supabaseAdmin, 'owner');
         if (roleGate instanceof Response) return withCors(roleGate);
@@ -865,7 +866,7 @@ serve(async (req) => {
     // chỉ cần productId, syncDeleted không cần tham số nào — cả hai
     // cũng không mang orderIds nên phải miễn kiểm tra này, nếu không
     // sẽ luôn trả 400 'Thiếu ID đơn hàng.'
-    if (action !== 'tags' && action !== 'sendHistory' && action !== 'productDetail' && action !== 'syncDeleted' && action !== 'ecomGetLabel' && action !== 'ecomMergeLabels' && action !== 'shopList' && action !== 'createPrintRequest' && action !== 'previewPrintRequest' && action !== 'previewSingleOrder' && action !== 'createSinglePrintRequest' && orderIds.length === 0) {
+    if (action !== 'tags' && action !== 'sendHistory' && action !== 'productDetail' && action !== 'syncDeleted' && action !== 'ecomGetLabel' && action !== 'ecomMergeLabels' && action !== 'shopList' && action !== 'create' && action !== 'locations' && action !== 'createPrintRequest' && action !== 'previewPrintRequest' && action !== 'previewSingleOrder' && action !== 'createSinglePrintRequest' && orderIds.length === 0) {
       return json({ success: false, message: 'Thiếu ID đơn hàng.' }, 400);
     }
 
@@ -1064,6 +1065,91 @@ serve(async (req) => {
         target_type: 'order',
         target_id: String(orderIds[0]),
         details: { fields: [...Object.keys(info).filter((k) => k !== 'id'), ...(Object.keys(carrier).length ? ['deliveryDate'] : [])], status: info.status ?? null },
+        result: 'ok',
+      }]);
+      return json({ success: true, data: r.data });
+    }
+
+    if (action === 'locations') {
+      // Danh sach dia chi Nhanh v1 (3 cap): CITY / DISTRICT / WARD.
+      // Tai lieu khuyen cache 24h vi du lieu it thay doi; o day goi
+      // thang (frontend cache theo phien), khong luu DB.
+      const type = ['CITY', 'DISTRICT', 'WARD'].includes(String(payload.type)) ? String(payload.type) : 'CITY';
+      const filters: Record<string, unknown> = { locationVersion: 'v1', type };
+      const parentId = parseInt(String(payload.parentId || ''), 10);
+      if (type !== 'CITY' && !Number.isFinite(parentId)) {
+        return json({ success: false, message: 'Thiếu parentId cho ' + type });
+      }
+      if (Number.isFinite(parentId)) filters.parentId = parentId;
+      const r = await callPos('/shipping/location', { filters });
+      if (r.code !== 1) return json({ success: false, message: nhanhErr(r) });
+      return json({ success: true, data: (r.data || []).map((x: any) => ({ id: x.id, name: x.name })) });
+    }
+
+    if (action === 'create') {
+      // Tao don moi tren Nhanh (POST /order/add). Chi nhan cac truong
+      // popup tao don gui len; truong rong thi bo qua (Nhanh hieu gia
+      // tri rong la xoa du lieu). Don tao ra chua gan hang van chuyen,
+      // gui sang hang sau bang nut "Gui don" nhu don thuong.
+      const depotId = parseInt(String(payload.depotId || ''), 10);
+      if (![180540, 225005].includes(depotId)) {
+        return json({ success: false, message: 'Chưa chọn kho xuất hàng.' });
+      }
+      const rawProducts = Array.isArray(payload.products) ? payload.products : [];
+      const cleanProducts = rawProducts.map((p: any) => ({
+        id: parseInt(String(p.id), 10),
+        quantity: parseInt(String(p.quantity), 10),
+        price: parseInt(String(p.price), 10),
+      })).filter((p: any) => Number.isFinite(p.id) && p.id > 0 && Number.isFinite(p.quantity) && p.quantity > 0 && Number.isFinite(p.price) && p.price >= 0);
+      if (cleanProducts.length === 0) {
+        return json({ success: false, message: 'Chưa có sản phẩm hợp lệ để tạo đơn.' });
+      }
+      if (cleanProducts.length !== rawProducts.length) {
+        return json({ success: false, message: 'Có dòng sản phẩm chưa đủ thông tin (mã Nhanh / số lượng / giá).' });
+      }
+      const name = String(payload.customerName || '').trim();
+      const mobile = String(payload.customerMobile || '').replace(/[^\d]/g, '');
+      if (!name || !mobile) {
+        return json({ success: false, message: 'Thiếu tên hoặc số điện thoại người nhận.' });
+      }
+      const address = String(payload.customerAddress || '').trim();
+      const shippingAddress: Record<string, unknown> = { name, mobile, address, locationVersion: 'v1' };
+      const cityId = parseInt(String(payload.cityId || ''), 10);
+      const districtId = parseInt(String(payload.districtId || ''), 10);
+      const wardId = parseInt(String(payload.wardId || ''), 10);
+      if (Number.isFinite(cityId)) shippingAddress.cityId = cityId;
+      if (Number.isFinite(districtId)) shippingAddress.districtId = districtId;
+      if (Number.isFinite(wardId)) shippingAddress.wardId = wardId;
+      const info: Record<string, unknown> = { type: 1, depotId };
+      if (typeof payload.description === 'string' && payload.description.trim()) info.description = payload.description.trim();
+      if (Array.isArray(payload.tagIds)) {
+        const tags = payload.tagIds.map((n: unknown) => parseInt(String(n), 10)).filter((n: number) => !Number.isNaN(n));
+        if (tags.length > 0) info.tagIds = tags;
+      }
+      const body: Record<string, unknown> = { info, shippingAddress, products: cleanProducts };
+      const shipFee = parseInt(String(payload.customerShipFee ?? ''), 10);
+      if (Number.isFinite(shipFee)) body.carrier = { customerShipFee: shipFee };
+      if (payload.paymentMethod === 'transfer') {
+        const payment: Record<string, unknown> = {};
+        const t = parseInt(String(payload.transferAmount || ''), 10);
+        if (Number.isFinite(t) && t > 0) payment.transferAmount = t;
+        const acc = parseInt(String(payload.transferAccountId || ''), 10);
+        if (Number.isFinite(acc)) payment.transferAccountId = acc;
+        if (Object.keys(payment).length > 0) body.payment = payment;
+      }
+      const r = await callPos('/order/add', body);
+      if (r.code !== 1) return json({ success: false, message: nhanhErr(r) });
+      const newId = r.data?.id;
+      await logOrderActions([{
+        action: 'create',
+        target_type: 'order',
+        target_id: String(newId ?? ''),
+        details: {
+          depotId,
+          productCount: cleanProducts.length,
+          total: cleanProducts.reduce((s: number, p: any) => s + p.quantity * p.price, 0) + (Number.isFinite(shipFee) ? shipFee : 0),
+          paymentMethod: payload.paymentMethod || 'cod',
+        },
         result: 'ok',
       }]);
       return json({ success: true, data: r.data });

@@ -4,8 +4,9 @@ import { parseIdList, sortRowsByPastedOrder } from '../lib/idListSearch';
 import { logOrderPrint } from '../lib/presence';
 import { useFeatureLocks, isSubLocked } from '../components/FeatureGuard';
 import { LockedButton } from '../components/ui';
+import CreateOrderPopup from '../components/CreateOrderPopup';
 import { isOwnerUser, hasPermission } from '../lib/permissions';
-import { Search, CheckCircle, AlertTriangle, XCircle, RefreshCw, MessageSquare, Lock, User, ChevronDown, Printer, ChevronLeft, ChevronRight, Copy, Send, Settings2, PackageSearch, Pencil, Save, Download } from 'lucide-react';
+import { Search, CheckCircle, AlertTriangle, XCircle, RefreshCw, MessageSquare, Lock, User, ChevronDown, Printer, ChevronLeft, ChevronRight, Copy, Send, Settings2, PackageSearch, Pencil, Save, Download, Plus } from 'lucide-react';
 
 const SALE_CHANNELS = {
     '1': 'Admin', '2': 'Website', '10': 'API', '20': 'Facebook', '21': 'Instagram',
@@ -334,6 +335,7 @@ export default function OrderReport({ initialSpecialMode = false }) {
     const canSendOrder = hasPermission(currentUser, 'orders.send');
     const canCancelOrder = hasPermission(currentUser, 'orders.cancel');
     const canEditOrder = hasPermission(currentUser, 'orders.edit');
+    const canCreateOrder = hasPermission(currentUser, 'orders.create');
     const canPrintOrder = hasPermission(currentUser, 'orders.print');
     // Trạng thái được chọn ở Admin > Cấu hình Lọc & Ưu tiên Đơn In.
     const [printAllowedStatuses, setPrintAllowedStatuses] = useState(PRINT_ALLOWED_DEFAULT);
@@ -497,6 +499,9 @@ export default function OrderReport({ initialSpecialMode = false }) {
     // Đồng bộ đơn đã xóa từ Nhanh (owner, trong khu vực báo cáo đặc biệt).
     const [syncDeletedLoading, setSyncDeletedLoading] = useState(false);
     const [syncDeletedMsg, setSyncDeletedMsg] = useState('');
+    // Popup tao don hang moi (quyen rieng 'orders.create', Owner tick le).
+    const [showCreateOrder, setShowCreateOrder] = useState(false);
+    const [createOrderMsg, setCreateOrderMsg] = useState('');
     const [showBulkCancelModal, setShowBulkCancelModal] = useState(false);
     const [cancelReasonBulk, setCancelReasonBulk] = useState('');
     const [bulkCancelRunning, setBulkCancelRunning] = useState(false);
@@ -2939,11 +2944,24 @@ export default function OrderReport({ initialSpecialMode = false }) {
                                 )}
                             </div>
                         </div>
+                        {/* Nút tạo đơn hàng: nhỏ, ngay dưới nút Đồng bộ đơn đã xóa */}
+                        <div className="flex flex-wrap items-center justify-end gap-2">
+                            {canCreateOrder ? (
+                                <button onClick={() => setShowCreateOrder(true)} className="px-3 py-1.5 text-white text-xs font-bold rounded-lg transition-all flex items-center gap-1.5 bg-emerald-600 hover:bg-emerald-700 shadow-sm">
+                                    <Plus size={13} /> Tạo đơn hàng
+                                </button>
+                            ) : (
+                                <LockedButton notice="Bạn không có quyền tạo đơn (cần quyền orders.create — Owner tick trong màn Phân quyền)." className="px-3 py-1.5 text-xs font-bold rounded-lg bg-slate-100 text-slate-400 border border-slate-200">Tạo đơn hàng</LockedButton>
+                            )}
+                        </div>
                         {specialError && (
                             <div className="p-3 rounded-lg bg-red-50 text-red-700 border border-red-200 text-sm font-medium">Không tải được đơn trực tiếp từ bảng orders: {specialError}. Báo cáo cũ vẫn dùng được khi tắt chế độ này.</div>
                         )}
                         {syncDeletedMsg && (
                             <div className="p-3 rounded-lg bg-green-50 text-green-700 border border-green-200 text-sm font-medium">{syncDeletedMsg}</div>
+                        )}
+                        {createOrderMsg && (
+                            <div className="p-3 rounded-lg bg-green-50 text-green-700 border border-green-200 text-sm font-medium">{createOrderMsg}</div>
                         )}
                         <div className="flex flex-wrap gap-2 border-b border-slate-200 pb-3">
                             {[
@@ -4240,6 +4258,15 @@ export default function OrderReport({ initialSpecialMode = false }) {
                         </div>
                     </div>
                 </div>
+            )}
+
+            {/* Popup tạo đơn hàng mới (báo cáo đặc biệt) */}
+            {showCreateOrder && (
+                <CreateOrderPopup
+                    onClose={() => setShowCreateOrder(false)}
+                    onCreated={(newId) => { setCreateOrderMsg(newId ? `Đã tạo đơn #${newId} trên Nhanh và đồng bộ về báo cáo.` : 'Đã tạo đơn trên Nhanh.'); setSpecialReloadToken((t) => t + 1); }}
+                    callNhanhActionRaw={callNhanhActionRaw}
+                />
             )}
 
             {/* Popup thao tác Nhanh.vn: dùng chung cho menu Thao tác

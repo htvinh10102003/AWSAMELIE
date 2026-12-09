@@ -1,0 +1,233 @@
+// Parser "nhap nhanh" tao don hang: dan 1 cuc text chot don (dang tin
+// nhan chat) vao -> tach san pham / ship / tong / hinh thuc thanh toan /
+// thong tin khach. Khong goi Supabase/Nhanh o day nen test duoc bang Node.
+//
+// Dinh dang du kien (vi du that cua Vinh):
+//   - 1 Astra S:749k
+//   - 1 Somin S:799k
+//   -Ship:0
+//   -Tổng:3116k
+//   -Hình thức tt: cod
+//   Thông tin khách hàng:
+//   - Tên: Quỳnh
+//   - Sdt:0966949818
+//   - D/C :C28, duong d11, khu dân cư Việt Sing, An Phú, Thành Phố Thuận An, Tỉnh Bình Dương
+//
+// Quy tac:
+// - Chi tach, khong doan: dong nao khong hieu thi dua vao warnings, de
+//   nguoi dung sua tay o form ben duoi.
+// - Gia "749k" = 749.000d; "749.000"/"749,000"/"749000" = 749.000d.
+// - Tong trong text chi de doi chieu (bao lech neu sai), khong dung de
+//   tao don — don tao theo gia tung san pham + ship that.
+
+import { nameContainsPhrase, sizeOfProductName } from './inventoryReceipt.js';
+
+const stripDiacritics = (s) => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '');
+const normKey = (s) => stripDiacritics(s).toLowerCase().replace(/\s+/g, ' ').trim();
+
+// "749k" -> 749000; "749.000" / "749,000" / "749000" -> 749000; "0" -> 0.
+export function parseMoney(raw) {
+  const s = String(raw || '').trim().replace(/\s+/g, '');
+  if (!s) return null;
+  const kMatch = s.match(/^([\d.,]+)[kK]$/);
+  if (kMatch) {
+    // "1.250k" = 1.250 nghin = 1.250.000d (dau . la phan cach nghin,
+    // dau , moi la thap phan: "1,5k" = 1.500d).
+    const n = parseFloat(kMatch[1].replace(/\./g, '').replace(',', '.'));
+    return Number.isFinite(n) ? Math.round(n * 1000) : null;
+  }
+  const n = parseInt(s.replace(/[.,]/g, ''), 10);
+  return Number.isFinite(n) ? n : null;
+}
+
+// Tach 1 cuc text chot don thanh du lieu co cau truc.
+export function parseQuickOrder(text) {
+  const lines = String(text || '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const products = [];
+  const warnings = [];
+  let shipFee = null;
+  let expectedTotal = null;
+  let paymentMethod = null;
+  let customerName = '';
+  let customerMobile = '';
+  let customerAddress = '';
+
+  const labelOf = (line) => {
+    const idx = line.indexOf(':');
+    if (idx === -1) return { label: null, value: '' };
+    return { label: normKey(line.slice(0, idx)), value: line.slice(idx + 1).trim() };
+  };
+  const isCustomerLabel = (label) => /^(ten|ho va ten|ten khach|ten khach hang)$/.test(label || '');
+  const isMobileLabel = (label) => /^(sdt|sđt|so dien thoai|dien thoai|phone|mobile)$/.test(label || '');
+  const isAddressLabel = (label) => /^(d\/c|dia chi|địa chỉ|dia chi nhan hang)$/.test(label || '');
+  const isShipLabel = (label) => /^ship( fee| phi)?$/.test(label || '');
+  const isTotalLabel = (label) => /^(tong|tong tien|tong cong|thanh tien)$/.test(label || '');
+  const isPaymentLabel = (label) => /^(hinh thuc tt|hinh thuc thanh toan|httt|thanh toan|pttt)$/.test(label || '');
+  const isHeaderLine = (line) => /thong tin khach hang/i.test(line) || /thong tin nguoi nhan/i.test(line);
+
+  let inCustomerSection = false;
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i];
+    const line = raw.replace(/^[-•*]\s*/, '');
+    if (isHeaderLine(line)) { inCustomerSection = true; continue; }
+    const { label, value } = labelOf(line);
+
+    if (isShipLabel(label)) {
+      const v = parseMoney(value);
+      if (v === null) warnings.push(`Không đọc được phí ship: "${raw}"`);
+      else shipFee = v;
+      continue;
+    }
+    if (isTotalLabel(label)) {
+      const v = parseMoney(value);
+      if (v === null) warnings.push(`Không đọc được tổng tiền: "${raw}"`);
+      else expectedTotal = v;
+      continue;
+    }
+    if (isPaymentLabel(label)) {
+      const v = normKey(value);
+      if (/cod|thu ho|khi nhan hang/.test(v)) paymentMethod = 'cod';
+      else if (/chuyen khoan|ck|bank|transfer/.test(v)) paymentMethod = 'transfer';
+      else warnings.push(`Hình thức thanh toán chưa rõ: "${value}" (mặc định COD)`);
+      continue;
+    }
+    if (isCustomerLabel(label)) { customerName = value; inCustomerSection = true; continue; }
+    if (isMobileLabel(label)) {
+      customerMobile = value.replace(/[^\d]/g, '');
+      inCustomerSection = true;
+      continue;
+    }
+    if (isAddressLabel(label)) {
+      customerAddress = value;
+      // Dia chi co the xuong dong: gom cac dong tiep theo khong phai
+      // nhan da biet va khong phai dong san pham.
+      while (i + 1 < lines.length) {
+        const next = lines[i + 1].replace(/^[-•*]\s*/, '');
+        const nextLabel = labelOf(next).label;
+        if (isShipLabel(nextLabel) || isTotalLabel(nextLabel) || isPaymentLabel(nextLabel)
+          || isCustomerLabel(nextLabel) || isMobileLabel(nextLabel) || isAddressLabel(nextLabel)
+          || isHeaderLine(next) || /^\d+\s+\S+\s*:/.test(next)) break;
+        customerAddress += `, ${lines[i + 1].replace(/^[-•*]\s*/, '')}`;
+        i++;
+      }
+      inCustomerSection = true;
+      continue;
+    }
+
+    // Dong san pham: "- 1 Astra S:749k" (so luong + ten + gia).
+    const m = line.match(/^(\d+)\s+(.+?)\s*:\s*([\d.,]+\s*[kK]?)\s*$/);
+    if (m) {
+      const qty = parseInt(m[1], 10);
+      const price = parseMoney(m[3]);
+      if (!qty || qty <= 0 || price === null) {
+        warnings.push(`Không đọc được dòng sản phẩm: "${raw}"`);
+      } else {
+        products.push({ qty, name: m[2].trim(), price });
+      }
+      continue;
+    }
+    // Dong co dau "-" nhung khong phai san pham/khach/ship/tong: bo qua
+    // (vd dong mo dau "Amelie xin phép chốt đơn cho bạn ạ:").
+    if (!inCustomerSection && /^[-•*]/.test(raw)) warnings.push(`Bỏ qua dòng chưa hiểu: "${raw}"`);
+  }
+
+  const productsTotal = products.reduce((s, p) => s + p.qty * p.price, 0);
+  const computedTotal = productsTotal + (shipFee ?? 0);
+  if (expectedTotal !== null && computedTotal !== expectedTotal) {
+    warnings.push(`Tổng trong text (${expectedTotal.toLocaleString('vi-VN')}đ) lệch với tổng tính được (${computedTotal.toLocaleString('vi-VN')}đ) — kiểm tra lại giá từng sản phẩm.`);
+  }
+  return {
+    products, shipFee, expectedTotal, paymentMethod: paymentMethod || 'cod',
+    customer: { name: customerName, mobile: customerMobile, address: customerAddress },
+    productsTotal, computedTotal, warnings,
+  };
+}
+
+// Khop ten san pham da tach voi danh sach SP Nhanh (product_inventories).
+// Tra ve { product } neu khop dung 1, { candidates } neu khop nhieu,
+// { product: null } neu khong khop — khong tu doan.
+export function resolveQuickProduct(name, products) {
+  const list = Array.isArray(products) ? products : [];
+  const needle = String(name || '').trim();
+  if (!needle) return { product: null, candidates: [] };
+  let candidates = list.filter((p) => nameContainsPhrase(p.product_name, needle));
+  if (candidates.length === 0) {
+    // "Astra S": thu tach size cuoi ten, khop phan ten goc + size.
+    const parts = needle.split(/\s+/);
+    const tail = parts[parts.length - 1] || '';
+    if (parts.length > 1 && /^[A-Za-z]{1,4}$/.test(tail)) {
+      const base = parts.slice(0, -1).join(' ');
+      candidates = list.filter((p) => nameContainsPhrase(p.product_name, base)
+        && sizeOfProductName(p.product_name) === tail.toUpperCase());
+    }
+  }
+  if (candidates.length === 1) return { product: candidates[0], candidates };
+  return { product: null, candidates };
+}
+
+// Tach dia chi text thanh { street, provinceName, districtName, wardName }.
+// Lay 3 doan cuoi lam phuong/xa, quan/huyen, tinh/thanh pho; phan con
+// lai la dia chi duong/pho.
+export function splitAddress(address) {
+  const segs = String(address || '').split(',').map((s) => s.trim()).filter(Boolean);
+  const stripPrefix = (s, prefixes) => {
+    let out = s;
+    for (const p of prefixes) {
+      const re = new RegExp(`^${p}\\s+`, 'i');
+      if (re.test(out)) { out = out.replace(re, '').trim(); break; }
+    }
+    return out;
+  };
+  const out = { street: '', provinceName: '', districtName: '', wardName: '', raw: String(address || '').trim() };
+  if (segs.length === 0) return out;
+  if (segs.length >= 1) out.provinceName = stripPrefix(segs[segs.length - 1], ['tỉnh', 'thanh pho', 'thành phố', 'tp']);
+  if (segs.length >= 2) out.districtName = stripPrefix(segs[segs.length - 2], ['thanh pho', 'thành phố', 'quan', 'quận', 'huyen', 'huyện', 'thi xa', 'thị xã', 'tp']);
+  if (segs.length >= 3) out.wardName = stripPrefix(segs[segs.length - 3], ['phuong', 'phường', 'xa', 'xã', 'thi tran', 'thị trấn']);
+  out.street = segs.slice(0, Math.max(0, segs.length - 3)).join(', ');
+  return out;
+}
+
+// Doi ten hanh chinh thanh ID Nhanh (v1, 3 cap) qua ham fetchLocations
+// do giao dien truyen vao: fetchLocations(type, parentId?) -> [{id, name}].
+// Khop khong dau + khong phan biet hoa/thuong; cap nao khong khop thi
+// de null va ghi vao unmatched — khong chan tao don, dia chi text van giu.
+export async function resolveAddressIds(split, fetchLocations) {
+  const findByName = (list, want) => {
+    const w = normKey(want || '');
+    if (!w) return null;
+    const arr = Array.isArray(list) ? list : [];
+    return arr.find((x) => normKey(x.name) === w)
+      || arr.find((x) => normKey(x.name).includes(w) || w.includes(normKey(x.name)))
+      || null;
+  };
+  const result = { cityId: null, districtId: null, wardId: null, matched: {}, unmatched: [] };
+  const cities = await fetchLocations('CITY');
+  const city = findByName(cities, split.provinceName);
+  if (city) {
+    result.cityId = city.id;
+    result.matched.province = city.name;
+  } else if (split.provinceName) {
+    result.unmatched.push(`tỉnh/thành phố "${split.provinceName}"`);
+  }
+  if (result.cityId) {
+    const districts = await fetchLocations('DISTRICT', result.cityId);
+    const d = findByName(districts, split.districtName);
+    if (d) {
+      result.districtId = d.id;
+      result.matched.district = d.name;
+    } else if (split.districtName) {
+      result.unmatched.push(`quận/huyện "${split.districtName}"`);
+    }
+  }
+  if (result.districtId) {
+    const wards = await fetchLocations('WARD', result.districtId);
+    const w = findByName(wards, split.wardName);
+    if (w) {
+      result.wardId = w.id;
+      result.matched.ward = w.name;
+    } else if (split.wardName) {
+      result.unmatched.push(`phường/xã "${split.wardName}"`);
+    }
+  }
+  return result;
+}
