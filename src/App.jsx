@@ -1,5 +1,6 @@
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { lazy, Suspense } from 'react';
+import { AlertTriangle } from 'lucide-react';
 import Layout from './components/Layout';
 import ProtectedRoute from './components/ProtectedRoute';
 import FeatureGuard from './components/FeatureGuard';
@@ -50,7 +51,6 @@ const NetpostLookup = lazy(() => import('./pages/NetpostLookup'));
 // Ten mien cu da ngung su dung: ai vao bang ten mien cu chi thay thong bao het han,
 // khong vao duoc app nua. Ten mien moi: wms.vinhstudio.io.vn
 const RETIRED_DOMAINS = ['ameliebaocaokho.site', 'www.ameliebaocaokho.site'];
-const NEW_DOMAIN_URL = 'https://wms.vinhstudio.io.vn';
 
 function isRetiredDomain(hostname) {
   return RETIRED_DOMAINS.includes((hostname || '').toLowerCase());
@@ -59,15 +59,14 @@ function isRetiredDomain(hostname) {
 function RetiredDomainNotice() {
   return (
     <div className="min-h-screen flex items-center justify-center bg-slate-100 px-4 font-sans">
-      <div className="w-full max-w-md rounded-2xl bg-white p-8 text-center shadow-md">
-        <h1 className="text-2xl font-bold text-slate-900">Opps, tên miền này đã hết hạn.</h1>
-        <p className="mt-3 text-slate-600">Vui lòng liên hệ chủ website.</p>
-        <a
-          href={NEW_DOMAIN_URL}
-          className="mt-6 inline-block rounded-xl bg-emerald-600 px-5 py-3 text-sm font-bold text-white hover:bg-emerald-700"
-        >
-          Truy cập tên miền mới
-        </a>
+      <div className="w-full max-w-3xl rounded-3xl bg-white px-6 py-16 sm:px-12 text-center shadow-md">
+        <AlertTriangle size={96} className="mx-auto text-red-500" />
+        <h1 className="mt-8 text-4xl sm:text-5xl lg:text-6xl font-extrabold leading-tight text-slate-900">
+          Opps, tên miền này đã hết hạn.
+        </h1>
+        <p className="mt-6 text-xl sm:text-2xl text-slate-600">
+          Vui lòng liên hệ chủ website.
+        </p>
       </div>
     </div>
   );
