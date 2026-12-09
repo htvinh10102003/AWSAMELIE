@@ -61,7 +61,7 @@ export default function App() {
 
         {/* Tra cứu cước Netpost — TRANG CÔNG KHAI, không cần đăng nhập,
             ngoài Layout và ngoài mọi guard (giống /login, /mobile).
-            Link rút gọn: ameliebaocaokho.site/tra-cuu-cuoc */}
+            Link rút gọn: wms.vinhstudio.io.vn/tra-cuu-cuoc */}
         <Route path="/tra-cuu-cuoc" element={<NetpostLookup />} />
 
         <Route path="/" element={<Layout />}>

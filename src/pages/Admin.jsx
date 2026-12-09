@@ -39,10 +39,10 @@ const formatBytes = (bytes, decimals = 2) => {
 // - returnLink: domain chính của app, phải nằm trong Redirect URL của app
 //   trên open.nhanh.vn thì Nhanh mới chịu cấp quyền. PHẢI KHỚP CHÍNH XÁC
 //   ký tự với Redirect URL đã đăng ký (app WMS đăng ký
-//   https://ameliebaocaokho.site/ — KHÔNG có www; thừa www là Nhanh báo
+//   https://wms.vinhstudio.io.vn/ — KHÔNG có www; thừa www là Nhanh báo
 //   "Invalid appId or returnLink or service or verifyCode", 2026-12-08).
 // Hàm thuần (module-level) để test Node trích xuất được.
-const NHANH_AUTH_RETURN_LINK = 'https://ameliebaocaokho.site/';
+const NHANH_AUTH_RETURN_LINK = 'https://wms.vinhstudio.io.vn/';
 const buildNhanhAuthLink = (appId, verifyCode) => `https://pos.nhanh.vn/oauth?appId=${appId || 'YOUR_APPID'}&service=pos&verifyCode=${verifyCode || 'YOUR_VERIFY_CODE'}&returnLink=${NHANH_AUTH_RETURN_LINK}`;
 const makeVerifyCode = (len = 32) => {
   const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';

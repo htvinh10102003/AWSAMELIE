@@ -1,7 +1,7 @@
 // ============================================================================
 // TRANG TRA CUU CUOC NETPOST — TRANG CONG KHAI, KHONG CAN DANG NHAP.
 //   Route: /tra-cuu-cuoc (ngoai Layout, ngoai moi guard dang nhap).
-//   Link rut gon dung ten mien cua kho: ameliebaocaokho.site/tra-cuu-cuoc
+//   Link rut gon dung ten mien cua kho: wms.vinhstudio.io.vn/tra-cuu-cuoc
 //
 // Luong tinh:
 //   1. Nhap dia chi nhan tu do -> tu nhan tinh (parseProvinceFromAddress)
