@@ -47,7 +47,37 @@ const TongHopKhieuNai = lazy(() => import('./pages/TongHopKhieuNai'));
 const Mobile = lazy(() => import('./pages/Mobile'));
 const NetpostLookup = lazy(() => import('./pages/NetpostLookup'));
 
+// Ten mien cu da ngung su dung: ai vao bang ten mien cu chi thay thong bao het han,
+// khong vao duoc app nua. Ten mien moi: wms.vinhstudio.io.vn
+const RETIRED_DOMAINS = ['ameliebaocaokho.site', 'www.ameliebaocaokho.site'];
+const NEW_DOMAIN_URL = 'https://wms.vinhstudio.io.vn';
+
+function isRetiredDomain(hostname) {
+  return RETIRED_DOMAINS.includes((hostname || '').toLowerCase());
+}
+
+function RetiredDomainNotice() {
+  return (
+    <div className="min-h-screen flex items-center justify-center bg-slate-100 px-4 font-sans">
+      <div className="w-full max-w-md rounded-2xl bg-white p-8 text-center shadow-md">
+        <h1 className="text-2xl font-bold text-slate-900">Opps, tên miền này đã hết hạn.</h1>
+        <p className="mt-3 text-slate-600">Vui lòng liên hệ chủ website.</p>
+        <a
+          href={NEW_DOMAIN_URL}
+          className="mt-6 inline-block rounded-xl bg-emerald-600 px-5 py-3 text-sm font-bold text-white hover:bg-emerald-700"
+        >
+          Truy cập tên miền mới
+        </a>
+      </div>
+    </div>
+  );
+}
+
 export default function App() {
+  if (typeof window !== 'undefined' && isRetiredDomain(window.location.hostname)) {
+    return <RetiredDomainNotice />;
+  }
+
   return (
     <BrowserRouter>
       <DevtoolGuard />
