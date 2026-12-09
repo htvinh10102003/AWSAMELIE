@@ -502,6 +502,22 @@ export default function OrderReport({ initialSpecialMode = false }) {
     // Popup tao don hang moi (quyen rieng 'orders.create', Owner tick le).
     const [showCreateOrder, setShowCreateOrder] = useState(false);
     const [createOrderMsg, setCreateOrderMsg] = useState('');
+    // Chieu cao that cua card header bao cao dac biet (sticky): thanh
+    // Filters ben duoi cung sticky nen top cua no phai = 106 + chieu cao
+    // card nay. Truoc day hardcode 248px — them 1 hang nut la vo ngay
+    // (card cao hon, Filters dinh len che mat hang tab). Do that bang
+    // ResizeObserver thay vi doan cung.
+    const specialHeaderRef = useRef(null);
+    const [specialHeaderHeight, setSpecialHeaderHeight] = useState(142);
+    useEffect(() => {
+        if (!specialMode || !specialHeaderRef.current) return;
+        const el = specialHeaderRef.current;
+        const update = () => setSpecialHeaderHeight(el.offsetHeight);
+        update();
+        const ro = new ResizeObserver(update);
+        ro.observe(el);
+        return () => ro.disconnect();
+    }, [specialMode]);
     const [showBulkCancelModal, setShowBulkCancelModal] = useState(false);
     const [cancelReasonBulk, setCancelReasonBulk] = useState('');
     const [bulkCancelRunning, setBulkCancelRunning] = useState(false);
@@ -2922,7 +2938,7 @@ export default function OrderReport({ initialSpecialMode = false }) {
 
                 {/* Báo cáo đặc biệt: 4 tab làm việc, gộp đủ / tạm giữ / hết hàng */}
                 {specialMode && (
-                    <div className={`sticky top-[106px] z-30 border border-slate-200 rounded-2xl p-3 space-y-3 bg-white shadow-sm`}>
+                    <div ref={specialHeaderRef} className={`sticky top-[106px] z-30 border border-slate-200 rounded-2xl p-3 space-y-3 bg-white shadow-sm`}>
                         <div className="flex flex-wrap items-center justify-between gap-2">
                             <h3 className="text-lg font-bold tracking-tight text-slate-900">Báo cáo đặc biệt</h3>
                             <div className="flex flex-wrap items-center gap-2">
@@ -3042,8 +3058,9 @@ export default function OrderReport({ initialSpecialMode = false }) {
                     </div>
                 )}
 
-                {/* Filters & Actions Bar */}
-                <div className={`border border-slate-200 rounded-2xl p-5 space-y-4 sticky z-30 ${specialMode ? 'top-[248px]' : 'top-[106px]'} bg-white shadow-sm`}>
+                {/* Filters & Actions Bar — o che do dac biet thi dinh ngay
+                    duoi card header dac biet (top do that, khong hardcode) */}
+                <div className={`border border-slate-200 rounded-2xl p-5 space-y-4 sticky z-30 ${specialMode ? '' : 'top-[106px]'} bg-white shadow-sm`} style={specialMode ? { top: `${106 + specialHeaderHeight}px` } : undefined}>
                     <div className="flex flex-wrap items-center justify-between gap-4">
                         <div className="flex flex-wrap items-center gap-3 flex-1">
                             {/* Search Inputs */}
