@@ -1,5 +1,6 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
 import { supabase } from '../lib/supabase';
+import { fetchAllRows } from '../lib/fetchAllRows';
 import { Search, ChevronLeft, ChevronRight, Loader2, Package, Copy, FileDown, Pencil, ScanLine, X, Volume2, VolumeX, RefreshCcw } from 'lucide-react';
 import { mapReturnProduct, buildInventoryIndex } from '../lib/tiktokProductMap';
 import { loadShopNames, shopDisplayName } from '../lib/shopNames';
@@ -738,6 +739,8 @@ export default function BaoCaoHoanChuaNhan() {
   const [partialMissing, setPartialMissing] = useState(false);
   const [manualChecks, setManualChecks] = useState(new Map());
   const [manualMissing, setManualMissing] = useState(false);
+  const [partialReloading, setPartialReloading] = useState(false);
+  const [partialReloadMsg, setPartialReloadMsg] = useState('');
   // Đơn gốc đang hoàn 71/74 + bảng check hãng/nhận hàng của chúng
   // (order_carrier_checks: order_id, carrier_status, received_status).
   // Bảng chưa có (migration chưa chạy) thì map rỗng + ghi chú, không sập trang.
@@ -1009,41 +1012,66 @@ export default function BaoCaoHoanChuaNhan() {
   }, []);
 
   // Nạp đơn hoàn 1 phần (type 16, bảng riêng partial_return_orders) +
-  // bảng kiểm nhận tay (1 lần lúc mở trang). Bảng chưa có (migration chạy
-  // trước khi go-live) thì trang vẫn chạy bình thường với danh sách rỗng +
-  // ghi chú nhỏ, không sập trang.
+  // bảng kiểm nhận tay (1 lần lúc mở trang + nút "Cập nhật lại"). Bảng
+  // chưa có (migration chạy trước khi go-live) thì trang vẫn chạy bình
+  // thường với danh sách rỗng + ghi chú nhỏ, không sập trang.
+  // Chia trang qua fetchAllRows: Supabase cắt âm thầm ở 1.000 dòng/lần
+  // gọi nên nạp 1 lần sẽ thiếu (12/2026: partial 1.545 dòng, tick tay
+  // 1.674 dòng — đều quá 1.000).
+  async function loadPartialData(aliveRef) {
+    const alive = () => !aliveRef || aliveRef.current;
+    let partialCount = 0;
+    let manualCount = 0;
+    try {
+      const data = await fetchAllRows(supabase, 'partial_return_orders', 'id, original_order_id, original_ecom_order_id');
+      partialCount = (data || []).length;
+      if (alive()) { setPartialRows(data || []); setPartialMissing(false); }
+    } catch (e) {
+      console.error('Lỗi nạp đơn hoàn 1 phần:', e);
+      if (alive()) {
+        setPartialRows([]);
+        setPartialMissing(true);
+      }
+    }
+    try {
+      // select('*') nên cột carrier_status (migration 20261110) tự về
+      // cùng received_status/received_date khi cột đã có; chưa chạy
+      // migration thì các dòng chỉ thiếu carrier_status (hiển thị trống).
+      const data = await fetchAllRows(supabase, 'return_receipt_checks', '*');
+      const m = new Map();
+      (data || []).forEach((r) => { if (r.return_id) m.set(String(r.return_id), r); });
+      manualCount = m.size;
+      if (alive()) { setManualChecks(m); setManualMissing(false); }
+    } catch (e) {
+      console.error('Lỗi nạp kiểm nhận tay:', e);
+      if (alive()) { setManualChecks(new Map()); setManualMissing(true); }
+    }
+    return { partialCount, manualCount };
+  }
   useEffect(() => {
-    let alive = true;
-    (async () => {
-      try {
-        const { data, error: err } = await supabase
-          .from('partial_return_orders')
-          .select('id, original_order_id, original_ecom_order_id');
-        if (err) throw err;
-        if (alive) { setPartialRows(data || []); setPartialMissing(false); }
-      } catch (e) {
-        console.error('Lỗi nạp đơn hoàn 1 phần:', e);
-        if (alive) {
-          setPartialRows([]);
-          setPartialMissing(true);
-        }
-      }
-      try {
-        // select('*') nên cột carrier_status (migration 20261110) tự về
-        // cùng received_status/received_date khi cột đã có; chưa chạy
-        // migration thì các dòng chỉ thiếu carrier_status (hiển thị trống).
-        const { data, error: err } = await supabase.from('return_receipt_checks').select('*');
-        if (err) throw err;
-        const m = new Map();
-        (data || []).forEach((r) => { if (r.return_id) m.set(String(r.return_id), r); });
-        if (alive) { setManualChecks(m); setManualMissing(false); }
-      } catch (e) {
-        console.error('Lỗi nạp kiểm nhận tay:', e);
-        if (alive) { setManualChecks(new Map()); setManualMissing(true); }
-      }
-    })();
-    return () => { alive = false; };
+    const aliveRef = { current: true };
+    loadPartialData(aliveRef);
+    return () => { aliveRef.current = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Nút "Cập nhật lại" trong ô đơn 1 phần: nạp lại đơn 1 phần + kiểm
+  // nhận tay + check đơn 71/74 để đơn mới về trong ngày biến khỏi mục
+  // chưa nhận mà không cần tải lại trang.
+  async function handleReloadPartialData() {
+    if (partialReloading) return;
+    setPartialReloading(true);
+    setPartialReloadMsg('');
+    try {
+      const { partialCount, manualCount } = await loadPartialData(null);
+      await fetchCarrierChecks();
+      setPartialReloadMsg(`Đã cập nhật: ${partialCount} đơn hoàn 1 phần, ${manualCount} lượt tick nhận tay, ${carrierChecks.size} check đơn 71/74.`);
+    } catch (e) {
+      setPartialReloadMsg('Cập nhật thất bại: ' + (e.message || e));
+    } finally {
+      setPartialReloading(false);
+    }
+  }
 
   // Nạp đơn gốc đang hoàn 71/74 (toàn bộ, không lọc ngày — quét/check là
   // việc nhận hàng thực tế) + bảng order_carrier_checks (1 lần lúc mở
@@ -1117,8 +1145,7 @@ export default function BaoCaoHoanChuaNhan() {
   }
   async function fetchCarrierChecks() {
     try {
-      const { data, error } = await supabase.from('order_carrier_checks').select('*');
-      if (error) throw error;
+      const data = await fetchAllRows(supabase, 'order_carrier_checks', '*');
       const m = new Map();
       (data || []).forEach((r) => { if (r.order_id) m.set(String(r.order_id), r); });
       setCarrierChecks(m);
@@ -3059,6 +3086,21 @@ export default function BaoCaoHoanChuaNhan() {
         {manualMissing && (
           <p className="text-xs text-amber-700 mt-2">Chưa tải được dữ liệu kiểm nhận tay (bảng return_receipt_checks chưa có hoặc chưa có quyền đọc) — các đơn tạm xếp hết vào nhóm đang chờ, phần sửa tay sẽ báo lỗi cho đến khi bảng được tạo.</p>
         )}
+        {/* Ô cập nhật đơn hoàn 1 phần: số đã nạp + nút nạp lại */}
+        <div className="mt-3 flex flex-wrap items-center gap-3 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3">
+          <p className="text-xs text-slate-600 font-medium">
+            Đã nạp <strong className="text-slate-900">{partialRows.length}</strong> đơn hoàn 1 phần · <strong className="text-slate-900">{manualChecks.size}</strong> lượt tick nhận tay · <strong className="text-slate-900">{carrierChecks.size}</strong> check đơn 71/74. Đơn nào đã có đơn 1 phần (hoặc đã tick nhận) sẽ tự biến khỏi các mục chưa nhận.
+          </p>
+          <button
+            type="button"
+            onClick={handleReloadPartialData}
+            disabled={partialReloading}
+            className="ml-auto px-3 py-2 bg-white border border-slate-300 text-slate-700 text-xs font-bold rounded-lg hover:bg-slate-100 transition cursor-pointer disabled:opacity-50 flex items-center gap-1.5"
+          >
+            {partialReloading ? <Loader2 size={14} className="animate-spin" /> : <RefreshCcw size={14} />} Cập nhật lại
+          </button>
+          {partialReloadMsg && <p className="text-xs text-slate-500 font-medium w-full">{partialReloadMsg}</p>}
+        </div>
         {/* Tiêu đề bảng gộp vào cụm lọc: dính cùng cụm lọc, cột theo đúng % của colgroup */}
         <div className="-mx-6 -mb-6 mt-4 grid bg-slate-900 text-slate-100 rounded-b-2xl overflow-hidden" style={{ gridTemplateColumns: gridCols }}>
           {COLS.map((col) => (
