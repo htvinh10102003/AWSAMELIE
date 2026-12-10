@@ -300,6 +300,15 @@ function bucketNameOfItem(it) {
   if (isWaitingItem(it)) return 'waiting';
   return null;
 }
+// Nhãn "Nhóm" cho Excel (đơn gốc 71/74): B / C / R / Đang chờ.
+function bucketLabelOfItem(it) {
+  const b = bucketNameOfItem(it);
+  if (b === 'B') return 'ĐVVC đã giao chưa thấy hàng';
+  if (b === 'C') return 'Chưa check hãng >4 ngày';
+  if (b === 'R') return 'Hãng báo chưa giao >4 ngày';
+  if (b === 'waiting') return 'Đang chờ hàng về';
+  return it.receivedStatus === 'Đã nhận' ? 'Đã nhận' : '';
+}
 // Nhãn "Nhóm" cho Excel (chỉ đơn trả): đã nhận / B / C / R / Đang chờ.
 // "Đã nhận" gộp 2 tín hiệu (Vinh 16:02): có đơn hoàn 1 phần HOẶC đã
 // quét/tick nhận — 1 đơn chỉ tính 1 nhãn (không cộng đôi).
@@ -775,11 +784,13 @@ export default function BaoCaoHoanChuaNhan() {
   const [uniPlatform, setUniPlatform] = useState('');
   const [uniShop, setUniShop] = useState('');
   const [uniProduct, setUniProduct] = useState('');
-  // Khoảng ngày tạo của mục: mặc định 30 ngày gần nhất; người dùng nới
-  // rộng ô ngày để tải thêm đơn cũ hơn (tải lại theo khoảng này — chỉ
-  // áp cho đơn trả; đơn 71/74 tải hết, lọc ngày ở client).
-  const [uniCrtFrom, setUniCrtFrom] = useState(() => addDaysStr(vnTodayStr(), -30));
-  const [uniCrtTo, setUniCrtTo] = useState(() => vnTodayStr());
+  // Khoảng ngày tạo của mục: mặc định để trống = không lọc theo ngày
+  // tạo (12/2026: mặc định 30 ngày gần nhất giấu mất đơn cũ — ô B hiện
+  // 178 mà danh sách chỉ còn 1 — vì số trên ô tính theo bộ lọc trên,
+  // còn danh sách lọc thêm khoảng này). Lọc hoàn toàn ở client, không
+  // tải lại dữ liệu.
+  const [uniCrtFrom, setUniCrtFrom] = useState('');
+  const [uniCrtTo, setUniCrtTo] = useState('');
   const [uniMoneyMin, setUniMoneyMin] = useState('');
   const [uniMoneyMax, setUniMoneyMax] = useState('');
   // Tick hàng loạt trong từng mục (chỉ owner): tập key đã chọn, riêng từng mục.
@@ -1372,13 +1383,8 @@ export default function BaoCaoHoanChuaNhan() {
     waitingMoney: bucketMoney(waitingItems),
   }), [allRows, groups, bucketBItems, bucketCItems, bucketRItems, waitingItems]);
 
-  // Số đơn thực xuất ra Excel (tập đã lọc, chưa có đơn hoàn 1 phần) —
-  // dùng cho nhãn nút Tải Excel (trước đây nhãn ghi sai số đơn "Đang chờ").
-  const exportRowCount = useMemo(
-    () => allRows.filter((r) => !hasPartial(r)).length,
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [allRows, partialOriginalIds, partialAppOrderIdsNoR],
-  );
+  // (Số đơn xuất Excel theo tab đang chọn — xem exportItems bên dưới,
+  // sau filteredBuckets.)
 
   // --- Bộ lọc gọn dùng chung cho 4 mục (client-side, trên checkItems) ---
   // Đổi bất kỳ lọc nào cũng về trang 1 ở cả 4 mục (qua setUniFilter / Xóa lọc).
@@ -1455,10 +1461,24 @@ export default function BaoCaoHoanChuaNhan() {
   }, [allTabItems, receivedTabItems, bucketBItems, bucketCItems, bucketRItems, waitingItems, uniSearch, uniPlatform, uniShop, uniProduct, uniCrtFrom, uniCrtTo, uniMoneyMin, uniMoneyMax, inventoryIndex]);
   function clearUniFilters() {
     setUniSearch(''); setUniPlatform(''); setUniShop(''); setUniProduct('');
-    // "Xóa lọc" về lại mặc định: chỉ 30 ngày gần nhất (không để trống = tải hết).
-    setUniCrtFrom(addDaysStr(vnTodayStr(), -30)); setUniCrtTo(vnTodayStr());
+    // "Xóa lọc" về lại mặc định: ngày tạo để trống (không lọc theo ngày tạo).
+    setUniCrtFrom(''); setUniCrtTo('');
     setUniMoneyMin(''); setUniMoneyMax(''); setPageB(1); setPageC(1); setPageR(1); setPageWaiting(1); setPageAll(1); setPageReceived(1);
   }
+
+  // Tập xuất Excel = đúng tab đang chọn (đã áp lọc gọn bên dưới) — bấm
+  // ô nào thì nút Tải Excel xuất đúng tập đó, không còn xuất cố định
+  // toàn bộ đơn chưa nhận. Nhãn nút + tên file ghi rõ tab.
+  const EXPORT_TAB_LABEL = { all: 'Tất cả', received: 'Đã nhận', B: 'Hãng đã giao', C: 'Chưa check hãng', R: 'Hãng chưa giao', waiting: 'Đang chờ' };
+  const exportItems = useMemo(() => {
+    if (activeTab === 'received') return filteredBuckets.received;
+    if (activeTab === 'B') return filteredBuckets.B;
+    if (activeTab === 'C') return filteredBuckets.C;
+    if (activeTab === 'R') return filteredBuckets.R;
+    if (activeTab === 'waiting') return filteredBuckets.waiting;
+    return filteredBuckets.all;
+  }, [activeTab, filteredBuckets]);
+  const exportRowCount = exportItems.length;
 
   function showToast(msg) {
     setToast(msg);
@@ -1501,20 +1521,47 @@ export default function BaoCaoHoanChuaNhan() {
     await copyTextList(orders.map((o) => String(o.carrier_code || '').trim()), label);
   }
 
-  // Tải Excel: 1 file gộp cả 2 nhóm chưa nhận, mỗi đơn 1 dòng, đủ hết cột.
+  // Tải Excel theo tab đang chọn (exportItems): mỗi item 1 dòng, đủ
+  // hết cột. Đơn trả dùng đủ cột như trước; đơn gốc 71/74 chỉ có mã
+  // đơn gốc / mã vận đơn / kênh / trạng thái Nhanh / trạng thái hãng /
+  // trạng thái nhận (bảng order_carrier_checks không có cột ngày), các
+  // cột còn lại để trống.
   async function handleExportExcel() {
-    // Phạm vi xuất = tập đã lọc của trang (chưa có đơn hoàn 1 phần —
-    // chỉ đơn trả; đơn gốc 71/74 không nằm trong tập này nên không xuất
-    // ở đây); cột Nhóm dùng chung vị từ phân hoạch B/C/R/Đang chờ.
-    const rows = allRows.filter((r) => !hasPartial(r));
+    const items = exportItems;
     const deps = checkDeps();
-    if (rows.length === 0) { setExportMsg('Không có dữ liệu để xuất.'); return; }
+    if (items.length === 0) { setExportMsg('Không có dữ liệu để xuất.'); return; }
     if (exporting) return;
     setExporting(true);
     setExportMsg('Đang tạo file Excel...');
     try {
       const XLSX = await import('xlsx');
-      const rowData = rows.map((r) => {
+      const rowData = items.map((it) => {
+        if (it.kind === 'order') {
+          const o = it.row;
+          const c = carrierChecks.get(String(o.id));
+          return {
+            'Mã vận đơn': String(o.carrier_code || '').trim(),
+            'Mã đơn trả': '',
+            'Mã đơn gốc': o.ecom_order_id || '',
+            'ID đơn Nhanh': String(o.id || ''),
+            'Sàn': CHANNEL_NAMES[String(o.sale_channel)] || '',
+            'Shop': '',
+            'Loại trả': '',
+            'Lý do': '',
+            'Trạng thái Nhanh': o.status === 71 ? 'Đang hoàn' : o.status === 74 ? 'Xác nhận hoàn' : `Trạng thái ${o.status}`,
+            'Trạng thái sàn': '',
+            'Tiền hoàn': 0,
+            'Ngày tạo': fmtDateTime(o.created_at),
+            'Ngày cập nhật': fmtDateTime(o.updated_at),
+            'Sản phẩm': '',
+            'Số lượng': '',
+            'Ngày hàng về': '',
+            'Trạng thái nhận': c?.received_status || '',
+            'Trạng thái hãng': c?.carrier_status || '',
+            'Nhóm': bucketLabelOfItem(it),
+          };
+        }
+        const r = it.row;
         const prods = productsOf(r);
         const first = prods[0];
         const mappedFirst = first ? mapReturnProduct(first.name, first.sku, inventoryIndex) : null;
@@ -1544,8 +1591,8 @@ export default function BaoCaoHoanChuaNhan() {
       const worksheet = XLSX.utils.json_to_sheet(rowData);
       const workbook = XLSX.utils.book_new();
       XLSX.utils.book_append_sheet(workbook, worksheet, 'DonHoanChuaNhan');
-      XLSX.writeFile(workbook, `unreceived-returns-${vnTodayStr().replaceAll('-', '')}.xlsx`);
-      setExportMsg(`Đã xuất ${rowData.length} đơn ra file Excel.`);
+      XLSX.writeFile(workbook, `unreceived-returns-${activeTab}-${vnTodayStr().replaceAll('-', '')}.xlsx`);
+      setExportMsg(`Đã xuất ${rowData.length} đơn (${EXPORT_TAB_LABEL[activeTab]}) ra file Excel.`);
     } catch (e) {
       console.error('Lỗi xuất Excel:', e);
       setExportMsg('Lỗi xuất Excel: ' + (e.message || e));
@@ -2832,7 +2879,7 @@ export default function BaoCaoHoanChuaNhan() {
           </div>
           <button onClick={clearUniFilters} className="px-4 py-2 bg-white border border-slate-300 text-sm font-bold rounded-xl hover:bg-slate-50 cursor-pointer">Xóa lọc</button>
         </div>
-        <p className="text-xs text-slate-500 mt-2">Đang hiện {tabFilteredCount} / {tabTotalCount} đơn trong tab đang chọn (đơn trả + đơn gốc 71/74). Các ô trên tính theo bộ lọc trên cùng — ô "Từ ngày tạo" bên dưới lọc thêm trong tab đang chọn, nới rộng để xem đơn cũ hơn.</p>
+        <p className="text-xs text-slate-500 mt-2">Đang hiện {tabFilteredCount} / {tabTotalCount} đơn trong tab đang chọn (đơn trả + đơn gốc 71/74). Các ô trên tính theo bộ lọc trên cùng — ô "Từ ngày tạo" bên dưới lọc thêm trong tab đang chọn (để trống là hiện hết).</p>
         {orders7174Error && <p className="text-xs text-red-600 mt-1">{orders7174Error}</p>}
         {origStatusError && <p className="text-xs text-amber-700 mt-1">Không kiểm tra được trạng thái đơn gốc — danh sách đang hiển thị theo luật tuổi + chưa nhận (chưa lọc đơn gốc ở 72).</p>}
         {carrierChecksMissing && <p className="text-xs text-amber-700 mt-1">Chưa tải được trạng thái check đơn 71/74 (bảng order_carrier_checks chưa có) — chạy migration 20261110_order_carrier_checks rồi tải lại trang để lưu trạng thái đơn 71/74.</p>}
@@ -3153,7 +3200,7 @@ export default function BaoCaoHoanChuaNhan() {
           disabled={exporting || exportRowCount === 0}
           className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-bold rounded-xl shadow-md disabled:opacity-50 cursor-pointer flex items-center gap-2"
         >
-          <FileDown size={16} /> {exporting ? 'Đang tạo file...' : `Tải Excel (${exportRowCount} đơn chưa nhận)`}
+          <FileDown size={16} /> {exporting ? 'Đang tạo file...' : `Tải Excel (${exportRowCount} đơn · ${EXPORT_TAB_LABEL[activeTab]})`}
         </button>
         {isOwner && (
           <button
