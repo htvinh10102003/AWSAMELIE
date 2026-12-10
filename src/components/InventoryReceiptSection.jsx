@@ -415,8 +415,9 @@ export default function InventoryReceiptSection({ canCreate = true }) {
         result = await runOcr(file);
       }
       const mismatchCount = (result.parsed?.rows || []).filter((r) => r.totalMismatch).length;
-      if (result.parsed && (result.parsed.rows.length === 0 || mismatchCount > 0)) {
-        setOcrProgress('Bản đọc đầu còn dòng lệch tổng — thử đọc lại với ảnh tương phản cao...');
+      const grandMismatch = result.parsed?.grandTotalMismatch === true;
+      if (result.parsed && (result.parsed.rows.length === 0 || mismatchCount > 0 || grandMismatch)) {
+        setOcrProgress('Bản đọc đầu còn dòng lệch tổng (hoặc tổng các dòng lệch với TỔNG trên phiếu) — thử đọc lại với ảnh tương phản cao...');
         try {
           const blob2 = await preprocessSlipImage(file, 'threshold');
           const result2 = await runOcr(blob2);
@@ -450,6 +451,7 @@ export default function InventoryReceiptSection({ canCreate = true }) {
             label: row.label,
             matchCount: l.matchCount,
             totalMismatch: row.totalMismatch,
+            repaired: l.repaired === true,
             // Dòng thiếu số thì size chỉ là đoán (không có tọa độ cột)
             // — bắt xác nhận tay trước khi thêm vào phiếu.
             sizeAmbiguous: l.sizeAmbiguous === true,
@@ -494,7 +496,7 @@ export default function InventoryReceiptSection({ canCreate = true }) {
       let next = [...prev];
       for (const l of ocrLines) {
         // Bỏ các cờ chỉ dùng lúc soát OCR, không đưa vào dòng phiếu.
-        const { sizeAmbiguous, sizeConfirmed, totalMismatch, ...clean } = l;
+        const { sizeAmbiguous, sizeConfirmed, totalMismatch, repaired, ...clean } = l;
         next = mergeLineInto(next, { ...clean, key: nextLineKey() });
       }
       return next;
@@ -553,6 +555,7 @@ export default function InventoryReceiptSection({ canCreate = true }) {
   const totalQty = lines.reduce((s, l) => s + (Number(l.quantity) || 0), 0);
   // Dòng OCR đoán sai cột size (thiếu số) mà chưa xác nhận tay.
   const unconfirmedSizeCount = ocrLines.filter((l) => l.sizeAmbiguous && !l.sizeConfirmed).length;
+  const repairedCount = ocrLines.filter((l) => l.repaired).length;
   const canApplyOcr = ocrLines.length > 0 && unconfirmedSizeCount === 0;
   const canSave = lines.length > 0 && lines.every((l) => l.product_id && Number(l.quantity) > 0) && !saving && !ocrBusy && (kind !== 'supplier' || !!supplierId);
   const actionLabel = direction === 'import' ? 'nhập kho' : 'xuất kho';
@@ -730,6 +733,7 @@ export default function InventoryReceiptSection({ canCreate = true }) {
                   Đã khớp {ocrLines.filter((l) => l.product_id).length}/{ocrLines.length} dòng theo tên SP (ưu tiên &quot;từ + số&quot;, số trơn khớp theo từ riêng, size chọn đúng 1 dòng).
                   {ocrTotalMismatch && <span className="text-amber-700 font-bold"> Có dòng tổng S+M+L lệch với cột Tổng trên phiếu — kiểm tra lại số lượng.</span>}
                   {unconfirmedSizeCount > 0 && <span className="text-amber-700 font-bold"> Còn {unconfirmedSizeCount} dòng chưa xác nhận size (máy không chắc số thuộc size nào) — chọn size ở cột Size rồi mới thêm.</span>}
+                  {repairedCount > 0 && <span className="text-amber-700 font-bold"> Có {repairedCount} dòng máy đã tự sửa số theo cột Tổng (vd 1→11) — kiểm tra lại trước khi thêm.</span>}
                 </p>
               </div>
               <div className="flex gap-2">
@@ -807,8 +811,8 @@ export default function InventoryReceiptSection({ canCreate = true }) {
                           step="1"
                           value={l.quantity}
                           onChange={(e) => updateOcrLine(l.key, { quantity: Number(e.target.value) || 0 })}
-                          title={l.totalMismatch ? 'Dòng này tổng S+M+L lệch với cột Tổng trên phiếu — kiểm tra lại số lượng' : ''}
-                          className={`w-16 text-xs font-bold px-2 py-1.5 border rounded-lg outline-none focus:border-emerald-600 text-center ${l.totalMismatch ? 'bg-amber-50 border-amber-400' : 'bg-white border-slate-200'}`}
+                          title={l.totalMismatch ? 'Dòng này tổng S+M+L lệch với cột Tổng trên phiếu — kiểm tra lại số lượng' : l.repaired ? 'Máy đã tự sửa số theo cột Tổng — kiểm tra lại' : ''}
+                          className={`w-16 text-xs font-bold px-2 py-1.5 border rounded-lg outline-none focus:border-emerald-600 text-center ${l.totalMismatch || l.repaired ? 'bg-amber-50 border-amber-400' : 'bg-white border-slate-200'}`}
                         />
                       </td>
                       <td className="px-3 py-2">

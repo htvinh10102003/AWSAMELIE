@@ -203,15 +203,36 @@ export const preprocessSlipPixels = (imageData, mode = 'contrast') => {
   return { data: out, width, height };
 };
 
-// Chọn bản parse OCR tốt hơn theo checksum S+M+L == Tổng: ít dòng
-// lệch tổng hơn thì thắng; hòa thì nhiều dòng hơn thắng.
+// Sửa lỗi đọc số kép (11 đọc thành 1, 33 đọc thành 3 — chữ in mỏng
+// + kẻ bảng làm tesseract nuốt mất 1 chữ số): nếu chỉ có ĐÚNG 1
+// cách nhân đôi 1 chữ số (ở số lượng hoặc ở tổng) làm S+M+L ==
+// Tổng thì áp dụng và đánh dấu repaired để người dùng kiểm tra lại.
+// Không sửa khi không có cách nào hoặc có nhiều hơn 1 cách.
+export const repairDoubledDigits = (quantities, total) => {
+  const vals = Object.entries(quantities || {});
+  const sum = vals.reduce((a, [, v]) => a + v, 0);
+  if (total === null || total === undefined || sum === total) return { quantities, total, repaired: false };
+  const fixes = [];
+  for (const [size, v] of vals) {
+    if (v >= 1 && v <= 9 && sum - v + v * 11 === total) fixes.push({ kind: 'qty', size, to: v * 11 });
+  }
+  if (total >= 1 && total <= 9 && sum === total * 11) fixes.push({ kind: 'total', to: total * 11 });
+  if (fixes.length !== 1) return { quantities, total, repaired: false };
+  const f = fixes[0];
+  if (f.kind === 'qty') return { quantities: { ...quantities, [f.size]: f.to }, total, repaired: true };
+  return { quantities, total: f.to, repaired: true };
+};
+
+// Chọn bản parse OCR tốt hơn: GIỮ ĐỦ DÒNG trước (thiếu dòng là mất
+// hẳn, không ai biết), ít dòng lệch tổng sau. Lịch sử: bản cũ chấm
+// mismatch*10 - rows nên trên phiếu 101 đã chọn bản threshold
+// (15 dòng, 1 lệch) thay vì contrast (17 dòng, 2 lệch) — làm mất
+// 2 dòng 784 + SYRRA.
 export const pickBetterOcrParse = (a, b) => {
-  const score = (p) => {
-    if (!p) return Infinity;
-    const mismatch = (p.rows || []).filter((r) => r.totalMismatch).length;
-    return mismatch * 10 - (p.rows || []).length;
-  };
-  return score(a) <= score(b) ? a : b;
+  const rows = (p) => (p?.rows || []).length;
+  const mismatch = (p) => (p?.rows || []).filter((r) => r.totalMismatch).length;
+  if (rows(a) !== rows(b)) return rows(a) > rows(b) ? a : b;
+  return mismatch(a) <= mismatch(b) ? a : b;
 };
 
 // parseOcrWords. ĐÃ KIỂM CHỨNG TRÊN ẢNH THẬT (2026-12-03): v7
@@ -307,6 +328,7 @@ export const parseOcrWords = (rawWords) => {
     if (totalX !== null) break;
   }
   const warnings = [];
+  let slipTotal = null; // số TỔNG cuối bảng, để đối chiếu tổng các dòng
   let columns = []; // [{size, x}]
   let headerY = -Infinity;
   if (sizeLine && bestSizeCount > 0) {
@@ -332,7 +354,11 @@ export const parseOcrWords = (rawWords) => {
       else labelWords.push(w);
     }
     let label = labelWords.map((w) => w.text).join(' ').trim();
-    if (labelWords.length > 0 && normUpper(labelWords[0].text) === 'TONG') continue; // dòng TỔNG cuối bảng
+    if (labelWords.length > 0 && normUpper(labelWords[0].text) === 'TONG') {
+      // Dòng TỔNG cuối bảng: lấy số để đối chiếu, không tính là dòng SP.
+      if (slipTotal === null && qtyWords.length > 0) slipTotal = qtyWords[qtyWords.length - 1].value;
+      continue;
+    }
     if (qtyWords.length === 0) continue; // dòng chữ thường (người giao/nhận...)
     const quantities = {};
     let total = null;
@@ -390,15 +416,26 @@ export const parseOcrWords = (rawWords) => {
     // Không có tọa độ cột (tesseract.js v7 không trả) thì gán số
     // theo thứ tự — dòng thiếu số sẽ gán sai cột, bắt xác nhận tay.
     const orderFallback = columns[0]?.x === null || columns[0]?.x === undefined;
+    // Tự sửa lỗi số kép theo cột Tổng (vd 11→1) khi chỉ có đúng 1
+    // cách sửa — vẫn đánh dấu repaired để kiểm tra lại.
+    const repaired = repairDoubledDigits(quantities, total);
     rows.push({
       label,
-      quantities,
-      total,
-      totalMismatch: total !== null && sumQty !== total,
+      quantities: repaired.quantities,
+      total: repaired.total,
+      totalMismatch: repaired.repaired ? false : (total !== null && sumQty !== total),
       sizeAmbiguous: orderFallback && Object.keys(quantities).length < columns.length,
+      repaired: repaired.repaired,
     });
   }
-  return { sizes: columns.map((c) => c.size), rows, warnings };
+  // Đối chiếu tổng các dòng với TỔNG trên phiếu: lệch là dấu hiệu
+  // mất dòng hoặc sai số — báo rõ để kiểm tra lại, đừng mất âm thầm.
+  const sumTotals = rows.reduce((s, r) => s + (r.total || 0), 0);
+  const grandTotalMismatch = slipTotal !== null && sumTotals !== slipTotal;
+  if (grandTotalMismatch) {
+    warnings.push(`Tổng các dòng đọc được là ${sumTotals}, phiếu ghi TỔNG ${slipTotal} (lệch ${slipTotal - sumTotals}) — kiểm tra lại, có thể thiếu dòng hoặc sai số.`);
+  }
+  return { sizes: columns.map((c) => c.size), rows, warnings, slipTotal, sumTotals, grandTotalMismatch };
 };
 
 // Phân tích TEXT thuần của OCR (tesseract.js v7 không trả tọa độ từ
@@ -425,6 +462,12 @@ export const parseOcrText = (text) => {
   const rawLines = String(text || '').split('\n').map((l) => l.trim()).filter((l) => l !== '');
   if (rawLines.length === 0) return { sizes: [], rows: [], warnings: ['Không đọc được chữ nào trong ảnh.'] };
   const warnings = [];
+  // Dòng TỔNG cuối bảng ("TONG 488", "TÓNG 487"): lấy số để đối chiếu.
+  let slipTotal = null;
+  for (const l of rawLines) {
+    const m = normUpper(l).match(/^TONG\D*(\d+)/);
+    if (m) { slipTotal = Number(m[1]); break; }
+  }
   // Hàng tiêu đề Size: dòng có >= 2 token là chữ cái size (S/M/L...).
   const hasSizeHeader = rawLines.some((l) => l.split(/\s+/).filter((t) => SIZE_SET.has(normUpper(t))).length >= 2);
   if (!hasSizeHeader) warnings.push('Không thấy hàng tiêu đề Size — số lượng gán theo thứ tự S/M/L, kiểm tra lại trước khi thêm.');
@@ -447,6 +490,11 @@ export const parseOcrText = (text) => {
       const v = parseOcrTextQty(tk);
       if (v !== null) { runNums.unshift({ idx: i, value: v }); continue; }
       if (ocrTokenHasDigit(tk)) continue; // số đọc lỗi: bỏ
+      // Token lạ NGẮN (≤2 ký tự, vd "bì", "I") nằm giữa các số:
+      // thường là 1 số lượng đọc lỗi — bỏ qua token đó thay vì bỏ
+      // cả dòng (phiếu 101: "18 13 bì 36" mất dòng 784, "1 I 2"
+      // mất dòng SYRRA). Từ dài hơn là chữ thật (tên/màu) → dừng.
+      if (tk.length <= 2) continue;
       break;
     }
     if (runNums.length === 0) continue;
@@ -508,9 +556,26 @@ export const parseOcrText = (text) => {
       quantities.L = nums[0];
       sizeAmbiguous = true;
     }
-    rows.push({ label, quantities, total, totalMismatch: pick.mismatch, sizeAmbiguous });
+    // Tự sửa lỗi số kép theo cột Tổng (vd 11→1, 33→3) khi chỉ có
+    // đúng 1 cách sửa — vẫn đánh dấu repaired để kiểm tra lại.
+    const repaired = repairDoubledDigits(quantities, total);
+    rows.push({
+      label,
+      quantities: repaired.quantities,
+      total: repaired.total,
+      totalMismatch: repaired.repaired ? false : pick.mismatch,
+      sizeAmbiguous,
+      repaired: repaired.repaired,
+    });
   }
-  return { sizes: ['S', 'M', 'L'], rows, warnings };
+  // Đối chiếu tổng các dòng với TỔNG trên phiếu: lệch là dấu hiệu
+  // mất dòng hoặc sai số — báo rõ để kiểm tra lại, đừng mất âm thầm.
+  const sumTotals = rows.reduce((s, r) => s + (r.total || 0), 0);
+  const grandTotalMismatch = slipTotal !== null && sumTotals !== slipTotal;
+  if (grandTotalMismatch) {
+    warnings.push(`Tổng các dòng đọc được là ${sumTotals}, phiếu ghi TỔNG ${slipTotal} (lệch ${slipTotal - sumTotals}) — kiểm tra lại, có thể thiếu dòng hoặc sai số.`);
+  }
+  return { sizes: ['S', 'M', 'L'], rows, warnings, slipTotal, sumTotals, grandTotalMismatch };
 };
 
 // Tách 1 dòng phiếu OCR thành từng dòng SP theo size + khớp tên SP.
@@ -531,6 +596,7 @@ export const expandSlipRowToLines = (row, products) => {
       matchCount: matches.length,
       sizeAmbiguous: row.sizeAmbiguous === true,
       totalMismatch: row.totalMismatch === true,
+      repaired: row.repaired === true,
     });
   }
   return lines;
