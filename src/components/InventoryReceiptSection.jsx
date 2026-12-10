@@ -11,7 +11,7 @@ import {
   parseSlipLabel, matchProductsByName, resolveFileCode,
   parseFileRows, parseOcrWords, extractOcrWords, parseOcrText, expandSlipRowToLines,
   buildReceiptProducts, receiptAction, validateReceiptLines,
-  sizeOfProductName,
+  sizeOfProductName, SLIP_SIZES, preprocessSlipPixels, pickBetterOcrParse,
 } from '../lib/inventoryReceipt';
 
 // Tab Nhập / Xuất kho — tạo phiếu nhập/xuất trên Nhanh.vn.
@@ -315,11 +315,13 @@ export default function InventoryReceiptSection({ canCreate = true }) {
   const getOcrWorker = async () => {
     if (ocrWorkerRef.current) return ocrWorkerRef.current;
     const Tesseract = await import('tesseract.js');
-    // 'eng' + PSM 4 (1 cột chữ): ĐÃ KIỂM CHỨNG trên ảnh phiếu thật
-    // (2026-12-03) — vie+eng đọc sai số lượng (68 thành 5), còn mặc
-    // định không đặt PSM thì bảng số liệu gần như không đọc được.
-    // Nhãn SP khớp theo từ + mã số Latin nên không cần tiếng Việt.
-    const worker = await Tesseract.createWorker('eng', undefined, {
+    // 'vie+eng' + PSM 4: ĐÃ KIỂM CHỨNG trên ảnh phiếu thật 102
+    // (2026-12-10) — sau tiền xử lý 2x + tương phản, vie+eng đọc số
+    // tốt hơn hẳn 'eng' (VERITY 12/10, 807 15, 801 18 đều đúng; 'eng'
+    // làm mất dòng 802, đọc 12/10 thành "[ER"). 'eng' chỉ dùng trước
+    // 2026-12-03 vì vie+eng đọc sai số trên 1 phiếu khác chưa qua
+    // tiền xử lý — sau tiền xử lý thì vie+eng thắng trên phiếu 102.
+    const worker = await Tesseract.createWorker('vie+eng', undefined, {
       logger: (m) => {
         if (!m || !m.status) return;
         const label = {
@@ -338,25 +340,93 @@ export default function InventoryReceiptSection({ canCreate = true }) {
     return worker;
   };
 
+  // Tiền xử lý ảnh phiếu trước OCR: phóng to 2x (cap 3000px cạnh dài)
+  // + xám + autocontrast, tùy chọn nhị phân hóa. Trả về Blob PNG.
+  // Lý do: chữ in mỏng + đường kẻ bảng làm tesseract đọc sai số
+  // (33→3, 18→1B, 12/10→"[ER" trên phiếu 102 khi đọc ảnh gốc).
+  const preprocessSlipImage = async (file, mode) => {
+    let bitmap = null;
+    try { bitmap = await createImageBitmap(file); } catch { bitmap = null; }
+    let img = bitmap;
+    let objectUrl = null;
+    if (!img) {
+      objectUrl = URL.createObjectURL(file);
+      img = await new Promise((resolve, reject) => {
+        const im = new Image();
+        im.onload = () => resolve(im);
+        im.onerror = reject;
+        im.src = objectUrl;
+      });
+    }
+    try {
+      const w0 = img.width, h0 = img.height;
+      const scale = Math.min(2, 3000 / Math.max(w0, h0));
+      const w = Math.max(1, Math.round(w0 * scale));
+      const h = Math.max(1, Math.round(h0 * scale));
+      const canvas = document.createElement('canvas');
+      canvas.width = w; canvas.height = h;
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(img, 0, 0, w, h);
+      const processed = preprocessSlipPixels(ctx.getImageData(0, 0, w, h), mode);
+      ctx.putImageData(new ImageData(processed.data, processed.width, processed.height), 0, 0);
+      const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
+      if (!blob) throw new Error('Không tạo được ảnh đã xử lý');
+      return blob;
+    } finally {
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+      if (bitmap && bitmap.close) bitmap.close();
+    }
+  };
+
   const handlePhotoUpload = async (e) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
     setOcrBusy(true);
-    setOcrProgress('Đang tải bộ đọc ảnh...');
+    setOcrProgress('Đang làm nét ảnh trước khi đọc...');
     setOcrWarnings([]);
     setOcrLines([]);
     setOcrTotalMismatch(false);
     try {
       const worker = await getOcrWorker();
-      const { data } = await worker.recognize(file);
-      // tesseract.js v7 không trả data.words (undefined) — trích từ
-      // qua extractOcrWords, không có tọa độ thì rớt về parseOcrText.
-      const words = extractOcrWords(data);
-      const parsed = words.length > 0 ? parseOcrWords(words) : parseOcrText(data.text || '');
-      const wordCount = words.length > 0
-        ? words.length
-        : String(data.text || '').split(/\s+/).filter(Boolean).length;
+      const runOcr = async (blob) => {
+        const { data } = await worker.recognize(blob);
+        // tesseract.js v7 không trả data.words (undefined) — trích từ
+        // qua extractOcrWords, không có tọa độ thì rớt về parseOcrText.
+        const words = extractOcrWords(data);
+        const parsed = words.length > 0 ? parseOcrWords(words) : parseOcrText(data.text || '');
+        const wordCount = words.length > 0
+          ? words.length
+          : String(data.text || '').split(/\s+/).filter(Boolean).length;
+        return { parsed, wordCount };
+      };
+      // Lượt 1: 2x + autocontrast. Nếu còn dòng lệch tổng (S+M+L ≠
+      // Tổng) hoặc 0 dòng thì thử lượt 2 (nhị phân hóa) rồi giữ bản
+      // ít lỗi hơn theo checksum.
+      let result = null;
+      let usedThreshold = false;
+      try {
+        const blob1 = await preprocessSlipImage(file, 'contrast');
+        result = await runOcr(blob1);
+      } catch (err) {
+        // Tiền xử lý lỗi (vd trình duyệt cũ): rớt về ảnh gốc.
+        result = await runOcr(file);
+      }
+      const mismatchCount = (result.parsed?.rows || []).filter((r) => r.totalMismatch).length;
+      if (result.parsed && (result.parsed.rows.length === 0 || mismatchCount > 0)) {
+        setOcrProgress('Bản đọc đầu còn dòng lệch tổng — thử đọc lại với ảnh tương phản cao...');
+        try {
+          const blob2 = await preprocessSlipImage(file, 'threshold');
+          const result2 = await runOcr(blob2);
+          if (pickBetterOcrParse(result.parsed, result2.parsed) === result2.parsed) {
+            result = result2;
+            usedThreshold = true;
+          }
+        } catch (err) { /* giữ bản lượt 1 */ }
+      }
+      const { parsed, wordCount } = result;
       setOcrWarnings(parsed.warnings || []);
       if (parsed.rows.length === 0) {
         setOcrProgress(`Đã đọc ảnh xong: ${wordCount} từ, 0 dòng sản phẩm. Thử chụp lại rõ hơn, thẳng và đủ sáng.`);
@@ -380,13 +450,18 @@ export default function InventoryReceiptSection({ canCreate = true }) {
             label: row.label,
             matchCount: l.matchCount,
             totalMismatch: row.totalMismatch,
+            // Dòng thiếu số thì size chỉ là đoán (không có tọa độ cột)
+            // — bắt xác nhận tay trước khi thêm vào phiếu.
+            sizeAmbiguous: l.sizeAmbiguous === true,
+            sizeConfirmed: l.sizeAmbiguous !== true,
           });
         }
       }
       setOcrLines(lines);
       setOcrTotalMismatch(mismatch);
       const matched = lines.filter((l) => l.product_id).length;
-      setOcrProgress(`Đã đọc ${wordCount} từ → ${parsed.rows.length} dòng trên phiếu → ${lines.length} dòng SP (khớp ${matched}/${lines.length}). Kiểm tra lại rồi bấm "Thêm vào phiếu".`);
+      const unconfirmed = lines.filter((l) => l.sizeAmbiguous && !l.sizeConfirmed).length;
+      setOcrProgress(`Đã đọc ${wordCount} từ → ${parsed.rows.length} dòng trên phiếu → ${lines.length} dòng SP (khớp ${matched}/${lines.length})${usedThreshold ? ' — bản đọc lại bằng ảnh tương phản cao ít lỗi hơn' : ''}. ${unconfirmed > 0 ? `Còn ${unconfirmed} dòng chưa xác nhận size — chọn size ở cột Size rồi mới thêm.` : 'Kiểm tra lại rồi bấm "Thêm vào phiếu".'}`);
     } catch (err) {
       setOcrWarnings([`Đọc ảnh thất bại: ${err.message || err}`]);
       setOcrProgress('Đọc ảnh thất bại — thử lại sau.');
@@ -399,7 +474,9 @@ export default function InventoryReceiptSection({ canCreate = true }) {
     setOcrLines((prev) => prev.map((l) => {
       if (l.key !== key) return l;
       const next = { ...l, ...patch };
-      if (patch.label !== undefined && productIndex) {
+      // Đổi size tay = đã xác nhận size cho dòng đoán sai cột.
+      if (patch.size !== undefined) next.sizeConfirmed = true;
+      if ((patch.label !== undefined || patch.size !== undefined) && productIndex) {
         const parsed = parseSlipLabel(next.label);
         const matches = matchProductsByName(productIndex, parsed, next.size);
         next.product = matches.length === 1 ? matches[0] : null;
@@ -416,7 +493,9 @@ export default function InventoryReceiptSection({ canCreate = true }) {
     setLines((prev) => {
       let next = [...prev];
       for (const l of ocrLines) {
-        next = mergeLineInto(next, { ...l, key: nextLineKey() });
+        // Bỏ các cờ chỉ dùng lúc soát OCR, không đưa vào dòng phiếu.
+        const { sizeAmbiguous, sizeConfirmed, totalMismatch, ...clean } = l;
+        next = mergeLineInto(next, { ...clean, key: nextLineKey() });
       }
       return next;
     });
@@ -472,6 +551,9 @@ export default function InventoryReceiptSection({ canCreate = true }) {
   };
 
   const totalQty = lines.reduce((s, l) => s + (Number(l.quantity) || 0), 0);
+  // Dòng OCR đoán sai cột size (thiếu số) mà chưa xác nhận tay.
+  const unconfirmedSizeCount = ocrLines.filter((l) => l.sizeAmbiguous && !l.sizeConfirmed).length;
+  const canApplyOcr = ocrLines.length > 0 && unconfirmedSizeCount === 0;
   const canSave = lines.length > 0 && lines.every((l) => l.product_id && Number(l.quantity) > 0) && !saving && !ocrBusy && (kind !== 'supplier' || !!supplierId);
   const actionLabel = direction === 'import' ? 'nhập kho' : 'xuất kho';
 
@@ -647,6 +729,7 @@ export default function InventoryReceiptSection({ canCreate = true }) {
                 <p className="text-xs text-slate-500 font-medium mt-0.5">
                   Đã khớp {ocrLines.filter((l) => l.product_id).length}/{ocrLines.length} dòng theo tên SP (ưu tiên &quot;từ + số&quot;, số trơn khớp theo từ riêng, size chọn đúng 1 dòng).
                   {ocrTotalMismatch && <span className="text-amber-700 font-bold"> Có dòng tổng S+M+L lệch với cột Tổng trên phiếu — kiểm tra lại số lượng.</span>}
+                  {unconfirmedSizeCount > 0 && <span className="text-amber-700 font-bold"> Còn {unconfirmedSizeCount} dòng chưa xác nhận size (máy không chắc số thuộc size nào) — chọn size ở cột Size rồi mới thêm.</span>}
                 </p>
               </div>
               <div className="flex gap-2">
@@ -657,10 +740,22 @@ export default function InventoryReceiptSection({ canCreate = true }) {
                 >
                   Hủy
                 </button>
+                {unconfirmedSizeCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setOcrLines((prev) => prev.map((l) => (l.sizeAmbiguous && !l.sizeConfirmed ? { ...l, sizeConfirmed: true } : l)))}
+                    title="Tôi đã đối chiếu với ảnh — giữ nguyên size máy đoán cho các dòng này"
+                    className="px-3 py-2 bg-amber-100 hover:bg-amber-200 border border-amber-300 text-amber-800 text-xs font-bold rounded-lg transition cursor-pointer"
+                  >
+                    Giữ nguyên gợi ý ({unconfirmedSizeCount})
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={applyOcrLines}
-                  className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-lg shadow transition cursor-pointer"
+                  disabled={!canApplyOcr}
+                  title={canApplyOcr ? '' : 'Còn dòng chưa xác nhận size — chọn size ở cột Size trước'}
+                  className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-lg shadow transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   Thêm vào phiếu
                 </button>
@@ -688,7 +783,23 @@ export default function InventoryReceiptSection({ canCreate = true }) {
                           className="w-full text-xs font-bold px-2 py-1.5 bg-white border border-slate-200 rounded-lg outline-none focus:border-emerald-600"
                         />
                       </td>
-                      <td className="px-3 py-2 font-bold">{l.size || '—'}</td>
+                      <td className="px-3 py-2 font-bold">
+                        {l.sizeAmbiguous && !l.sizeConfirmed ? (
+                          <span className="inline-flex items-center gap-1">
+                            <select
+                              value=""
+                              onChange={(e) => updateOcrLine(l.key, { size: e.target.value })}
+                              title={l.size ? `Máy không chắc số này thuộc size nào — chọn đúng size (máy đoán: ${l.size})` : 'Máy không chắc số này thuộc size nào — chọn đúng size'}
+                              className="text-xs font-bold px-2 py-1.5 bg-amber-50 border border-amber-400 rounded-lg outline-none focus:border-amber-600"
+                            >
+                              <option value="" disabled>Chọn size{ l.size ? ` (đoán: ${l.size})` : ''}</option>
+                              {SLIP_SIZES.map((s) => (<option key={s} value={s}>{s}</option>))}
+                            </select>
+                          </span>
+                        ) : (
+                          <span className={l.sizeAmbiguous ? 'text-amber-700' : ''}>{l.size || '—'}</span>
+                        )}
+                      </td>
                       <td className="px-3 py-2 text-center">
                         <input
                           type="number"
@@ -696,7 +807,8 @@ export default function InventoryReceiptSection({ canCreate = true }) {
                           step="1"
                           value={l.quantity}
                           onChange={(e) => updateOcrLine(l.key, { quantity: Number(e.target.value) || 0 })}
-                          className="w-16 text-xs font-bold px-2 py-1.5 bg-white border border-slate-200 rounded-lg outline-none focus:border-emerald-600 text-center"
+                          title={l.totalMismatch ? 'Dòng này tổng S+M+L lệch với cột Tổng trên phiếu — kiểm tra lại số lượng' : ''}
+                          className={`w-16 text-xs font-bold px-2 py-1.5 border rounded-lg outline-none focus:border-emerald-600 text-center ${l.totalMismatch ? 'bg-amber-50 border-amber-400' : 'bg-white border-slate-200'}`}
                         />
                       </td>
                       <td className="px-3 py-2">

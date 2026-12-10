@@ -168,6 +168,52 @@ const parseQtyWord = (t) => {
 };
 
 // Trích từ OCR (tesseract.js v7) ra mảng từ {text, bbox} cho
+// Tiền xử lý ảnh phiếu trước OCR (chạy trên canvas trong trình duyệt;
+// hàm thuần nên test được bằng Node với ImageData giả).
+// - Phóng to làm ở ngoài (canvas drawImage 2x, cap 3000px cạnh dài);
+//   ở đây chỉ xử lý điểm ảnh.
+// - 'contrast': xám + kéo dãn histogram (autocontrast, min→0, max→255);
+//   ảnh đã tương phản cao (span < 30) thì giữ nguyên để khỏi khuếch
+//   đại nhiễu.
+// - 'threshold': như 'contrast' rồi nhị phân hóa tại 160.
+// ĐÃ KIỂM CHỨNG TRÊN ẢNH THẬT (2026-12-10, phiếu xuất kho số 102,
+// 15 dòng, tổng 487): không xử lý + 'eng' chỉ đúng 3/15 dòng, mất
+// dòng 802; 2x + autocontrast + 'vie+eng' đúng 12/15; 2x + threshold
+// + 'vie+eng' đúng 14/15 (chỉ sai tổng dòng 803: 33→3).
+export const preprocessSlipPixels = (imageData, mode = 'contrast') => {
+  const { data, width, height } = imageData;
+  const n = width * height;
+  const gray = new Uint8ClampedArray(n);
+  let min = 255, max = 0;
+  for (let i = 0; i < n; i++) {
+    const v = Math.round(0.299 * data[i * 4] + 0.587 * data[i * 4 + 1] + 0.114 * data[i * 4 + 2]);
+    gray[i] = v;
+    if (v < min) min = v;
+    if (v > max) max = v;
+  }
+  const out = new Uint8ClampedArray(data.length);
+  const span = max - min;
+  for (let i = 0; i < n; i++) {
+    let v = gray[i];
+    if (span >= 30) v = Math.round(((v - min) / span) * 255);
+    if (mode === 'threshold') v = v > 160 ? 255 : 0;
+    const o = i * 4;
+    out[o] = v; out[o + 1] = v; out[o + 2] = v; out[o + 3] = 255;
+  }
+  return { data: out, width, height };
+};
+
+// Chọn bản parse OCR tốt hơn theo checksum S+M+L == Tổng: ít dòng
+// lệch tổng hơn thì thắng; hòa thì nhiều dòng hơn thắng.
+export const pickBetterOcrParse = (a, b) => {
+  const score = (p) => {
+    if (!p) return Infinity;
+    const mismatch = (p.rows || []).filter((r) => r.totalMismatch).length;
+    return mismatch * 10 - (p.rows || []).length;
+  };
+  return score(a) <= score(b) ? a : b;
+};
+
 // parseOcrWords. ĐÃ KIỂM CHỨNG TRÊN ẢNH THẬT (2026-12-03): v7
 // KHÔNG trả data.words/data.lines (undefined) và data.layoutBlocks /
 // data.hocr / data.tsv / data.blocks đều null — chỉ còn data.text.
@@ -341,11 +387,15 @@ export const parseOcrWords = (rawWords) => {
     }
     if (Object.keys(quantities).length === 0 && total === null) continue;
     const sumQty = Object.values(quantities).reduce((a, b) => a + b, 0);
+    // Không có tọa độ cột (tesseract.js v7 không trả) thì gán số
+    // theo thứ tự — dòng thiếu số sẽ gán sai cột, bắt xác nhận tay.
+    const orderFallback = columns[0]?.x === null || columns[0]?.x === undefined;
     rows.push({
       label,
       quantities,
       total,
       totalMismatch: total !== null && sumQty !== total,
+      sizeAmbiguous: orderFallback && Object.keys(quantities).length < columns.length,
     });
   }
   return { sizes: columns.map((c) => c.size), rows, warnings };
@@ -440,6 +490,11 @@ export const parseOcrText = (text) => {
     const { nums, label } = pick;
     const total = nums[nums.length - 1];
     const quantities = {};
+    // Không có tọa độ cột nên cột size chỉ là đoán khi thiếu số:
+    // - đủ 4 số (S/M/L/Tổng) → chắc chắn.
+    // - 3 số có "|" giữa 2 số đầu → có bằng chứng cột S trống (M/L).
+    // - còn lại (3 số không "|", 2 số) → đoán, bắt xác nhận tay.
+    let sizeAmbiguous = false;
     if (nums.length === 4) {
       quantities.S = nums[0]; quantities.M = nums[1]; quantities.L = nums[2];
     } else if (nums.length === 3) {
@@ -448,11 +503,12 @@ export const parseOcrText = (text) => {
       const i1 = runNums[runNums.length - 2].idx;
       const pipeBetween = tokens.slice(i0 + 1, i1).some((t) => t === '|');
       if (pipeBetween) { quantities.M = nums[0]; quantities.L = nums[1]; }
-      else { quantities.S = nums[0]; quantities.M = nums[1]; }
-    } else { // 2 số: 1 size + Tổng
+      else { quantities.S = nums[0]; quantities.M = nums[1]; sizeAmbiguous = true; }
+    } else { // 2 số: 1 size + Tổng — gán L chỉ là đoán
       quantities.L = nums[0];
+      sizeAmbiguous = true;
     }
-    rows.push({ label, quantities, total, totalMismatch: pick.mismatch });
+    rows.push({ label, quantities, total, totalMismatch: pick.mismatch, sizeAmbiguous });
   }
   return { sizes: ['S', 'M', 'L'], rows, warnings };
 };
@@ -473,6 +529,8 @@ export const expandSlipRowToLines = (row, products) => {
       quantity: qty,
       product: matches.length === 1 ? matches[0] : null,
       matchCount: matches.length,
+      sizeAmbiguous: row.sizeAmbiguous === true,
+      totalMismatch: row.totalMismatch === true,
     });
   }
   return lines;
