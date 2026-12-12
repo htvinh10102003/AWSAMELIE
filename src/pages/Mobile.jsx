@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Navigate, useNavigate } from 'react-router-dom';
-import { Printer, AlertTriangle, MapPin, Search, ScanLine, Settings, ClipboardList, RefreshCw, Package, PackageCheck, Pencil, X, LogOut, Lock, Bell, FileSpreadsheet, User, Clock, Check } from 'lucide-react';
+import { Printer, AlertTriangle, MapPin, Search, ScanLine, Settings, ClipboardList, RefreshCw, Package, PackageCheck, Pencil, X, LogOut, Lock, Bell, FileSpreadsheet, User, Clock, Check, Palette, ShieldCheck, ScrollText, Wifi } from 'lucide-react';
 import { readBarcodesFromImageData, setZXingModuleOverrides } from 'zxing-wasm/reader';
 import zxingReaderWasmUrl from 'zxing-wasm/reader/zxing_reader.wasm?url';
-import { supabase } from '../lib/supabase';
+import { supabase, SUPABASE_URL, SUPABASE_ANON_KEY } from '../lib/supabase';
 import { getUserRole, isAdminRole, roleLabel } from '../lib/roles';
-import { getExtraGrants, hasPermission, isOwnerUser } from '../lib/permissions';
+import { getExtraGrants, hasPermission, isOwnerUser, PERMISSIONS, effectivePermissions } from '../lib/permissions';
 import { sessionRevokedKey, isRevokedAfterLogin } from '../lib/session';
 import { reportPresence, recordLoginHistory } from '../lib/presence';
 import { getMaintenanceMode, setMaintenanceMode } from '../lib/maintenance';
@@ -307,6 +307,20 @@ export default function Mobile() {
     const [maintenanceOn, setMaintenanceOn] = useState(false);
     const [maintenanceLoading, setMaintenanceLoading] = useState(false);
     const [maintenanceMsg, setMaintenanceMsg] = useState('');
+    // Cài đặt mở rộng (12/12): đồng bộ nhanh, giao diện lễ, quyền của tôi,
+    // nhật ký gần đây, kiểm tra kết nối.
+    const [syncOrdersLoading, setSyncOrdersLoading] = useState(false);
+    const [syncOrdersMsg, setSyncOrdersMsg] = useState('');
+    const [syncReturnsLoading, setSyncReturnsLoading] = useState(false);
+    const [syncReturnsMsg, setSyncReturnsMsg] = useState('');
+    const [themeSaving, setThemeSaving] = useState(false);
+    const [themeMsg, setThemeMsg] = useState('');
+    const [showMyPerms, setShowMyPerms] = useState(false);
+    const [mobileLogs, setMobileLogs] = useState(null);
+    const [mobileLogsLoading, setMobileLogsLoading] = useState(false);
+    const [mobileLogsMsg, setMobileLogsMsg] = useState('');
+    const [connInfo, setConnInfo] = useState(null);
+    const [connLoading, setConnLoading] = useState(false);
 
     const user = session?.user || null;
     const role = getUserRole(user);
@@ -787,8 +801,8 @@ export default function Mobile() {
     const loadSettings = async () => {
         setSettingsLoaded(true);
         try {
-            if (isOwner) {
-                setMaintenanceOn(await getMaintenanceMode());
+            if (isOwner) setMaintenanceOn(await getMaintenanceMode());
+            if (hasPermission(user, 'admin.notifications')) {
                 const { data } = await supabase.from('system_configs').select('key, value').in('key', ['global_banner', 'global_notification']);
                 data?.forEach(row => {
                     try {
@@ -865,6 +879,79 @@ export default function Mobile() {
             }
         } catch (err) { setMsg('Lỗi kết nối: ' + err.message); }
         setLoadingFn(false);
+    };
+
+    // --- Cài đặt mở rộng (12/12) ---
+    const edgeHeaders = async () => {
+        const { data: { session: s } } = await supabase.auth.getSession();
+        return { 'Content-Type': 'application/json', 'Authorization': `Bearer ${s?.access_token || ''}`, 'apikey': SUPABASE_ANON_KEY };
+    };
+
+    const handleSyncOrdersMobile = async () => {
+        setSyncOrdersLoading(true); setSyncOrdersMsg('Đang kéo đơn từ Nhanh (3 ngày gần nhất)...');
+        try {
+            const res = await fetch(`${SUPABASE_URL}/functions/v1/sync-nhanh`, { method: 'POST', headers: await edgeHeaders(), body: JSON.stringify({ daysToSync: 3 }) });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok || !data.success) throw new Error(data.error || data.message || 'Lỗi máy chủ');
+            setSyncOrdersMsg(`Đồng bộ xong ${data.totalSynced ?? 0} đơn hàng.`);
+            fetchAllocation();
+        } catch (err) { setSyncOrdersMsg('Lỗi: ' + err.message); }
+        finally { setSyncOrdersLoading(false); }
+    };
+
+    const handleSyncReturnsMobile = async () => {
+        setSyncReturnsLoading(true); setSyncReturnsMsg('Đang kéo đơn hoàn từ Nhanh (30 ngày gần nhất)...');
+        try {
+            const vnDateStr = (offsetDays) => {
+                const d = new Date(Date.now() + 7 * 3600 * 1000 + offsetDays * 86400 * 1000);
+                return `${d.getUTCFullYear()}-${pad2(d.getUTCMonth() + 1)}-${pad2(d.getUTCDate())}`;
+            };
+            const res = await fetch(`${SUPABASE_URL}/functions/v1/sync-ecom-returns`, { method: 'POST', headers: await edgeHeaders(), body: JSON.stringify({ fromDate: vnDateStr(-30), toDate: vnDateStr(0) }) });
+            const data = await res.json().catch(() => ({}));
+            const perPlatform = Array.isArray(data.platforms) ? data.platforms.map((p) => `${p.platformName}: ${p.synced || 0}`).join(', ') : '';
+            if (!res.ok) throw new Error(`Kéo được ${data.syncedCount || 0} đơn nhưng gián đoạn${perPlatform ? ` (${perPlatform})` : ''}`);
+            setSyncReturnsMsg(`Đồng bộ xong ${data.syncedCount || 0} đơn hoàn${perPlatform ? ` (${perPlatform})` : ''}.`);
+        } catch (err) { setSyncReturnsMsg('Lỗi: ' + err.message); }
+        finally { setSyncReturnsLoading(false); }
+    };
+
+    const handleToggleThemeMobile = async (key, next) => {
+        setThemeSaving(true); setThemeMsg('');
+        try {
+            const { error } = await supabase.from('system_configs').upsert([{ key, value: String(next) }], { onConflict: 'key' });
+            if (error) throw error;
+            if (key === 'tet_theme_enabled') setTetEnabled(next);
+            if (key === 'christmas_theme_enabled') setChristmasEnabled(next);
+            setThemeMsg(next ? 'Đã bật giao diện lễ cho toàn hệ thống.' : 'Đã tắt giao diện lễ.');
+        } catch (err) { setThemeMsg('Lỗi: ' + err.message); }
+        finally { setThemeSaving(false); }
+    };
+
+    const loadMobileLogs = async () => {
+        setMobileLogsLoading(true); setMobileLogsMsg('');
+        try {
+            const res = await fetch(`${SUPABASE_URL}/functions/v1/manage-users`, { method: 'POST', headers: await edgeHeaders(), body: JSON.stringify({ action: 'action_logs', logLimit: 15, logOffset: 0 }) });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) throw new Error(data.error || 'Lỗi máy chủ');
+            setMobileLogs(data.logs || []);
+        } catch (err) { setMobileLogsMsg('Lỗi: ' + err.message); }
+        finally { setMobileLogsLoading(false); }
+    };
+
+    const checkConnection = async () => {
+        setConnLoading(true);
+        const started = Date.now();
+        try {
+            const { error } = await supabase.from('system_configs').select('key').limit(1);
+            if (error) throw error;
+            const pingMs = Date.now() - started;
+            let lastOrder = '';
+            const { data: latest } = await supabase.from('orders').select('created_at').order('created_at', { ascending: false }).limit(1);
+            if (latest?.[0]?.created_at) lastOrder = fmtVnCreated(latest[0].created_at);
+            setConnInfo({ ok: true, pingMs, lastOrder, checkedAt: new Date().toLocaleTimeString('vi-VN') });
+        } catch (err) {
+            setConnInfo({ ok: false, message: err.message, checkedAt: new Date().toLocaleTimeString('vi-VN') });
+        } finally { setConnLoading(false); }
     };
 
     const handleChangePassword = async (e) => {
@@ -1270,7 +1357,87 @@ export default function Mobile() {
                             {sheetPrintMsg && <div className="text-sm font-medium text-slate-700">{sheetPrintMsg}</div>}
                         </Section>
 
-                        {isOwner && (
+                        <Section icon={RefreshCw} title="Đồng bộ nhanh">
+                            {hasPermission(user, 'sync.trigger') ? (
+                                <button onClick={handleSyncOrdersMobile} disabled={syncOrdersLoading} className="w-full py-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-sm font-bold disabled:opacity-50">{syncOrdersLoading ? 'Đang kéo đơn...' : 'Kéo đơn Nhanh (3 ngày)'}</button>
+                            ) : (
+                                <LockedButton notice="Bạn không có quyền đồng bộ đơn (cần quyền sync.trigger)." className="w-full py-3 bg-slate-100 text-slate-400 rounded-xl text-sm font-bold justify-center">Kéo đơn Nhanh (3 ngày)</LockedButton>
+                            )}
+                            {syncOrdersMsg && <div className="text-sm font-medium text-slate-700">{syncOrdersMsg}</div>}
+                            {(hasPermission(user, 'returns.sync') || hasPermission(user, 'sync.trigger')) ? (
+                                <button onClick={handleSyncReturnsMobile} disabled={syncReturnsLoading} className="w-full py-3 bg-white border border-slate-300 hover:bg-slate-50 rounded-xl text-sm font-bold text-slate-700 disabled:opacity-50">{syncReturnsLoading ? 'Đang kéo đơn hoàn...' : 'Kéo đơn hoàn (30 ngày)'}</button>
+                            ) : (
+                                <LockedButton notice="Bạn không có quyền kéo đơn hoàn (cần quyền returns.sync)." className="w-full py-3 bg-slate-100 border border-slate-200 text-slate-400 rounded-xl text-sm font-bold justify-center">Kéo đơn hoàn (30 ngày)</LockedButton>
+                            )}
+                            {syncReturnsMsg && <div className="text-sm font-medium text-slate-700">{syncReturnsMsg}</div>}
+                        </Section>
+
+                        <Section icon={Palette} title="Giao diện Tết / Giáng sinh">
+                            {hasPermission(user, 'admin.themes') ? (
+                                <>
+                                    <div className="flex items-center justify-between gap-2">
+                                        <span className="text-sm font-medium text-slate-800">Giao diện Giáng sinh</span>
+                                        <Toggle checked={christmasEnabled} onChange={(c) => !themeSaving && handleToggleThemeMobile('christmas_theme_enabled', c)} />
+                                    </div>
+                                    <div className="flex items-center justify-between gap-2">
+                                        <span className="text-sm font-medium text-slate-800">Giao diện Tết</span>
+                                        <Toggle checked={tetEnabled} onChange={(c) => !themeSaving && handleToggleThemeMobile('tet_theme_enabled', c)} />
+                                    </div>
+                                    {themeMsg && <div className="text-sm font-medium text-slate-700">{themeMsg}</div>}
+                                </>
+                            ) : (
+                                <LockedButton notice="Bạn không có quyền cài đặt giao diện lễ (cần quyền admin.themes)." className="w-full py-3 bg-slate-100 text-slate-400 rounded-xl text-sm font-bold justify-center">Cài đặt giao diện lễ</LockedButton>
+                            )}
+                        </Section>
+
+                        <Section icon={ShieldCheck} title="Quyền của tôi">
+                            <div className="text-sm text-slate-700">Vai trò <span className="font-bold text-slate-900">{roleLabel(role)}{isOwner ? ' (Owner)' : ''}</span> · đang có <span className="font-bold text-slate-900">{effectivePermissions(user).length}/{PERMISSIONS.length}</span> quyền</div>
+                            <button onClick={() => setShowMyPerms(v => !v)} className="w-full py-3 bg-white border border-slate-300 hover:bg-slate-50 rounded-xl text-sm font-bold text-slate-700">{showMyPerms ? 'Ẩn danh sách quyền' : 'Xem danh sách quyền'}</button>
+                            {showMyPerms && (
+                                <div className="space-y-1 max-h-72 overflow-y-auto">
+                                    {PERMISSIONS.filter(p => effectivePermissions(user).includes(p.id)).map(p => (
+                                        <div key={p.id} className="flex items-center gap-2 text-sm text-slate-800"><Check size={15} className="text-emerald-600 shrink-0" />{p.label}</div>
+                                    ))}
+                                </div>
+                            )}
+                        </Section>
+
+                        <Section icon={ScrollText} title="Nhật ký thao tác gần đây">
+                            {hasPermission(user, 'admin.action_logs') ? (
+                                <>
+                                    <button onClick={loadMobileLogs} disabled={mobileLogsLoading} className="w-full py-3 bg-white border border-slate-300 hover:bg-slate-50 rounded-xl text-sm font-bold text-slate-700 disabled:opacity-50">{mobileLogsLoading ? 'Đang tải...' : mobileLogs ? 'Tải lại nhật ký' : 'Xem 15 thao tác gần nhất'}</button>
+                                    {mobileLogsMsg && <div className="text-sm font-medium text-red-700">{mobileLogsMsg}</div>}
+                                    {mobileLogs && (mobileLogs.length === 0
+                                        ? <div className="text-sm text-slate-500">Chưa có nhật ký nào.</div>
+                                        : <div className="space-y-2">{mobileLogs.map(l => (
+                                            <div key={l.id} className="border border-slate-100 rounded-xl px-3 py-2">
+                                                <div className="flex items-center justify-between gap-2">
+                                                    <span className="text-sm font-bold text-slate-900">{{ send: 'Gửi đơn', ecom_send: 'Gửi đơn sàn', edit: 'Sửa đơn', cancel: 'Hủy đơn', print: 'In đơn', pack: 'Đóng gói' }[l.action] || l.action}{l.target_id ? ` · #${l.target_id}` : ''}</span>
+                                                    <span className={`px-2 py-0.5 rounded text-xs font-bold ${l.result === 'failed' ? 'bg-red-100 text-red-700' : l.result === 'partial' ? 'bg-amber-100 text-amber-700' : 'bg-emerald-100 text-emerald-700'}`}>{l.result === 'failed' ? 'Thất bại' : l.result === 'partial' ? 'Một phần' : 'Thành công'}</span>
+                                                </div>
+                                                <div className="text-xs text-slate-500 mt-0.5">{l.user_email || '—'} · {l.created_at ? new Date(l.created_at).toLocaleString('vi-VN') : ''}</div>
+                                            </div>
+                                        ))}</div>)}
+                                </>
+                            ) : (
+                                <LockedButton notice="Bạn không có quyền xem nhật ký thao tác (cần quyền admin.action_logs)." className="w-full py-3 bg-slate-100 text-slate-400 rounded-xl text-sm font-bold justify-center">Xem nhật ký thao tác</LockedButton>
+                            )}
+                        </Section>
+
+                        <Section icon={Wifi} title="Kiểm tra kết nối">
+                            <button onClick={checkConnection} disabled={connLoading} className="w-full py-3 bg-white border border-slate-300 hover:bg-slate-50 rounded-xl text-sm font-bold text-slate-700 disabled:opacity-50">{connLoading ? 'Đang kiểm tra...' : 'Kiểm tra máy chủ'}</button>
+                            {connInfo && (connInfo.ok ? (
+                                <div className="text-sm text-slate-700 space-y-1">
+                                    <div>Máy chủ: <span className="font-bold text-emerald-700">Đang kết nối tốt</span> ({connInfo.pingMs} ms)</div>
+                                    {connInfo.lastOrder && <div>Đơn mới nhất trong hệ thống: <span className="font-bold text-slate-900">{connInfo.lastOrder}</span></div>}
+                                    <div className="text-xs text-slate-500">Kiểm tra lúc {connInfo.checkedAt}</div>
+                                </div>
+                            ) : (
+                                <div className="text-sm font-medium text-red-700">Không nối được máy chủ: {connInfo.message} (kiểm tra lúc {connInfo.checkedAt})</div>
+                            ))}
+                        </Section>
+
+                        {hasPermission(user, 'admin.notifications') && (
                             <>
                                 <Section icon={Bell} title="Dải thông báo chạy ngang">
                                     <div className="flex items-center justify-between gap-2">
