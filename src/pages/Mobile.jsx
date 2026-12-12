@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Navigate, useNavigate } from 'react-router-dom';
-import { Printer, AlertTriangle, MapPin, Search, ScanLine, Settings, ClipboardList, RefreshCw, Package, Pencil, X, LogOut, Lock, Bell, FileSpreadsheet, User, Clock, Check } from 'lucide-react';
+import { Printer, AlertTriangle, MapPin, Search, ScanLine, Settings, ClipboardList, RefreshCw, Package, PackageCheck, Pencil, X, LogOut, Lock, Bell, FileSpreadsheet, User, Clock, Check } from 'lucide-react';
 import { readBarcodesFromImageData, setZXingModuleOverrides } from 'zxing-wasm/reader';
 import zxingReaderWasmUrl from 'zxing-wasm/reader/zxing_reader.wasm?url';
 import { supabase } from '../lib/supabase';
@@ -21,6 +21,7 @@ import ChristmasMusic from '../components/ChristmasMusic';
 import { TET_IMG_LANTERN, TET_IMG_SILK, TET_IMG_FRAME } from '../themes/tet-2027/tetImages';
 import { TET_DEFAULTS } from '../lib/tetConfig';
 import { LockedButton } from '../components/ui';
+import PackingOrders from './PackingOrders';
 
 // Giao diện điện thoại riêng, chỉ xem nhanh và thao tác gọn trên điện thoại.
 // - Đơn in: thẻ đơn chỉ ID, sản phẩm, trạng thái (kèm mã vận đơn nhỏ nếu có
@@ -174,6 +175,8 @@ const applyPrintFilters = (orders, { stale, overdue, status, channel }) => (orde
 );
 const TABS = [
     { id: 'print', label: 'Đơn in', icon: Printer },
+    // Tab Đóng gói chỉ hiện khi được tick quyền trang Đóng gói.
+    { id: 'packing', label: 'Đóng gói', icon: PackageCheck, perm: 'page.packing.dong_goi_don_hang' },
     { id: 'location', label: 'Vị trí', icon: MapPin },
     { id: 'search', label: 'Tìm đơn', icon: Search },
     { id: 'reconcile', label: 'Đối soát', icon: ClipboardList },
@@ -309,6 +312,8 @@ export default function Mobile() {
     const role = getUserRole(user);
     const isOwner = isOwnerUser(user);
     const isAdminOrOwner = isOwner || isAdminRole(role);
+    const canPack = hasPermission(user, 'page.packing.dong_goi_don_hang');
+    const visibleTabs = TABS.filter((t) => !t.perm || hasPermission(user, t.perm));
     const canEditLocation = isAdminOrOwner;
 
     useEffect(() => {
@@ -994,9 +999,11 @@ export default function Mobile() {
                         {christmasEnabled && (<ChristmasHat className="absolute -top-3 -left-2 w-7 h-5 -rotate-12 pointer-events-none" />)}
                         <div className="text-xs text-slate-300">Xem nhanh trên điện thoại</div>
                     </div>
+                    {tab !== 'packing' && (
                     <button onClick={tab === 'reconcile' ? () => { fetchRecon(); } : fetchAllocation} disabled={loading || reconLoading} className="p-3 rounded-lg bg-white/10 hover:bg-white/20 disabled:opacity-50" aria-label="Làm mới">
                         <RefreshCw size={18} className={(loading || reconLoading) ? 'animate-spin' : ''} />
                     </button>
+                    )}
                 </header>
                 {tetEnabled && (
                     <div
@@ -1083,7 +1090,14 @@ export default function Mobile() {
             </div>
 
             <main className="px-3 py-3 space-y-3">
-                {error && (
+                {/* Giữ mounted khi chuyển tab để không mất tiến độ đóng gói dở */}
+                {canPack && (
+                    <div className={tab === 'packing' ? '' : 'hidden'}>
+                        <PackingOrders embedded />
+                    </div>
+                )}
+
+                {error && tab !== 'packing' && (
                     <div className="bg-red-50 border border-red-200 rounded-xl p-3 text-sm font-medium text-red-700">
                         {error}
                         <button onClick={fetchAllocation} className="block mt-2 font-bold underline">Thử lại</button>
@@ -1297,8 +1311,8 @@ export default function Mobile() {
             </main>
 
             <nav className="fixed bottom-0 left-0 right-0 z-40 bg-white border-t border-slate-200" style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}>
-                <div className="mx-auto max-w-[480px] grid grid-cols-5">
-                    {TABS.map(({ id, label, icon: Icon }) => {
+                <div className="mx-auto max-w-[480px] grid" style={{ gridTemplateColumns: `repeat(${visibleTabs.length}, minmax(0, 1fr))` }}>
+                    {visibleTabs.map(({ id, label, icon: Icon }) => {
                         const active = tab === id;
                         return (
                             <button key={id} onClick={() => setTab(id)} aria-current={active ? 'page' : undefined} className={`relative flex flex-col items-center gap-0.5 py-3 text-xs ${active ? 'bg-emerald-50 text-emerald-700 font-extrabold' : 'text-slate-500 font-bold'}`}>

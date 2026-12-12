@@ -15,6 +15,8 @@ import {
 // đủ số lượng -> tự chuyển đơn sang Đã đóng gói (40) trên Nhanh + ghi
 // log người đóng. Quét bằng camera (liên tục, không đóng giữa chừng)
 // hoặc máy quét mã vạch cắm máy tính (gõ vào ô + Enter).
+// embedded=true khi nằm trong tab Đóng gói của giao diện điện thoại
+// (/mobile): bỏ khung trang + thẻ tiêu đề (vỏ điện thoại đã có).
 const CHANNEL_NAMES = { 1: 'Admin', 2: 'Website', 10: 'API', 20: 'Facebook', 21: 'Instagram', 41: 'Lazada', 42: 'Shopee', 43: 'Sendo', 45: 'Tiki', 48: 'TikTok', 49: 'Zalo OA' };
 
 function escapeLike(q) {
@@ -27,7 +29,7 @@ function fmtTimeVN(iso) {
   return `${p(d.getUTCHours())}:${p(d.getUTCMinutes())}:${p(d.getUTCSeconds())}`;
 }
 
-export default function PackingOrders() {
+export default function PackingOrders({ embedded = false }) {
   const [scanMode, setScanMode] = useState('carrier'); // 'carrier' | 'nhanhId'
   const [input, setInput] = useState('');
   const [phase, setPhase] = useState('scanOrder'); // 'scanOrder' | 'packing'
@@ -311,8 +313,23 @@ export default function PackingOrders() {
     : banner?.kind === 'error' ? XCircle : Package;
 
   return (
-    <div className="p-4 sm:p-6">
-      <div className="max-w-2xl mx-auto space-y-4">
+    <div className={embedded ? '' : 'p-4 sm:p-6'}>
+      <div className={embedded ? 'space-y-4' : 'max-w-2xl mx-auto space-y-4'}>
+        {embedded ? (
+          <div className="flex items-center justify-between gap-3 px-1">
+            <p className="text-sm text-slate-600">
+              Đóng gói đơn hàng{userName ? <> · Người đóng: <strong className="text-slate-900">{userName}</strong></> : null}
+            </p>
+            <button
+              type="button"
+              onClick={() => setSoundOn(!soundOn)}
+              className="p-2.5 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 cursor-pointer shrink-0"
+              aria-label={soundOn ? 'Tắt tiếng' : 'Bật tiếng'}
+            >
+              {soundOn ? <Volume2 size={20} /> : <VolumeX size={20} />}
+            </button>
+          </div>
+        ) : (
         <div className="rounded-2xl px-5 py-5 bg-slate-900 border border-slate-900 shadow-md flex items-start justify-between gap-3">
           <div>
             <h1 className="text-2xl font-bold tracking-tight text-white">Đóng gói đơn hàng</h1>
@@ -330,6 +347,7 @@ export default function PackingOrders() {
             {soundOn ? <Volume2 size={20} /> : <VolumeX size={20} />}
           </button>
         </div>
+        )}
 
         <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-4 space-y-3">
           <div className="flex gap-2">
