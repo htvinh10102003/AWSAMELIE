@@ -41,19 +41,19 @@ export default function PackingOrders({ embedded = false }) {
   const [cameraOpen, setCameraOpen] = useState(false);
   const [soundOn, setSoundOn] = useState(true);
   const [history, setHistory] = useState([]);
-  const [picker, setPicker] = useState(null); // danh sách đơn trùng mã vận đơn
+  const [sessionOrders, setSessionOrders] = useState([]); // đơn trong phiên (đơn ghép > 1)
   const [manualOpen, setManualOpen] = useState(false);
   const [manualTicks, setManualTicks] = useState({});
   const [userName, setUserName] = useState('');
   const [productInput, setProductInput] = useState('');
   // Tra người đóng gói (chỉ bản máy tính).
   const [lookupInput, setLookupInput] = useState('');
-  const [lookupResult, setLookupResult] = useState(null);
+  const [lookupResults, setLookupResults] = useState([]);
   const [lookupBusy, setLookupBusy] = useState(false);
   const [lookupMsg, setLookupMsg] = useState('');
   // Khóa đơn đang đóng + kiểm tra ngầm trạng thái Nhanh.
-  const lockOrderIdRef = useRef(null);
-  const verifyRef = useRef({ orderId: null, status: null, done: false });
+  const lockOrderIdsRef = useRef([]);
+  const verifyRef = useRef({}); // { [orderId]: { status, done } }
 
   const inputRef = useRef(null);
   const productInputRef = useRef(null);
@@ -62,7 +62,7 @@ export default function PackingOrders({ embedded = false }) {
   const chainRef = useRef(Promise.resolve());
   // Trạng thái mới nhất cho handler bất đồng bộ (camera quét liên tục).
   const stateRef = useRef({});
-  stateRef.current = { phase, order, lines, scanned, scanMode, busy, manualOpen };
+  stateRef.current = { phase, order, sessionOrders, lines, scanned, scanMode, busy, manualOpen };
 
   useEffect(() => {
     supabase.auth.getUser().then(({ data }) => {
@@ -145,11 +145,11 @@ export default function PackingOrders({ embedded = false }) {
         if (r.error) throw r.error;
         data = r.data;
       } else {
-        const r = await supabase.from('orders').select(select).eq('carrier_code', code).order('created_at', { ascending: false }).limit(5);
+        const r = await supabase.from('orders').select(select).eq('carrier_code', code).order('created_at', { ascending: false }).limit(20);
         if (r.error) throw r.error;
         data = r.data;
         if (!data || data.length === 0) {
-          const r2 = await supabase.from('orders').select(select).ilike('carrier_code', escapeLike(code)).order('created_at', { ascending: false }).limit(5);
+          const r2 = await supabase.from('orders').select(select).ilike('carrier_code', escapeLike(code)).order('created_at', { ascending: false }).limit(20);
           if (r2.error) throw r2.error;
           data = r2.data;
         }
@@ -161,13 +161,22 @@ export default function PackingOrders({ embedded = false }) {
         playSound('error');
         return;
       }
-      if (data.length > 1) {
-        setPicker(data);
-        showBanner('warning', `Mã ${code} trùng ${data.length} đơn — chọn đúng đơn bên dưới.`);
-        playSound('warning');
+      if (st.scanMode !== 'nhanhId' && data.length > 1) {
+        // Đơn ghép: cùng mã vận đơn, nhiều đơn. Chỉ đóng theo mã vận
+        // đơn khi TẤT CẢ còn đóng được; một phần hủy/đã đóng/lỗi thì
+        // báo trạng thái không hợp lệ, nhân viên báo quản lý và đóng
+        // từng đơn theo ID Nhanh (Vinh chốt 12/12).
+        const bad = data.filter((o) => classifyOrderStatus(o.status) !== 'packable');
+        if (bad.length > 0) {
+          const detail = data.map((o) => `ID ${o.id}: ${orderStatusName(o.status)}`).join(' · ');
+          showBanner('error', `Mã vận đơn ${code} có ${data.length} đơn ghép nhưng trạng thái không hợp lệ (${detail}). Báo quản lý kiểm tra, hoặc đóng từng đơn theo ID Nhanh.`);
+          playSound('error');
+          return;
+        }
+        await startPacking(data);
         return;
       }
-      startPacking(data[0]);
+      await startPacking([data[0]]);
     } finally {
       setBusy(false);
       // Luồng Vinh chốt: quét mã vận đơn xong tự đóng camera để nhìn
@@ -186,83 +195,115 @@ export default function PackingOrders({ embedded = false }) {
       if (data && data.success === false && data.code === 'locked') {
         return { ok: false, message: data.message };
       }
-      lockOrderIdRef.current = String(orderId);
       return { ok: true };
     } catch (e) {
       return { ok: true };
     }
   }
 
+  // Khóa tất cả đơn trong phiên (đơn ghép khóa từng đơn); một đơn bị
+  // người khác khóa thì nhả các đơn đã khóa và báo.
+  async function acquireLocks(orderIds) {
+    const locked = [];
+    for (const id of orderIds) {
+      const r = await acquireLock(id);
+      if (!r.ok) {
+        for (const doneId of locked) {
+          supabase.functions.invoke('nhanh-order-actions', {
+            body: { action: 'packUnlock', orderId: doneId },
+          }).catch(() => {});
+        }
+        return r;
+      }
+      locked.push(String(id));
+    }
+    lockOrderIdsRef.current = locked;
+    return { ok: true };
+  }
+
   function releaseLock() {
-    const orderId = lockOrderIdRef.current;
-    lockOrderIdRef.current = null;
-    if (!orderId) return;
-    supabase.functions.invoke('nhanh-order-actions', {
-      body: { action: 'packUnlock', orderId },
-    }).catch(() => {});
+    const ids = lockOrderIdsRef.current;
+    lockOrderIdsRef.current = [];
+    for (const orderId of ids) {
+      supabase.functions.invoke('nhanh-order-actions', {
+        body: { action: 'packUnlock', orderId },
+      }).catch(() => {});
+    }
   }
 
   // Nhịp tim gia hạn khóa mỗi 30 giây khi đang đóng; rời trang thì nhả.
   useEffect(() => {
-    if (phase !== 'packing' || !order) return undefined;
-    const id = setInterval(() => { acquireLock(order.id); }, 30000);
+    if (phase !== 'packing' || sessionOrders.length === 0) return undefined;
+    const id = setInterval(() => {
+      for (const o of sessionOrders) acquireLock(o.id);
+    }, 30000);
     return () => clearInterval(id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [phase, order?.id]);
+  }, [phase, sessionOrders]);
 
   useEffect(() => () => { releaseLock(); }, []);
 
-  async function startPacking(found) {
-    const cls = classifyOrderStatus(found.status);
-    const label = found.carrier_code || `ID ${found.id}`;
-    if (cls === 'cancelled') {
-      showBanner('error', `Đơn ${label} đã bị hủy (${orderStatusName(found.status)}). Không đóng gói.`);
-      playSound('error');
-      return;
+  async function startPacking(foundList) {
+    const list = Array.isArray(foundList) ? foundList : [foundList];
+    const first = list[0];
+    const label = first.carrier_code || `ID ${first.id}`;
+    if (list.length === 1) {
+      const cls = classifyOrderStatus(first.status);
+      if (cls === 'cancelled') {
+        showBanner('error', `Đơn ${label} đã bị hủy (${orderStatusName(first.status)}). Không đóng gói.`);
+        playSound('error');
+        return;
+      }
+      if (cls === 'packed') {
+        showBanner('warning', `Đơn ${label} đã đóng gói rồi — trạng thái hiện tại: ${orderStatusName(first.status)}.`);
+        playSound('warning');
+        return;
+      }
+      if (cls === 'error') {
+        showBanner('error', `Đơn ${label} lỗi trạng thái: ${orderStatusName(first.status)} (${first.status}) — không đóng được, báo quản lý.`);
+        playSound('error');
+        return;
+      }
     }
-    if (cls === 'packed') {
-      showBanner('warning', `Đơn ${label} đã đóng gói rồi — trạng thái hiện tại: ${orderStatusName(found.status)}.`);
-      playSound('warning');
-      return;
-    }
-    if (cls === 'error') {
-      showBanner('error', `Đơn ${label} lỗi trạng thái: ${orderStatusName(found.status)} (${found.status}) — không đóng được, báo quản lý.`);
-      playSound('error');
-      return;
-    }
-    const merged = mergeOrderLines(found.order_products || []);
+    const merged = mergeOrderLines(list.flatMap((o) => o.order_products || []));
     if (merged.length === 0) {
       showBanner('error', `Đơn ${label} không có sản phẩm nào trong hệ thống — báo quản lý kiểm tra.`);
       playSound('error');
       return;
     }
-    // Khóa đơn: người khác đang đóng thì báo và không vào.
-    const lock = await acquireLock(found.id);
+    // Khóa mọi đơn trong phiên: người khác đang đóng thì báo, không vào.
+    const lock = await acquireLocks(list.map((o) => o.id));
     if (!lock.ok) {
       showBanner('error', lock.message || 'Đơn đang được người khác đóng gói. Vui lòng kiểm tra lại.');
       playSound('error');
       return;
     }
-    // Kiểm tra ngầm trạng thái thật trên Nhanh (không hiện gì);
-    // nếu đơn đã hủy thì chặn ở bước chốt.
-    verifyRef.current = { orderId: String(found.id), status: null, done: false };
-    supabase.functions.invoke('nhanh-order-actions', {
-      body: { action: 'packVerify', orderId: String(found.id) },
-    }).then(({ data }) => {
-      if (verifyRef.current.orderId === String(found.id)) {
-        verifyRef.current = { orderId: String(found.id), status: data?.data?.status ?? null, done: true };
-      }
-    }).catch(() => {
-      if (verifyRef.current.orderId === String(found.id)) verifyRef.current.done = true;
-    });
-    setPicker(null);
-    setOrder(found);
+    // Kiểm tra ngầm trạng thái thật trên Nhanh từng đơn (không hiện
+    // gì); đơn nào đã hủy thì chặn ở bước chốt.
+    verifyRef.current = {};
+    for (const o of list) {
+      const oid = String(o.id);
+      verifyRef.current[oid] = { status: null, done: false };
+      supabase.functions.invoke('nhanh-order-actions', {
+        body: { action: 'packVerify', orderId: oid },
+      }).then(({ data }) => {
+        if (verifyRef.current[oid]) {
+          verifyRef.current[oid] = { status: data?.data?.status ?? null, done: true };
+        }
+      }).catch(() => {
+        if (verifyRef.current[oid]) verifyRef.current[oid].done = true;
+      });
+    }
+    setSessionOrders(list);
+    setOrder(first);
     setLines(merged);
     setScanned({});
     setProductInput('');
     setPhase('packing');
     const totalQty = merged.reduce((s, l) => s + l.quantity, 0);
-    showBanner('info', `Đơn ${label} (${orderStatusName(found.status)}) — quét barcode sản phẩm: 0/${totalQty}.`);
+    showBanner('info', list.length > 1
+      ? `Đơn ghép ${list.length} đơn (${list.map((o) => `ID ${o.id}`).join(' + ')}) cùng mã vận đơn ${label} — quét barcode sản phẩm: 0/${totalQty}.`
+      : `Đơn ${label} (${orderStatusName(first.status)}) — quét barcode sản phẩm: 0/${totalQty}.`);
     playSound('success');
     focusInput();
   }
@@ -314,72 +355,115 @@ export default function PackingOrders({ embedded = false }) {
 
   async function submitPack(manual, scannedOverride) {
     const st = stateRef.current;
-    const ord = st.order;
-    if (!ord || st.busy) return;
+    const list = st.sessionOrders && st.sessionOrders.length > 0 ? st.sessionOrders : (st.order ? [st.order] : []);
+    if (list.length === 0 || st.busy) return;
     const scanMap = scannedOverride || st.scanned;
-    const items = st.lines.map((l) => ({
-      productId: l.productId,
-      productCode: l.productCode,
-      productName: l.productName,
-      quantity: l.quantity,
-      scannedQuantity: scanMap[l.productId] || 0,
-    }));
-    // Kiểm tra ngầm đã xong và Nhanh báo trạng thái không đóng được
-    // (hủy/đã đóng/lỗi) thì chặn chốt ngay tại đây.
-    const v = verifyRef.current;
-    if (v.done && v.orderId === String(ord.id) && v.status !== null
-      && ![54, 55, 56, 57, 42].includes(Number(v.status))) {
-      const label = ord.carrier_code || `ID ${ord.id}`;
-      showBanner('error', [58, 63, 64].includes(Number(v.status))
-        ? `Đơn ${label} đã bị hủy trên Nhanh, không đóng gói.`
-        : `Đơn ${label} trạng thái trên Nhanh là ${orderStatusName(v.status)}, không đóng được.`);
-      playSound('error');
-      setCameraOpen(false);
-      resetToScanOrder();
-      focusInput();
-      return;
+    // Kiểm tra ngầm đã xong và Nhanh báo đơn nào trạng thái không đóng
+    // được (hủy/đã đóng/lỗi) thì chặn chốt cả phiên tại đây.
+    for (const ord of list) {
+      const v = verifyRef.current[String(ord.id)];
+      if (v?.done && v.status !== null && ![54, 55, 56, 57, 42].includes(Number(v.status))) {
+        const label = ord.carrier_code || `ID ${ord.id}`;
+        showBanner('error', [58, 63, 64].includes(Number(v.status))
+          ? `Đơn ${label} (ID ${ord.id}) đã bị hủy trên Nhanh, không đóng gói. Báo quản lý kiểm tra, hoặc đóng từng đơn theo ID Nhanh.`
+          : `Đơn ${label} (ID ${ord.id}) trạng thái trên Nhanh là ${orderStatusName(v.status)}, không đóng được. Báo quản lý kiểm tra, hoặc đóng từng đơn theo ID Nhanh.`);
+        playSound('error');
+        setCameraOpen(false);
+        resetToScanOrder();
+        focusInput();
+        return;
+      }
     }
     setBusy(true);
     try {
-      const { data, error } = await supabase.functions.invoke('nhanh-order-actions', {
-        body: { action: 'pack', orderId: String(ord.id), items, manual },
-      });
-      if (error) {
-        let msg = error.message || 'Không gọi được máy chủ đóng gói.';
+      // Phân bổ số đã quét gộp cho từng đơn trong phiên ghép.
+      const pool = { ...scanMap };
+      const results = [];
+      for (const ord of list) {
+        const ordLines = mergeOrderLines(ord.order_products || []);
+        const items = ordLines.map((l) => {
+          const alloc = Math.min(pool[l.productId] || 0, l.quantity);
+          pool[l.productId] = (pool[l.productId] || 0) - alloc;
+          return {
+            productId: l.productId,
+            productCode: l.productCode,
+            productName: l.productName,
+            quantity: l.quantity,
+            scannedQuantity: manual ? l.quantity : alloc,
+          };
+        });
+        let result = { ord, items, ok: false, message: '', code: null, data: null };
         try {
-          const body = await error.context?.json?.();
-          if (body?.message) msg = body.message;
-        } catch (e) { /* giữ msg mặc định */ }
-        showBanner('error', msg);
-        playSound('error');
+          const { data, error } = await supabase.functions.invoke('nhanh-order-actions', {
+            body: { action: 'pack', orderId: String(ord.id), items, manual },
+          });
+          if (error) {
+            let msg = error.message || 'Không gọi được máy chủ đóng gói.';
+            try {
+              const body = await error.context?.json?.();
+              if (body?.message) msg = body.message;
+            } catch (e) { /* giữ msg mặc định */ }
+            result.message = msg;
+          } else if (!data?.success) {
+            result.message = data?.message || 'Đóng gói thất bại.';
+            result.code = data?.code || null;
+          } else {
+            result.ok = true;
+            result.data = data.data;
+          }
+        } catch (e) {
+          result.message = e.message || String(e);
+        }
+        results.push(result);
+      }
+      const okList = results.filter((r) => r.ok);
+      const failList = results.filter((r) => !r.ok);
+      if (okList.length > 0) {
+        setHistory((prev) => [
+          ...okList.map((r) => ({
+            orderId: String(r.ord.id),
+            label: r.ord.carrier_code || `ID ${r.ord.id}`,
+            at: new Date().toISOString(),
+            manual,
+            qty: r.items.reduce((s, i) => s + i.quantity, 0),
+          })),
+          ...prev,
+        ].slice(0, 30));
+      }
+      if (failList.length === 0) {
+        const label = list[0].carrier_code || `ID ${list[0].id}`;
+        const warn = okList.map((r) => r.data?.logWarning).filter(Boolean)[0];
+        showBanner('success', list.length > 1
+          ? `Đã đóng gói đơn ghép ${list.length} đơn (${list.map((o) => `ID ${o.id}`).join(' + ')}) mã vận đơn ${label}${manual ? ' (đóng tay)' : ''}.${warn ? ` Lưu ý: ${warn}` : ''}`
+          : `Đã đóng gói đơn ${label}${manual ? ' (đóng tay)' : ''}.${okList[0]?.data?.alreadyLogged ? ' (log giữ người đóng đầu tiên)' : ''}${warn ? ` Lưu ý: ${warn}` : ''}`);
+        playSound('complete');
+        resetToScanOrder();
         return;
       }
-      if (!data?.success) {
-        const cls = data?.code;
-        showBanner(cls === 'packed' || cls === 'cancelled' ? 'warning' : 'error', data?.message || 'Đóng gói thất bại.');
-        playSound(cls === 'packed' ? 'warning' : 'error');
-        if (cls === 'packed' || cls === 'cancelled' || cls === 'locked') resetToScanOrder();
+      // Một phần lỗi: giữ phiên với các đơn lỗi để thử lại/đóng tay,
+      // trừ trường hợp hủy/đã đóng/khóa thì thoát phiên.
+      const hardFail = failList.some((r) => ['cancelled', 'packed', 'locked'].includes(r.code));
+      showBanner('error', failList.map((r) => `ID ${r.ord.id}: ${r.message}`).join(' ')
+        + (okList.length > 0 ? ` (${okList.length} đơn đã đóng xong)` : ''));
+      playSound('error');
+      if (hardFail) {
+        resetToScanOrder();
         return;
       }
-      const label = ord.carrier_code || `ID ${ord.id}`;
-      const warn = data.data?.logWarning ? ` Lưu ý: ${data.data.logWarning}` : '';
-      const already = data.data?.alreadyLogged ? ' (log giữ người đóng đầu tiên)' : '';
-      showBanner('success', `Đã đóng gói đơn ${label}${manual ? ' (đóng tay)' : ''}.${already}${warn}`);
-      playSound('complete');
-      setHistory((prev) => [{
-        orderId: String(ord.id),
-        label,
-        at: new Date().toISOString(),
-        manual,
-        qty: items.reduce((s, i) => s + i.quantity, 0),
-      }, ...prev].slice(0, 30));
-      resetToScanOrder();
+      const failOrders = failList.map((r) => r.ord);
+      lockOrderIdsRef.current = failOrders.map((o) => String(o.id));
+      setSessionOrders(failOrders);
+      setOrder(failOrders[0]);
+      const failLines = mergeOrderLines(failOrders.flatMap((o) => o.order_products || []));
+      setLines(failLines);
+      const capped = {};
+      for (const l of failLines) capped[l.productId] = Math.min(scanMap[l.productId] || 0, l.quantity);
+      setScanned(capped);
     } catch (e) {
       showBanner('error', 'Đóng gói thất bại: ' + (e.message || e));
       playSound('error');
     } finally {
       setBusy(false);
-      // Chốt xong (dù thành công hay lỗi) đóng camera để xem kết quả.
       setCameraOpen(false);
       focusInput();
     }
@@ -387,14 +471,15 @@ export default function PackingOrders({ embedded = false }) {
 
   function resetToScanOrder() {
     releaseLock();
-    verifyRef.current = { orderId: null, status: null, done: false };
+    verifyRef.current = {};
     setPhase('scanOrder');
     setOrder(null);
+    setSessionOrders([]);
     setLines([]);
     setScanned({});
-    setPicker(null);
     setManualOpen(false);
     setInput('');
+    setProductInput('');
   }
 
   async function handleLookupPacker(e) {
@@ -403,15 +488,15 @@ export default function PackingOrders({ embedded = false }) {
     if (!q || lookupBusy) return;
     setLookupBusy(true);
     setLookupMsg('');
-    setLookupResult(null);
+    setLookupResults([]);
     try {
       const cols = 'order_id, carrier_code, packed_by_email, packed_by_name, items, manual, packed_at';
       let { data } = await supabase.from('packing_logs').select(cols).eq('order_id', q).limit(1);
       if (!data || data.length === 0) {
-        ({ data } = await supabase.from('packing_logs').select(cols).eq('carrier_code', q).order('packed_at', { ascending: false }).limit(1));
+        ({ data } = await supabase.from('packing_logs').select(cols).eq('carrier_code', q).order('packed_at', { ascending: false }).limit(10));
       }
       if (data && data.length > 0) {
-        setLookupResult({ source: 'log', ...data[0] });
+        setLookupResults(data.map((row) => ({ source: 'log', ...row })));
         return;
       }
       // Đơn đóng trước khi có log: xem tên người đóng lưu trên đơn.
@@ -423,11 +508,11 @@ export default function PackingOrders({ embedded = false }) {
         ord = r.data?.[0] || null;
       }
       if (ord && (ord.packed_by_name || ord.packed_at)) {
-        setLookupResult({
+        setLookupResults([{
           source: 'order', order_id: ord.id, carrier_code: ord.carrier_code,
           packed_by_name: ord.packed_by_name, packed_by_email: null,
           packed_at: ord.packed_at, manual: null, items: [],
-        });
+        }]);
       } else if (ord) {
         setLookupMsg(`Đơn ${ord.carrier_code || ord.id} chưa có dữ liệu người đóng (trạng thái: ${orderStatusName(ord.status)}).`);
       } else {
@@ -573,31 +658,18 @@ export default function PackingOrders({ embedded = false }) {
           </div>
         )}
 
-        {picker && phase === 'scanOrder' && (
-          <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-4 space-y-2">
-            <p className="font-bold text-slate-900">Chọn đúng đơn:</p>
-            {picker.map((o) => (
-              <button
-                key={o.id}
-                type="button"
-                onClick={() => startPacking(o)}
-                className="w-full text-left border border-slate-200 hover:border-emerald-500 rounded-xl px-4 py-3 cursor-pointer"
-              >
-                <span className="font-mono font-bold">{o.carrier_code || `ID ${o.id}`}</span>
-                <span className="text-sm text-slate-500"> · ID {o.id} · {CHANNEL_NAMES[String(o.sale_channel)] || 'Kênh ' + o.sale_channel} · </span>
-                <span className="text-sm font-bold">{orderStatusName(o.status)}</span>
-              </button>
-            ))}
-            <button type="button" onClick={() => setPicker(null)} className="text-sm font-bold text-slate-500 hover:text-slate-800 cursor-pointer">Bỏ qua</button>
-          </div>
-        )}
-
         {phase === 'packing' && order && (
           <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-4 space-y-3">
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
               <p className="font-mono font-bold text-lg text-slate-900">{order.carrier_code || `ID ${order.id}`}</p>
-              <span className="text-xs font-bold bg-sky-100 text-sky-800 border border-sky-200 rounded-full px-2.5 py-1">{orderStatusName(order.status)}</span>
-              <span className="text-sm text-slate-500">ID {order.id} · {CHANNEL_NAMES[String(order.sale_channel)] || 'Kênh ' + order.sale_channel}{order.ecom_order_id ? ` · Mã sàn ${order.ecom_order_id}` : ''}</span>
+              {sessionOrders.length > 1
+                ? <span className="text-xs font-bold bg-violet-100 text-violet-800 border border-violet-200 rounded-full px-2.5 py-1">Đơn ghép {sessionOrders.length} đơn</span>
+                : <span className="text-xs font-bold bg-sky-100 text-sky-800 border border-sky-200 rounded-full px-2.5 py-1">{orderStatusName(order.status)}</span>}
+              <span className="text-sm text-slate-500">
+                {sessionOrders.length > 1
+                  ? sessionOrders.map((o) => `ID ${o.id}${o.ecom_order_id ? ` · Mã sàn ${o.ecom_order_id}` : ''}`).join('  |  ')
+                  : <>ID {order.id} · {CHANNEL_NAMES[String(order.sale_channel)] || 'Kênh ' + order.sale_channel}{order.ecom_order_id ? ` · Mã sàn ${order.ecom_order_id}` : ''}</>}
+              </span>
             </div>
             <div>
               <div className="flex justify-between text-sm font-bold text-slate-700 mb-1">
@@ -673,8 +745,8 @@ export default function PackingOrders({ embedded = false }) {
               </button>
             </form>
             {lookupMsg && <p className="text-sm font-medium text-slate-700">{lookupMsg}</p>}
-            {lookupResult && (
-              <div className="border border-emerald-200 bg-emerald-50 rounded-2xl px-4 py-3 space-y-1.5">
+            {lookupResults.map((lookupResult) => (
+              <div key={lookupResult.order_id} className="border border-emerald-200 bg-emerald-50 rounded-2xl px-4 py-3 space-y-1.5">
                 <p className="font-mono font-bold text-slate-900">{lookupResult.carrier_code || `ID ${lookupResult.order_id}`}<span className="text-sm text-slate-500 font-sans font-medium"> · ID {lookupResult.order_id}</span></p>
                 <p className="text-sm text-slate-800">Người đóng: <strong>{lookupResult.packed_by_name || '—'}</strong>{lookupResult.packed_by_email ? <span className="text-slate-500"> ({lookupResult.packed_by_email})</span> : null}</p>
                 <p className="text-sm text-slate-800">Ngày giờ đóng: <strong>{lookupResult.packed_at ? new Date(lookupResult.packed_at).toLocaleString('vi-VN') : '—'}</strong>
@@ -689,7 +761,7 @@ export default function PackingOrders({ embedded = false }) {
                   </ul>
                 )}
               </div>
-            )}
+            ))}
           </div>
         )}
 
@@ -716,7 +788,7 @@ export default function PackingOrders({ embedded = false }) {
           <div className="bg-white w-full max-w-lg rounded-t-3xl sm:rounded-3xl shadow-2xl max-h-[92vh] overflow-y-auto" onClick={(e) => e.stopPropagation()}>
             <div className="p-5 space-y-4">
               <div>
-                <h2 className="text-xl font-bold text-slate-900">Đóng tay đơn {order.carrier_code || `ID ${order.id}`}</h2>
+                <h2 className="text-xl font-bold text-slate-900">Đóng tay {sessionOrders.length > 1 ? `đơn ghép ${sessionOrders.length} đơn ` : 'đơn '}{order.carrier_code || `ID ${order.id}`}</h2>
                 <p className="text-sm text-slate-500 mt-1">Dùng khi thiếu sản phẩm, tem hỏng hoặc quét không ra. Tick xác nhận từng sản phẩm đã cho vào hộp, log sẽ ghi rõ là đóng tay.</p>
               </div>
               <ul className="space-y-2">
