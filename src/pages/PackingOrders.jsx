@@ -123,10 +123,24 @@ export default function PackingOrders({ embedded = false }) {
     setBusy(true);
     try {
       const select = 'id, carrier_code, status, sale_channel, ecom_order_id, created_at, order_products (product_id, product_code, product_name, quantity)';
-      let q = supabase.from('orders').select(select);
-      q = st.scanMode === 'nhanhId' ? q.eq('id', code) : q.ilike('carrier_code', escapeLike(code));
-      const { data, error } = await q.order('created_at', { ascending: false }).limit(5);
-      if (error) throw error;
+      // Tra mã vận đơn bằng eq (dùng index idx_orders_carrier_code,
+      // mã trong DB đều viết hoa) thay vì ilike quét toàn bảng.
+      // Không ra thì thử lại ilike một lần cho chắc.
+      let data = null;
+      if (st.scanMode === 'nhanhId') {
+        const r = await supabase.from('orders').select(select).eq('id', code).order('created_at', { ascending: false }).limit(5);
+        if (r.error) throw r.error;
+        data = r.data;
+      } else {
+        const r = await supabase.from('orders').select(select).eq('carrier_code', code).order('created_at', { ascending: false }).limit(5);
+        if (r.error) throw r.error;
+        data = r.data;
+        if (!data || data.length === 0) {
+          const r2 = await supabase.from('orders').select(select).ilike('carrier_code', escapeLike(code)).order('created_at', { ascending: false }).limit(5);
+          if (r2.error) throw r2.error;
+          data = r2.data;
+        }
+      }
       if (!data || data.length === 0) {
         showBanner('error', st.scanMode === 'nhanhId'
           ? `Không tìm thấy đơn Nhanh ID ${code}. Kiểm tra lại mã hoặc đổi kiểu quét.`
@@ -143,6 +157,9 @@ export default function PackingOrders({ embedded = false }) {
       startPacking(data[0]);
     } finally {
       setBusy(false);
+      // Luồng Vinh chốt: quét mã vận đơn xong tự đóng camera để nhìn
+      // danh sách sản phẩm; bấm nút quét sản phẩm mới mở camera tiếp.
+      setCameraOpen(false);
       focusInput();
     }
   }
@@ -279,6 +296,8 @@ export default function PackingOrders({ embedded = false }) {
       playSound('error');
     } finally {
       setBusy(false);
+      // Chốt xong (dù thành công hay lỗi) đóng camera để xem kết quả.
+      setCameraOpen(false);
       focusInput();
     }
   }
@@ -366,7 +385,7 @@ export default function PackingOrders({ embedded = false }) {
               onClick={() => setCameraOpen(true)}
               className="flex-1 flex items-center justify-center gap-2 px-4 py-3 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl shadow-md cursor-pointer"
             >
-              <Camera size={20} /> Quét bằng camera
+              <Camera size={20} /> {phase === 'packing' ? 'Quét barcode sản phẩm' : scanMode === 'nhanhId' ? 'Quét ID đơn Nhanh' : 'Quét mã vận đơn'}
             </button>
           </div>
           <form
@@ -445,6 +464,14 @@ export default function PackingOrders({ embedded = false }) {
                 />
               </div>
             </div>
+            <button
+              type="button"
+              onClick={() => setCameraOpen(true)}
+              disabled={busy}
+              className="w-full flex items-center justify-center gap-2 px-4 py-4 bg-emerald-600 hover:bg-emerald-700 text-white text-lg font-bold rounded-xl shadow-md disabled:opacity-50 cursor-pointer"
+            >
+              <Camera size={22} /> Quét barcode sản phẩm
+            </button>
             <ul className="divide-y divide-slate-100">
               {lines.map((l) => {
                 const done = scanned[l.productId] || 0;
@@ -564,8 +591,9 @@ export default function PackingOrders({ embedded = false }) {
         open={cameraOpen}
         onClose={() => setCameraOpen(false)}
         onCode={enqueueCode}
+        feedback={banner}
         title={phase === 'packing' ? 'Quét barcode sản phẩm' : scanMode === 'nhanhId' ? 'Quét ID đơn Nhanh' : 'Quét mã vận đơn'}
-        hint={phase === 'packing' && order ? `Đơn ${order.carrier_code || order.id} · đã quét ${prog.done}/${prog.needed}` : 'Quét liên tục, không cần đóng camera'}
+        hint={phase === 'packing' && order ? `Đơn ${order.carrier_code || order.id} · đã quét ${prog.done}/${prog.needed}` : 'Đưa mã vạch vào khung xanh'}
       />
     </div>
   );

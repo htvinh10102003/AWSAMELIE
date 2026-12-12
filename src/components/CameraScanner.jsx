@@ -3,9 +3,10 @@ import { X, Flashlight, FlashlightOff, CameraOff } from 'lucide-react';
 import { readBarcodesFromImageData, setZXingModuleOverrides } from 'zxing-wasm/reader';
 import zxingReaderWasmUrl from 'zxing-wasm/reader/zxing_reader.wasm?url';
 
-// Quét mã vạch bằng camera, quét LIÊN TỤC (không đóng sau mỗi mã) —
-// dùng cho trang Đóng gói: quét mã vận đơn xong quét tiếp barcode sản
-// phẩm mà không phải mở lại camera. Hai đường giải mã như Mobile.jsx:
+// Quét mã vạch bằng camera, quét LIÊN TỤC (không tự đóng sau mỗi mã) —
+// trang Đóng gói tự quyết lúc đóng: quét mã vận đơn xong đóng để nhìn
+// sản phẩm, quét sản phẩm thì mở tiếp, chốt đơn xong đóng xem kết quả.
+// Hai đường giải mã như Mobile.jsx:
 // BarcodeDetector native (Android Chrome) và zxing-wasm dự phòng cho
 // iPhone (Safari không có BarcodeDetector).
 // Cùng 1 mã bị giữ trước camera sẽ kêu liên tục nên chặn trùng: mã
@@ -13,7 +14,7 @@ import zxingReaderWasmUrl from 'zxing-wasm/reader/zxing_reader.wasm?url';
 // nhau thì rút ra đưa lại, hoặc chờ 1,2 giây).
 const SAME_CODE_COOLDOWN_MS = 1200;
 
-export default function CameraScanner({ open, onClose, onCode, title = 'Quét mã vạch', hint = '' }) {
+export default function CameraScanner({ open, onClose, onCode, title = 'Quét mã vạch', hint = '', feedback = null }) {
   const videoRef = useRef(null);
   const streamRef = useRef(null);
   const rafRef = useRef(null);
@@ -178,6 +179,16 @@ export default function CameraScanner({ open, onClose, onCode, title = 'Quét m�
           </div>
         )}
       </div>
+      {feedback && (
+        <div className={`px-4 py-3 text-center font-bold text-base leading-snug ${
+          feedback.kind === 'success' ? 'bg-emerald-600 text-white'
+          : feedback.kind === 'error' ? 'bg-red-600 text-white'
+          : feedback.kind === 'warning' ? 'bg-amber-500 text-white'
+          : 'bg-sky-600 text-white'
+        }`}>
+          {feedback.text}
+        </div>
+      )}
       <div className="px-4 py-3 bg-black/80 text-center min-h-[52px]">
         {lastCode
           ? <p className="text-emerald-300 font-mono font-bold truncate">Đã quét: {lastCode}</p>

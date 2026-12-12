@@ -1315,10 +1315,10 @@ export default function Mobile() {
                     {visibleTabs.map(({ id, label, icon: Icon }) => {
                         const active = tab === id;
                         return (
-                            <button key={id} onClick={() => setTab(id)} aria-current={active ? 'page' : undefined} className={`relative flex flex-col items-center gap-0.5 py-3 text-xs ${active ? 'bg-emerald-50 text-emerald-700 font-extrabold' : 'text-slate-500 font-bold'}`}>
-                                {active && <div className="absolute top-0 left-1/2 -translate-x-1/2 h-1 w-10 bg-emerald-600 rounded-full" />}
-                                <Icon size={22} strokeWidth={active ? 2.5 : 2} />
-                                {label}
+                            <button key={id} onClick={() => setTab(id)} aria-current={active ? 'page' : undefined} className={`relative flex flex-col items-center gap-0 py-2.5 text-[11px] leading-tight ${active ? 'bg-emerald-50 text-emerald-700 font-extrabold' : 'text-slate-500 font-bold'}`}>
+                                {active && <div className="absolute top-0 left-1/2 -translate-x-1/2 h-1 w-8 bg-emerald-600 rounded-full" />}
+                                <Icon size={20} strokeWidth={active ? 2.5 : 2} />
+                                <span className="whitespace-nowrap">{label}</span>
                             </button>
                         );
                     })}
