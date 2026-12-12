@@ -125,6 +125,11 @@ export const PERMISSIONS: PermissionEntry[] = [
   { id: 'kpi.enter', group: 'Tác vụ', label: 'Nhập liệu KPI hàng ngày' },
   { id: 'complaints.video_upload', group: 'Tác vụ', label: 'Upload video khiếu nại / hàng hoàn' },
   { id: 'webhook.retry', group: 'Tác vụ', label: 'Chạy lại Webhook' },
+  { id: 'returns.sync', group: 'Tác vụ', label: 'Kéo đơn Trả hàng hoàn tiền (đồng bộ đơn hoàn)' },
+  { id: 'admin.db_cleanup', group: 'Tác vụ', label: 'Dọn dẹp Database (xóa dữ liệu cũ)' },
+  { id: 'admin.themes', group: 'Tác vụ', label: 'Cài đặt giao diện Tết / Giáng sinh' },
+  { id: 'admin.action_logs', group: 'Tác vụ', label: 'Xem Nhật ký thao tác (Admin)' },
+  { id: 'admin.notifications', group: 'Tác vụ', label: 'Cài đặt thông báo (Admin)' },
   { id: 'owner.change_owner', group: 'Tác vụ', label: 'Owner: Đổi chủ sở hữu' },
   { id: 'owner.grant_owner_manager', group: 'Tác vụ', label: 'Owner: Cấp / thu hồi vai trò Owner & Manager' },
   { id: 'owner.view_rotate_secrets', group: 'Tác vụ', label: 'Owner: Xem / xoay secret Nhanh.vn' },
@@ -172,7 +177,7 @@ const OWNER_ONLY_IDS: string[] = ['owner.change_owner', 'owner.grant_owner_manag
 
 // Quyền chỉ cấp lẻ theo từng tài khoản (Owner tick trong màn Phân quyền),
 // KHÔNG nằm trong gói mặc định của bất kỳ vai trò nào (kể cả Manager).
-const PER_ACCOUNT_ONLY_IDS: string[] = ['page.print_orders.bao_cao_dac_biet', 'orders.create'];
+const PER_ACCOUNT_ONLY_IDS: string[] = ['page.print_orders.bao_cao_dac_biet', 'orders.create', 'admin.db_cleanup'];
 
 const ALL_PERMISSION_IDS: string[] = PERMISSIONS.map((p) => p.id);
 
@@ -446,8 +451,14 @@ serve(async (req) => {
     const cronHeader = (req.headers.get('x-cron-secret') || '').trim();
     const cronOk = Boolean(cronSecret) && Boolean(cronHeader) && cronHeader === cronSecret;
     if (!cronOk) {
+      // 2026-12-12: them quyen le returns.sync (keo don Tra hang hoan
+      // tien) — co 1 trong 2 quyen la du (OR). requirePermission doi
+      // DU cac quyen truyen vao nen phai thu tung quyen.
       const gate = await requirePermission(req, supabase, 'sync.trigger');
-      if (gate instanceof Response) return withCors(gate);
+      if (gate instanceof Response) {
+        const gate2 = await requirePermission(req, supabase, 'returns.sync');
+        if (gate2 instanceof Response) return withCors(gate2);
+      }
     }
 
     // 1. Lấy cấu hình từ system_configs (giống sync-nhanh)

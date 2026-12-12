@@ -3,7 +3,8 @@ import { supabase, SUPABASE_URL, SUPABASE_ANON_KEY } from '../lib/supabase';
 import { Search, X, Trash2, ChevronLeft, ChevronRight, Loader2, ScanLine, Package, DownloadCloud } from 'lucide-react';
 import { mapReturnProduct, buildInventoryIndex } from '../lib/tiktokProductMap';
 import { loadShopNames, shopDisplayName } from '../lib/shopNames';
-import { isOwnerUser } from '../lib/permissions';
+import { hasPermission } from '../lib/permissions';
+import { LockedButton } from '../components/ui';
 
 const NHANH_STATUS_NAMES = {
   1: 'Đã hoàn tiền',
@@ -115,8 +116,8 @@ export default function TraHangHoanTien() {
   const [selected, setSelected] = useState(null);
   const [showJson, setShowJson] = useState(false);
 
-  // --- Kéo dữ liệu từ Nhanh.vn (chỉ owner) ---
-  const [isOwner, setIsOwner] = useState(false);
+  // --- Kéo dữ liệu từ Nhanh.vn (quyền returns.sync hoặc sync.trigger) ---
+  const [canSyncReturns, setCanSyncReturns] = useState(false);
   const [syncFrom, setSyncFrom] = useState(() => addDaysStr(vnTodayStr(), -30));
   const [syncTo, setSyncTo] = useState(() => vnTodayStr());
   const [isSyncing, setIsSyncing] = useState(false);
@@ -187,14 +188,15 @@ export default function TraHangHoanTien() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [applied, page]);
 
-  // Owner nhan dien theo permissions.js (app_metadata.role === 'owner'
-  // hoac email super owner) — khong doc user_metadata.is_owner nua.
+  // Quyen keo don hoan theo permissions.js (app_metadata) — 2026-12-12
+  // bo khoa cung Owner, chuyen sang quyen le returns.sync (edge
+  // sync-ecom-returns nhan returns.sync HOAC sync.trigger).
   useEffect(() => {
     let alive = true;
     supabase.auth.getUser().then(({ data }) => {
       if (!alive) return;
       const u = data?.user;
-      setIsOwner(isOwnerUser(u));
+      setCanSyncReturns(hasPermission(u, 'returns.sync') || hasPermission(u, 'sync.trigger'));
     }).catch(() => {});
     return () => { alive = false; };
   }, []);
@@ -545,23 +547,25 @@ export default function TraHangHoanTien() {
           Tổng: <strong className="text-slate-800">{total}</strong> yêu cầu theo bộ lọc. Ngày cập nhật lọc theo ngày cập nhật trên Nhanh; ngày tạo lọc theo ngày tạo yêu cầu.
         </p>
         {error && <p className="text-sm font-bold text-red-500 mt-2">{error}</p>}
-        {isOwner && (
-          <div className="flex flex-wrap items-end gap-3 pt-4 mt-4 border-t border-slate-100">
-            <div>
-              <label className="block text-xs font-bold uppercase tracking-wider text-slate-500 mb-1">Đồng bộ từ ngày</label>
-              <input type="date" value={syncFrom} onChange={(e) => setSyncFrom(e.target.value)} className="text-sm border border-slate-200 rounded-lg px-3 py-2 outline-none focus:ring-2 focus:ring-slate-500/20 focus:border-slate-700 font-medium" />
-            </div>
-            <div>
-              <label className="block text-xs font-bold uppercase tracking-wider text-slate-500 mb-1">Đến ngày</label>
-              <input type="date" value={syncTo} onChange={(e) => setSyncTo(e.target.value)} className="text-sm border border-slate-200 rounded-lg px-3 py-2 outline-none focus:ring-2 focus:ring-slate-500/20 focus:border-slate-700 font-medium" />
-            </div>
+        <div className="flex flex-wrap items-end gap-3 pt-4 mt-4 border-t border-slate-100">
+          <div>
+            <label className="block text-xs font-bold uppercase tracking-wider text-slate-500 mb-1">Đồng bộ từ ngày</label>
+            <input type="date" value={syncFrom} onChange={(e) => setSyncFrom(e.target.value)} className="text-sm border border-slate-200 rounded-lg px-3 py-2 outline-none focus:ring-2 focus:ring-slate-500/20 focus:border-slate-700 font-medium" />
+          </div>
+          <div>
+            <label className="block text-xs font-bold uppercase tracking-wider text-slate-500 mb-1">Đến ngày</label>
+            <input type="date" value={syncTo} onChange={(e) => setSyncTo(e.target.value)} className="text-sm border border-slate-200 rounded-lg px-3 py-2 outline-none focus:ring-2 focus:ring-slate-500/20 focus:border-slate-700 font-medium" />
+          </div>
+          {canSyncReturns ? (
             <button onClick={handleSyncFromNhanh} disabled={isSyncing} className="px-6 py-3 bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-bold rounded-xl shadow-md disabled:opacity-50 cursor-pointer flex items-center gap-2">
               {isSyncing ? <Loader2 size={16} className="animate-spin" /> : <DownloadCloud size={16} />}
               {isSyncing ? 'Đang kéo từ Nhanh.vn...' : 'Kéo dữ liệu từ Nhanh.vn'}
             </button>
-            {syncMessage.text && <p className={`text-sm font-bold ${syncMessage.type === 'error' ? 'text-red-500' : syncMessage.type === 'success' ? 'text-emerald-600' : 'text-slate-500'}`}>{syncMessage.text}</p>}
-          </div>
-        )}
+          ) : (
+            <LockedButton notice="Bạn không có quyền kéo đơn Trả hàng hoàn tiền (cần quyền returns.sync)." className="px-6 py-3 bg-slate-100 text-slate-400 text-sm font-bold rounded-xl shadow-md">Kéo dữ liệu từ Nhanh.vn</LockedButton>
+          )}
+          {syncMessage.text && <p className={`text-sm font-bold ${syncMessage.type === 'error' ? 'text-red-500' : syncMessage.type === 'success' ? 'text-emerald-600' : 'text-slate-500'}`}>{syncMessage.text}</p>}
+        </div>
         {/* Tiêu đề bảng gộp vào cụm lọc: dính cùng cụm lọc, cột theo đúng % của colgroup */}
         <div className="-mx-6 -mb-6 mt-4 grid bg-slate-900 text-slate-100 rounded-b-2xl overflow-hidden" style={{ gridTemplateColumns: mainGridCols }}>
           {MAIN_COLS.map((col) => (

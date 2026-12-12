@@ -1045,8 +1045,8 @@ export default function Admin() {
   };
 
   const handleToggleTet = async (next) => {
-    if (!isOwner) {
-      setTetMessage('Chỉ Chủ sở hữu (Owner) mới được bật/tắt giao diện Tết.');
+    if (!hasPermission(permUser, 'admin.themes')) {
+      setTetMessage('Bạn không có quyền bật/tắt giao diện Tết (cần quyền admin.themes).');
       return;
     }
     setTetLoading(true);
@@ -1069,8 +1069,8 @@ export default function Admin() {
   };
 
   const handleToggleChristmas = async (next) => {
-    if (!isOwner) {
-      setChristmasMessage('Chỉ Chủ sở hữu (Owner) mới được bật/tắt giao diện Giáng sinh.');
+    if (!hasPermission(permUser, 'admin.themes')) {
+      setChristmasMessage('Bạn không có quyền bật/tắt giao diện Giáng sinh (cần quyền admin.themes).');
       return;
     }
     setChristmasLoading(true);
@@ -1145,8 +1145,8 @@ export default function Admin() {
   };
 
   const handleSaveTetSettings = async () => {
-    if (!isOwner) {
-      setTetMessage('Chỉ Chủ sở hữu (Owner) mới được đổi cài đặt Tết.');
+    if (!hasPermission(permUser, 'admin.themes')) {
+      setTetMessage('Bạn không có quyền đổi cài đặt Tết (cần quyền admin.themes).');
       return;
     }
     const date = String(tetDate || '').trim() || TET_DEFAULTS.date;
@@ -1400,7 +1400,7 @@ export default function Admin() {
             Cấu hình & Data
           </button>
           
-          {isOwner && (
+          {hasPermission(permUser, 'admin.notifications') && (
             <button onClick={() => { setActiveTab('notifications'); setUserMessage(''); }} className={`flex-1 md:flex-none px-6 py-2.5 rounded-xl text-sm font-bold transition-all duration-300 whitespace-nowrap ${activeTab === 'notifications' ? 'bg-slate-900 text-white shadow flex items-center justify-center gap-1.5' : 'text-slate-500 hover:text-slate-800 hover:bg-slate-200/50 flex items-center justify-center gap-1.5'}`}>
               <BellRing size={16}/> Thông báo
             </button>
@@ -1409,7 +1409,7 @@ export default function Admin() {
           <button onClick={() => { setActiveTab('users_management'); setUserMessage(''); }} className={`flex-1 md:flex-none px-6 py-2.5 rounded-xl text-sm font-bold transition-all duration-300 whitespace-nowrap ${activeTab === 'users_management' ? 'bg-slate-900 text-white shadow' : 'text-slate-500 hover:text-slate-800 hover:bg-slate-200/50'}`}>
             Quản lý Users
           </button>
-          {isOwner && (
+          {hasPermission(permUser, 'admin.action_logs') && (
             <button onClick={() => { setActiveTab('action_logs'); setUserMessage(''); }} className={`flex-1 md:flex-none px-6 py-2.5 rounded-xl text-sm font-bold transition-all duration-300 whitespace-nowrap ${activeTab === 'action_logs' ? 'bg-slate-900 text-white shadow flex items-center justify-center gap-1.5' : 'text-slate-500 hover:text-slate-800 hover:bg-slate-200/50 flex items-center justify-center gap-1.5'}`}>
               <History size={16}/> Nhật ký thao tác
             </button>
@@ -1429,7 +1429,7 @@ export default function Admin() {
       {/* ============================================================== */}
       {/* TAB: THÔNG BÁO GLOBAL (OWNER ONLY) */}
       {/* ============================================================== */}
-      {activeTab === 'notifications' && isOwner && (
+      {activeTab === 'notifications' && hasPermission(permUser, 'admin.notifications') && (
         <div className="space-y-8 animate-in fade-in slide-in-from-bottom-4 duration-500">
           
           {/* BANNER THÔNG BÁO (Dải chạy chữ ngang) */}
@@ -1960,12 +1960,12 @@ export default function Admin() {
                 </div>
               )}
 
-              {isOwner ? (
-                  <button onClick={handleSyncReturns} disabled={isSyncingReturns || !hasPermission(permUser, 'sync.trigger')} title={!hasPermission(permUser, 'sync.trigger') ? 'Bạn không có quyền đồng bộ đơn trả hàng (cần quyền sync.trigger).' : undefined} className="w-full sm:w-auto px-6 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-bold rounded-xl shadow-sm transition disabled:opacity-50 cursor-pointer flex justify-center items-center gap-2 whitespace-nowrap">
+              {(hasPermission(permUser, 'returns.sync') || hasPermission(permUser, 'sync.trigger')) ? (
+                  <button onClick={handleSyncReturns} disabled={isSyncingReturns} className="w-full sm:w-auto px-6 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-bold rounded-xl shadow-sm transition disabled:opacity-50 cursor-pointer flex justify-center items-center gap-2 whitespace-nowrap">
                     {isSyncingReturns ? <Loader2 size={16} className="animate-spin"/> : <DownloadCloud size={16}/>} Kéo Hoàn Hàng
                   </button>
                 ) : (
-                  <div className="text-xs font-bold bg-white text-indigo-400 px-3 py-1.5 rounded border border-indigo-100"><Lock size={12} className="inline mr-1"/> Dành cho Owner</div>
+                  <LockedButton notice="Bạn không có quyền kéo đơn Trả hàng hoàn tiền (cần quyền returns.sync)." className="w-full sm:w-auto px-6 py-2.5 bg-slate-100 text-slate-400 text-sm font-bold rounded-xl shadow-sm justify-center whitespace-nowrap">Kéo Hoàn Hàng</LockedButton>
                 )}
               </div>
             </div>
@@ -2040,14 +2040,14 @@ export default function Admin() {
             )}
           </div>
 
-          {/* SECTION: GIAO DIỆN TẾT NGUYÊN ĐÁN (CHỈ OWNER) */}
-          {isOwner && (
+          {/* SECTION: GIAO DIỆN TẾT NGUYÊN ĐÁN (quyền admin.themes) */}
+          {hasPermission(permUser, 'admin.themes') && (
           <div className="bg-white p-6 sm:p-8 rounded-2xl shadow-sm border-2 border-[#E7BD68]/60 mt-8">
             <h2 className="text-xl font-bold mb-1 text-slate-900 flex items-center gap-2">
               <PartyPopper size={22} className="text-[#8F1420]" /> Giao diện Tết Nguyên Đán {tetYearLabel}
             </h2>
             <p className="text-sm text-slate-500 mb-4 font-medium max-w-3xl leading-relaxed">
-              Bật để toàn bộ app khoác áo Tết Hoàng Gia (đỏ rượu vang – vàng kim): sidebar đỏ, banner "Chúc Mừng Năm Mới", dải chữ "Tân Xuân Đại Cát – Vạn Sự Như Ý", hoa mai rơi, và widget "Đếm ngược Tết về" ở góc dưới phải (đếm tới mùng 1 Tết {tetCanChi}, {tetDate}). Tắt thì app về giao diện thường ngay, không cần F5. Chỉ Owner bật/tắt được.
+              Bật để toàn bộ app khoác áo Tết Hoàng Gia (đỏ rượu vang – vàng kim): sidebar đỏ, banner "Chúc Mừng Năm Mới", dải chữ "Tân Xuân Đại Cát – Vạn Sự Như Ý", hoa mai rơi, và widget "Đếm ngược Tết về" ở góc dưới phải (đếm tới mùng 1 Tết {tetCanChi}, {tetDate}). Tắt thì app về giao diện thường ngay, không cần F5.
             </p>
             {tetMessage && (
               <div className="p-4 mb-6 rounded-xl font-bold text-sm bg-slate-50 border border-slate-200 text-slate-700">
@@ -2086,14 +2086,14 @@ export default function Admin() {
           </div>
           )}
 
-          {/* SECTION: GIAO DIỆN GIÁNG SINH (CHỈ OWNER) */}
-          {isOwner && (
+          {/* SECTION: GIAO DIỆN GIÁNG SINH (quyền admin.themes) */}
+          {hasPermission(permUser, 'admin.themes') && (
           <div className="bg-white p-6 sm:p-8 rounded-2xl shadow-sm border-2 border-[#14532d]/50 mt-8">
             <h2 className="text-xl font-bold mb-1 text-slate-900 flex items-center gap-2">
               <TreePine size={22} className="text-[#0B3D2E]" /> Giao diện Giáng sinh 2026
             </h2>
             <p className="text-sm text-slate-500 mb-4 font-medium max-w-3xl leading-relaxed">
-              Bật để toàn bộ app khoác áo Giáng sinh (xanh lá đậm – đỏ – vàng kim): tuyết rơi khắp màn hình, mũ Noel trên avatar, banner "Merry Christmas", widget đếm ngược tới 25/12/2026 ở góc dưới phải, và công tắc nhạc không lời ngay dưới đây. Tắt thì app về giao diện thường ngay, không cần F5. Chỉ Owner bật/tắt được. Nếu Tết và Giáng sinh cùng bật thì Giáng sinh ưu tiên.
+              Bật để toàn bộ app khoác áo Giáng sinh (xanh lá đậm – đỏ – vàng kim): tuyết rơi khắp màn hình, mũ Noel trên avatar, banner "Merry Christmas", widget đếm ngược tới 25/12/2026 ở góc dưới phải, và công tắc nhạc không lời ngay dưới đây. Tắt thì app về giao diện thường ngay, không cần F5. Nếu Tết và Giáng sinh cùng bật thì Giáng sinh ưu tiên.
             </p>
             {christmasMessage && (
               <div className="p-4 mb-6 rounded-xl font-bold text-sm bg-slate-50 border border-slate-200 text-slate-700">
@@ -2209,7 +2209,7 @@ export default function Admin() {
                 </div>
               )}
 
-              {isOwner ? (
+              {hasPermission(permUser, 'admin.db_cleanup') ? (
                 <div className={`transition-all duration-300 p-6 rounded-2xl border ${confirmCleanStep ? 'bg-red-50/80 border-red-300' : 'bg-white border-slate-200 shadow-sm'}`}>
                   <div className="flex flex-col sm:flex-row gap-4 items-end">
                     <div className="flex-1 w-full">
@@ -2247,7 +2247,7 @@ export default function Admin() {
                   </div>
                 </div>
               ) : (
-                <LockedFeature msg="Chỉ Chủ sở hữu (Owner) mới có quyền truy cập dọn dẹp hệ thống Database." />
+                <LockedFeature msg="Bạn không có quyền dọn dẹp Database (cần quyền admin.db_cleanup — Owner tick riêng cho từng tài khoản)." />
               )}
             </div>
           </div>
@@ -2644,7 +2644,7 @@ export default function Admin() {
       {/* ============================================================== */}
       {/* TAB: NHAT KY THAO TAC (OWNER ONLY) */}
       {/* ============================================================== */}
-      {activeTab === 'action_logs' && isOwner && (
+      {activeTab === 'action_logs' && hasPermission(permUser, 'admin.action_logs') && (
         <div className="animate-in fade-in slide-in-from-bottom-4 duration-500">
           <div className="bg-white p-6 rounded-2xl shadow-sm border border-slate-200/80">
             <h2 className="text-xl font-bold text-slate-900">Nhật ký thao tác đơn</h2>
