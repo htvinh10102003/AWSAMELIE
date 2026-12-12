@@ -12,6 +12,7 @@ const OrderReport = lazy(() => import('./pages/OrderReport'));
 const OrderCheck = lazy(() => import('./pages/OrderCheck'));
 const CheckHangGiucVe = lazy(() => import('./pages/CheckHangGiucVe'));
 const PackingSpeed = lazy(() => import('./pages/PackingSpeed'));
+const PackingOrders = lazy(() => import('./pages/PackingOrders'));
 const Login = lazy(() => import('./pages/Login'));
 const UnderDevelopment = lazy(() => import('./pages/UnderDevelopment'));
 const DeclaredFeeReport = lazy(() => import('./pages/DeclaredFeeReport'));
@@ -137,7 +138,7 @@ export default function App() {
           {/* 📦 TAB ĐÓNG GÓI - Cụm featureId="packing" */}
           <Route path="packing-orders" element={
             <FeatureGuard featureId="packing" subFeatureId="dong_goi_don_hang">
-              <UnderDevelopment />
+              <PackingOrders />
             </FeatureGuard>
           } />
           <Route path="packing-speed" element={

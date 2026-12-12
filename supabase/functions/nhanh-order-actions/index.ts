@@ -807,6 +807,8 @@ serve(async (req) => {
         cancel: 'orders.cancel',
         edit: 'orders.edit',
         create: 'orders.create',
+        // Dong goi: tick trang Dong goi la dong duoc (Vinh chot 12/12).
+        pack: 'page.packing.dong_goi_don_hang',
         ecomReadyToShip: 'orders.print',
         ecomGetLabel: 'orders.print',
         ecomMergeLabels: 'orders.print',
@@ -1060,6 +1062,115 @@ serve(async (req) => {
         result: 'ok',
       }]);
       return json({ success: true, data: r.data });
+    }
+
+    if (action === 'pack') {
+      // Dong goi don (trang /packing-orders): kiem tra trang thai +
+      // san pham da quet, chuyen don sang 40 (Da dong goi) tren Nhanh,
+      // ghi log nguoi dong vao packing_logs. Log 1 don 1 dong (unique
+      // order_id, insert on-conflict-do-nothing): don reset ve Moi va
+      // dong lai thi van giu nguoi dong dau tien, khong ghi de.
+      const orderId = String(payload.orderId || orderIds[0] || '');
+      const manual = payload.manual === true;
+      const items = Array.isArray(payload.items) ? payload.items : [];
+      if (!orderId) return json({ success: false, message: 'Thiếu mã đơn.' });
+
+      const { data: ord, error: ordErr } = await supabaseAdmin
+        .from('orders')
+        .select('id, carrier_code, status, packed_at, packed_by_name, order_products (product_id, quantity)')
+        .eq('id', orderId)
+        .maybeSingle();
+      if (ordErr) return json({ success: false, message: 'Không đọc được đơn: ' + ordErr.message });
+      if (!ord) return json({ success: false, code: 'not_found', message: `Không tìm thấy đơn ${orderId} trong hệ thống.` });
+
+      const status = Number(ord.status);
+      // Dong duoc: 54 Don moi, 55 Dang xac nhan, 56 Da xac nhan,
+      // 57 Cho khach xac nhan, 42 Dang dong goi (dong tiep).
+      if (![54, 55, 56, 57, 42].includes(status)) {
+        const code = [58, 63, 64].includes(status) ? 'cancelled'
+          : [40, 43, 59, 60, 61, 71, 72, 74].includes(status) ? 'packed' : 'error';
+        const label = ord.carrier_code || orderId;
+        const message = code === 'cancelled' ? `Đơn ${label} đã bị hủy, không đóng gói.`
+          : code === 'packed' ? `Đơn ${label} đã đóng gói rồi (trạng thái ${status}).`
+          : `Đơn ${label} lỗi trạng thái ${status}, không đóng được.`;
+        return json({ success: false, code, status, message });
+      }
+
+      // San pham gui len phai khop don: khong la, khong thua; khong
+      // phai dong tay thi phai quet du so luong.
+      const need = new Map<string, number>();
+      for (const p of ord.order_products || []) {
+        const pid = String(p.product_id ?? '');
+        const qty = Number(p.quantity) || 0;
+        if (pid && qty > 0) need.set(pid, (need.get(pid) || 0) + qty);
+      }
+      if (need.size === 0) return json({ success: false, message: 'Đơn không có sản phẩm trong hệ thống.' });
+      const sent = new Map<string, any>();
+      for (const it of items) {
+        const pid = String(it?.productId ?? '');
+        if (!pid || !need.has(pid)) return json({ success: false, message: 'Danh sách sản phẩm không khớp đơn.' });
+        sent.set(pid, it);
+      }
+      for (const [pid, qty] of need) {
+        const scannedQty = Number(sent.get(pid)?.scannedQuantity) || 0;
+        if (scannedQty > qty) return json({ success: false, message: 'Số lượng quét vượt quá số lượng trong đơn.' });
+        if (!manual && scannedQty < qty) return json({ success: false, message: 'Chưa quét đủ sản phẩm.' });
+      }
+
+      const r = await callPos('/order/edit', { info: { id: parseInt(orderId, 10), status: 40 } });
+      if (r.code !== 1) return json({ success: false, message: nhanhErr(r) });
+
+      const packedByEmail = user?.email ?? null;
+      const packedByName = user?.user_metadata?.full_name
+        || (packedByEmail ? packedByEmail.split('@')[0] : null);
+      const nowIso = new Date().toISOString();
+      const logItems = [...need.entries()].map(([pid, qty]) => {
+        const it = sent.get(pid) || {};
+        return {
+          productId: pid,
+          productCode: it.productCode || null,
+          productName: it.productName || null,
+          quantity: qty,
+          scannedQuantity: Number(it.scannedQuantity) || 0,
+        };
+      });
+
+      let alreadyLogged = false;
+      let logWarning: string | null = null;
+      const { data: logRows, error: logErr } = await supabaseAdmin
+        .from('packing_logs')
+        .upsert({
+          order_id: orderId,
+          carrier_code: ord.carrier_code || null,
+          packed_by_email: packedByEmail,
+          packed_by_name: packedByName,
+          items: logItems,
+          manual,
+          packed_at: nowIso,
+        }, { onConflict: 'order_id', ignoreDuplicates: true })
+        .select('id');
+      if (logErr) {
+        logWarning = 'chưa ghi được log đóng gói (' + logErr.message + ') — kiểm tra đã chạy migration packing_logs chưa.';
+      } else {
+        alreadyLogged = !logRows || logRows.length === 0;
+      }
+
+      // Cap nhat don trong DB ngay: trang thai 40 (webhook xac nhan
+      // sau), packed_at/packed_by_name chi dien khi dang trong de
+      // trang Toc do dong goi co ten nguoi dong.
+      const patch: Record<string, unknown> = { status: 40 };
+      if (!ord.packed_at) patch.packed_at = nowIso;
+      if (!ord.packed_by_name && packedByName) patch.packed_by_name = packedByName;
+      await supabaseAdmin.from('orders').update(patch).eq('id', orderId);
+
+      await logOrderActions([{
+        action: 'pack',
+        target_type: 'order',
+        target_id: orderId,
+        details: { manual, alreadyLogged, itemCount: logItems.length },
+        result: 'ok',
+      }]);
+      return json({ success: true, data: { orderId, alreadyLogged, logWarning } });
     }
 
     if (action === 'locations') {
