@@ -497,70 +497,65 @@ export default function PackingOrders({ embedded = false }) {
         )}
 
         <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-4 space-y-3">
-          {/* Hàng 1: ô mã vận đơn + nút quét cạnh ô */}
+          {/* Ô chọn kiểu quét ở trên; bên dưới ô nhập dài + nút biểu
+              tượng quét barcode cạnh ô (Vinh chốt 12/12). */}
+          <select
+            value={scanMode}
+            onChange={(e) => setScanMode(e.target.value)}
+            disabled={phase === 'packing'}
+            className="w-full text-base font-bold border border-slate-300 rounded-xl px-3 py-3 bg-white disabled:opacity-50"
+            aria-label="Kiểu quét"
+          >
+            <option value="carrier">Mã vận đơn</option>
+            <option value="nhanhId">ID đơn Nhanh</option>
+          </select>
           <form
             onSubmit={(e) => { e.preventDefault(); if (phase === 'scanOrder') { enqueueCode(input); setInput(''); } }}
             className="flex gap-2"
           >
-            <select
-              value={scanMode}
-              onChange={(e) => setScanMode(e.target.value)}
+            <input
+              ref={inputRef}
+              value={input}
+              onChange={(e) => setInput(e.target.value)}
               disabled={phase === 'packing'}
-              className="text-sm font-bold border border-slate-300 rounded-xl px-2 py-3 bg-white disabled:opacity-50 shrink-0"
-              aria-label="Kiểu quét"
-            >
-              <option value="carrier">Mã vận đơn</option>
-              <option value="nhanhId">ID đơn Nhanh</option>
-            </select>
-            <div className="relative flex-1 min-w-0">
-              <ScanBarcode size={20} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-              <input
-                ref={inputRef}
-                value={input}
-                onChange={(e) => setInput(e.target.value)}
-                disabled={phase === 'packing'}
-                placeholder={scanMode === 'nhanhId' ? 'Nhập/quét ID đơn Nhanh...' : 'Nhập/quét mã vận đơn...'}
-                className="w-full text-lg font-medium border-2 border-slate-300 rounded-xl pl-11 pr-3 py-3.5 outline-none focus:border-emerald-600 disabled:bg-slate-50 disabled:text-slate-400"
-                autoComplete="off"
-                autoCapitalize="characters"
-              />
-            </div>
+              placeholder={scanMode === 'nhanhId' ? 'Nhập ID đơn Nhanh...' : 'Nhập mã vận đơn...'}
+              className="flex-1 min-w-0 text-lg font-medium border-2 border-slate-300 rounded-xl px-4 py-3.5 outline-none focus:border-emerald-600 disabled:bg-slate-50 disabled:text-slate-400"
+              autoComplete="off"
+              autoCapitalize="characters"
+            />
             <button
               type="button"
               onClick={() => setCameraOpen(true)}
               disabled={phase === 'packing'}
-              className="shrink-0 flex items-center justify-center gap-1.5 px-4 py-3.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl shadow-md disabled:opacity-40 cursor-pointer"
+              className="shrink-0 w-14 flex items-center justify-center bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl shadow-md disabled:opacity-40 cursor-pointer"
               aria-label="Quét mã vận đơn bằng camera"
             >
-              <Camera size={20} /> Quét
+              <ScanBarcode size={26} />
             </button>
           </form>
-          {/* Hàng 2: ô barcode sản phẩm + nút quét cạnh ô (khi đang đóng) */}
+          {/* Ô barcode sản phẩm + nút biểu tượng quét cạnh ô (khi đang đóng) */}
           {phase === 'packing' && (
             <form
               onSubmit={(e) => { e.preventDefault(); enqueueCode(productInput); setProductInput(''); }}
               className="flex gap-2"
             >
-              <div className="relative flex-1 min-w-0">
-                <Package size={20} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-                <input
-                  ref={productInputRef}
-                  value={productInput}
-                  onChange={(e) => setProductInput(e.target.value)}
-                  placeholder="Quét barcode sản phẩm..."
-                  className="w-full text-lg font-medium border-2 border-emerald-300 rounded-xl pl-11 pr-3 py-3.5 outline-none focus:border-emerald-600"
-                  autoComplete="off"
-                  autoCapitalize="characters"
-                />
-              </div>
+              <input
+                ref={productInputRef}
+                value={productInput}
+                onChange={(e) => setProductInput(e.target.value)}
+                placeholder="Barcode sản phẩm..."
+                className="flex-1 min-w-0 text-lg font-medium border-2 border-emerald-300 rounded-xl px-4 py-3.5 outline-none focus:border-emerald-600"
+                autoComplete="off"
+                autoCapitalize="characters"
+              />
               <button
                 type="button"
                 onClick={() => setCameraOpen(true)}
                 disabled={busy}
-                className="shrink-0 flex items-center justify-center gap-1.5 px-4 py-3.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl shadow-md disabled:opacity-50 cursor-pointer"
+                className="shrink-0 w-14 flex items-center justify-center bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl shadow-md disabled:opacity-50 cursor-pointer"
                 aria-label="Quét barcode sản phẩm bằng camera"
               >
-                <Camera size={20} /> Quét
+                <ScanBarcode size={26} />
               </button>
             </form>
           )}
