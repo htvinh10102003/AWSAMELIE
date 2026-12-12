@@ -1310,15 +1310,34 @@ export default function Mobile() {
                 )}
             </main>
 
-            <nav className="fixed bottom-0 left-0 right-0 z-40 bg-white border-t border-slate-200" style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}>
-                <div className="mx-auto max-w-[480px] grid" style={{ gridTemplateColumns: `repeat(${visibleTabs.length}, minmax(0, 1fr))` }}>
+            {/* Thanh tab dưới — phương án C (Vinh chốt 12/12): chỉ icon,
+                tab đang chọn mới hiện chữ trong viên thuốc xanh, hết díu
+                khi full quyền 6 tab. Badge đỏ = số đơn cần chú ý. */}
+            <nav className="fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur border-t border-slate-200 shadow-[0_-4px_16px_rgba(15,23,42,0.06)]" style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}>
+                <div className="mx-auto max-w-[480px] flex items-stretch gap-1 px-2 py-2">
                     {visibleTabs.map(({ id, label, icon: Icon }) => {
                         const active = tab === id;
+                        const badge = id === 'print' ? printOverdueCount
+                            : id === 'reconcile' ? reconTotals.needReturn.filter(isHandoverWarningAny).length
+                            : 0;
                         return (
-                            <button key={id} onClick={() => setTab(id)} aria-current={active ? 'page' : undefined} className={`relative flex flex-col items-center gap-0 py-2.5 text-[11px] leading-tight ${active ? 'bg-emerald-50 text-emerald-700 font-extrabold' : 'text-slate-500 font-bold'}`}>
-                                {active && <div className="absolute top-0 left-1/2 -translate-x-1/2 h-1 w-8 bg-emerald-600 rounded-full" />}
-                                <Icon size={20} strokeWidth={active ? 2.5 : 2} />
-                                <span className="whitespace-nowrap">{label}</span>
+                            <button
+                                key={id}
+                                onClick={() => setTab(id)}
+                                aria-current={active ? 'page' : undefined}
+                                aria-label={label}
+                                title={label}
+                                className={`relative flex items-center justify-center gap-1.5 min-h-[48px] rounded-full transition-all duration-300 ${active ? 'flex-[2.2] bg-emerald-600 text-white shadow-md shadow-emerald-600/25 px-3' : 'flex-1 text-slate-500 active:bg-slate-100'}`}
+                            >
+                                <span className="relative shrink-0">
+                                    <Icon size={22} strokeWidth={active ? 2.5 : 2} />
+                                    {badge > 0 && (
+                                        <span className={`absolute -top-2 -right-2.5 min-w-[18px] h-[18px] px-1 rounded-full text-[10px] font-extrabold flex items-center justify-center ${active ? 'bg-white text-red-600' : 'bg-red-500 text-white'}`}>
+                                            {badge > 99 ? '99+' : badge}
+                                        </span>
+                                    )}
+                                </span>
+                                {active && <span className="whitespace-nowrap text-sm font-extrabold leading-none">{label}</span>}
                             </button>
                         );
                     })}
