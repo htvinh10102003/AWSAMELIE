@@ -107,6 +107,7 @@ export const PERMISSIONS: PermissionEntry[] = [
   { id: 'orders.edit', group: 'Tác vụ', label: 'Sửa đơn' },
   { id: 'orders.create', group: 'Tác vụ', label: 'Tạo đơn hàng' },
   { id: 'orders.print', group: 'Tác vụ', label: 'In đơn / nhãn' },
+  { id: 'orders.print_sort_product', group: 'Tác vụ', label: 'Sắp xếp in theo sản phẩm (gom mẫu/màu/size)' },
   { id: 'orders.history', group: 'Tác vụ', label: 'Xem lịch sử thao tác đơn (chỉ đọc)' },
   { id: 'inventory.receipt.create', group: 'Tác vụ', label: 'Tạo phiếu Nhập / Xuất kho' },
   { id: 'inventory.sync', group: 'Tác vụ', label: 'Đồng bộ tồn kho (Nhanh)' },
@@ -175,7 +176,7 @@ const OWNER_ONLY_IDS: string[] = ['owner.change_owner', 'owner.grant_owner_manag
 
 // Quyền chỉ cấp lẻ theo từng tài khoản (Owner tick trong màn Phân quyền),
 // KHÔNG nằm trong gói mặc định của bất kỳ vai trò nào (kể cả Manager).
-const PER_ACCOUNT_ONLY_IDS: string[] = ['page.print_orders.bao_cao_dac_biet', 'orders.create', 'admin.db_cleanup'];
+const PER_ACCOUNT_ONLY_IDS: string[] = ['page.print_orders.bao_cao_dac_biet', 'orders.create', 'admin.db_cleanup', 'orders.print_sort_product'];
 
 const ALL_PERMISSION_IDS: string[] = PERMISSIONS.map((p) => p.id);
 

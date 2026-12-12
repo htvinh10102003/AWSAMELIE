@@ -6,6 +6,7 @@ import zxingReaderWasmUrl from 'zxing-wasm/reader/zxing_reader.wasm?url';
 import { supabase, SUPABASE_URL, SUPABASE_ANON_KEY } from '../lib/supabase';
 import { getUserRole, isAdminRole, roleLabel } from '../lib/roles';
 import { getExtraGrants, hasPermission, isOwnerUser, PERMISSIONS, effectivePermissions } from '../lib/permissions';
+import { sortOrdersByProduct } from '../lib/printSort';
 import { sessionRevokedKey, isRevokedAfterLogin } from '../lib/session';
 import { reportPresence, recordLoginHistory } from '../lib/presence';
 import { getMaintenanceMode, setMaintenanceMode } from '../lib/maintenance';
@@ -280,7 +281,9 @@ export default function Mobile() {
     const [reconOnlyWarning, setReconOnlyWarning] = useState(false);
     // Tab Đơn in: 2 nút lọc tick — đơn tồn > 2 ngày và đơn quá hạn.
     const [printOnlyStale, setPrintOnlyStale] = useState(false);
-    const [printOnlyOverdue, setPrintOnlyOverdue] = useState(false);
+    const [printSortProduct, setPrintSortProduct] = useState(() => {
+        try { return localStorage.getItem('wms_print_sort_product') === '1'; } catch (e) { return false; }
+    });
     // Tab Đơn in: 2 ô lọc dropdown — trạng thái và kênh bán.
     const [printStatusFilter, setPrintStatusFilter] = useState('all');
     const [printChannelFilter, setPrintChannelFilter] = useState('all');
@@ -994,7 +997,6 @@ export default function Mobile() {
     if (!session) return <Navigate to="/login" replace state={{ from: '/mobile' }} />;
 
     const printStaleCount = printOrders.filter(isStaleOver2Days).length;
-    const printOverdueCount = printOrders.filter(isHandoverWarningAny).length;
     // Lựa chọn cho 2 ô lọc trạng thái + kênh bán: lấy từ trạng thái/kênh
     // thực tế có trong đơn in (data.printable, chưa lọc), kèm số đơn.
     // Tính thẳng mỗi lần render (vài trăm đơn, không đáng kể) để tên trạng
@@ -1003,7 +1005,9 @@ export default function Mobile() {
     const printChannelOptions = countByKey(data.printable, 'sale_channel').map(({ code, count }) => ({ code, label: CHANNEL_NAMES[code] || `Kênh ${code}`, count }));
     // Tab Đơn in: 2 nút lọc tick + 2 ô lọc dropdown + ô tìm kiếm (đã lọc
     // trong printOrders). Bật nhiều lọc thì lấy giao nhau.
-    const currentList = applyPrintFilters(printOrders, { stale: printOnlyStale, overdue: printOnlyOverdue, status: printStatusFilter, channel: printChannelFilter });
+    const filteredPrintList = applyPrintFilters(printOrders, { stale: printOnlyStale, overdue: false, status: printStatusFilter, channel: printChannelFilter });
+    const canSortPrint = hasPermission(user, 'orders.print_sort_product');
+    const currentList = (printSortProduct && canSortPrint) ? sortOrdersByProduct(filteredPrintList) : filteredPrintList;
     const visibleList = currentList.slice(0, visibleCount);
     // Danh sách đơn cần trả, lọc chỉ viền đỏ khi bật nút lọc.
     const reconFilteredHandover = reconOnlyWarning
@@ -1125,22 +1129,24 @@ export default function Mobile() {
                             <input type="text" value={search} onChange={(e) => { setSearch(e.target.value); setVisibleCount(30); }} placeholder="Tìm đơn, sản phẩm..." className="w-full pl-10 pr-3 py-3 text-base border border-slate-300 rounded-xl outline-none focus:border-slate-700 bg-white" />
                             <Search className="absolute left-3 top-3.5 text-slate-400" size={18} />
                         </div>
-                        <div className="flex gap-2">
-                            <button onClick={() => { setPrintOnlyStale(v => !v); setVisibleCount(30); }} className={`flex-1 flex items-center justify-center gap-1.5 py-2.5 px-2 rounded-full text-sm font-bold border transition ${printOnlyStale ? 'bg-amber-600 border-amber-600 text-white shadow-md' : 'bg-white border-amber-300 text-amber-700 hover:bg-amber-50'}`}>
-                                {printOnlyStale ? <Check size={15} /> : <Clock size={15} />} Tồn &gt; 2 ngày <span className={`px-1.5 py-0.5 rounded-full text-xs font-bold ${printOnlyStale ? 'bg-white/20 text-white' : 'bg-amber-100 text-amber-700'}`}>{printStaleCount}</span>
+                        <div className="flex flex-wrap gap-1.5">
+                            <button onClick={() => { setPrintOnlyStale(v => !v); setVisibleCount(30); }} className={`flex items-center gap-1 py-1.5 px-3 rounded-full text-xs font-bold border transition ${printOnlyStale ? 'bg-amber-600 border-amber-600 text-white shadow-sm' : 'bg-white border-amber-300 text-amber-700'}`}>
+                                {printOnlyStale ? <Check size={13} /> : <Clock size={13} />} Tồn &gt; 2 ngày
                             </button>
-                            <button onClick={() => { setPrintOnlyOverdue(v => !v); setVisibleCount(30); }} className={`flex-1 flex items-center justify-center gap-1.5 py-2.5 px-2 rounded-full text-sm font-bold border transition ${printOnlyOverdue ? 'bg-red-600 border-red-600 text-white shadow-md' : 'bg-white border-red-300 text-red-700 hover:bg-red-50'}`}>
-                                {printOnlyOverdue ? <Check size={15} /> : <AlertTriangle size={15} />} Quá hạn <span className={`px-1.5 py-0.5 rounded-full text-xs font-bold ${printOnlyOverdue ? 'bg-white/20 text-white' : 'bg-red-100 text-red-700'}`}>{printOverdueCount}</span>
-                            </button>
+                            {canSortPrint && (
+                                <button onClick={() => { setPrintSortProduct(v => { try { localStorage.setItem('wms_print_sort_product', v ? '0' : '1'); } catch (e) { /* bỏ qua */ } return !v; }); setVisibleCount(30); }} className={`flex items-center gap-1 py-1.5 px-3 rounded-full text-xs font-bold border transition ${printSortProduct ? 'bg-emerald-600 border-emerald-600 text-white shadow-sm' : 'bg-white border-emerald-300 text-emerald-700'}`}>
+                                    {printSortProduct ? <Check size={13} /> : null} Sắp xếp theo sản phẩm
+                                </button>
+                            )}
                         </div>
                         <div className="grid grid-cols-2 gap-2">
                             <select value={printStatusFilter} onChange={(e) => { setPrintStatusFilter(e.target.value); setVisibleCount(30); }} className="w-full px-3 py-2.5 border border-slate-300 rounded-xl text-sm font-bold bg-white outline-none focus:border-slate-700">
-                                <option value="all">Tất cả trạng thái ({data.printable.length})</option>
-                                {printStatusOptions.map(opt => <option key={opt.code} value={opt.code}>{opt.label} ({opt.count})</option>)}
+                                <option value="all">Tất cả trạng thái</option>
+                                {printStatusOptions.map(opt => <option key={opt.code} value={opt.code}>{opt.label}</option>)}
                             </select>
                             <select value={printChannelFilter} onChange={(e) => { setPrintChannelFilter(e.target.value); setVisibleCount(30); }} className="w-full px-3 py-2.5 border border-slate-300 rounded-xl text-sm font-bold bg-white outline-none focus:border-slate-700">
-                                <option value="all">Tất cả kênh ({data.printable.length})</option>
-                                {printChannelOptions.map(opt => <option key={opt.code} value={opt.code}>{opt.label} ({opt.count})</option>)}
+                                <option value="all">Tất cả kênh</option>
+                                {printChannelOptions.map(opt => <option key={opt.code} value={opt.code}>{opt.label}</option>)}
                             </select>
                         </div>
                     </div>
@@ -1484,8 +1490,7 @@ export default function Mobile() {
                 <div className="mx-auto max-w-[480px] flex items-stretch gap-1 px-2 py-2">
                     {visibleTabs.map(({ id, label, icon: Icon }) => {
                         const active = tab === id;
-                        const badge = id === 'print' ? printOverdueCount
-                            : id === 'reconcile' ? reconTotals.needReturn.filter(isHandoverWarningAny).length
+                        const badge = id === 'reconcile' ? reconTotals.needReturn.filter(isHandoverWarningAny).length
                             : 0;
                         return (
                             <button

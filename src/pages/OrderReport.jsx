@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef, useMemo } from 'react';
 import { supabase } from '../lib/supabase';
 import { parseIdList, sortRowsByPastedOrder } from '../lib/idListSearch';
+import { sortOrdersByProduct } from '../lib/printSort';
 import { logOrderPrint } from '../lib/presence';
 import { LockedButton } from '../components/ui';
 import CreateOrderPopup from '../components/CreateOrderPopup';
@@ -332,6 +333,28 @@ export default function OrderReport({ initialSpecialMode = false }) {
     const canEditOrder = hasPermission(currentUser, 'orders.edit');
     const canCreateOrder = hasPermission(currentUser, 'orders.create');
     const canPrintOrder = hasPermission(currentUser, 'orders.print');
+    const canSortPrint = hasPermission(currentUser, 'orders.print_sort_product');
+    // Bật sắp xếp + có quyền thì xếp lại ids theo sản phẩm (tải
+    // order_products theo lô); lỗi tải thì giữ nguyên thứ tự.
+    const maybeSortIdsByProduct = async (ids) => {
+        if (!printSortProduct || !canSortPrint || ids.length < 2) return ids;
+        try {
+            const rows = [];
+            for (let i = 0; i < ids.length; i += 200) {
+                const chunk = ids.slice(i, i + 200).map(String);
+                const { data, error } = await supabase.from('orders')
+                    .select('id, created_at, order_products (product_id, product_name, quantity)')
+                    .in('id', chunk);
+                if (error) throw error;
+                rows.push(...(data || []));
+            }
+            const sorted = sortOrdersByProduct(rows).map((o) => String(o.id));
+            const seen = new Set(sorted);
+            return [...sorted, ...ids.map(String).filter((id) => !seen.has(id))];
+        } catch (e) {
+            return ids;
+        }
+    };
     // Trạng thái được chọn ở Admin > Cấu hình Lọc & Ưu tiên Đơn In.
     const [printAllowedStatuses, setPrintAllowedStatuses] = useState(PRINT_ALLOWED_DEFAULT);
 
@@ -478,6 +501,16 @@ export default function OrderReport({ initialSpecialMode = false }) {
     // Gộp nhiều nhãn PDF sàn thành 1 file.
     const [mergingLabels, setMergingLabels] = useState(false);
     const [mergeLabelsMsg, setMergeLabelsMsg] = useState('');
+    // Sắp xếp in theo sản phẩm (quyền orders.print_sort_product, tick
+    // riêng từng tài khoản): gom mẫu/màu/size, đơn nhiều SP xuống cuối.
+    // Nhớ lựa chọn trên máy này.
+    const [printSortProduct, setPrintSortProduct] = useState(() => {
+        try { return localStorage.getItem('wms_print_sort_product') === '1'; } catch (e) { return false; }
+    });
+    const togglePrintSortProduct = () => setPrintSortProduct((v) => {
+        try { localStorage.setItem('wms_print_sort_product', v ? '0' : '1'); } catch (e) { /* bỏ qua */ }
+        return !v;
+    });
     // In mã đơn sàn hàng loạt từ nút Thao tác: lấy nhãn PDF sàn của các
     // đơn sàn đã có mã vận đơn thật (không gửi lại, chỉ lấy nhãn qua
     // ecom/getprintlabel rồi gộp 1 file để in).
@@ -1817,6 +1850,8 @@ export default function OrderReport({ initialSpecialMode = false }) {
             return row && isAdminChannel(row);
         });
         const skippedIds = selectedOrders.filter(id => !adminIds.some(a => String(a) === String(id)));
+        const sortedAdminIds = await maybeSortIdsByProduct(adminIds);
+        adminIds.length = 0; adminIds.push(...sortedAdminIds);
         setShowActionMenu(false);
         if (adminIds.length === 0) {
             setCopyMessage('Các đơn đã chọn không có đơn kênh Admin nên không gửi được đơn nào (đơn Shopee/TikTok được bỏ qua).');
@@ -1904,7 +1939,7 @@ export default function OrderReport({ initialSpecialMode = false }) {
     // và hiện tổng kết như bình thường.
     const handleBulkEcom = async () => {
         if (selectedMarketplaceIds.length === 0 || bulkEcomRunning) return;
-        const ids = [...selectedMarketplaceIds];
+        const ids = await maybeSortIdsByProduct([...selectedMarketplaceIds]);
         const skippedIds = selectedOrders.filter(id => !selectedMarketplaceIds.some(a => String(a) === String(id)));
         setShowBulkEcomModal(false);
         bulkEcomStopRef.current = false;
@@ -2019,7 +2054,7 @@ export default function OrderReport({ initialSpecialMode = false }) {
     // Xong thì bấm "In tất cả phiếu (1 file PDF)" để gộp + mở tab in.
     const handlePrintLabels = async () => {
         if (selectedPrintableEcomIds.length === 0 || printLabelsRunning) return;
-        const ids = [...selectedPrintableEcomIds];
+        const ids = await maybeSortIdsByProduct([...selectedPrintableEcomIds]);
         const skippedIds = selectedOrders.filter(id => !selectedPrintableEcomIds.some(a => String(a) === String(id)));
         setShowActionMenu(false);
         printLabelsStopRef.current = false;
@@ -2825,10 +2860,11 @@ export default function OrderReport({ initialSpecialMode = false }) {
             <button onClick={() => { openBillPrint(items, 'location'); onDone?.(); }} className={`${small ? 'px-3 py-1.5 text-xs' : 'px-4 py-2 text-sm'} bg-white border border-slate-300 font-bold rounded-lg hover:bg-slate-50 flex items-center gap-2`}><Printer size={small ? 13 : 15} /> Bill có vị trí</button>
         </div>
     );
-    const executePrint = (printSize) => {
+    const executePrint = async (printSize) => {
         // Lấy mã vận đơn từ dòng đơn đang hiển thị (trang hiện tại ở
         // báo cáo đặc biệt, toàn bộ list đã lọc ở báo cáo cũ).
-        const items = selectedOrders.map(id => {
+        const sortedIds = await maybeSortIdsByProduct([...selectedOrders]);
+        const items = sortedIds.map(id => {
             const row = effectiveFiltered.find(o => String(o.id) === String(id));
             return { id, carrier_code: row?.carrier_code || '' };
         });
@@ -3225,6 +3261,12 @@ export default function OrderReport({ initialSpecialMode = false }) {
                                     <div className="absolute right-0 top-full pt-2 w-56 z-50">
                                         <div className="bg-white border border-slate-200 rounded-lg shadow-xl overflow-hidden py-1">
                                             <div className="px-3 py-1.5 text-xs font-semibold text-slate-400 uppercase bg-slate-50">In Ấn</div>
+                                            {canSortPrint ? (
+                                                <button onClick={togglePrintSortProduct} className="w-full text-left px-4 py-2 text-sm text-slate-700 hover:bg-blue-50 flex items-center gap-2">
+                                                    <span className={`w-4 h-4 rounded border flex items-center justify-center text-[10px] font-bold ${printSortProduct ? 'bg-emerald-600 border-emerald-600 text-white' : 'border-slate-300 text-transparent'}`}>✓</span>
+                                                    Sắp xếp theo sản phẩm
+                                                </button>
+                                            ) : null}
                                             <button onClick={() => executePrint('A4')} className="w-full text-left px-4 py-2 text-sm text-slate-700 hover:bg-blue-50 hover:text-blue-700 flex items-center gap-2"><Printer size={15} /> In khổ A4/A5</button>
                                             <button onClick={() => executePrint('K80')} className="w-full text-left px-4 py-2 text-sm text-slate-700 hover:bg-blue-50 hover:text-blue-700 flex items-center gap-2"><Printer size={15} /> In khổ K80</button>
                                             
