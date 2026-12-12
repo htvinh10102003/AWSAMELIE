@@ -814,6 +814,9 @@ serve(async (req) => {
         create: 'orders.create',
         // Dong goi: tick trang Dong goi la dong duoc (Vinh chot 12/12).
         pack: 'page.packing.dong_goi_don_hang',
+        packLock: 'page.packing.dong_goi_don_hang',
+        packUnlock: 'page.packing.dong_goi_don_hang',
+        packVerify: 'page.packing.dong_goi_don_hang',
         ecomReadyToShip: 'orders.print',
         ecomGetLabel: 'orders.print',
         ecomMergeLabels: 'orders.print',
@@ -1069,6 +1072,84 @@ serve(async (req) => {
       return json({ success: true, data: r.data });
     }
 
+    // --- Khoa don dang dong + kiem tra trang thai that tren Nhanh ---
+    // Khoa: bang packing_locks, het han sau 3 phut khong nhip tim.
+    // Chua chay migration thi tra success kem warning, khong chan dong
+    // goi (khoa chi la lop bao ve them).
+    const PACK_LOCK_TTL_MS = 3 * 60 * 1000;
+    const packUserEmail = () => user?.email ?? null;
+    const packUserName = () => user?.user_metadata?.full_name
+      || (packUserEmail() ? String(packUserEmail()).split('@')[0] : null);
+
+    // Lay trang thai that cua don tren Nhanh + cap nhat lai DB minh.
+    // Tra ve status (so) hoac null neu khong goi duoc Nhanh.
+    const fetchNhanhOrderStatus = async (orderId: string): Promise<number | null> => {
+      try {
+        const r = await callPos('/order/list', { filters: { id: parseInt(orderId, 10) }, paginator: { size: 1 } });
+        if (r.code !== 1) return null;
+        const found = Array.isArray(r.data) ? r.data[0] : null;
+        const st = Number(found?.info?.status);
+        if (!found || !Number.isFinite(st)) return null;
+        const patch: Record<string, unknown> = { status: st };
+        if (found.carrier?.carrierCode) patch.carrier_code = found.carrier.carrierCode;
+        await supabaseAdmin.from('orders').update(patch).eq('id', orderId);
+        return st;
+      } catch {
+        return null;
+      }
+    };
+
+    if (action === 'packLock') {
+      const orderId = String(payload.orderId || orderIds[0] || '');
+      if (!orderId) return json({ success: false, message: 'Thiếu mã đơn.' });
+      const email = packUserEmail();
+      if (!email) return json({ success: false, message: 'Chưa đăng nhập.' });
+      const now = Date.now();
+      const { data: existing, error: readErr } = await supabaseAdmin
+        .from('packing_locks')
+        .select('order_id, locked_by_email, locked_by_name, locked_at, expires_at')
+        .eq('order_id', orderId)
+        .maybeSingle();
+      if (readErr) {
+        return json({ success: true, data: { locked: false, warning: 'Chưa chạy migration packing_locks nên chưa khóa được đơn.' } });
+      }
+      if (existing && existing.locked_by_email !== email
+        && new Date(existing.expires_at).getTime() > now) {
+        return json({
+          success: false, code: 'locked',
+          message: `Đơn đang được ${existing.locked_by_name || existing.locked_by_email} đóng gói. Vui lòng kiểm tra lại.`,
+          data: { lockedByName: existing.locked_by_name, lockedByEmail: existing.locked_by_email, lockedAt: existing.locked_at },
+        });
+      }
+      const { error: upErr } = await supabaseAdmin.from('packing_locks').upsert({
+        order_id: orderId,
+        locked_by_email: email,
+        locked_by_name: packUserName(),
+        locked_at: existing && existing.locked_by_email === email ? existing.locked_at : new Date(now).toISOString(),
+        expires_at: new Date(now + PACK_LOCK_TTL_MS).toISOString(),
+      }, { onConflict: 'order_id' });
+      if (upErr) return json({ success: true, data: { locked: false, warning: upErr.message } });
+      return json({ success: true, data: { locked: true } });
+    }
+
+    if (action === 'packUnlock') {
+      const orderId = String(payload.orderId || orderIds[0] || '');
+      const email = packUserEmail();
+      if (orderId && email) {
+        await supabaseAdmin.from('packing_locks').delete()
+          .eq('order_id', orderId).eq('locked_by_email', email);
+      }
+      return json({ success: true });
+    }
+
+    if (action === 'packVerify') {
+      // Kiem tra am tham trang thai that tren Nhanh khi bat dau dong.
+      const orderId = String(payload.orderId || orderIds[0] || '');
+      if (!orderId) return json({ success: false, message: 'Thiếu mã đơn.' });
+      const st = await fetchNhanhOrderStatus(orderId);
+      return json({ success: true, data: { status: st } });
+    }
+
     if (action === 'pack') {
       // Dong goi don (trang /packing-orders): kiem tra trang thai +
       // san pham da quet, chuyen don sang 40 (Da dong goi) tren Nhanh,
@@ -1122,8 +1203,39 @@ serve(async (req) => {
         if (!manual && scannedQty < qty) return json({ success: false, message: 'Chưa quét đủ sản phẩm.' });
       }
 
+      // Khoa don: nguoi khac dang khoa (chua het han) thi khong chot.
+      const { data: lockRow } = await supabaseAdmin
+        .from('packing_locks')
+        .select('locked_by_email, locked_by_name, expires_at')
+        .eq('order_id', orderId)
+        .maybeSingle();
+      if (lockRow && lockRow.locked_by_email !== packUserEmail()
+        && new Date(lockRow.expires_at).getTime() > Date.now()) {
+        return json({
+          success: false, code: 'locked',
+          message: `Đơn đang được ${lockRow.locked_by_name || lockRow.locked_by_email} đóng gói. Vui lòng kiểm tra lại.`,
+        });
+      }
+
+      // Kiem tra trang thai that tren Nhanh truoc khi chuyen 40:
+      // server minh co the cham hon Nhanh (don da huy ma minh chua
+      // biet). Khong goi duoc Nhanh thi van thu edit (edit cung la
+      // loi goi Nhanh, hong thi bao loi o duoi).
+      const nhanhStatus = await fetchNhanhOrderStatus(orderId);
+      if (nhanhStatus !== null && ![54, 55, 56, 57, 42].includes(nhanhStatus)) {
+        const code = [58, 63, 64].includes(nhanhStatus) ? 'cancelled'
+          : [40, 43, 59, 60, 61, 71, 72, 74].includes(nhanhStatus) ? 'packed' : 'error';
+        const label = ord.carrier_code || orderId;
+        const message = code === 'cancelled' ? `Đơn ${label} đã bị hủy trên Nhanh, không đóng gói.`
+          : code === 'packed' ? `Đơn ${label} đã đóng gói rồi trên Nhanh (trạng thái ${nhanhStatus}).`
+          : `Đơn ${label} lỗi trạng thái ${nhanhStatus} trên Nhanh, không đóng được.`;
+        await supabaseAdmin.from('packing_locks').delete().eq('order_id', orderId);
+        return json({ success: false, code, status: nhanhStatus, message });
+      }
+
       const r = await callPos('/order/edit', { info: { id: parseInt(orderId, 10), status: 40 } });
       if (r.code !== 1) return json({ success: false, message: nhanhErr(r) });
+      await supabaseAdmin.from('packing_locks').delete().eq('order_id', orderId);
 
       const packedByEmail = user?.email ?? null;
       const packedByName = user?.user_metadata?.full_name

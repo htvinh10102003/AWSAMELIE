@@ -45,8 +45,18 @@ export default function PackingOrders({ embedded = false }) {
   const [manualOpen, setManualOpen] = useState(false);
   const [manualTicks, setManualTicks] = useState({});
   const [userName, setUserName] = useState('');
+  const [productInput, setProductInput] = useState('');
+  // Tra người đóng gói (chỉ bản máy tính).
+  const [lookupInput, setLookupInput] = useState('');
+  const [lookupResult, setLookupResult] = useState(null);
+  const [lookupBusy, setLookupBusy] = useState(false);
+  const [lookupMsg, setLookupMsg] = useState('');
+  // Khóa đơn đang đóng + kiểm tra ngầm trạng thái Nhanh.
+  const lockOrderIdRef = useRef(null);
+  const verifyRef = useRef({ orderId: null, status: null, done: false });
 
   const inputRef = useRef(null);
+  const productInputRef = useRef(null);
   const audioRef = useRef(null);
   const barcodeCacheRef = useRef(new Map());
   const chainRef = useRef(Promise.resolve());
@@ -67,7 +77,10 @@ export default function PackingOrders({ embedded = false }) {
     // Máy tính có máy quét: giữ focus ở ô nhập. Điện thoại thì không
     // (tránh bật bàn phím che màn hình).
     if (window.matchMedia && window.matchMedia('(pointer: fine)').matches) {
-      setTimeout(() => inputRef.current?.focus(), 50);
+      setTimeout(() => {
+        const target = stateRef.current.phase === 'packing' ? productInputRef.current : inputRef.current;
+        target?.focus();
+      }, 50);
     }
   }
 
@@ -164,7 +177,42 @@ export default function PackingOrders({ embedded = false }) {
     }
   }
 
-  function startPacking(found) {
+  async function acquireLock(orderId) {
+    try {
+      const { data, error } = await supabase.functions.invoke('nhanh-order-actions', {
+        body: { action: 'packLock', orderId: String(orderId) },
+      });
+      if (error) return { ok: true }; // lỗi mạng: không chặn đóng gói, chốt vẫn kiểm tra lại
+      if (data && data.success === false && data.code === 'locked') {
+        return { ok: false, message: data.message };
+      }
+      lockOrderIdRef.current = String(orderId);
+      return { ok: true };
+    } catch (e) {
+      return { ok: true };
+    }
+  }
+
+  function releaseLock() {
+    const orderId = lockOrderIdRef.current;
+    lockOrderIdRef.current = null;
+    if (!orderId) return;
+    supabase.functions.invoke('nhanh-order-actions', {
+      body: { action: 'packUnlock', orderId },
+    }).catch(() => {});
+  }
+
+  // Nhịp tim gia hạn khóa mỗi 30 giây khi đang đóng; rời trang thì nhả.
+  useEffect(() => {
+    if (phase !== 'packing' || !order) return undefined;
+    const id = setInterval(() => { acquireLock(order.id); }, 30000);
+    return () => clearInterval(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [phase, order?.id]);
+
+  useEffect(() => () => { releaseLock(); }, []);
+
+  async function startPacking(found) {
     const cls = classifyOrderStatus(found.status);
     const label = found.carrier_code || `ID ${found.id}`;
     if (cls === 'cancelled') {
@@ -188,10 +236,30 @@ export default function PackingOrders({ embedded = false }) {
       playSound('error');
       return;
     }
+    // Khóa đơn: người khác đang đóng thì báo và không vào.
+    const lock = await acquireLock(found.id);
+    if (!lock.ok) {
+      showBanner('error', lock.message || 'Đơn đang được người khác đóng gói. Vui lòng kiểm tra lại.');
+      playSound('error');
+      return;
+    }
+    // Kiểm tra ngầm trạng thái thật trên Nhanh (không hiện gì);
+    // nếu đơn đã hủy thì chặn ở bước chốt.
+    verifyRef.current = { orderId: String(found.id), status: null, done: false };
+    supabase.functions.invoke('nhanh-order-actions', {
+      body: { action: 'packVerify', orderId: String(found.id) },
+    }).then(({ data }) => {
+      if (verifyRef.current.orderId === String(found.id)) {
+        verifyRef.current = { orderId: String(found.id), status: data?.data?.status ?? null, done: true };
+      }
+    }).catch(() => {
+      if (verifyRef.current.orderId === String(found.id)) verifyRef.current.done = true;
+    });
     setPicker(null);
     setOrder(found);
     setLines(merged);
     setScanned({});
+    setProductInput('');
     setPhase('packing');
     const totalQty = merged.reduce((s, l) => s + l.quantity, 0);
     showBanner('info', `Đơn ${label} (${orderStatusName(found.status)}) — quét barcode sản phẩm: 0/${totalQty}.`);
@@ -256,6 +324,21 @@ export default function PackingOrders({ embedded = false }) {
       quantity: l.quantity,
       scannedQuantity: scanMap[l.productId] || 0,
     }));
+    // Kiểm tra ngầm đã xong và Nhanh báo trạng thái không đóng được
+    // (hủy/đã đóng/lỗi) thì chặn chốt ngay tại đây.
+    const v = verifyRef.current;
+    if (v.done && v.orderId === String(ord.id) && v.status !== null
+      && ![54, 55, 56, 57, 42].includes(Number(v.status))) {
+      const label = ord.carrier_code || `ID ${ord.id}`;
+      showBanner('error', [58, 63, 64].includes(Number(v.status))
+        ? `Đơn ${label} đã bị hủy trên Nhanh, không đóng gói.`
+        : `Đơn ${label} trạng thái trên Nhanh là ${orderStatusName(v.status)}, không đóng được.`);
+      playSound('error');
+      setCameraOpen(false);
+      resetToScanOrder();
+      focusInput();
+      return;
+    }
     setBusy(true);
     try {
       const { data, error } = await supabase.functions.invoke('nhanh-order-actions', {
@@ -275,7 +358,7 @@ export default function PackingOrders({ embedded = false }) {
         const cls = data?.code;
         showBanner(cls === 'packed' || cls === 'cancelled' ? 'warning' : 'error', data?.message || 'Đóng gói thất bại.');
         playSound(cls === 'packed' ? 'warning' : 'error');
-        if (cls === 'packed' || cls === 'cancelled') resetToScanOrder();
+        if (cls === 'packed' || cls === 'cancelled' || cls === 'locked') resetToScanOrder();
         return;
       }
       const label = ord.carrier_code || `ID ${ord.id}`;
@@ -303,6 +386,8 @@ export default function PackingOrders({ embedded = false }) {
   }
 
   function resetToScanOrder() {
+    releaseLock();
+    verifyRef.current = { orderId: null, status: null, done: false };
     setPhase('scanOrder');
     setOrder(null);
     setLines([]);
@@ -310,6 +395,49 @@ export default function PackingOrders({ embedded = false }) {
     setPicker(null);
     setManualOpen(false);
     setInput('');
+  }
+
+  async function handleLookupPacker(e) {
+    e.preventDefault();
+    const q = lookupInput.trim();
+    if (!q || lookupBusy) return;
+    setLookupBusy(true);
+    setLookupMsg('');
+    setLookupResult(null);
+    try {
+      const cols = 'order_id, carrier_code, packed_by_email, packed_by_name, items, manual, packed_at';
+      let { data } = await supabase.from('packing_logs').select(cols).eq('order_id', q).limit(1);
+      if (!data || data.length === 0) {
+        ({ data } = await supabase.from('packing_logs').select(cols).eq('carrier_code', q).order('packed_at', { ascending: false }).limit(1));
+      }
+      if (data && data.length > 0) {
+        setLookupResult({ source: 'log', ...data[0] });
+        return;
+      }
+      // Đơn đóng trước khi có log: xem tên người đóng lưu trên đơn.
+      let ord = null;
+      let r = await supabase.from('orders').select('id, carrier_code, status, packed_at, packed_by_name').eq('id', q).limit(1);
+      ord = r.data?.[0] || null;
+      if (!ord) {
+        r = await supabase.from('orders').select('id, carrier_code, status, packed_at, packed_by_name').eq('carrier_code', q).order('created_at', { ascending: false }).limit(1);
+        ord = r.data?.[0] || null;
+      }
+      if (ord && (ord.packed_by_name || ord.packed_at)) {
+        setLookupResult({
+          source: 'order', order_id: ord.id, carrier_code: ord.carrier_code,
+          packed_by_name: ord.packed_by_name, packed_by_email: null,
+          packed_at: ord.packed_at, manual: null, items: [],
+        });
+      } else if (ord) {
+        setLookupMsg(`Đơn ${ord.carrier_code || ord.id} chưa có dữ liệu người đóng (trạng thái: ${orderStatusName(ord.status)}).`);
+      } else {
+        setLookupMsg(`Không tìm thấy đơn với mã ${q}.`);
+      }
+    } catch (err) {
+      setLookupMsg('Lỗi tra cứu: ' + (err.message || err));
+    } finally {
+      setLookupBusy(false);
+    }
   }
 
   function openManual() {
@@ -369,49 +497,73 @@ export default function PackingOrders({ embedded = false }) {
         )}
 
         <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-4 space-y-3">
-          <div className="flex gap-2">
+          {/* Hàng 1: ô mã vận đơn + nút quét cạnh ô */}
+          <form
+            onSubmit={(e) => { e.preventDefault(); if (phase === 'scanOrder') { enqueueCode(input); setInput(''); } }}
+            className="flex gap-2"
+          >
             <select
               value={scanMode}
               onChange={(e) => setScanMode(e.target.value)}
               disabled={phase === 'packing'}
-              className="text-sm font-bold border border-slate-300 rounded-xl px-3 py-3 bg-white disabled:opacity-50"
+              className="text-sm font-bold border border-slate-300 rounded-xl px-2 py-3 bg-white disabled:opacity-50 shrink-0"
               aria-label="Kiểu quét"
             >
               <option value="carrier">Mã vận đơn</option>
               <option value="nhanhId">ID đơn Nhanh</option>
             </select>
-            <button
-              type="button"
-              onClick={() => setCameraOpen(true)}
-              className="flex-1 flex items-center justify-center gap-2 px-4 py-3 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl shadow-md cursor-pointer"
-            >
-              <Camera size={20} /> {phase === 'packing' ? 'Quét barcode sản phẩm' : scanMode === 'nhanhId' ? 'Quét ID đơn Nhanh' : 'Quét mã vận đơn'}
-            </button>
-          </div>
-          <form
-            onSubmit={(e) => { e.preventDefault(); enqueueCode(input); setInput(''); }}
-            className="flex gap-2"
-          >
-            <div className="relative flex-1">
+            <div className="relative flex-1 min-w-0">
               <ScanBarcode size={20} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
               <input
                 ref={inputRef}
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
-                placeholder={phase === 'packing' ? 'Quét barcode sản phẩm...' : scanMode === 'nhanhId' ? 'Nhập/quét ID đơn Nhanh...' : 'Nhập/quét mã vận đơn...'}
-                className="w-full text-lg font-medium border-2 border-slate-300 rounded-xl pl-11 pr-3 py-3.5 outline-none focus:border-emerald-600"
+                disabled={phase === 'packing'}
+                placeholder={scanMode === 'nhanhId' ? 'Nhập/quét ID đơn Nhanh...' : 'Nhập/quét mã vận đơn...'}
+                className="w-full text-lg font-medium border-2 border-slate-300 rounded-xl pl-11 pr-3 py-3.5 outline-none focus:border-emerald-600 disabled:bg-slate-50 disabled:text-slate-400"
                 autoComplete="off"
                 autoCapitalize="characters"
               />
             </div>
             <button
-              type="submit"
-              disabled={busy || !input.trim()}
-              className="px-5 py-3.5 bg-slate-900 hover:bg-slate-800 text-white font-bold rounded-xl disabled:opacity-50 cursor-pointer flex items-center gap-2"
+              type="button"
+              onClick={() => setCameraOpen(true)}
+              disabled={phase === 'packing'}
+              className="shrink-0 flex items-center justify-center gap-1.5 px-4 py-3.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl shadow-md disabled:opacity-40 cursor-pointer"
+              aria-label="Quét mã vận đơn bằng camera"
             >
-              {busy ? <Loader2 size={18} className="animate-spin" /> : 'Tìm'}
+              <Camera size={20} /> Quét
             </button>
           </form>
+          {/* Hàng 2: ô barcode sản phẩm + nút quét cạnh ô (khi đang đóng) */}
+          {phase === 'packing' && (
+            <form
+              onSubmit={(e) => { e.preventDefault(); enqueueCode(productInput); setProductInput(''); }}
+              className="flex gap-2"
+            >
+              <div className="relative flex-1 min-w-0">
+                <Package size={20} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                <input
+                  ref={productInputRef}
+                  value={productInput}
+                  onChange={(e) => setProductInput(e.target.value)}
+                  placeholder="Quét barcode sản phẩm..."
+                  className="w-full text-lg font-medium border-2 border-emerald-300 rounded-xl pl-11 pr-3 py-3.5 outline-none focus:border-emerald-600"
+                  autoComplete="off"
+                  autoCapitalize="characters"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={() => setCameraOpen(true)}
+                disabled={busy}
+                className="shrink-0 flex items-center justify-center gap-1.5 px-4 py-3.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl shadow-md disabled:opacity-50 cursor-pointer"
+                aria-label="Quét barcode sản phẩm bằng camera"
+              >
+                <Camera size={20} /> Quét
+              </button>
+            </form>
+          )}
           <p className="text-xs text-slate-500">
             {phase === 'packing'
               ? 'Đang đóng gói: quét barcode trên tem từng sản phẩm, đủ số lượng là tự chốt.'
@@ -464,14 +616,6 @@ export default function PackingOrders({ embedded = false }) {
                 />
               </div>
             </div>
-            <button
-              type="button"
-              onClick={() => setCameraOpen(true)}
-              disabled={busy}
-              className="w-full flex items-center justify-center gap-2 px-4 py-4 bg-emerald-600 hover:bg-emerald-700 text-white text-lg font-bold rounded-xl shadow-md disabled:opacity-50 cursor-pointer"
-            >
-              <Camera size={22} /> Quét barcode sản phẩm
-            </button>
             <ul className="divide-y divide-slate-100">
               {lines.map((l) => {
                 const done = scanned[l.productId] || 0;
@@ -510,6 +654,47 @@ export default function PackingOrders({ embedded = false }) {
                 <RotateCcw size={18} /> Bỏ đơn này
               </button>
             </div>
+          </div>
+        )}
+
+        {!embedded && (
+          <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-4 space-y-3">
+            <p className="font-bold text-slate-900 flex items-center gap-2"><History size={18} /> Tra người đóng gói</p>
+            <form onSubmit={handleLookupPacker} className="flex gap-2">
+              <input
+                value={lookupInput}
+                onChange={(e) => setLookupInput(e.target.value)}
+                placeholder="Nhập ID đơn Nhanh hoặc mã vận đơn..."
+                className="flex-1 min-w-0 text-base font-medium border-2 border-slate-300 rounded-xl px-3 py-3 outline-none focus:border-emerald-600"
+                autoComplete="off"
+                autoCapitalize="characters"
+              />
+              <button
+                type="submit"
+                disabled={lookupBusy || !lookupInput.trim()}
+                className="shrink-0 px-5 py-3 bg-slate-900 hover:bg-slate-800 text-white font-bold rounded-xl disabled:opacity-50 cursor-pointer flex items-center gap-2"
+              >
+                {lookupBusy ? <Loader2 size={18} className="animate-spin" /> : 'Tra'}
+              </button>
+            </form>
+            {lookupMsg && <p className="text-sm font-medium text-slate-700">{lookupMsg}</p>}
+            {lookupResult && (
+              <div className="border border-emerald-200 bg-emerald-50 rounded-2xl px-4 py-3 space-y-1.5">
+                <p className="font-mono font-bold text-slate-900">{lookupResult.carrier_code || `ID ${lookupResult.order_id}`}<span className="text-sm text-slate-500 font-sans font-medium"> · ID {lookupResult.order_id}</span></p>
+                <p className="text-sm text-slate-800">Người đóng: <strong>{lookupResult.packed_by_name || '—'}</strong>{lookupResult.packed_by_email ? <span className="text-slate-500"> ({lookupResult.packed_by_email})</span> : null}</p>
+                <p className="text-sm text-slate-800">Ngày giờ đóng: <strong>{lookupResult.packed_at ? new Date(lookupResult.packed_at).toLocaleString('vi-VN') : '—'}</strong>
+                  {lookupResult.manual === true && <span className="ml-2 text-xs font-bold bg-amber-100 text-amber-800 border border-amber-200 rounded-full px-2 py-0.5">Đóng tay</span>}
+                  {lookupResult.manual === false && <span className="ml-2 text-xs font-bold bg-emerald-100 text-emerald-800 border border-emerald-200 rounded-full px-2 py-0.5">Quét barcode</span>}
+                </p>
+                {Array.isArray(lookupResult.items) && lookupResult.items.length > 0 && (
+                  <ul className="text-sm text-slate-700 pt-1 space-y-0.5">
+                    {lookupResult.items.map((it, i) => (
+                      <li key={i} className="flex justify-between gap-2"><span className="truncate">{it.productName || it.productCode}</span><span className="font-bold shrink-0">x{it.quantity}</span></li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
           </div>
         )}
 
