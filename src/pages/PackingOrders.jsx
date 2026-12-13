@@ -40,7 +40,7 @@ export default function PackingOrders({ embedded = false }) {
   const [busy, setBusy] = useState(false);
   const [cameraOpen, setCameraOpen] = useState(false);
   const [soundOn, setSoundOn] = useState(true);
-  const [history, setHistory] = useState([]);
+  const [packedCount, setPackedCount] = useState(0); // đếm phiên, tải lại trang là về 0
   const [sessionOrders, setSessionOrders] = useState([]); // đơn trong phiên (đơn ghép > 1)
   const [manualOpen, setManualOpen] = useState(false);
   const [manualTicks, setManualTicks] = useState({});
@@ -416,18 +416,7 @@ export default function PackingOrders({ embedded = false }) {
       }
       const okList = results.filter((r) => r.ok);
       const failList = results.filter((r) => !r.ok);
-      if (okList.length > 0) {
-        setHistory((prev) => [
-          ...okList.map((r) => ({
-            orderId: String(r.ord.id),
-            label: r.ord.carrier_code || `ID ${r.ord.id}`,
-            at: new Date().toISOString(),
-            manual,
-            qty: r.items.reduce((s, i) => s + i.quantity, 0),
-          })),
-          ...prev,
-        ].slice(0, 30));
-      }
+      if (okList.length > 0) setPackedCount((prev) => prev + okList.length);
       if (failList.length === 0) {
         showBanner('success', 'Đã đóng gói');
         playSound('complete');
@@ -758,21 +747,10 @@ export default function PackingOrders({ embedded = false }) {
           </div>
         )}
 
-        {history.length > 0 && (
-          <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-4">
-            <p className="font-bold text-slate-900 flex items-center gap-2 mb-2"><History size={18} /> Đã đóng trong phiên này ({history.length})</p>
-            <ul className="divide-y divide-slate-100">
-              {history.map((h, i) => (
-                <li key={`${h.orderId}-${i}`} className="py-2 flex items-center gap-3 text-sm">
-                  <CheckCircle2 size={18} className="text-emerald-600 shrink-0" />
-                  <span className="font-mono font-bold flex-1 truncate">{h.label}</span>
-                  {h.manual && <span className="text-xs font-bold bg-amber-100 text-amber-800 border border-amber-200 rounded-full px-2 py-0.5">Đóng tay</span>}
-                  <span className="text-slate-500">{h.qty} SP · {fmtTimeVN(h.at)}</span>
-                </li>
-              ))}
-            </ul>
-          </div>
-        )}
+        <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-4 flex items-center justify-between">
+          <p className="font-bold text-slate-900 flex items-center gap-2"><History size={18} /> Đã đóng trong phiên này</p>
+          <span className="text-3xl font-bold text-emerald-700">{packedCount}</span>
+        </div>
       </div>
 
       {/* Popup đóng tay: tick từng sản phẩm để xác nhận đã cho vào hộp */}
