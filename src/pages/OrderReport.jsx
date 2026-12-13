@@ -400,13 +400,11 @@ export default function OrderReport({ initialSpecialMode = false }) {
             (effectiveFiltered || []).forEach((o) => {
                 if (!byId.has(String(o.id))) byId.set(String(o.id), o);
             });
-            window.__lastResolveDebug = { dbRows: rows.length, channels: rows.map((r) => r.sale_channel), displayed: (effectiveFiltered || []).length, displayedChannels: (effectiveFiltered || []).slice(0, 5).map((o) => o.sale_channel) };
             return selectedOrders.filter((id) => {
                 const row = byId.get(String(id));
                 return row && predicate(row);
             });
         } catch (e) {
-            window.__lastResolveDebug = { error: String(e?.message || e) };
             return selectedOrders.filter((id) => {
                 const row = effectiveFiltered.find((o) => String(o.id) === String(id));
                 return row && predicate(row);
@@ -1914,13 +1912,13 @@ export default function OrderReport({ initialSpecialMode = false }) {
     // đều bỏ qua mặc định và được báo rõ trong popup kết quả.
     const handleBulkSend = async () => {
         if (selectedOrders.length === 0) return;
-        const adminIds = await resolveSelectedIds(isAdminChannel);
+        const adminIds = await resolveSelectedIds((o) => !isMarketplaceChannel(o));
         const skippedIds = selectedOrders.filter(id => !adminIds.some(a => String(a) === String(id)));
         const sortedAdminIds = await maybeSortIdsByProduct(adminIds);
         adminIds.length = 0; adminIds.push(...sortedAdminIds);
         setShowActionMenu(false);
         if (adminIds.length === 0) {
-            setCopyMessage(`Các đơn đã chọn (${selectedOrders.length} đơn) không có đơn kênh Admin nên không gửi được đơn nào. Chẩn đoán: ${JSON.stringify(window.__lastResolveDebug || {})}`);
+            setCopyMessage(`Các đơn đã chọn (${selectedOrders.length} đơn) toàn đơn Shopee/TikTok/Lazada nên không gửi sang hãng được.`);
             setTimeout(() => setCopyMessage(''), 5000);
             return;
         }
