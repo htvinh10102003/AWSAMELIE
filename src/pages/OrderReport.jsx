@@ -400,11 +400,13 @@ export default function OrderReport({ initialSpecialMode = false }) {
             (effectiveFiltered || []).forEach((o) => {
                 if (!byId.has(String(o.id))) byId.set(String(o.id), o);
             });
+            window.__dbg = { sel: selectedOrders.slice(0,3), db: rows.length, ch: rows.slice(0,3).map(r=>r.sale_channel), disp: (effectiveFiltered||[]).length, dch: (effectiveFiltered||[]).slice(0,3).map(o=>o.sale_channel), did: (effectiveFiltered||[]).slice(0,3).map(o=>o.id) };
             return selectedOrders.filter((id) => {
                 const row = byId.get(String(id));
                 return row && predicate(row);
             });
         } catch (e) {
+            window.__dbg = { err: String(e?.message||e), sel: selectedOrders.slice(0,3) };
             return selectedOrders.filter((id) => {
                 const row = effectiveFiltered.find((o) => String(o.id) === String(id));
                 return row && predicate(row);
@@ -1918,7 +1920,7 @@ export default function OrderReport({ initialSpecialMode = false }) {
         adminIds.length = 0; adminIds.push(...sortedAdminIds);
         setShowActionMenu(false);
         if (adminIds.length === 0) {
-            setCopyMessage(`Các đơn đã chọn (${selectedOrders.length} đơn) toàn đơn Shopee/TikTok/Lazada nên không gửi sang hãng được.`);
+            setCopyMessage(`Chẩn đoán: ${JSON.stringify(window.__dbg||{})}`);
             setTimeout(() => setCopyMessage(''), 5000);
             return;
         }
