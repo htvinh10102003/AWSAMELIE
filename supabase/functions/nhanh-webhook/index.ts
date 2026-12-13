@@ -68,9 +68,47 @@ serve(async (req) => {
     }
 
     // ============================================
+    // HỘP THƯ: đơn hàng + sản phẩm lưu nguyên payload rồi worker xử lý
+    // dần (13/12/2026) — Nhanh bắn loạt cũng không miss trạng thái/mã
+    // vận đơn. Lưu thất bại thì trả 500 để Nhanh còn cơ hội gửi lại,
+    // không trả 200 lặng lẽ như trước.
+    // ============================================
+    if (event === 'orderAdd' || event === 'orderUpdate' || event === 'productAdd' || event === 'productUpdate') {
+      const supabaseService = createClient(supabaseUrl, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '')
+      const orderId = (event === 'orderAdd' || event === 'orderUpdate') && data?.info?.id
+        ? String(data.info.id) : null;
+      const { error: queueErr } = await supabaseService.from('webhook_events').insert({
+        event,
+        order_id: orderId,
+        payload,
+      });
+      if (queueErr) {
+        console.error(`❌ Webhook ${event}: không lưu được vào hộp thư:`, queueErr.message);
+        return new Response(JSON.stringify({ error: 'Không lưu được webhook.' }), { status: 500 });
+      }
+      // Kích hoạt worker xử lý ngay (không chờ); quét dự phòng mỗi phút
+      // bằng pg_cron nhặt nốt dòng sót/lỗi.
+      const kick = fetch(`${supabaseUrl}/functions/v1/webhook-worker`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-cron-secret': Deno.env.get('CRON_SECRET') || '',
+          'Authorization': `Bearer ${Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? ''}`,
+        },
+        body: '{}',
+      }).catch(() => {});
+      const runtime = (globalThis as any).EdgeRuntime;
+      if (runtime?.waitUntil) runtime.waitUntil(kick);
+      return new Response(JSON.stringify({ success: true, queued: true }), {
+        headers: { "Content-Type": "application/json" },
+        status: 200,
+      })
+    }
+
+    // ============================================
     // 1. XỬ LÝ TỒN KHO & SẢN PHẨM
     // ============================================
-    if (event === 'inventoryChange' || event === 'productUpdate' || event === 'productAdd') {
+    if (event === 'inventoryChange') {
 
       // Nhanh.vn có thể gửi data là mảng (inventoryChange) hoặc object (productAdd/Update)
       const products = Array.isArray(data) ? data : [data];
@@ -94,36 +132,6 @@ serve(async (req) => {
 
         const results = await Promise.all(promises);
 
-      } else {
-        // Sự kiện productAdd, productUpdate: tên, mã ở ngoài. Tồn kho nằm trong object `inventory`
-        const newProducts: any[] = [];
-
-        products.forEach((prod: any) => {
-          if (!prod.id) return;
-
-          const remain = Number(prod.inventory?.remain || 0);
-          const shipping = Number(prod.inventory?.shipping || 0);
-
-          const productPayload = {
-            product_id: String(prod.id),
-            product_code: String(prod.code || prod.barcode || ''),
-            product_name: String(prod.name || ''),
-            remain: remain,
-            shipping: shipping,
-            available: Number(prod.inventory?.available || 0),
-            on_hand: remain - shipping,
-            last_synced: new Date().toISOString()
-          };
-
-          newProducts.push(productPayload);
-        });
-
-        if (newProducts.length > 0) {
-          // Dùng upsert: Nếu có product_id rồi thì update (cho productUpdate), chưa có thì insert (cho productAdd)
-          const { error } = await supabase
-            .from('product_inventories')
-            .upsert(newProducts, { onConflict: 'product_id' });
-        }
       }
     }
 
@@ -186,155 +194,6 @@ serve(async (req) => {
         synced_at: new Date().toISOString(),
       }, { onConflict: 'id' });
       if (partialError) console.error(`❌ Lỗi ghi đơn hoàn 1 phần ${orderId}:`, partialError.message);
-    }
-
-    // ============================================
-    // 3. XỬ LÝ SỰ KIỆN ĐƠN HÀNG THAY ĐỔI
-    // ============================================
-    if (event === 'orderAdd' || event === 'orderUpdate') {
-      const info = data?.info || {};
-      const carrier = data?.carrier || {};
-      const channel = data?.channel || {};
-      const originalOrder = data?.originalOrder || {};
-
-      if (!info.id) return new Response("Missing Order ID", { status: 200 });
-
-      const orderId = String(info.id);
-      // Webhook (docs) dùng info.status; dữ liệu đồng bộ dùng info.statusId.
-      const newStatus = info.status ?? info.statusId ?? null;
-
-      const createdAt = info.createdAt ? new Date(info.createdAt * 1000).toISOString() : new Date().toISOString();
-      const updatedAt = info.updatedAt ? new Date(info.updatedAt * 1000).toISOString() : new Date().toISOString();
-
-      // Thời gian đóng gói trả về từ Nhanh
-      const payloadPackedAt = info.packedAt ? new Date(info.packedAt * 1000).toISOString() : null;
-
-      const creatorName = info.createdBy?.name || info.sale?.name || '';
-      const ecomOrderId = channel?.appOrderId || originalOrder?.channel?.appOrderId || null;
-      const saleChannel = channel.saleChannel || null;
-
-      // Cờ xác định đơn Shopee hoặc TikTok
-      const isEcom = saleChannel === 42 || saleChannel === 48;
-
-      // --------------------------------------------
-      // BƯỚC 2.1: KIỂM TRA TRẠNG THÁI HIỆN TẠI TỪ DB
-      // --------------------------------------------
-      let oldStatus = null;
-      let existingPackedAt = null;
-      const { data: existingOrder } = await supabase
-        .from('orders')
-        .select('status, packed_at')
-        .eq('id', orderId)
-        .single();
-
-      if (existingOrder) {
-        oldStatus = existingOrder.status;
-        existingPackedAt = existingOrder.packed_at;
-      }
-
-      // --------------------------------------------
-      // LOGIC MỚI: XÁC ĐỊNH packed_at
-      // --------------------------------------------
-      let finalPackedAt = existingPackedAt; // Mặc định giữ nguyên thời gian cũ nếu đã có
-
-      if (isEcom) {
-        // Đơn Shopee/TikTok (42, 48): Lấy theo payload của Nhanh.vn gửi về
-        if (payloadPackedAt) {
-          finalPackedAt = payloadPackedAt;
-        }
-      } else {
-        // Đơn ngoài sàn: Tự động đánh dấu packed_at khi chuyển sang trạng thái 40 (Đã đóng gói)
-        if (newStatus === 40 && oldStatus !== 40) {
-          finalPackedAt = new Date().toISOString(); // Lấy thời gian lúc trigger webhook
-        } else if (payloadPackedAt && !existingPackedAt) {
-          // Fallback đề phòng Nhanh có nhả packedAt mà DB chưa có
-          finalPackedAt = payloadPackedAt;
-        }
-      }
-
-      // --------------------------------------------
-      // BƯỚC 2.2: LƯU ĐƠN HÀNG
-      // --------------------------------------------
-      const mappedOrder = {
-        id: orderId,
-        depot_id: info.depotId || null,
-        created_by_name: creatorName,
-        created_at: createdAt,
-        updated_at: updatedAt,
-        packed_at: finalPackedAt, // <--- Sử dụng packed_at đã tính toán
-        status: newStatus,
-        description: info.description || '',
-        private_description: info.privateDescription || '',
-        tracking_url: info.trackingUrl || '',
-        sale_channel: saleChannel,
-        traffic_source: channel.trafficSource?.name || '',
-        carrier_name: carrier.name || '',
-        carrier_code: carrier.carrierCode || '',
-        is_declared_fee: carrier.declaredFee ? 1 : 0,
-        ecom_order_id: ecomOrderId,
-        raw_data: payload
-      };
-
-      const { error: orderError } = await supabase.from('orders').upsert(mappedOrder, { onConflict: 'id' });
-      if (orderError) console.error(`❌ Lỗi Upsert đơn hàng ${orderId}:`, orderError.message);
-
-      // --------------------------------------------
-      // BƯỚC 2.3: LƯU LỊCH SỬ ĐƠN HÀNG (nếu có đổi trạng thái)
-      // --------------------------------------------
-      if (newStatus !== oldStatus) {
-        const historyId = crypto.randomUUID();
-        const historyPayload = {
-          id: historyId,
-          order_id: orderId,
-          created_at: new Date().toISOString(),
-          created_by_name: creatorName,
-          status_old: oldStatus,
-          status_new: newStatus,
-          step: null
-        };
-
-        const { error: historyErr } = await supabase.from('order_histories').insert([historyPayload]);
-        if (historyErr) console.error(`❌ Lỗi ghi lịch sử đơn hàng ${orderId}:`, historyErr.message);
-      }
-
-      // --------------------------------------------
-      // BƯỚC 2.4: XỬ LÝ SẢN PHẨM ĐƠN HÀNG
-      // --------------------------------------------
-      const orderProducts = data?.products || [];
-      if (Array.isArray(orderProducts) && orderProducts.length > 0) {
-        await supabase.from('order_products').delete().eq('order_id', orderId);
-
-        // Gộp các dòng trùng product_id trong cùng 1 payload (Nhanh có thể
-        // gửi trùng dòng SP): cộng dồn số lượng, giữ code/tên của dòng đầu.
-        // Nếu không gộp thì cả INSERT lẫn UPSERT đều lỗi duplicate key
-        // (Postgres: 'ON CONFLICT DO UPDATE command cannot affect row
-        // a second time' khi 2 dòng cùng key nằm trong 1 lần ghi).
-        const deduped = new Map<string, any>();
-        for (const prod of orderProducts) {
-          const pid = String(prod.id || '');
-          const qty = Number(prod.quantity || 0);
-          const existing = deduped.get(pid);
-          if (existing) {
-            existing.quantity += qty;
-          } else {
-            deduped.set(pid, {
-              order_id: orderId,
-              product_id: pid,
-              product_code: String(prod.code || ''),
-              product_name: prod.name || '',
-              quantity: qty
-            });
-          }
-        }
-        const productInsertions = [...deduped.values()];
-
-        // Dùng upsert với onConflict 'order_id,product_id' (constraint
-        // unique_order_product — cùng mẫu cron-sync đang dùng): nếu dòng
-        // đã tồn tại (xóa cũ thất bại / 2 webhook chạy song song) thì cập
-        // nhật thay vì lỗi duplicate key làm mất cả lần đồng bộ SP.
-        const { error: prodError } = await supabase.from('order_products').upsert(productInsertions, { onConflict: 'order_id,product_id' });
-        if (prodError) console.error(`❌ Lỗi đồng bộ SP vào đơn ${orderId}:`, prodError.message);
-      }
     }
 
     return new Response(JSON.stringify({ success: true }), {
