@@ -535,6 +535,17 @@ serve(async (req) => {
         const supabaseOrders = Array.from(uniqueOrdersMap.values());
 
         if (supabaseOrders.length > 0) {
+          const { data: existingRows } = await supabase.from('orders')
+            .select('id, carrier_name, carrier_code, status')
+            .in('id', supabaseOrders.map((o: any) => o.id));
+          const existingById = new Map((existingRows || []).map((r: any) => [String(r.id), r]));
+          supabaseOrders.forEach((o: any) => {
+            const ex = existingById.get(String(o.id));
+            if (!ex) return;
+            if (!o.carrier_name) o.carrier_name = ex.carrier_name || '';
+            if (!o.carrier_code) o.carrier_code = ex.carrier_code || '';
+            if (!o.status) o.status = ex.status;
+          });
           await supabase.from('orders').upsert(supabaseOrders, { onConflict: 'id' });
         }
 

@@ -66,7 +66,7 @@ async function processOrderEvent(supabase: any, payload: any) {
     tracking_url: info.trackingUrl || '',
     sale_channel: saleChannel,
     traffic_source: channel.trafficSource?.name || '',
-    carrier_name: carrier.name || '',
+    carrier_name: carrier.name || existingOrder?.carrier_name || '',
     carrier_code: carrier.carrierCode || existingOrder?.carrier_code || '',
     is_declared_fee: carrier.declaredFee ? 1 : 0,
     ecom_order_id: ecomOrderId,

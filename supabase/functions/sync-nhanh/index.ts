@@ -553,7 +553,7 @@ serve(async (req) => {
               status: info.status || null,
               created_at: safeDate(info.createdAt) || new Date().toISOString(),
               carrier_code: carrier.carrierCode || '',
-              carrier_name: carrier.carrierName || '',
+              carrier_name: carrier.name || carrier.carrierName || '',
               ...(carrierDate ? { carrier_date: carrierDate } : {}),
               is_declared_fee: carrier.isDeclaredFee ? 1 : 0,
               sale_channel: channel.saleChannel || null,
@@ -605,6 +605,18 @@ serve(async (req) => {
             }
           });
           if (ordersToUpsert.length > 0) {
+            // Trường trống từ Nhanh không ghi đè dữ liệu cũ.
+            const { data: existingRows } = await supabase.from('orders')
+              .select('id, carrier_name, carrier_code, status')
+              .in('id', ordersToUpsert.map((o: any) => o.id));
+            const existingById = new Map((existingRows || []).map((r: any) => [String(r.id), r]));
+            ordersToUpsert.forEach((o: any) => {
+              const ex = existingById.get(String(o.id));
+              if (!ex) return;
+              if (!o.carrier_name) o.carrier_name = ex.carrier_name || '';
+              if (!o.carrier_code) o.carrier_code = ex.carrier_code || '';
+              if (!o.status) o.status = ex.status;
+            });
             await supabase.from('orders').upsert(ordersToUpsert, { onConflict: 'id' });
             if (productInsertions.length > 0) {
               await supabase.from('order_products').delete().in('order_id', orderIds);

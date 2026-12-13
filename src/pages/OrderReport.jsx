@@ -396,6 +396,10 @@ export default function OrderReport({ initialSpecialMode = false }) {
                 rows.push(...(data || []));
             }
             const byId = new Map(rows.map((r) => [String(r.id), r]));
+            // Gộp thêm danh sách đang hiển thị làm nguồn dự phòng.
+            (effectiveFiltered || []).forEach((o) => {
+                if (!byId.has(String(o.id))) byId.set(String(o.id), o);
+            });
             return selectedOrders.filter((id) => {
                 const row = byId.get(String(id));
                 return row && predicate(row);
@@ -1914,7 +1918,7 @@ export default function OrderReport({ initialSpecialMode = false }) {
         adminIds.length = 0; adminIds.push(...sortedAdminIds);
         setShowActionMenu(false);
         if (adminIds.length === 0) {
-            setCopyMessage('Các đơn đã chọn không có đơn kênh Admin nên không gửi được đơn nào (đơn Shopee/TikTok được bỏ qua).');
+            setCopyMessage(`Các đơn đã chọn (${selectedOrders.length} đơn) không có đơn kênh Admin nên không gửi được đơn nào (đơn Shopee/TikTok được bỏ qua).`);
             setTimeout(() => setCopyMessage(''), 5000);
             return;
         }
