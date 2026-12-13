@@ -5,6 +5,7 @@ import { sortOrdersByProduct } from '../lib/printSort';
 import { logOrderPrint } from '../lib/presence';
 import { LockedButton } from '../components/ui';
 import CreateOrderPopup from '../components/CreateOrderPopup';
+import InsertLocationPrint from '../components/InsertLocationPrint';
 import { isOwnerUser, hasPermission } from '../lib/permissions';
 import { Search, CheckCircle, AlertTriangle, XCircle, RefreshCw, MessageSquare, Lock, User, ChevronDown, Printer, ChevronLeft, ChevronRight, Copy, Send, Settings2, PackageSearch, Pencil, Save, Download, Plus } from 'lucide-react';
 
@@ -334,6 +335,7 @@ export default function OrderReport({ initialSpecialMode = false }) {
     const canCreateOrder = hasPermission(currentUser, 'orders.create');
     const canPrintOrder = hasPermission(currentUser, 'orders.print');
     const canSortPrint = hasPermission(currentUser, 'orders.print_sort_product');
+    const canInsertLocation = hasPermission(currentUser, 'orders.print_insert_location');
     // Bật sắp xếp + có quyền thì xếp lại ids theo sản phẩm (tải
     // order_products theo lô); lỗi tải thì giữ nguyên thứ tự.
     const maybeSortIdsByProduct = async (ids) => {
@@ -501,6 +503,7 @@ export default function OrderReport({ initialSpecialMode = false }) {
     // Gộp nhiều nhãn PDF sàn thành 1 file.
     const [mergingLabels, setMergingLabels] = useState(false);
     const [mergeLabelsMsg, setMergeLabelsMsg] = useState('');
+    const [showInsertLocation, setShowInsertLocation] = useState(false);
     // Sắp xếp in theo sản phẩm (quyền orders.print_sort_product, tick
     // riêng từng tài khoản): gom mẫu/màu/size, đơn nhiều SP xuống cuối.
     // Nhớ lựa chọn trên máy này.
@@ -4188,9 +4191,22 @@ export default function OrderReport({ initialSpecialMode = false }) {
                             )}
                             {printLabelsResult?.message && <p className="text-sm text-red-600">{printLabelsResult.message}</p>}
                             {printLabelsDisplayLabelUrls.length >= 1 && (
-                                <button onClick={() => downloadMergedLabels(printLabelsDisplayLabelUrls).catch(() => {})} disabled={mergingLabels} className="px-4 py-2 bg-emerald-600 text-white text-sm font-bold rounded-lg hover:bg-emerald-700 disabled:opacity-50 flex items-center gap-2">
-                                    {mergingLabels && <RefreshCw size={14} className="animate-spin" />} In tất cả phiếu (1 file PDF)
-                                </button>
+                                <div className="flex flex-wrap gap-2">
+                                    <button onClick={() => downloadMergedLabels(printLabelsDisplayLabelUrls).catch(() => {})} disabled={mergingLabels} className="px-4 py-2 bg-emerald-600 text-white text-sm font-bold rounded-lg hover:bg-emerald-700 disabled:opacity-50 flex items-center gap-2">
+                                        {mergingLabels && <RefreshCw size={14} className="animate-spin" />} In tất cả phiếu (1 file PDF)
+                                    </button>
+                                    {canInsertLocation && (
+                                        <button onClick={() => setShowInsertLocation(true)} disabled={mergingLabels} className="px-4 py-2 bg-white border border-emerald-600 text-emerald-700 text-sm font-bold rounded-lg hover:bg-emerald-50 disabled:opacity-50 flex items-center gap-2">
+                                            <Printer size={15} /> In đơn chèn vị trí
+                                        </button>
+                                    )}
+                                </div>
+                            )}
+                            {showInsertLocation && (
+                                <InsertLocationPrint
+                                    results={printLabelsDisplayResults.filter(r => r.ok && r.labelUrl).map(r => ({ orderId: r.orderId, labelUrl: r.labelUrl }))}
+                                    onClose={() => setShowInsertLocation(false)}
+                                />
                             )}
                             {mergeLabelsMsg && <p className="text-sm text-red-600">{mergeLabelsMsg}</p>}
                             <p className="text-xs text-slate-500">Nhãn PDF lấy qua API Nhanh (ecom/getprintlabel), không gửi lại đơn; gộp thành 1 file rồi mở trong tab mới để in.</p>
