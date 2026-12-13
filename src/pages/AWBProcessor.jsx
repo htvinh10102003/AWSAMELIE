@@ -8,6 +8,7 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = `https://unpkg.com/pdfjs-dist@${pdfjsLi
 
 import { BrowserMultiFormatReader } from '@zxing/library';
 import { supabase } from '../lib/supabase';
+import { orderSortKey } from '../lib/printSort';
 import { 
   FileText, UploadCloud, Settings, Download, Loader2, 
   LayoutTemplate, X, MousePointerClick, Maximize, FileSpreadsheet, Printer, Database, ScanLine
@@ -50,8 +51,9 @@ export default function AWBProcessor() {
     lineHeight: 16,
     textFormat: '{product} -- {location}',
     autoFillEmptyRows: true, 
-    optimizeName: false,     
-    autoPrint: false         
+    optimizeName: false,
+    autoPrint: false,
+    sortPages: (() => { try { return localStorage.getItem('wms_awb_sort_pages') === '1'; } catch (e) { return false; } })()
   });
 
   const fileInputRef = useRef(null);
@@ -396,6 +398,8 @@ export default function AWBProcessor() {
       setProgress({ current: 0, total: totalPages });
 
       const processedCodes = new Set();
+      const pageProducts = new Map(); // trang (0-based) -> productsInfo, để xếp lại thứ tự
+      const productsByCode = new Map();
 
       for (let i = 1; i <= totalPages; i++) {
         const pageJS = await pdfjsDoc.getPage(i);
@@ -468,8 +472,9 @@ export default function AWBProcessor() {
         if (targetCode) {
           if (processedCodes.has(targetCode)) {
             addLog(`Trang ${i}: Bỏ qua mã [${targetCode}] do trùng lặp!`, 'warning');
+            if (productsByCode.has(targetCode)) pageProducts.set(i - 1, productsByCode.get(targetCode));
             setProgress({ current: i, total: totalPages });
-            continue; 
+            continue;
           }
           processedCodes.add(targetCode);
 
@@ -479,6 +484,8 @@ export default function AWBProcessor() {
           } else {
             productsInfo = await fetchOrderDetails(targetCode);
           }
+          productsByCode.set(targetCode, productsInfo);
+          if (productsInfo.length > 0) pageProducts.set(i - 1, productsInfo);
           
           if (productsInfo.length > 0) {
             const pageLib = pdfLibDoc.getPage(i - 1);
@@ -544,7 +551,32 @@ export default function AWBProcessor() {
         setProgress({ current: i, total: totalPages });
       }
 
-      const modifiedPdfBytes = await pdfLibDoc.save();
+      let outDoc = pdfLibDoc;
+      if (config.sortPages && totalPages > 1) {
+        // Xếp trang theo sản phẩm (gom mẫu/màu/size, đơn nhiều SP và
+        // trang không có dữ liệu xuống cuối giữ thứ tự gốc).
+        const indices = Array.from({ length: totalPages }, (_, idx) => idx);
+        const keyOf = (idx) => {
+          const products = pageProducts.get(idx);
+          if (!products || products.length === 0) return [2, '', '', 99, '', idx];
+          const key = orderSortKey({ order_products: products.map((p) => ({ product_id: p.product_id ?? p.product_name, product_name: p.product_name })) });
+          return [key[0], key[1], key[2], key[3], key[4], idx];
+        };
+        indices.sort((a, b) => {
+          const ka = keyOf(a); const kb = keyOf(b);
+          for (let k = 0; k < ka.length; k += 1) {
+            if (ka[k] < kb[k]) return -1;
+            if (ka[k] > kb[k]) return 1;
+          }
+          return 0;
+        });
+        const sortedDoc = await PDFDocument.create();
+        const copied = await sortedDoc.copyPages(pdfLibDoc, indices);
+        copied.forEach((pg) => sortedDoc.addPage(pg));
+        outDoc = sortedDoc;
+        addLog('Đã sắp xếp lại thứ tự bill theo sản phẩm.', 'success');
+      }
+      const modifiedPdfBytes = await outDoc.save();
       const blob = new Blob([modifiedPdfBytes], { type: 'application/pdf' });
       const objectUrl = URL.createObjectURL(blob);
       setDownloadUrl(objectUrl);
@@ -774,6 +806,16 @@ export default function AWBProcessor() {
                     className="w-4 h-4 text-blue-600 rounded border-slate-300 focus:ring-blue-500"
                   />
                   <span className="text-sm font-medium text-slate-700">Rút gọn tên sản phẩm (Chỉ lấy mã số)</span>
+                </label>
+                
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input 
+                    type="checkbox" 
+                    checked={config.sortPages}
+                    onChange={(e) => { setConfig({...config, sortPages: e.target.checked}); try { localStorage.setItem('wms_awb_sort_pages', e.target.checked ? '1' : '0'); } catch (err) { /* bỏ qua */ } }}
+                    className="w-4 h-4 text-blue-600 rounded border-slate-300 focus:ring-blue-500"
+                  />
+                  <span className="text-sm font-medium text-slate-700">Sắp xếp lại thứ tự bill theo sản phẩm (gom mẫu/màu/size)</span>
                 </label>
 
                 <hr className="my-1 border-slate-100" />
