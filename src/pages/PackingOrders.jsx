@@ -431,11 +431,7 @@ export default function PackingOrders({ embedded = false }) {
         ].slice(0, 30));
       }
       if (failList.length === 0) {
-        const label = list[0].carrier_code || `ID ${list[0].id}`;
-        const warn = okList.map((r) => r.data?.logWarning).filter(Boolean)[0];
-        showBanner('success', list.length > 1
-          ? `Đã đóng gói đơn ghép ${list.length} đơn (${list.map((o) => `ID ${o.id}`).join(' + ')}) mã vận đơn ${label}${manual ? ' (đóng tay)' : ''}.${warn ? ` Lưu ý: ${warn}` : ''}`
-          : `Đã đóng gói đơn ${label}${manual ? ' (đóng tay)' : ''}.${okList[0]?.data?.alreadyLogged ? ' (log giữ người đóng đầu tiên)' : ''}${warn ? ` Lưu ý: ${warn}` : ''}`);
+        showBanner('success', 'Đã đóng gói');
         playSound('complete');
         resetToScanOrder();
         return;
@@ -443,8 +439,7 @@ export default function PackingOrders({ embedded = false }) {
       // Một phần lỗi: giữ phiên với các đơn lỗi để thử lại/đóng tay,
       // trừ trường hợp hủy/đã đóng/khóa thì thoát phiên.
       const hardFail = failList.some((r) => ['cancelled', 'packed', 'locked'].includes(r.code));
-      showBanner('error', failList.map((r) => `ID ${r.ord.id}: ${r.message}`).join(' ')
-        + (okList.length > 0 ? ` (${okList.length} đơn đã đóng xong)` : ''));
+      showBanner('error', 'Chưa đóng gói');
       playSound('error');
       if (hardFail) {
         resetToScanOrder();
