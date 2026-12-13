@@ -452,16 +452,29 @@ serve(async (req) => {
       };
       if (nextCursor) payload.paginator.next = nextCursor;
 
-      const res = await fetch(`https://pos.open.nhanh.vn/v3.0/order/list?appId=${APP_ID}&businessId=${BUSINESS_ID}`, {
-        method: 'POST',
-        headers: {
-          'Authorization': ACCESS_TOKEN,
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify(payload)
-      });
-
-      const result = await res.json();
+      // Thử lại khi lỗi mạng/đứt body (error reading a body from
+      // connection) tối đa 5 lần.
+      let result: any = null;
+      let fetchError: any = null;
+      for (let attempt = 1; attempt <= 5; attempt++) {
+        try {
+          const res = await fetch(`https://pos.open.nhanh.vn/v3.0/order/list?appId=${APP_ID}&businessId=${BUSINESS_ID}`, {
+            method: 'POST',
+            headers: {
+              'Authorization': ACCESS_TOKEN,
+              'Content-Type': 'application/json'
+            },
+            body: JSON.stringify(payload)
+          });
+          result = await res.json();
+          fetchError = null;
+          break;
+        } catch (e: any) {
+          fetchError = e;
+          if (attempt < 5) await new Promise(r => setTimeout(r, 1000 * attempt));
+        }
+      }
+      if (!result) throw fetchError;
 
       if (result.code === 1 && result.data && result.data.length > 0) {
         const rawOrders = result.data;

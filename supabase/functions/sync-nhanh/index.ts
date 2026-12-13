@@ -474,8 +474,9 @@ serve(async (req) => {
         // chỉ thử lại khi fetch ném lỗi, không thử lại khi Nhanh đã
         // trả lỗi).
         let res: Response | null = null;
+        let result: any = null;
         let fetchError: any = null;
-        for (let attempt = 1; attempt <= 3; attempt++) {
+        for (let attempt = 1; attempt <= 5; attempt++) {
           try {
             res = await fetch(
               `https://pos.open.nhanh.vn/v3.0/order/list?appId=${appId}&businessId=${businessId}`,
@@ -488,11 +489,15 @@ serve(async (req) => {
                 body: JSON.stringify(payload) // Gửi thẳng JSON object
               }
             );
+            // Đọc body ngay trong vòng thử lại: kết nối đứt giữa chừng
+            // (error reading a body from connection) cũng được thử lại.
+            result = await res.json();
             fetchError = null;
             break;
           } catch (e: any) {
             fetchError = e;
-            if (attempt < 3) await new Promise(r => setTimeout(r, 1000 * attempt));
+            res = null;
+            if (attempt < 5) await new Promise(r => setTimeout(r, 1000 * attempt));
           }
         }
         if (!res) {
@@ -500,7 +505,6 @@ serve(async (req) => {
           throw fetchError;
         }
 
-        const result = await res.json();
 
         // Log để đọc trong Supabase Dashboard > Edge Functions > sync-nhanh
         // > Logs. Chỉ log phản hồi của Nhanh, KHÔNG log access token.
