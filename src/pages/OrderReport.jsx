@@ -357,6 +357,33 @@ export default function OrderReport({ initialSpecialMode = false }) {
             return ids;
         }
     };
+    // Lọc đơn đã tick theo kênh bằng dữ liệu DB (không chỉ trang đang
+    // hiển thị): đơn tick ở trang/bộ lọc trước vẫn nhận đúng kênh,
+    // tránh báo "không có đơn kênh Admin" oan. Lỗi tải thì lùi về
+    // danh sách đang hiển thị.
+    const resolveSelectedIds = async (predicate) => {
+        try {
+            const rows = [];
+            for (let i = 0; i < selectedOrders.length; i += 200) {
+                const chunk = selectedOrders.slice(i, i + 200).map(String);
+                const { data, error } = await supabase.from('orders')
+                    .select('id, sale_channel, carrier_code')
+                    .in('id', chunk);
+                if (error) throw error;
+                rows.push(...(data || []));
+            }
+            const byId = new Map(rows.map((r) => [String(r.id), r]));
+            return selectedOrders.filter((id) => {
+                const row = byId.get(String(id));
+                return row && predicate(row);
+            });
+        } catch (e) {
+            return selectedOrders.filter((id) => {
+                const row = effectiveFiltered.find((o) => String(o.id) === String(id));
+                return row && predicate(row);
+            });
+        }
+    };
     // Trạng thái được chọn ở Admin > Cấu hình Lọc & Ưu tiên Đơn In.
     const [printAllowedStatuses, setPrintAllowedStatuses] = useState(PRINT_ALLOWED_DEFAULT);
 
@@ -1848,10 +1875,7 @@ export default function OrderReport({ initialSpecialMode = false }) {
     // đều bỏ qua mặc định và được báo rõ trong popup kết quả.
     const handleBulkSend = async () => {
         if (selectedOrders.length === 0) return;
-        const adminIds = selectedOrders.filter(id => {
-            const row = effectiveFiltered.find(o => String(o.id) === String(id));
-            return row && isAdminChannel(row);
-        });
+        const adminIds = await resolveSelectedIds(isAdminChannel);
         const skippedIds = selectedOrders.filter(id => !adminIds.some(a => String(a) === String(id)));
         const sortedAdminIds = await maybeSortIdsByProduct(adminIds);
         adminIds.length = 0; adminIds.push(...sortedAdminIds);
@@ -1941,9 +1965,11 @@ export default function OrderReport({ initialSpecialMode = false }) {
     // nhận đơn mới, đơn đang gửi vẫn chạy xong, giữ lại kết quả đã xong
     // và hiện tổng kết như bình thường.
     const handleBulkEcom = async () => {
-        if (selectedMarketplaceIds.length === 0 || bulkEcomRunning) return;
-        const ids = await maybeSortIdsByProduct([...selectedMarketplaceIds]);
-        const skippedIds = selectedOrders.filter(id => !selectedMarketplaceIds.some(a => String(a) === String(id)));
+        if (bulkEcomRunning) return;
+        const marketplaceIds = await resolveSelectedIds(isMarketplaceChannel);
+        if (marketplaceIds.length === 0) return;
+        const ids = await maybeSortIdsByProduct([...marketplaceIds]);
+        const skippedIds = selectedOrders.filter(id => !marketplaceIds.some(a => String(a) === String(id)));
         setShowBulkEcomModal(false);
         bulkEcomStopRef.current = false;
         setBulkEcomLiveResults([]);
@@ -2057,9 +2083,11 @@ export default function OrderReport({ initialSpecialMode = false }) {
     // xong và hiện tổng kết như bình thường.
     // Xong thì bấm "In tất cả phiếu (1 file PDF)" để gộp + mở tab in.
     const handlePrintLabels = async () => {
-        if (selectedPrintableEcomIds.length === 0 || printLabelsRunning) return;
-        const ids = await maybeSortIdsByProduct([...selectedPrintableEcomIds]);
-        const skippedIds = selectedOrders.filter(id => !selectedPrintableEcomIds.some(a => String(a) === String(id)));
+        if (printLabelsRunning) return;
+        const printableIds = await resolveSelectedIds(isPrintableEcomOrder);
+        if (printableIds.length === 0) return;
+        const ids = await maybeSortIdsByProduct([...printableIds]);
+        const skippedIds = selectedOrders.filter(id => !printableIds.some(a => String(a) === String(id)));
         setShowActionMenu(false);
         printLabelsStopRef.current = false;
         setPrintLabelsLiveResults([]);
