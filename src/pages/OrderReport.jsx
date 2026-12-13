@@ -532,6 +532,7 @@ export default function OrderReport({ initialSpecialMode = false }) {
     const [showSendHistoryModal, setShowSendHistoryModal] = useState(false);
     // Gửi / hủy hàng loạt từ nút Thao tác trên thanh công cụ.
     const [bulkSendResult, setBulkSendResult] = useState(null);
+    const [sendProgress, setSendProgress] = useState(null); // {done,total,ok,fail}
     const [showBulkSendModal, setShowBulkSendModal] = useState(false);
     const [sendCopyMsg, setSendCopyMsg] = useState('');
     const [sendRefetching, setSendRefetching] = useState(false);
@@ -1922,16 +1923,30 @@ export default function OrderReport({ initialSpecialMode = false }) {
             return;
         }
         setSendingOrder(true);
+        setSendProgress({ done: 0, total: adminIdsSorted.length, ok: 0, fail: 0 });
+        const allResults = [];
+        let okCount = 0;
+        let failCount = 0;
         try {
-            const result = await callNhanhActionRaw('send', { orderIds: adminIdsSorted, skippedIds, source: 'toolbar' });
-            setBulkSendResult({ ...result, skippedIds });
+            for (const oid of adminIdsSorted) {
+                try {
+                    const r = await callNhanhActionRaw('send', { orderIds: [oid], skippedIds: [], source: 'toolbar' });
+                    const rows = r?.results || [];
+                    allResults.push(...rows);
+                    okCount += r?.okCount || 0;
+                    failCount += r?.failCount || 0;
+                } catch (err) {
+                    allResults.push({ id: oid, ok: false, message: err.message });
+                    failCount += 1;
+                }
+                setSendProgress({ done: allResults.length, total: adminIdsSorted.length, ok: okCount, fail: failCount });
+            }
+            setBulkSendResult({ results: allResults, okCount, failCount, skippedIds });
             setShowBulkSendModal(true);
-            if (result.okCount > 0) setSpecialReloadToken(t => t + 1);
-        } catch (err) {
-            setCopyMessage(`Lỗi hệ thống: ${err.message}`);
-            setTimeout(() => setCopyMessage(''), 5000);
+            if (okCount > 0) setSpecialReloadToken(t => t + 1);
         } finally {
             setSendingOrder(false);
+            setTimeout(() => setSendProgress(null), 4000);
         }
     };
     // Sao chép danh sách mã vận đơn vừa gửi xong (đơn thường): mỗi mã một
@@ -2989,6 +3004,14 @@ export default function OrderReport({ initialSpecialMode = false }) {
                     <div>
                         <h2 className={`text-2xl font-bold tracking-tight text-white`}>Quản lý kho & Đơn hàng</h2>
                         <p className={`text-sm mt-1 text-slate-300`}>Phân bổ tự động dựa trên tồn kho thực tế</p>
+                        {sendProgress && (
+                            <div className="mt-2 w-72 max-w-full">
+                                <div className="h-1.5 rounded-full bg-white/20 overflow-hidden">
+                                    <div className="h-full bg-emerald-400 rounded-full transition-all duration-300" style={{ width: `${sendProgress.total ? Math.round(sendProgress.done / sendProgress.total * 100) : 0}%` }} />
+                                </div>
+                                <p className="text-xs mt-1 text-slate-200">Đang gửi sang hãng: {sendProgress.done}/{sendProgress.total} đơn · thành công {sendProgress.ok}{sendProgress.fail ? ` · lỗi ${sendProgress.fail}` : ''}</p>
+                            </div>
+                        )}
                     </div>
                     <div className="flex flex-wrap items-center gap-3">
                         {isOwner && (
