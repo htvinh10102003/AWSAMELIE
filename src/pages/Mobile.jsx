@@ -284,6 +284,7 @@ export default function Mobile() {
     const [printSortProduct, setPrintSortProduct] = useState(() => {
         try { return localStorage.getItem('wms_print_sort_product') === '1'; } catch (e) { return false; }
     });
+    const [locationByName, setLocationByName] = useState({});
     // Tab Đơn in: 2 ô lọc dropdown — trạng thái và kênh bán.
     const [printStatusFilter, setPrintStatusFilter] = useState('all');
     const [printChannelFilter, setPrintChannelFilter] = useState('all');
@@ -1007,7 +1008,32 @@ export default function Mobile() {
     // trong printOrders). Bật nhiều lọc thì lấy giao nhau.
     const filteredPrintList = applyPrintFilters(printOrders, { stale: printOnlyStale, overdue: false, status: printStatusFilter, channel: printChannelFilter });
     const canSortPrint = hasPermission(user, 'orders.print_sort_product');
-    const currentList = (printSortProduct && canSortPrint) ? sortOrdersByProduct(filteredPrintList) : filteredPrintList;
+    // Bật sắp xếp thì tải vị trí kệ theo tên sản phẩm để xếp theo kệ trước.
+    useEffect(() => {
+        if (!printSortProduct || !canSortPrint) return;
+        const names = [...new Set(filteredPrintList.flatMap((o) => (o.order_products || []).map((l) => l.product_name).filter(Boolean)))];
+        const missing = names.filter((n) => !(n in locationByName));
+        if (missing.length === 0) return;
+        let cancelled = false;
+        (async () => {
+            const found = {};
+            for (let i = 0; i < missing.length; i += 200) {
+                const { data } = await supabase.from('product_inventories')
+                    .select('product_name, location_code')
+                    .in('product_name', missing.slice(i, i + 200));
+                (data || []).forEach((r) => { if (r.location_code && !found[r.product_name]) found[r.product_name] = r.location_code; });
+            }
+            missing.forEach((n) => { if (!(n in found)) found[n] = ''; });
+            if (!cancelled) setLocationByName((prev) => ({ ...prev, ...found }));
+        })();
+        return () => { cancelled = true; };
+    }, [printSortProduct, canSortPrint, filteredPrintList, locationByName]);
+    const currentList = (printSortProduct && canSortPrint)
+        ? sortOrdersByProduct(filteredPrintList.map((o) => ({
+            ...o,
+            order_products: (o.order_products || []).map((l) => ({ ...l, location_code: locationByName[l.product_name] || '' })),
+        })))
+        : filteredPrintList;
     const visibleList = currentList.slice(0, visibleCount);
     // Danh sách đơn cần trả, lọc chỉ viền đỏ khi bật nút lọc.
     const reconFilteredHandover = reconOnlyWarning

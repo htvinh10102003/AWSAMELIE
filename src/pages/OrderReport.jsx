@@ -336,10 +336,10 @@ export default function OrderReport({ initialSpecialMode = false }) {
     const canPrintOrder = hasPermission(currentUser, 'orders.print');
     const canSortPrint = hasPermission(currentUser, 'orders.print_sort_product');
     const canInsertLocation = hasPermission(currentUser, 'orders.print_insert_location');
-    // Bật sắp xếp + có quyền thì xếp lại ids theo sản phẩm (tải
-    // order_products theo lô); lỗi tải thì giữ nguyên thứ tự.
-    const maybeSortIdsByProduct = async (ids) => {
-        if (!printSortProduct || !canSortPrint || ids.length < 2) return ids;
+    // Xếp ids theo vị trí kệ + sản phẩm (tải order_products và vị trí
+    // từ product_inventories theo lô); lỗi tải thì giữ nguyên thứ tự.
+    const sortIdsByProduct = async (ids) => {
+        if (ids.length < 2) return ids;
         try {
             const rows = [];
             for (let i = 0; i < ids.length; i += 200) {
@@ -350,12 +350,35 @@ export default function OrderReport({ initialSpecialMode = false }) {
                 if (error) throw error;
                 rows.push(...(data || []));
             }
+            const productIds = [...new Set(rows.flatMap((r) => (r.order_products || []).map((l) => l.product_id).filter(Boolean)))];
+            const locationByProduct = new Map();
+            for (let i = 0; i < productIds.length; i += 200) {
+                const { data } = await supabase.from('product_inventories')
+                    .select('product_id, location_code')
+                    .in('product_id', productIds.slice(i, i + 200));
+                (data || []).forEach((r) => {
+                    if (r.location_code && !locationByProduct.has(String(r.product_id))) {
+                        locationByProduct.set(String(r.product_id), r.location_code);
+                    }
+                });
+            }
+            rows.forEach((r) => {
+                (r.order_products || []).forEach((l) => {
+                    l.location_code = locationByProduct.get(String(l.product_id)) || '';
+                });
+            });
             const sorted = sortOrdersByProduct(rows).map((o) => String(o.id));
             const seen = new Set(sorted);
             return [...sorted, ...ids.map(String).filter((id) => !seen.has(id))];
         } catch (e) {
             return ids;
         }
+    };
+    // Bật sắp xếp + có quyền thì mới xếp (nút in sắp xếp riêng gọi
+    // thẳng sortIdsByProduct, không phụ thuộc ô tick).
+    const maybeSortIdsByProduct = async (ids) => {
+        if (!printSortProduct || !canSortPrint) return ids;
+        return sortIdsByProduct(ids);
     };
     // Lọc đơn đã tick theo kênh bằng dữ liệu DB (không chỉ trang đang
     // hiển thị): đơn tick ở trang/bộ lọc trước vẫn nhận đúng kênh,
@@ -1729,6 +1752,16 @@ export default function OrderReport({ initialSpecialMode = false }) {
         } finally {
             setMergingLabels(false);
         }
+    };
+    // In nhãn đã xếp theo vị trí + sản phẩm (nút riêng trong popup kết
+    // quả gửi sàn / in mã sàn, không phụ thuộc ô tick sắp xếp).
+    const printLabelsSorted = async (results) => {
+        const okRows = (results || []).filter((r) => r.ok && r.labelUrl);
+        if (okRows.length === 0) return;
+        const sortedIds = await sortIdsByProduct(okRows.map((r) => String(r.orderId)));
+        const urlById = new Map(okRows.map((r) => [String(r.orderId), r.labelUrl]));
+        const urls = sortedIds.map((id) => urlById.get(String(id))).filter(Boolean);
+        await downloadMergedLabels(urls);
     };
     // Lấy lại URL nhãn PDF của 1 đơn sàn đã gửi xong (edge tự vá
     // labelUrl vào dòng send_history gần nhất chứa đơn đó).
@@ -4158,9 +4191,16 @@ export default function OrderReport({ initialSpecialMode = false }) {
                             )}
                             {bulkEcomResult?.message && <p className="text-sm text-red-600">{bulkEcomResult.message}</p>}
                             {bulkEcomDisplayLabelUrls.length >= 2 && (
-                                <button onClick={() => downloadMergedLabels(bulkEcomDisplayLabelUrls).catch(() => {})} disabled={mergingLabels || bulkEcomRunning} className="px-4 py-2 bg-emerald-600 text-white text-sm font-bold rounded-lg hover:bg-emerald-700 disabled:opacity-50 flex items-center gap-2">
-                                    {mergingLabels && <RefreshCw size={14} className="animate-spin" />} In tất cả phiếu (1 file PDF)
-                                </button>
+                                <div className="flex flex-wrap gap-2">
+                                    <button onClick={() => downloadMergedLabels(bulkEcomDisplayLabelUrls).catch(() => {})} disabled={mergingLabels || bulkEcomRunning} className="px-4 py-2 bg-emerald-600 text-white text-sm font-bold rounded-lg hover:bg-emerald-700 disabled:opacity-50 flex items-center gap-2">
+                                        {mergingLabels && <RefreshCw size={14} className="animate-spin" />} In tất cả phiếu (1 file PDF)
+                                    </button>
+                                    {canSortPrint && (
+                                        <button onClick={() => printLabelsSorted(bulkEcomDisplayResults).catch(() => {})} disabled={mergingLabels || bulkEcomRunning} className="px-4 py-2 bg-white border border-emerald-600 text-emerald-700 text-sm font-bold rounded-lg hover:bg-emerald-50 disabled:opacity-50 flex items-center gap-2">
+                                            <Printer size={14} /> In đơn sắp xếp thứ tự
+                                        </button>
+                                    )}
+                                </div>
                             )}
                             {mergeLabelsMsg && <p className="text-sm text-red-600">{mergeLabelsMsg}</p>}
                             {bulkEcomDisplayResults.filter(r => r.ok).length > 0 && (
@@ -4225,6 +4265,11 @@ export default function OrderReport({ initialSpecialMode = false }) {
                                     <button onClick={() => downloadMergedLabels(printLabelsDisplayLabelUrls).catch(() => {})} disabled={mergingLabels || printLabelsRunning} className="px-4 py-2 bg-emerald-600 text-white text-sm font-bold rounded-lg hover:bg-emerald-700 disabled:opacity-50 flex items-center gap-2">
                                         {mergingLabels && <RefreshCw size={14} className="animate-spin" />} In tất cả phiếu (1 file PDF)
                                     </button>
+                                    {canSortPrint && (
+                                        <button onClick={() => printLabelsSorted(printLabelsDisplayResults).catch(() => {})} disabled={mergingLabels || printLabelsRunning} className="px-4 py-2 bg-white border border-emerald-600 text-emerald-700 text-sm font-bold rounded-lg hover:bg-emerald-50 disabled:opacity-50 flex items-center gap-2">
+                                            <Printer size={14} /> In đơn sắp xếp thứ tự
+                                        </button>
+                                    )}
                                     {canInsertLocation && (
                                         <button onClick={() => setShowInsertLocation(true)} disabled={mergingLabels} className="px-4 py-2 bg-white border border-emerald-600 text-emerald-700 text-sm font-bold rounded-lg hover:bg-emerald-50 disabled:opacity-50 flex items-center gap-2">
                                             <Printer size={15} /> In đơn chèn vị trí

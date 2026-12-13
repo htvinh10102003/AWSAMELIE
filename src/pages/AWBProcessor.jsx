@@ -558,15 +558,20 @@ export default function AWBProcessor() {
         const indices = Array.from({ length: totalPages }, (_, idx) => idx);
         const keyOf = (idx) => {
           const products = pageProducts.get(idx);
-          if (!products || products.length === 0) return [2, '', '', 99, '', idx];
-          const key = orderSortKey({ order_products: products.map((p) => ({ product_id: p.product_id ?? p.product_name, product_name: p.product_name })) });
-          return [key[0], key[1], key[2], key[3], key[4], idx];
+          if (!products || products.length === 0) return [2, 1, '', '', '', 99, '', idx];
+          const key = orderSortKey({ order_products: products.map((p) => ({ product_id: p.product_id ?? p.product_name, product_name: p.product_name, location_code: p.location_code })) });
+          return [...key.slice(0, -1), idx];
         };
         indices.sort((a, b) => {
           const ka = keyOf(a); const kb = keyOf(b);
           for (let k = 0; k < ka.length; k += 1) {
-            if (ka[k] < kb[k]) return -1;
-            if (ka[k] > kb[k]) return 1;
+            if (typeof ka[k] === 'string' && typeof kb[k] === 'string') {
+              const c = ka[k].localeCompare(kb[k], 'vi', { numeric: true });
+              if (c !== 0) return c;
+            } else {
+              if (ka[k] < kb[k]) return -1;
+              if (ka[k] > kb[k]) return 1;
+            }
           }
           return 0;
         });

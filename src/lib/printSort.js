@@ -1,7 +1,8 @@
 // Sắp xếp đơn theo sản phẩm khi in (quyền orders.print_sort_product):
-// gom đơn cùng mẫu + mã, trong mẫu gom theo màu, trong màu theo size
-// S → M → L → XL; cùng tất cả thì đơn cũ trước. Đơn nhiều sản phẩm
-// khác nhau đẩy xuống cuối (Vinh chốt 12/12/2026).
+// theo vị trí kệ trước (lấy hết 1 kệ mới sang kệ khác), trong kệ gom
+// mẫu + mã, trong mẫu gom màu, trong màu size S → M → L → XL; cùng
+// tất cả thì đơn cũ trước. Đơn nhiều sản phẩm khác nhau đẩy xuống
+// cuối (Vinh chốt 12/12/2026, thêm vị trí 13/12/2026).
 //
 // Tên sản phẩm dạng "ACANTHA 790 - Xanh tiffany - L"
 // (mẫu + mã - màu - size). Không tách được thì lấy nguyên tên làm mẫu.
@@ -29,24 +30,31 @@ export function sizeRank(size) {
 }
 
 // Khóa sắp xếp của 1 đơn: [nhóm (0 đơn 1 sản phẩm, 1 đơn nhiều sản
-// phẩm/không có sản phẩm), mẫu, màu, hạng size, size, thời gian tạo].
+// phẩm/không có sản phẩm), có vị trí (0) hay chưa (1), vị trí, mẫu,
+// màu, hạng size, size, thời gian tạo].
 export function orderSortKey(order) {
   const lines = (order?.order_products || []).filter((l) => l && (l.product_name || l.product_id));
   const distinct = new Set(lines.map((l) => String(l.product_id ?? l.product_name)));
   const created = order?.created_at ? new Date(order.created_at).getTime() : 0;
   if (lines.length === 0 || distinct.size > 1) {
-    return [1, '', '', 99, '', created];
+    return [1, 1, '', '', '', 99, '', created];
   }
   const p = parseProductName(lines[0].product_name);
-  return [0, p.model.toUpperCase(), p.color.toUpperCase(), sizeRank(p.size), p.size.toUpperCase(), created];
+  const location = String(lines[0].location_code || '').trim().toUpperCase();
+  return [0, location ? 0 : 1, location, p.model.toUpperCase(), p.color.toUpperCase(), sizeRank(p.size), p.size.toUpperCase(), created];
 }
 
 export function compareOrdersByProduct(a, b) {
   const ka = orderSortKey(a);
   const kb = orderSortKey(b);
   for (let i = 0; i < ka.length; i += 1) {
-    if (ka[i] < kb[i]) return -1;
-    if (ka[i] > kb[i]) return 1;
+    if (typeof ka[i] === 'string' && typeof kb[i] === 'string') {
+      const c = ka[i].localeCompare(kb[i], 'vi', { numeric: true });
+      if (c !== 0) return c;
+    } else {
+      if (ka[i] < kb[i]) return -1;
+      if (ka[i] > kb[i]) return 1;
+    }
   }
   return String(a?.id ?? '').localeCompare(String(b?.id ?? ''));
 }
