@@ -568,6 +568,17 @@ export default function Admin() {
     } finally { setLogsLoading(false); }
   };
 
+  // Cảnh báo webhook im lặng: giờ làm việc (7h-22h VN) mà quá 30 phút
+  // không có sự kiện mới vào hộp thư.
+  const webhookSilence = (() => {
+    const latest = webhookData?.recent?.[0]?.received_at;
+    if (!latest) return null;
+    const minutes = Math.floor((Date.now() - new Date(latest).getTime()) / 60000);
+    const vnHour = new Date(Date.now() + 7 * 3600 * 1000).getUTCHours();
+    if (minutes <= 30 || vnHour < 7 || vnHour >= 22) return null;
+    return { minutes, latest };
+  })();
+
   const fetchWebhookStatus = async () => {
     setWebhookLoading(true);
     try {
@@ -1441,8 +1452,8 @@ export default function Admin() {
           {hasPermission(permUser, 'admin.action_logs') && (
             <button onClick={() => { setActiveTab('webhook'); setUserMessage(''); }} className={`relative flex-1 md:flex-none px-6 py-2.5 rounded-xl text-sm font-bold transition-all duration-300 whitespace-nowrap ${activeTab === 'webhook' ? 'bg-slate-900 text-white shadow flex items-center justify-center gap-1.5' : 'text-slate-500 hover:text-slate-800 hover:bg-slate-200/50 flex items-center justify-center gap-1.5'}`}>
               <Webhook size={16}/> Webhook
-              {(webhookData?.counts?.failed || 0) > 0 && (
-                <span className="absolute -top-1.5 -right-1.5 min-w-[20px] h-5 px-1 rounded-full bg-red-600 text-white text-[11px] font-bold flex items-center justify-center">{webhookData.counts.failed}</span>
+              {((webhookData?.counts?.failed || 0) > 0 || webhookSilence) && (
+                <span className="absolute -top-1.5 -right-1.5 min-w-[20px] h-5 px-1 rounded-full bg-red-600 text-white text-[11px] font-bold flex items-center justify-center">{(webhookData?.counts?.failed || 0) > 0 ? webhookData.counts.failed : '!'}</span>
               )}
             </button>
           )}
@@ -2755,6 +2766,12 @@ export default function Admin() {
               </div>
               <button onClick={fetchWebhookStatus} disabled={webhookLoading} className="px-3 py-2 bg-white border border-slate-300 text-sm font-bold rounded-lg disabled:opacity-50 flex items-center gap-1"><RefreshCcw size={14} /> Tải lại</button>
             </div>
+            {webhookSilence && (
+              <div className="mt-4 p-4 rounded-xl border border-red-200 bg-red-50 text-red-700 text-sm font-bold flex items-center gap-3">
+                <AlertCircle size={18} className="shrink-0" />
+                <span>Webhook im lặng {webhookSilence.minutes} phút, sự kiện gần nhất lúc {new Date(webhookSilence.latest).toLocaleString('vi-VN')}. Kiểm tra ngay, đơn có thể đang chậm cập nhật trạng thái/mã vận đơn.</span>
+              </div>
+            )}
             {(webhookData?.counts?.failed || 0) > 0 && (
               <div className="mt-4 p-4 rounded-xl border border-red-200 bg-red-50 text-red-700 text-sm font-bold flex flex-wrap items-center gap-3">
                 <AlertCircle size={18} className="shrink-0" />
