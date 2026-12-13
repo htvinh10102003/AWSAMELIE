@@ -1969,6 +1969,7 @@ export default function OrderReport({ initialSpecialMode = false }) {
                 return one;
             }, (one) => {
                 live.push(one);
+                live.sort((a, b) => (orderIndex.get(String(a.orderId)) ?? 999999) - (orderIndex.get(String(b.orderId)) ?? 999999));
                 setBulkEcomLiveResults([...live]);
                 setBulkEcomProgress(prev => ({ done: live.length, total: ids.length, currentId: prev.currentId }));
             }, () => bulkEcomStopRef.current);
@@ -2083,6 +2084,7 @@ export default function OrderReport({ initialSpecialMode = false }) {
                 return one;
             }, (one) => {
                 live.push(one);
+                live.sort((a, b) => (orderIndex.get(String(a.orderId)) ?? 999999) - (orderIndex.get(String(b.orderId)) ?? 999999));
                 setPrintLabelsLiveResults([...live]);
                 setPrintLabelsProgress(prev => ({ done: live.length, total: ids.length, currentId: prev.currentId }));
             }, () => printLabelsStopRef.current);
@@ -4128,7 +4130,7 @@ export default function OrderReport({ initialSpecialMode = false }) {
                             )}
                             {bulkEcomResult?.message && <p className="text-sm text-red-600">{bulkEcomResult.message}</p>}
                             {bulkEcomDisplayLabelUrls.length >= 2 && (
-                                <button onClick={() => downloadMergedLabels(bulkEcomDisplayLabelUrls).catch(() => {})} disabled={mergingLabels} className="px-4 py-2 bg-emerald-600 text-white text-sm font-bold rounded-lg hover:bg-emerald-700 disabled:opacity-50 flex items-center gap-2">
+                                <button onClick={() => downloadMergedLabels(bulkEcomDisplayLabelUrls).catch(() => {})} disabled={mergingLabels || bulkEcomRunning} className="px-4 py-2 bg-emerald-600 text-white text-sm font-bold rounded-lg hover:bg-emerald-700 disabled:opacity-50 flex items-center gap-2">
                                     {mergingLabels && <RefreshCw size={14} className="animate-spin" />} In tất cả phiếu (1 file PDF)
                                 </button>
                             )}
@@ -4192,7 +4194,7 @@ export default function OrderReport({ initialSpecialMode = false }) {
                             {printLabelsResult?.message && <p className="text-sm text-red-600">{printLabelsResult.message}</p>}
                             {printLabelsDisplayLabelUrls.length >= 1 && (
                                 <div className="flex flex-wrap gap-2">
-                                    <button onClick={() => downloadMergedLabels(printLabelsDisplayLabelUrls).catch(() => {})} disabled={mergingLabels} className="px-4 py-2 bg-emerald-600 text-white text-sm font-bold rounded-lg hover:bg-emerald-700 disabled:opacity-50 flex items-center gap-2">
+                                    <button onClick={() => downloadMergedLabels(printLabelsDisplayLabelUrls).catch(() => {})} disabled={mergingLabels || printLabelsRunning} className="px-4 py-2 bg-emerald-600 text-white text-sm font-bold rounded-lg hover:bg-emerald-700 disabled:opacity-50 flex items-center gap-2">
                                         {mergingLabels && <RefreshCw size={14} className="animate-spin" />} In tất cả phiếu (1 file PDF)
                                     </button>
                                     {canInsertLocation && (
