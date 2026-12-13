@@ -420,7 +420,7 @@ serve(async (req) => {
     const isReqAdmin = reqRole === 'admin' || reqRole === 'super_admin' || reqRole === 'manager';
     const isReqOwner = isOwnerUser(reqUser); // Kiểm tra Tài khoản chủ
 
-    const { action, email, password, fullName, role, permissions, revoked_permissions, isOwner, userId, avatarUrl, removeAvatar, filterUserId, filterAction, filterOrderId, logLimit, logOffset } = await req.json();
+    const { action, email, password, fullName, role, permissions, revoked_permissions, isOwner, userId, avatarUrl, removeAvatar, filterUserId, filterAction, filterOrderId, logLimit, logOffset, webhookId } = await req.json();
 
     // Anh dai dien: chi chap nhan URL public cua bucket Storage `avatars`
     // (xem supabase/20261110_avatars_storage_bucket.sql + src/lib/avatar.js).
@@ -715,6 +715,43 @@ serve(async (req) => {
       const { data, count, error } = await query;
       if (error) throw error;
       return new Response(JSON.stringify({ success: true, logs: data || [], total: count || 0 }), {
+        headers: { ...corsHeaders, 'Content-Type': 'application/json' }
+      });
+    }
+
+    // Hộp thư webhook: xem tình trạng + thử lại dòng lỗi. Gate quyền
+    // admin.action_logs (Owner luôn qua).
+    if (action === 'webhook_status' || action === 'webhook_retry') {
+      if (!isReqOwner && !hasPermission(reqUser, 'admin.action_logs')) {
+        return new Response(JSON.stringify({ error: 'Bạn không có quyền xem Webhook!' }), { status: 403, headers: corsHeaders });
+      }
+      if (action === 'webhook_retry') {
+        let q = supabaseAdmin.from('webhook_events')
+          .update({ status: 'pending', attempts: 0, last_error: null })
+          .eq('status', 'failed');
+        if (webhookId) q = q.eq('id', webhookId);
+        const { data: retried, error: retryErr } = await q.select('id');
+        if (retryErr) throw retryErr;
+        return new Response(JSON.stringify({ success: true, retried: retried?.length || 0 }), {
+          headers: { ...corsHeaders, 'Content-Type': 'application/json' }
+        });
+      }
+      const counts: Record<string, number> = {};
+      for (const st of ['pending', 'processing', 'failed', 'done']) {
+        const { count } = await supabaseAdmin.from('webhook_events')
+          .select('id', { count: 'exact', head: true }).eq('status', st);
+        counts[st] = count || 0;
+      }
+      const { data: problems } = await supabaseAdmin.from('webhook_events')
+        .select('id, event, order_id, status, attempts, last_error, received_at')
+        .in('status', ['failed', 'pending', 'processing'])
+        .order('received_at', { ascending: false })
+        .limit(50);
+      const { data: recent } = await supabaseAdmin.from('webhook_events')
+        .select('id, event, order_id, status, attempts, received_at, processed_at')
+        .order('received_at', { ascending: false })
+        .limit(20);
+      return new Response(JSON.stringify({ success: true, counts, problems: problems || [], recent: recent || [] }), {
         headers: { ...corsHeaders, 'Content-Type': 'application/json' }
       });
     }

@@ -9,7 +9,7 @@ import {
   Users, UserPlus, UserX, Eye, EyeOff, KeyRound, Pencil, X, Zap, Lock, RefreshCcw, User, ShieldAlert,
   Database, HardDrive, Trash2, AlertTriangle, Info, Copy, Check, ExternalLink,
   BellRing, Megaphone, MonitorPlay, Ban, History, LogOut, Printer, PartyPopper, TreePine,
-  Truck
+  Truck, Webhook
 } from 'lucide-react';
 import { shortDeviceName } from '../lib/presence';
 import { LockedButton } from '../components/ui';
@@ -100,6 +100,8 @@ export default function Admin() {
   const [logs, setLogs] = useState([]);
   const [logsTotal, setLogsTotal] = useState(0);
   const [logsLoading, setLogsLoading] = useState(false);
+  const [webhookData, setWebhookData] = useState(null);
+  const [webhookLoading, setWebhookLoading] = useState(false);
   const [logFilterUser, setLogFilterUser] = useState('');
   const [logFilterAction, setLogFilterAction] = useState('');
   const [logFilterOrder, setLogFilterOrder] = useState('');
@@ -313,11 +315,13 @@ export default function Admin() {
     loadCurrentUserData();
     fetchData();
     fetchDbSize();
+    fetchWebhookStatus();
   }, []);
 
   useEffect(() => {
     if (activeTab === 'users_management') fetchSystemUsers();
     if (activeTab === 'action_logs') { if (users.length === 0) fetchSystemUsers(); fetchActionLogs(1); }
+    if (activeTab === 'webhook') fetchWebhookStatus();
     if (activeTab !== 'configs') setConfirmCleanStep(false);
   }, [activeTab]);
 
@@ -562,6 +566,26 @@ export default function Admin() {
     } catch (err) {
       setUserMessage(`Lỗi tải nhật ký: ${err.message}`);
     } finally { setLogsLoading(false); }
+  };
+
+  const fetchWebhookStatus = async () => {
+    setWebhookLoading(true);
+    try {
+      const data = await callUserManagementApi({ action: 'webhook_status' });
+      setWebhookData(data);
+    } catch (err) {
+      // Không có quyền xem thì lặng lẽ bỏ qua (tab cũng bị ẩn).
+      setWebhookData(null);
+    } finally { setWebhookLoading(false); }
+  };
+
+  const retryWebhook = async (webhookId) => {
+    try {
+      await callUserManagementApi({ action: 'webhook_retry', webhookId: webhookId || undefined });
+      await fetchWebhookStatus();
+    } catch (err) {
+      setUserMessage(`Lỗi thử lại webhook: ${err.message}`);
+    }
   };
 
   const handleUpdateProfile = async (e) => {
@@ -1412,6 +1436,14 @@ export default function Admin() {
           {hasPermission(permUser, 'admin.action_logs') && (
             <button onClick={() => { setActiveTab('action_logs'); setUserMessage(''); }} className={`flex-1 md:flex-none px-6 py-2.5 rounded-xl text-sm font-bold transition-all duration-300 whitespace-nowrap ${activeTab === 'action_logs' ? 'bg-slate-900 text-white shadow flex items-center justify-center gap-1.5' : 'text-slate-500 hover:text-slate-800 hover:bg-slate-200/50 flex items-center justify-center gap-1.5'}`}>
               <History size={16}/> Nhật ký thao tác
+            </button>
+          )}
+          {hasPermission(permUser, 'admin.action_logs') && (
+            <button onClick={() => { setActiveTab('webhook'); setUserMessage(''); }} className={`relative flex-1 md:flex-none px-6 py-2.5 rounded-xl text-sm font-bold transition-all duration-300 whitespace-nowrap ${activeTab === 'webhook' ? 'bg-slate-900 text-white shadow flex items-center justify-center gap-1.5' : 'text-slate-500 hover:text-slate-800 hover:bg-slate-200/50 flex items-center justify-center gap-1.5'}`}>
+              <Webhook size={16}/> Webhook
+              {(webhookData?.counts?.failed || 0) > 0 && (
+                <span className="absolute -top-1.5 -right-1.5 min-w-[20px] h-5 px-1 rounded-full bg-red-600 text-white text-[11px] font-bold flex items-center justify-center">{webhookData.counts.failed}</span>
+              )}
             </button>
           )}
           <button onClick={() => { setActiveTab('profile'); setUserMessage(''); }} className={`flex-1 md:flex-none px-6 py-2.5 rounded-xl text-sm font-bold transition-all duration-300 whitespace-nowrap ${activeTab === 'profile' ? 'bg-slate-900 text-white shadow' : 'text-slate-500 hover:text-slate-800 hover:bg-slate-200/50'}`}>
@@ -2705,6 +2737,87 @@ export default function Admin() {
                   </div>
                 </div>
               </>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* ============================================================== */}
+      {/* TAB: WEBHOOK (hộp thư đơn + sản phẩm) */}
+      {/* ============================================================== */}
+      {activeTab === 'webhook' && hasPermission(permUser, 'admin.action_logs') && (
+        <div className="animate-in fade-in slide-in-from-bottom-4 duration-500">
+          <div className="bg-white p-6 rounded-2xl shadow-sm border border-slate-200/80">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h2 className="text-xl font-bold text-slate-900">Webhook</h2>
+                <p className="text-sm text-slate-500 mt-1">Hộp thư webhook đơn hàng và sản phẩm từ Nhanh, payload giữ 48 giờ. Dòng lỗi được thử lại tự động tối đa 5 lần.</p>
+              </div>
+              <button onClick={fetchWebhookStatus} disabled={webhookLoading} className="px-3 py-2 bg-white border border-slate-300 text-sm font-bold rounded-lg disabled:opacity-50 flex items-center gap-1"><RefreshCcw size={14} /> Tải lại</button>
+            </div>
+            {(webhookData?.counts?.failed || 0) > 0 && (
+              <div className="mt-4 p-4 rounded-xl border border-red-200 bg-red-50 text-red-700 text-sm font-bold flex flex-wrap items-center gap-3">
+                <AlertCircle size={18} className="shrink-0" />
+                <span>Có {webhookData.counts.failed} webhook đang lỗi, đơn liên quan có thể chưa cập nhật trạng thái/mã vận đơn.</span>
+                <button onClick={() => retryWebhook()} className="px-3 py-1.5 bg-red-600 hover:bg-red-700 text-white text-sm font-bold rounded-lg">Thử lại tất cả</button>
+              </div>
+            )}
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mt-4">
+              {[
+                ['Đang chờ', webhookData?.counts?.pending || 0, 'text-amber-700'],
+                ['Đang xử lý', webhookData?.counts?.processing || 0, 'text-sky-700'],
+                ['Lỗi', webhookData?.counts?.failed || 0, 'text-red-700'],
+                ['Đã xong (48 giờ)', webhookData?.counts?.done || 0, 'text-emerald-700'],
+              ].map(([label, value, cls]) => (
+                <div key={label} className="bg-slate-50 border border-slate-200 rounded-2xl p-4 text-center">
+                  <div className={`text-2xl font-bold ${cls}`}>{value}</div>
+                  <div className="text-xs font-bold uppercase tracking-wider text-slate-500 mt-1">{label}</div>
+                </div>
+              ))}
+            </div>
+            {webhookLoading && !webhookData ? (
+              <p className="text-sm text-slate-500 font-medium py-8 text-center flex items-center justify-center gap-2"><Loader2 size={15} className="animate-spin" /> Đang tải...</p>
+            ) : (webhookData?.problems || []).length > 0 ? (
+              <div className="overflow-x-auto mt-4">
+                <table className="w-full text-left text-sm">
+                  <thead className="bg-slate-50">
+                    <tr className="text-xs font-bold text-slate-500 uppercase tracking-wider border-b border-slate-200">
+                      <th className="py-3 px-4">Nhận lúc</th>
+                      <th className="py-3 px-4">Sự kiện</th>
+                      <th className="py-3 px-4">Đơn</th>
+                      <th className="py-3 px-4">Trạng thái</th>
+                      <th className="py-3 px-4">Lỗi</th>
+                      <th className="py-3 px-4"></th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 text-slate-700">
+                    {webhookData.problems.map(w => (
+                      <tr key={w.id} className="hover:bg-slate-50">
+                        <td className="py-3 px-4 whitespace-nowrap">{w.received_at ? new Date(w.received_at).toLocaleString('vi-VN') : ''}</td>
+                        <td className="py-3 px-4 font-bold">{w.event}</td>
+                        <td className="py-3 px-4">{w.order_id || '—'}</td>
+                        <td className="py-3 px-4"><span className={`px-2 py-0.5 rounded text-xs font-bold ${w.status === 'failed' ? 'bg-red-100 text-red-700' : 'bg-amber-100 text-amber-700'}`}>{w.status === 'failed' ? `Lỗi (thử ${w.attempts} lần)` : w.status === 'processing' ? 'Đang xử lý' : 'Đang chờ'}</span></td>
+                        <td className="py-3 px-4 text-red-600 text-xs max-w-[320px] break-words">{w.last_error || '—'}</td>
+                        <td className="py-3 px-4">{w.status === 'failed' && <button onClick={() => retryWebhook(w.id)} className="px-3 py-1.5 bg-white border border-red-300 text-red-700 text-xs font-bold rounded-lg hover:bg-red-50 whitespace-nowrap">Thử lại</button>}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <p className="text-sm text-emerald-700 font-bold py-6 text-center">Không có webhook nào đang chờ hay lỗi.</p>
+            )}
+            {(webhookData?.recent || []).length > 0 && (
+              <div className="mt-4 pt-4 border-t border-slate-200">
+                <p className="text-sm font-bold text-slate-700 mb-2">Webhook gần nhất</p>
+                <div className="space-y-1">
+                  {webhookData.recent.map(w => (
+                    <p key={w.id} className="text-xs text-slate-500">
+                      {w.received_at ? new Date(w.received_at).toLocaleString('vi-VN') : ''} · <span className="font-bold text-slate-700">{w.event}</span>{w.order_id ? ` · Đơn ${w.order_id}` : ''} · {w.status === 'done' ? 'Đã xong' : w.status === 'failed' ? 'Lỗi' : w.status === 'processing' ? 'Đang xử lý' : 'Đang chờ'}
+                    </p>
+                  ))}
+                </div>
+              </div>
             )}
           </div>
         </div>
