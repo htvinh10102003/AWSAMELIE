@@ -77,11 +77,16 @@ serve(async (req) => {
       const supabaseService = createClient(supabaseUrl, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '')
       const orderId = (event === 'orderAdd' || event === 'orderUpdate') && data?.info?.id
         ? String(data.info.id) : null;
-      const { error: queueErr } = await supabaseService.from('webhook_events').insert({
+      // Nhanh bắn mỗi sự kiện 2 lần giống hệt: khóa chống trùng theo
+      // nội dung, bản thứ hai bị bỏ qua ngay tại cửa hộp thư.
+      const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(event + JSON.stringify(payload)));
+      const dedupeKey = [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
+      const { error: queueErr } = await supabaseService.from('webhook_events').upsert({
         event,
         order_id: orderId,
         payload,
-      });
+        dedupe_key: dedupeKey,
+      }, { onConflict: 'dedupe_key', ignoreDuplicates: true });
       if (queueErr) {
         console.error(`❌ Webhook ${event}: không lưu được vào hộp thư:`, queueErr.message);
         return new Response(JSON.stringify({ error: 'Không lưu được webhook.' }), { status: 500 });
