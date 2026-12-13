@@ -1269,7 +1269,8 @@ serve(async (req) => {
         }, { onConflict: 'order_id', ignoreDuplicates: true })
         .select('id');
       if (logErr) {
-        logWarning = 'chưa ghi được log đóng gói (' + logErr.message + ') — kiểm tra đã chạy migration packing_logs chưa.';
+        console.error('pack log insert failed:', logErr.message);
+        logWarning = 'chưa ghi được log đóng gói, báo quản lý.';
       } else {
         alreadyLogged = !logRows || logRows.length === 0;
       }
