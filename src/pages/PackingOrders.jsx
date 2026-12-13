@@ -155,9 +155,7 @@ export default function PackingOrders({ embedded = false }) {
         }
       }
       if (!data || data.length === 0) {
-        showBanner('error', st.scanMode === 'nhanhId'
-          ? `Không tìm thấy đơn Nhanh ID ${code}. Kiểm tra lại mã hoặc đổi kiểu quét.`
-          : `Không tìm thấy đơn với mã vận đơn ${code}. Đơn chưa đồng bộ, hoặc thử đổi sang quét ID đơn Nhanh.`);
+        showBanner('error', 'Không tìm thấy đơn');
         playSound('error');
         return;
       }
