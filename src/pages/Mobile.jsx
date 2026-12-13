@@ -992,26 +992,12 @@ export default function Mobile() {
         navigate('/login', { replace: true, state: { from: '/mobile' } });
     };
 
-    if (authLoading) {
-        return <div className="min-h-dvh flex items-center justify-center text-slate-500 font-semibold">Đang kiểm tra đăng nhập...</div>;
-    }
-    if (!session) return <Navigate to="/login" replace state={{ from: '/mobile' }} />;
-
-    const printStaleCount = printOrders.filter(isStaleOver2Days).length;
-    // Lựa chọn cho 2 ô lọc trạng thái + kênh bán: lấy từ trạng thái/kênh
-    // thực tế có trong đơn in (data.printable, chưa lọc), kèm số đơn.
-    // Tính thẳng mỗi lần render (vài trăm đơn, không đáng kể) để tên trạng
-    // thái luôn mới nhất sau khi bảng trạng thái tải xong.
-    const printStatusOptions = countByKey(data.printable, 'status').map(({ code, count }) => ({ code, label: statusName(code), count }));
-    const printChannelOptions = countByKey(data.printable, 'sale_channel').map(({ code, count }) => ({ code, label: CHANNEL_NAMES[code] || `Kênh ${code}`, count }));
-    // Tab Đơn in: 2 nút lọc tick + 2 ô lọc dropdown + ô tìm kiếm (đã lọc
-    // trong printOrders). Bật nhiều lọc thì lấy giao nhau.
-    const filteredPrintList = applyPrintFilters(printOrders, { stale: printOnlyStale, overdue: false, status: printStatusFilter, channel: printChannelFilter });
+    const filteredPrintListForSort = applyPrintFilters(printOrders, { stale: printOnlyStale, overdue: false, status: printStatusFilter, channel: printChannelFilter });
     const canSortPrint = hasPermission(user, 'orders.print_sort_product');
     // Bật sắp xếp thì tải vị trí kệ theo tên sản phẩm để xếp theo kệ trước.
     useEffect(() => {
         if (!printSortProduct || !canSortPrint) return;
-        const names = [...new Set(filteredPrintList.flatMap((o) => (o.order_products || []).map((l) => l.product_name).filter(Boolean)))];
+        const names = [...new Set(filteredPrintListForSort.flatMap((o) => (o.order_products || []).map((l) => l.product_name).filter(Boolean)))];
         const missing = names.filter((n) => !(n in locationByName));
         if (missing.length === 0) return;
         let cancelled = false;
@@ -1027,7 +1013,22 @@ export default function Mobile() {
             if (!cancelled) setLocationByName((prev) => ({ ...prev, ...found }));
         })();
         return () => { cancelled = true; };
-    }, [printSortProduct, canSortPrint, filteredPrintList, locationByName]);
+    }, [printSortProduct, canSortPrint, filteredPrintListForSort, locationByName]);
+    if (authLoading) {
+        return <div className="min-h-dvh flex items-center justify-center text-slate-500 font-semibold">Đang kiểm tra đăng nhập...</div>;
+    }
+    if (!session) return <Navigate to="/login" replace state={{ from: '/mobile' }} />;
+
+    const printStaleCount = printOrders.filter(isStaleOver2Days).length;
+    // Lựa chọn cho 2 ô lọc trạng thái + kênh bán: lấy từ trạng thái/kênh
+    // thực tế có trong đơn in (data.printable, chưa lọc), kèm số đơn.
+    // Tính thẳng mỗi lần render (vài trăm đơn, không đáng kể) để tên trạng
+    // thái luôn mới nhất sau khi bảng trạng thái tải xong.
+    const printStatusOptions = countByKey(data.printable, 'status').map(({ code, count }) => ({ code, label: statusName(code), count }));
+    const printChannelOptions = countByKey(data.printable, 'sale_channel').map(({ code, count }) => ({ code, label: CHANNEL_NAMES[code] || `Kênh ${code}`, count }));
+    // Tab Đơn in: 2 nút lọc tick + 2 ô lọc dropdown + ô tìm kiếm (đã lọc
+    // trong printOrders). Bật nhiều lọc thì lấy giao nhau.
+    const filteredPrintList = applyPrintFilters(printOrders, { stale: printOnlyStale, overdue: false, status: printStatusFilter, channel: printChannelFilter });
     const currentList = (printSortProduct && canSortPrint)
         ? sortOrdersByProduct(filteredPrintList.map((o) => ({
             ...o,
