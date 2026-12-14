@@ -10,11 +10,11 @@ export default function Maintenance404() {
   }, []);
 
   return (
-    <div className="min-h-screen w-full flex flex-col items-center justify-center px-4 py-10 bg-[#f7f7f5] text-center">
+    <div className="min-h-screen w-full flex flex-col items-center justify-center px-4 py-10 bg-white text-center">
+      <Caveman404 />
       <h1 className="text-slate-900 font-medium leading-none" style={{ fontSize: '84px' }}>
         404
       </h1>
-      <Caveman404 />
       <p className="text-slate-800 font-medium" style={{ fontSize: '26px' }}>
         Look like you're lost
       </p>
