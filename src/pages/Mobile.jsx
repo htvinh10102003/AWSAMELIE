@@ -1112,10 +1112,13 @@ export default function Mobile() {
                     className="bg-slate-900 text-white px-4 py-3 flex items-center justify-between"
                     style={christmasEnabled ? { backgroundImage: 'linear-gradient(rgba(11,61,46,0.92), rgba(11,61,46,0.95))' } : tetEnabled ? { backgroundImage: `linear-gradient(rgba(82,13,23,0.82), rgba(82,13,23,0.88)), url(${TET_IMG_LANTERN})` } : undefined}
                 >
-                    <div className="relative">
-                        <div className="font-bold text-base leading-tight">WMS</div>
+                    <div className="relative flex items-center gap-2">
+                        <img src="/wms-logo.png" alt="WMS by Vinhstudio" className="w-10 h-10 rounded-xl object-cover" />
+                        <div>
+                        <div className="font-extrabold text-lg leading-tight tracking-wide">WMS</div>
                         {christmasEnabled && (<ChristmasHat className="absolute -top-3 -left-2 w-7 h-5 -rotate-12 pointer-events-none" />)}
-                        <div className="text-xs text-slate-300">Xem nhanh trên điện thoại</div>
+                        <div className="text-[10px] text-slate-400 leading-tight">Developed by Vinh Studio</div>
+                        </div>
                     </div>
                     {tab !== 'packing' && (
                     <button onClick={activeTab === 'reconcile' ? () => { fetchRecon(); } : fetchAllocation} disabled={loading || reconLoading} className="p-3 rounded-lg bg-white/10 hover:bg-white/20 disabled:opacity-50" aria-label="Làm mới">
