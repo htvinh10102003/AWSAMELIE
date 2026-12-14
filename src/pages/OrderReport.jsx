@@ -336,6 +336,9 @@ export default function OrderReport({ initialSpecialMode = false }) {
     const canPrintOrder = hasPermission(currentUser, 'orders.print');
     const canSortPrint = hasPermission(currentUser, 'orders.print_sort_product');
     const canInsertLocation = hasPermission(currentUser, 'orders.print_insert_location');
+    const canRefreshMissing = hasPermission(currentUser, 'webhook.refresh_missing');
+    const canSyncTrigger = hasPermission(currentUser, 'sync.trigger');
+    const canSendHistory = hasPermission(currentUser, 'orders.send_history');
     // Xếp ids theo vị trí kệ + sản phẩm (tải order_products và vị trí
     // từ product_inventories theo lô); lỗi tải thì giữ nguyên thứ tự.
     const sortIdsByProduct = async (ids) => {
@@ -3014,7 +3017,7 @@ export default function OrderReport({ initialSpecialMode = false }) {
                         )}
                     </div>
                     <div className="flex flex-wrap items-center gap-3">
-                        {isOwner && (
+                        {canRefreshMissing && (
                             <button
                                 onClick={handleUpdateMissingCarrierWebhooks}
                                 disabled={loading || isUpdatingMissingCarrier || missingCarrierOrders.length === 0}
@@ -3076,7 +3079,7 @@ export default function OrderReport({ initialSpecialMode = false }) {
                                 <button onClick={() => setSpecialReloadToken(t => t + 1)} disabled={specialLoading} className={`px-3 py-2 text-white text-sm font-bold rounded-xl transition-all disabled:opacity-50 flex items-center gap-2 bg-emerald-600 hover:bg-emerald-700 shadow-sm`}>
                                     <RefreshCw size={14} className={specialLoading ? 'animate-spin' : ''} /> Tải lại
                                 </button>
-                                {isOwner && (
+                                {canSyncTrigger && (
                                     <button onClick={handleSyncDeleted} disabled={syncDeletedLoading} className="px-3 py-2 text-white text-sm font-bold rounded-xl transition-all disabled:opacity-50 flex items-center gap-2 bg-slate-700 hover:bg-slate-800 shadow-sm">
                                         <RefreshCw size={14} className={syncDeletedLoading ? 'animate-spin' : ''} /> {syncDeletedLoading ? 'Đang đồng bộ...' : 'Đồng bộ đơn đã xóa'}
                                     </button>
@@ -3338,7 +3341,7 @@ export default function OrderReport({ initialSpecialMode = false }) {
                             </div>
 
                             {/* Lịch sử gửi sang hãng: chỉ owner, để gửi xong lỡ load lại trang vẫn mở ra check lại được */}
-                            {isOwner && (
+                            {canSendHistory && (
                                 <button onClick={handleOpenSendHistory} className="px-4 py-2.5 rounded-xl text-sm font-medium flex items-center gap-2 transition-all shadow-sm bg-white border border-slate-300 text-slate-700 hover:bg-slate-50">
                                     <Send size={15} /> Lịch sử gửi
                                 </button>
@@ -3576,7 +3579,7 @@ export default function OrderReport({ initialSpecialMode = false }) {
                                                                 <div className={`inline-block px-3 py-1 rounded-full text-xs font-bold ${statusColorClass}`}>
                                                                     {statusName}
                                                                 </div>
-                                                                {isOwner && (
+                                                                {canEditOrder && (
                                                                     <button title="Đổi trạng thái nhanh" onClick={(e) => { e.stopPropagation(); openQuickAction('status', order); }} className="opacity-0 group-hover:opacity-100 focus:opacity-100 p-1 rounded text-slate-400 hover:text-blue-600 hover:bg-blue-50 transition shrink-0"><Pencil size={13} /></button>
                                                                 )}
                                                             </div>
@@ -3616,7 +3619,7 @@ export default function OrderReport({ initialSpecialMode = false }) {
                                                                 {!order.description && !order.private_description && (
                                                                     <span className="text-slate-400 italic">Không có</span>
                                                                 )}
-                                                                {isOwner && (
+                                                                {canEditOrder && (
                                                                     <button onClick={(e) => { e.stopPropagation(); openQuickAction('edit', order); }} className="inline-flex items-center gap-1 text-xs font-medium text-slate-400 hover:text-blue-600 opacity-0 group-hover:opacity-100 focus:opacity-100 transition"><Pencil size={12} /> Sửa ghi chú</button>
                                                                 )}
                                                             </div>

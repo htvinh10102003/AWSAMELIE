@@ -330,6 +330,7 @@ export default function Mobile() {
     const role = getUserRole(user);
     const isOwner = isOwnerUser(user);
     const isAdminOrOwner = isOwner || isAdminRole(role);
+    const canToggleMaintenance = hasPermission(user, 'maintenance.toggle');
     const canPack = hasPermission(user, 'page.packing.dong_goi_don_hang');
     const visibleTabs = TABS.filter((t) => !t.perm || hasPermission(user, t.perm));
     const canEditLocation = isAdminOrOwner;
@@ -805,7 +806,7 @@ export default function Mobile() {
     const loadSettings = async () => {
         setSettingsLoaded(true);
         try {
-            if (isOwner) setMaintenanceOn(await getMaintenanceMode());
+            if (canToggleMaintenance) setMaintenanceOn(await getMaintenanceMode());
             if (hasPermission(user, 'admin.notifications')) {
                 const { data } = await supabase.from('system_configs').select('key, value').in('key', ['global_banner', 'global_notification']);
                 data?.forEach(row => {
@@ -822,7 +823,7 @@ export default function Mobile() {
     // --- BAO TRI (404) tren mobile: chi Owner moi duoc bat/tat, dung chung
     // ham setMaintenanceMode voi Admin desktop (ghi system_configs).
     const handleToggleMaintenance = async () => {
-        if (!isOwner) return;
+        if (!canToggleMaintenance) return;
         const turningOn = !maintenanceOn;
         if (turningOn && !window.confirm('Bật chế độ bảo trì? Khi bật, tất cả mọi người trừ Owner sẽ chỉ thấy màn hình 404, kể cả trang đăng nhập. Owner vẫn vào được để tắt lại.')) return;
         setMaintenanceLoading(true);
@@ -1351,7 +1352,7 @@ export default function Mobile() {
                             <button onClick={handleLogout} className="w-full py-3 bg-red-50 border border-red-200 rounded-xl text-sm font-bold text-red-700 flex items-center justify-center gap-2"><LogOut size={16} /> Đăng xuất</button>
                         </Section>
 
-                        {isOwner && (
+                        {canToggleMaintenance && (
                             <Section icon={AlertTriangle} title="Bảo trì (404)">
                                 <div className="flex items-center justify-between gap-2">
                                     <span className="text-sm font-medium text-slate-800">Trạng thái</span>

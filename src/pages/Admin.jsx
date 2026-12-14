@@ -1057,8 +1057,8 @@ export default function Admin() {
 
   // --- BAO TRI (404): chi Owner moi duoc bat/tat ---
   const handleToggleMaintenance = async () => {
-    if (!isOwner) {
-      setMaintenanceMessage('Chỉ Chủ sở hữu (Owner) mới được bật/tắt bảo trì.');
+    if (!canToggleMaintenance) {
+      setMaintenanceMessage('Bạn không có quyền bật/tắt bảo trì (cần quyền maintenance.toggle).');
       return;
     }
     const turningOn = !maintenanceOn;
@@ -1217,8 +1217,8 @@ export default function Admin() {
   // Lưu số ngày N cho báo cáo Check hàng giục về (đơn tạo hơn N ngày
   // mà chưa đủ hàng thì vào báo cáo). Trang đọc lại khi mở/Tải lại.
   const handleSaveUrgeDays = async () => {
-    if (!isOwner) {
-      setUrgeDaysMessage('Chỉ Chủ sở hữu (Owner) mới được đổi cài đặt này.');
+    if (!canEditConfig) {
+      setUrgeDaysMessage('Bạn không có quyền đổi cài đặt này (cần quyền config.edit).');
       return;
     }
     const n = Number.parseInt(String(urgeDays || '').trim(), 10);
@@ -1248,8 +1248,8 @@ export default function Admin() {
   // doc so nay qua edge netpost-quote (action get-config) de uoc luong
   // can nang tu so luong san pham: can = so luong x can TB.
   const handleSaveNetpostAvgProductWeight = async () => {
-    if (!isOwner) {
-      setNetpostAvgProductWeightMessage('Chỉ Chủ sở hữu (Owner) mới được đổi cài đặt này.');
+    if (!canEditConfig) {
+      setNetpostAvgProductWeightMessage('Bạn không có quyền đổi cài đặt này (cần quyền config.edit).');
       return;
     }
     const n = parseFloat(String(netpostAvgProductWeight || '').replace(',', '.'));
@@ -1375,7 +1375,11 @@ export default function Admin() {
   const isAdminOrOwner = isOwner || isAdminRole(currentUserAppMeta.role);
   // Super admin = admin + 3 quyen rieng: Nhanh.vn, Google Sheet don in/don di, nen giao dien.
   // Khong bao gom cac quyen owner khac (don dep DB, cap/xoa tai khoan, thong bao global).
-  const canEditSensitiveConfig = isOwner || isSuperAdmin;
+  const canEditSensitiveConfig = hasPermission(permUser, 'config.edit_sensitive');
+  const canEditConfig = hasPermission(permUser, 'config.edit');
+  const canCreateUsers = hasPermission(permUser, 'users.create');
+  const canManageAccounts = hasPermission(permUser, 'users.manage_accounts');
+  const canToggleMaintenance = hasPermission(permUser, 'maintenance.toggle');
 
   // Kiem tra da cai ma khoi phuc bao tri chua (chi Owner).
   // VI TRI BAT BUOC: sau `const isOwner` (deps [isOwner] doc ngay khi
@@ -2159,8 +2163,8 @@ export default function Admin() {
           </div>
           )}
 
-          {/* SECTION: CÀI ĐẶT BÁO CÁO CHECK HÀNG GIỤC VỀ (CHỈ OWNER) */}
-          {isOwner && (
+          {/* SECTION: CÀI ĐẶT BÁO CÁO CHECK HÀNG GIỤC VỀ */}
+          {canEditConfig && (
           <div className="bg-white p-6 sm:p-8 rounded-2xl shadow-sm border border-slate-200/80 mt-8">
             <h2 className="text-xl font-bold mb-1 text-slate-900 flex items-center gap-2">
               <PackageSearch size={22} className="text-[#8F1420]" /> Cài đặt báo cáo Check hàng giục về
@@ -2187,7 +2191,7 @@ export default function Admin() {
           )}
 
           {/* SECTION: CÀI ĐẶT TRA CỨU CƯỚC NETPOST — CÂN NẶNG TRUNG BÌNH 1 SẢN PHẨM (CHỈ OWNER) */}
-          {isOwner && (
+          {canEditConfig && (
           <div className="bg-white p-6 sm:p-8 rounded-2xl shadow-sm border border-slate-200/80 mt-8">
             <h2 className="text-xl font-bold mb-1 text-slate-900 flex items-center gap-2">
               <Truck size={22} className="text-[#8F1420]" /> Tra cứu cước Netpost — Cân nặng trung bình 1 sản phẩm
@@ -2296,7 +2300,7 @@ export default function Admin() {
           </div>
 
           {/* SECTION 8: BAO TRI (404) - CHI OWNER, AN HAN VOI QUYEN KHAC (GIONG TAB THONG BAO) */}
-          {isOwner && (
+          {canToggleMaintenance && (
           <div className="bg-white p-6 sm:p-8 rounded-2xl shadow-sm border-2 border-slate-200 mt-8">
             <h2 className="text-xl font-bold mb-1 text-slate-900 flex items-center gap-2">
               <AlertTriangle size={22} className="text-slate-500" /> Bảo trì hệ thống (404)
@@ -2374,7 +2378,7 @@ export default function Admin() {
           {/* Cấp tài khoản mới */}
           <div className="bg-white p-6 sm:p-8 border border-slate-200/80 rounded-2xl shadow-sm h-fit">
             <h3 className="text-base font-bold text-slate-900 flex items-center gap-2 pb-4 mb-6 border-b border-slate-200"><UserPlus size={20} className="text-blue-600" /> Cấp tài khoản mới</h3>
-            {isOwner ? (
+            {canCreateUsers ? (
               <form onSubmit={handleCreateUser} className="space-y-4">
                 <div>
                   <label className="block mb-1.5 text-xs font-bold text-slate-500 uppercase tracking-wider">Họ và tên</label>
@@ -2449,7 +2453,7 @@ export default function Admin() {
                             <div className="flex items-center gap-3">
                               <UserAvatar avatarUrl={u.user_metadata?.avatar_url || null} name={uName} email={u.email} size={36} />
                               <div className="min-w-0">
-                                <div className={`font-bold text-slate-800 flex items-center gap-2 ${isOwner ? 'cursor-pointer hover:text-slate-900' : ''}`} onClick={() => isOwner && fetchUserDetail(u)} title={isOwner ? 'Bấm để xem chi tiết tài khoản' : ''}>
+                                <div className={`font-bold text-slate-800 flex items-center gap-2 ${canManageAccounts ? 'cursor-pointer hover:text-slate-900' : ''}`} onClick={() => canManageAccounts && fetchUserDetail(u)} title={canManageAccounts ? 'Bấm để xem chi tiết tài khoản' : ''}>
                                   {uName} {isMe && <span className="text-xs bg-emerald-100 text-emerald-700 px-1.5 py-0.5 rounded font-bold uppercase tracking-widest">(Bạn)</span>}
                                 </div>
                                 <div className="text-xs text-slate-500 font-medium">{u.email}</div>
@@ -2464,7 +2468,7 @@ export default function Admin() {
                           </td>
                           <td className="py-3.5 px-4 rounded-r-xl text-right">
                             <div className="flex items-center justify-end gap-2">
-                              {isOwner ? (
+                              {canManageAccounts ? (
                                 <>
                                   <button onClick={() => handleOpenEditModal(u)} disabled={actionLoadingId === u.id || (isTargetOwner && u.email !== SUPER_OWNER_EMAIL && currentUserEmail !== SUPER_OWNER_EMAIL)} className={`p-2 rounded-lg transition text-slate-400 hover:text-slate-900 hover:bg-slate-100 cursor-pointer disabled:opacity-30`} title="Chỉnh sửa">
                                     <Pencil size={16} />

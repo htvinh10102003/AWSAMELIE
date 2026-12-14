@@ -132,6 +132,14 @@ export const PERMISSIONS: PermissionEntry[] = [
   { id: 'admin.themes', group: 'Tác vụ', label: 'Cài đặt giao diện Tết / Giáng sinh' },
   { id: 'admin.action_logs', group: 'Tác vụ', label: 'Xem Nhật ký thao tác (Admin)' },
   { id: 'admin.notifications', group: 'Tác vụ', label: 'Cài đặt thông báo (Admin)' },
+  { id: 'orders.overdue_history', group: 'Tác vụ', label: 'Xem lịch sử đơn quá hạn (log đơn trễ hạn)' },
+  { id: 'webhook.refresh_missing', group: 'Tác vụ', label: 'Cập nhật lại đơn miss mã vận đơn / webhook đơn hoàn' },
+  { id: 'orders.send_history', group: 'Tác vụ', label: 'Xem lịch sử gửi đơn sang hãng' },
+  { id: 'returns.unreceived_manage', group: 'Tác vụ', label: 'Tick / sửa đơn hoàn chưa nhận' },
+  { id: 'returns.bulk_reconcile', group: 'Tác vụ', label: 'Đối chiếu hàng loạt (hoàn chưa nhận)' },
+  { id: 'users.manage_accounts', group: 'Tác vụ', label: 'Quản lý tài khoản (sửa / xóa / khóa / đá ra)' },
+  { id: 'products.view_cost', group: 'Tác vụ', label: 'Xem giá nhập / giá vốn sản phẩm' },
+  { id: 'returns.check_delete', group: 'Tác vụ', label: 'Xóa biên bản kiểm tra hoàn / xem toàn bộ lịch sử phiên' },
   { id: 'owner.change_owner', group: 'Tác vụ', label: 'Owner: Đổi chủ sở hữu' },
   { id: 'owner.grant_owner_manager', group: 'Tác vụ', label: 'Owner: Cấp / thu hồi vai trò Owner & Manager' },
   { id: 'owner.view_rotate_secrets', group: 'Tác vụ', label: 'Owner: Xem / xoay secret Nhanh.vn' },
@@ -179,7 +187,7 @@ const OWNER_ONLY_IDS: string[] = ['owner.change_owner', 'owner.grant_owner_manag
 
 // Quyền chỉ cấp lẻ theo từng tài khoản (Owner tick trong màn Phân quyền),
 // KHÔNG nằm trong gói mặc định của bất kỳ vai trò nào (kể cả Manager).
-const PER_ACCOUNT_ONLY_IDS: string[] = ['page.print_orders.bao_cao_dac_biet', 'orders.create', 'admin.db_cleanup', 'orders.print_sort_product', 'orders.print_insert_location'];
+const PER_ACCOUNT_ONLY_IDS: string[] = ['page.print_orders.bao_cao_dac_biet', 'orders.create', 'admin.db_cleanup', 'orders.print_sort_product', 'orders.print_insert_location', 'products.view_cost'];
 
 const ALL_PERMISSION_IDS: string[] = PERMISSIONS.map((p) => p.id);
 
@@ -419,6 +427,7 @@ serve(async (req) => {
     const reqRole = getRole(reqUser);
     const isReqAdmin = reqRole === 'admin' || reqRole === 'super_admin' || reqRole === 'manager';
     const isReqOwner = isOwnerUser(reqUser); // Kiểm tra Tài khoản chủ
+    const canManageAccounts = hasPermission(reqUser, 'users.manage_accounts');
 
     const { action, email, password, fullName, role, permissions, revoked_permissions, isOwner, userId, avatarUrl, removeAvatar, filterUserId, filterAction, filterOrderId, logLimit, logOffset, webhookId } = await req.json();
 
@@ -515,8 +524,8 @@ serve(async (req) => {
       // updateUserById gop (merge) user_metadata nen full_name cu van duoc
       // giu nguyen; role/is_owner khong nam o day nua (xem app_metadata).
       if (avatarUrl !== undefined || removeAvatar === true) {
-        if (!isReqOwner) {
-          return new Response(JSON.stringify({ error: 'Chỉ có Tài khoản Chủ mới được đổi ảnh đại diện cho người khác!' }), { status: 403, headers: corsHeaders });
+        if (!canManageAccounts) {
+          return new Response(JSON.stringify({ error: 'Bạn không có quyền đổi ảnh đại diện cho người khác (cần quyền users.manage_accounts)!' }), { status: 403, headers: corsHeaders });
         }
         if (removeAvatar === true) {
           updateData.user_metadata.avatar_url = null;
@@ -536,8 +545,18 @@ serve(async (req) => {
 
     // 4. XÓA TÀI KHOẢN KHỎI HỆ THỐNG (🚨 TUYỆT ĐỐI ÉP CỨNG QUYỀN CHỦ)
     if (action === 'delete') {
-      if (!isReqOwner) {
-        return new Response(JSON.stringify({ error: '🚨 Từ chối! Chỉ có Tài khoản Chủ mới được phép xóa thành viên!' }), { status: 403, headers: corsHeaders });
+      if (!canManageAccounts) {
+        return new Response(JSON.stringify({ error: 'Từ chối! Bạn không có quyền xóa thành viên (cần quyền users.manage_accounts)!' }), { status: 403, headers: corsHeaders });
+      }
+      if (!userId || userId === reqUser.id) {
+        return new Response(JSON.stringify({ error: 'Không thể xóa chính tài khoản của mình!' }), { status: 400, headers: corsHeaders });
+      }
+      const { data: { user: deleteTarget } } = await supabaseAdmin.auth.admin.getUserById(userId);
+      if (!deleteTarget) {
+        return new Response(JSON.stringify({ error: 'Không tìm thấy tài khoản!' }), { status: 404, headers: corsHeaders });
+      }
+      if (isOwnerUser(deleteTarget)) {
+        return new Response(JSON.stringify({ error: 'Không thể xóa tài khoản Chủ sở hữu!' }), { status: 403, headers: corsHeaders });
       }
       const { error } = await supabaseAdmin.auth.admin.deleteUser(userId);
       if (error) throw error;
@@ -636,6 +655,12 @@ serve(async (req) => {
       }
       return null;
     };
+    const requireManageAccounts = () => {
+      if (!canManageAccounts) {
+        return new Response(JSON.stringify({ error: 'Bạn không có quyền quản lý tài khoản (cần quyền users.manage_accounts)!' }), { status: 403, headers: corsHeaders });
+      }
+      return null;
+    };
     // Chan thao tac len chinh minh va len tai khoan Chu so huu.
     const guardTarget = async () => {
       if (!userId) return 'Thiếu ID tài khoản!';
@@ -647,7 +672,7 @@ serve(async (req) => {
     };
 
     if (action === 'detail') {
-      const denied = requireOwner();
+      const denied = requireManageAccounts();
       if (denied) return denied;
       const { data: { user: target }, error: uErr } = await supabaseAdmin.auth.admin.getUserById(userId);
       if (uErr || !target) {
@@ -662,7 +687,7 @@ serve(async (req) => {
     }
 
     if (action === 'kick') {
-      const denied = requireOwner();
+      const denied = requireManageAccounts();
       if (denied) return denied;
       const blocked = await guardTarget();
       if (blocked) {
@@ -678,7 +703,7 @@ serve(async (req) => {
     }
 
     if (action === 'ban') {
-      const denied = requireOwner();
+      const denied = requireManageAccounts();
       if (denied) return denied;
       const blocked = await guardTarget();
       if (blocked) {
@@ -693,7 +718,7 @@ serve(async (req) => {
     }
 
     if (action === 'unban') {
-      const denied = requireOwner();
+      const denied = requireManageAccounts();
       if (denied) return denied;
       const { error } = await supabaseAdmin.auth.admin.updateUserById(userId, { ban_duration: 'none' });
       if (error) throw error;

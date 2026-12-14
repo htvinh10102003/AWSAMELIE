@@ -230,6 +230,14 @@ export const PERMISSIONS: PermissionEntry[] = [
   { id: 'admin.themes', group: 'Tác vụ', label: 'Cài đặt giao diện Tết / Giáng sinh' },
   { id: 'admin.action_logs', group: 'Tác vụ', label: 'Xem Nhật ký thao tác (Admin)' },
   { id: 'admin.notifications', group: 'Tác vụ', label: 'Cài đặt thông báo (Admin)' },
+  { id: 'orders.overdue_history', group: 'Tác vụ', label: 'Xem lịch sử đơn quá hạn (log đơn trễ hạn)' },
+  { id: 'webhook.refresh_missing', group: 'Tác vụ', label: 'Cập nhật lại đơn miss mã vận đơn / webhook đơn hoàn' },
+  { id: 'orders.send_history', group: 'Tác vụ', label: 'Xem lịch sử gửi đơn sang hãng' },
+  { id: 'returns.unreceived_manage', group: 'Tác vụ', label: 'Tick / sửa đơn hoàn chưa nhận' },
+  { id: 'returns.bulk_reconcile', group: 'Tác vụ', label: 'Đối chiếu hàng loạt (hoàn chưa nhận)' },
+  { id: 'users.manage_accounts', group: 'Tác vụ', label: 'Quản lý tài khoản (sửa / xóa / khóa / đá ra)' },
+  { id: 'products.view_cost', group: 'Tác vụ', label: 'Xem giá nhập / giá vốn sản phẩm' },
+  { id: 'returns.check_delete', group: 'Tác vụ', label: 'Xóa biên bản kiểm tra hoàn / xem toàn bộ lịch sử phiên' },
   { id: 'owner.change_owner', group: 'Tác vụ', label: 'Owner: Đổi chủ sở hữu' },
   { id: 'owner.grant_owner_manager', group: 'Tác vụ', label: 'Owner: Cấp / thu hồi vai trò Owner & Manager' },
   { id: 'owner.view_rotate_secrets', group: 'Tác vụ', label: 'Owner: Xem / xoay secret Nhanh.vn' },
@@ -277,7 +285,7 @@ const OWNER_ONLY_IDS: string[] = ['owner.change_owner', 'owner.grant_owner_manag
 
 // Quyền chỉ cấp lẻ theo từng tài khoản (Owner tick trong màn Phân quyền),
 // KHÔNG nằm trong gói mặc định của bất kỳ vai trò nào (kể cả Manager).
-const PER_ACCOUNT_ONLY_IDS: string[] = ['page.print_orders.bao_cao_dac_biet', 'orders.create', 'admin.db_cleanup', 'orders.print_sort_product', 'orders.print_insert_location'];
+const PER_ACCOUNT_ONLY_IDS: string[] = ['page.print_orders.bao_cao_dac_biet', 'orders.create', 'admin.db_cleanup', 'orders.print_sort_product', 'orders.print_insert_location', 'products.view_cost'];
 
 const ALL_PERMISSION_IDS: string[] = PERMISSIONS.map((p) => p.id);
 
@@ -823,13 +831,11 @@ serve(async (req) => {
         ecomGetLabel: 'orders.print',
         ecomMergeLabels: 'orders.print',
         syncDeleted: 'sync.trigger',
+        sendHistory: 'orders.send_history',
+        productDetail: 'products.view_cost',
       };
-      const READ_ONLY_ACTIONS = ['history', 'shopList', 'sendHistory', 'tags', 'locations'];
-      if (action === 'productDetail') {
-        const roleGate = await requireRole(req, supabaseAdmin, 'owner');
-        if (roleGate instanceof Response) return withCors(roleGate);
-        user = roleGate;
-      } else if (READ_ONLY_ACTIONS.includes(action)) {
+      const READ_ONLY_ACTIONS = ['history', 'shopList', 'tags', 'locations'];
+      if (READ_ONLY_ACTIONS.includes(action)) {
         const auth = await requireAuth(req, supabaseAdmin);
         if (auth instanceof Response) return withCors(auth);
         user = auth;

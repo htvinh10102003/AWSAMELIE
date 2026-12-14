@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef } from 'react';
 import { supabase } from '../lib/supabase';
+import { hasPermission } from '../lib/permissions';
 import { 
   ScanBarcode, FileSpreadsheet, UploadCloud, AlertCircle, CheckCircle2, 
   Download, RotateCcw, XCircle, Package, Loader2, Volume2, VolumeX, Camera, CameraOff,
@@ -36,8 +37,13 @@ export default function KiemTraDonHoan() {
   const [showComparePopup, setShowComparePopup] = useState(false); // Bật/tắt popup so sánh 2 lượt
   const [compareFilterDiffOnly, setCompareFilterDiffOnly] = useState(false); // Lọc chỉ xem các mã có sai lệch giữa 2 lượt
 
-  // ROLE GIẢ ĐỊNH (Thay đổi theo hệ thống của bạn)
-  const [userRole, setUserRole] = useState('owner'); // 'user', 'admin', 'owner'
+  // Quyền xóa biên bản / xem toàn bộ lịch sử phiên (tick trong Admin).
+  const [canCheckDelete, setCanCheckDelete] = useState(false);
+  useEffect(() => {
+    supabase.auth.getUser().then(({ data }) => {
+      setCanCheckDelete(hasPermission(data?.user, 'returns.check_delete'));
+    }).catch(() => {});
+  }, []);
 
   const inputRef = useRef(null);
 
@@ -105,7 +111,7 @@ export default function KiemTraDonHoan() {
 
       let query = supabase.from('return_audit_logs').select('*').order('created_at', { ascending: false });
 
-      if (userRole !== 'owner') {
+      if (!canCheckDelete) {
         query = query.range(0, 4);
       } else {
         query = query.range(from, to);
@@ -120,7 +126,7 @@ export default function KiemTraDonHoan() {
         setHistoryLogs(prev => [...prev, ...(data || [])]);
       }
 
-      if (userRole !== 'owner' || !data || data.length < pageSize) {
+      if (!canCheckDelete || !data || data.length < pageSize) {
         setHasMoreLogs(false);
       } else {
         setHasMoreLogs(true);
@@ -969,7 +975,7 @@ export default function KiemTraDonHoan() {
                           </button>
                           
                           {/* NÚT XÓA CHO OWNER */}
-                          {userRole === 'owner' && (
+                          {canCheckDelete && (
                             <button 
                               onClick={(e) => requestDeleteLog(e, log.id)}
                               className="p-2.5 bg-white border border-red-100 text-red-500 hover:bg-red-500 hover:text-white rounded-lg transition opacity-0 group-hover:opacity-100"
@@ -987,7 +993,7 @@ export default function KiemTraDonHoan() {
                     <div className="flex justify-center py-4 text-blue-600"><Loader2 className="animate-spin" size={24}/></div>
                   )}
 
-                  {hasMoreLogs && userRole === 'owner' && !loadingHistory && (
+                  {hasMoreLogs && canCheckDelete && !loadingHistory && (
                     <div className="text-center pt-2">
                       <button onClick={handleLoadMoreLogs} className="px-5 py-2 bg-white border border-slate-300 hover:bg-slate-50 text-slate-700 font-bold text-xs rounded-xl transition flex items-center justify-center mx-auto gap-2 shadow-sm">
                         Tải thêm các phiên cũ <ChevronRight size={14}/>
@@ -997,7 +1003,7 @@ export default function KiemTraDonHoan() {
                   
                   {!hasMoreLogs && historyLogs.length > 0 && (
                     <div className="text-center text-xs font-bold text-slate-400 pt-4 uppercase tracking-widest">
-                      {userRole !== 'owner' ? 'Hiển thị tối đa 5 phiên gần nhất' : 'Đã hết dữ liệu lịch sử'}
+                      {!canCheckDelete ? 'Hiển thị tối đa 5 phiên gần nhất' : 'Đã hết dữ liệu lịch sử'}
                     </div>
                   )}
                 </div>

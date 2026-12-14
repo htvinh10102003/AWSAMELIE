@@ -4,7 +4,7 @@ import { fetchAllRows } from '../lib/fetchAllRows';
 import { Search, ChevronLeft, ChevronRight, Loader2, Package, Copy, FileDown, Pencil, ScanLine, X, Volume2, VolumeX, RefreshCcw } from 'lucide-react';
 import { mapReturnProduct, buildInventoryIndex } from '../lib/tiktokProductMap';
 import { loadShopNames, shopDisplayName } from '../lib/shopNames';
-import { isOwnerUser } from '../lib/permissions';
+import { hasPermission } from '../lib/permissions';
 
 const NHANH_STATUS_NAMES = {
   1: 'Đã hoàn tiền',
@@ -736,7 +736,9 @@ export default function BaoCaoHoanChuaNhan() {
   // Index kho (product_inventories) để map SP trả hàng về tên đầy đủ.
   const [inventoryIndex, setInventoryIndex] = useState(null);
   // --- Quyền sửa tay (chỉ owner) ---
-  const [isOwner, setIsOwner] = useState(false);
+  const [canManageUnreceived, setCanManageUnreceived] = useState(false);
+  const [canBulkReconcile, setCanBulkReconcile] = useState(false);
+  const [canRefreshMissing, setCanRefreshMissing] = useState(false);
   const [userEmail, setUserEmail] = useState('');
   // --- Dữ liệu ---
   const [allRows, setAllRows] = useState([]);
@@ -968,7 +970,9 @@ export default function BaoCaoHoanChuaNhan() {
     supabase.auth.getUser().then(({ data }) => {
       if (!alive) return;
       const u = data?.user;
-      setIsOwner(isOwnerUser(u));
+      setCanManageUnreceived(hasPermission(u, 'returns.unreceived_manage'));
+      setCanBulkReconcile(hasPermission(u, 'returns.bulk_reconcile'));
+      setCanRefreshMissing(hasPermission(u, 'webhook.refresh_missing'));
       setUserEmail(u?.email || '');
     }).catch(() => {});
     return () => { alive = false; };
@@ -2648,7 +2652,7 @@ export default function BaoCaoHoanChuaNhan() {
       <tr key={r.return_id} className="border-t border-slate-100 hover:bg-slate-50">
         {/* Mã vận đơn trả + ID đơn Nhanh */}
         <td className="px-3 py-3.5 min-w-0">
-          {selectable && isOwner && (
+          {selectable && canManageUnreceived && (
             <input type="checkbox" checked={checked} onChange={(e) => onToggle && onToggle(r.return_id, e.target.checked)} className="w-4 h-4 accent-emerald-600 mb-1" aria-label={`Chọn đơn ${r.return_id}`} />
           )}
           <div className="font-mono font-bold text-indigo-700 break-all leading-snug">{returnCodeOf(r) || r.return_tracking_number || '—'}</div>
@@ -2718,7 +2722,7 @@ export default function BaoCaoHoanChuaNhan() {
           ) : (<span className="text-slate-400 text-xs">Chưa kiểm</span>)}
         </td>
         <td className="px-3 py-3.5">
-          {isOwner ? (
+          {canManageUnreceived ? (
             <button onClick={() => startEdit(r)} className="px-2 py-1 text-xs font-bold rounded-lg border border-slate-300 bg-white hover:bg-slate-50 cursor-pointer flex items-center gap-1"><Pencil size={12} /> Sửa</button>
           ) : (<span className="text-slate-300 text-xs">—</span>)}
         </td>
@@ -2752,7 +2756,7 @@ export default function BaoCaoHoanChuaNhan() {
       <tr key={item.key} className="border-t border-slate-100 hover:bg-slate-50">
         {/* Mã gốc + nhãn đơn gốc 71/74 */}
         <td className="px-3 py-3.5 min-w-0">
-          {selectable && isOwner && (
+          {selectable && canManageUnreceived && (
             <input type="checkbox" checked={checked} onChange={(e) => onToggle && onToggle(item.key, e.target.checked)} className="w-4 h-4 accent-emerald-600 mb-1" aria-label={`Chọn đơn gốc ${o.id}`} />
           )}
           <div className="font-mono font-bold text-indigo-700 break-all leading-snug">{item.code || '—'}</div>
@@ -2797,7 +2801,7 @@ export default function BaoCaoHoanChuaNhan() {
           <div className="mt-1"><span className={`inline-block px-2 py-1 rounded-full text-xs font-bold whitespace-nowrap ${recvBadge}`}>Shop: {c?.received_status || 'Chưa nhận'}</span></div>
         </td>
         <td className="px-3 py-3.5">
-          {isOwner ? (
+          {canManageUnreceived ? (
             <button onClick={() => startEditOrder(o)} className="px-2 py-1 text-xs font-bold rounded-lg border border-slate-300 bg-white hover:bg-slate-50 cursor-pointer flex items-center gap-1"><Pencil size={12} /> Sửa</button>
           ) : (<span className="text-slate-300 text-xs">—</span>)}
         </td>
@@ -2900,7 +2904,7 @@ export default function BaoCaoHoanChuaNhan() {
     const totalPages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));
     const safePage = Math.min(cfg.page, totalPages);
     const pageItems = rows.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
-    const allPageChecked = isOwner && pageItems.length > 0 && pageItems.every((it) => cfg.selected.has(it.key));
+    const allPageChecked = canManageUnreceived && pageItems.length > 0 && pageItems.every((it) => cfg.selected.has(it.key));
     const toggleItem = (key, checked) => {
       cfg.setSelected((prev) => {
         const next = new Set(prev);
@@ -2938,7 +2942,7 @@ export default function BaoCaoHoanChuaNhan() {
             </button>
           </div>
         </div>
-        {isOwner && (
+        {canManageUnreceived && (
           <div className="flex flex-wrap items-center gap-3 bg-white rounded-2xl shadow-sm border border-slate-200 px-4 py-3">
             <label className="flex items-center gap-2 text-sm font-bold text-slate-700 cursor-pointer">
               <input type="checkbox" checked={allPageChecked} onChange={(e) => togglePage(e.target.checked)} className="w-4 h-4 accent-emerald-600" />
@@ -3202,7 +3206,7 @@ export default function BaoCaoHoanChuaNhan() {
         >
           <FileDown size={16} /> {exporting ? 'Đang tạo file...' : `Tải Excel (${exportRowCount} đơn · ${EXPORT_TAB_LABEL[activeTab]})`}
         </button>
-        {isOwner && (
+        {canBulkReconcile && (
           <button
             onClick={openBulk}
             className="px-5 py-2.5 bg-slate-900 hover:bg-slate-800 text-white text-sm font-bold rounded-xl shadow-md cursor-pointer flex items-center gap-2"
@@ -3331,7 +3335,7 @@ export default function BaoCaoHoanChuaNhan() {
       {renderEditModal()}
 
       {/* Đối chiếu hàng loạt — popup copy theo hãng + dán kết quả AfterShip */}
-      {showBulk && isOwner && (
+      {showBulk && canBulkReconcile && (
         <div className="fixed inset-0 bg-slate-900/50 z-50 flex items-center justify-center p-4" onClick={closeBulk}>
           <div className="bg-white rounded-2xl shadow-2xl w-full max-w-5xl max-h-[90vh] overflow-y-auto" onClick={(e) => e.stopPropagation()}>
             <div className="sticky top-0 z-10 bg-slate-900 text-white px-6 py-4 flex items-start justify-between gap-4 rounded-t-2xl">
@@ -3657,7 +3661,7 @@ export default function BaoCaoHoanChuaNhan() {
                         <button disabled={orders7174ToCheck.length === 0} onClick={() => copyOrderCodes(orders7174ToCheck.slice(0, 40), 'Đơn gốc 71/74 (40 mã)')} className="px-4 py-2 bg-white border border-slate-300 text-sm font-bold rounded-xl hover:bg-slate-50 disabled:opacity-40 cursor-pointer flex items-center gap-2">
                           <Copy size={15} /> Sao chép {Math.min(40, orders7174ToCheck.length)} mã
                         </button>
-                        {isOwner && (
+                        {canRefreshMissing && (
                           <button disabled={orders7174.length === 0 || sync7174Loading} onClick={handleSync7174} className="px-4 py-2 bg-emerald-600 text-white text-sm font-bold rounded-xl hover:bg-emerald-700 disabled:opacity-50 cursor-pointer flex items-center gap-2">
                             {sync7174Loading ? <Loader2 size={15} className="animate-spin" /> : <RefreshCcw size={15} />} Cập nhật lại webhook
                           </button>
