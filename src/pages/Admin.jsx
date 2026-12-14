@@ -257,6 +257,8 @@ export default function Admin() {
   const [totpConfigured, setTotpConfigured] = useState(null);
   const [totpSecret, setTotpSecret] = useState('');
   const [totpQr, setTotpQr] = useState('');
+  const [totpConfirmCode, setTotpConfirmCode] = useState('');
+  const [totpConfirming, setTotpConfirming] = useState(false);
   const [totpLoading, setTotpLoading] = useState(false);
   const [totpMsg, setTotpMsg] = useState('');
   const [totpCopied, setTotpCopied] = useState(false);
@@ -1184,7 +1186,7 @@ export default function Admin() {
       setTotpSecret(data.secret);
       setTotpQr(qr);
       setTotpConfigured(true);
-      setTotpMsg('Đã tạo mã khôi phục mới — quét QR ngay, rồi cài secret này vào Edge Secret MAINTENANCE_TOTP_SECRET trong Supabase Dashboard thì mã mới có hiệu lực (mã cũ hết hiệu lực ngay khi Edge Secret đổi).');
+      setTotpMsg('Quét QR bằng Google Authenticator, rồi nhập mã 6 số trong app vào ô xác nhận bên dưới. Xác nhận đúng mới lưu, mã cũ vẫn dùng được cho tới lúc đó.');
     } catch (err) {
       setTotpMsg('Lỗi: ' + (err.message || err));
     } finally {
@@ -1198,6 +1200,31 @@ export default function Admin() {
       setTotpCopied(true);
       setTimeout(() => setTotpCopied(false), 3000);
     } catch { setTotpMsg('Không copy được — thử chọn tay.'); }
+  };
+
+  const handleConfirmTotp = async () => {
+    const code = totpConfirmCode.replace(/\D/g, '');
+    if (!totpSecret || code.length !== 6) {
+      setTotpMsg('Nhập đủ mã 6 số từ Google Authenticator để xác nhận.');
+      return;
+    }
+    setTotpConfirming(true);
+    try {
+      const { data, error } = await supabase.functions.invoke('maintenance-recovery', {
+        body: { action: 'confirm', secret: totpSecret, code },
+      });
+      if (error) throw error;
+      if (!data?.success) throw new Error(data?.message || 'Xác nhận không thành công.');
+      setTotpConfigured(true);
+      setTotpQr('');
+      setTotpSecret('');
+      setTotpConfirmCode('');
+      setTotpMsg(data.message || 'Đã xác nhận và lưu mã khôi phục.');
+    } catch (err) {
+      setTotpMsg('Lỗi: ' + (err.message || err));
+    } finally {
+      setTotpConfirming(false);
+    }
   };
 
   const handleSaveTetSettings = async () => {
@@ -2378,6 +2405,26 @@ export default function Admin() {
                         <button onClick={handleCopyTotpSecret} className="px-3 py-1.5 bg-white border border-slate-300 text-slate-700 text-xs font-bold rounded-lg hover:bg-slate-50 flex items-center gap-1">
                           <Copy size={13} /> {totpCopied ? 'Đã copy' : 'Copy'}
                         </button>
+                      </div>
+                      <div className="mt-4">
+                        <div className="font-bold text-slate-900 mb-1">Nhập mã 6 số để xác nhận</div>
+                        <p className="text-xs text-slate-500 mb-2">Mở Google Authenticator, nhập mã đang hiện của AWSAMELIE:Owner. Đúng mới lưu.</p>
+                        <div className="flex items-center gap-2">
+                          <input
+                            type="text"
+                            inputMode="numeric"
+                            autoComplete="one-time-code"
+                            value={totpConfirmCode}
+                            maxLength={6}
+                            placeholder="123456"
+                            onChange={(e) => setTotpConfirmCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                            onKeyDown={(e) => { if (e.key === 'Enter') handleConfirmTotp(); }}
+                            className="w-36 px-3 py-2.5 text-center text-lg font-bold tracking-[0.3em] border border-slate-300 rounded-xl outline-none focus:border-slate-900 bg-white text-slate-900"
+                          />
+                          <button onClick={handleConfirmTotp} disabled={totpConfirming} className="px-4 py-2.5 bg-emerald-600 text-white text-sm font-bold rounded-xl hover:bg-emerald-700 disabled:opacity-50">
+                            {totpConfirming ? 'Đang xác nhận...' : 'Xác nhận và lưu'}
+                          </button>
+                        </div>
                       </div>
                     </div>
                   </div>

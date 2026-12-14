@@ -529,7 +529,12 @@ serve(async (req) => {
       }
       // Batch 3: secret doc tu Edge Secret MAINTENANCE_TOTP_SECRET,
       // khong doc system_configs nua.
-      const secret = (Deno.env.get(TOTP_ENV_KEY) || '').trim();
+      let secret = '';
+      try {
+        const { data: row } = await supabaseAdmin.from('system_secrets').select('value').eq('key', 'maintenance_totp_secret').maybeSingle();
+        secret = String(row?.value || '').trim();
+      } catch { /* doc loi thi thu Edge Secret */ }
+      if (!secret) secret = (Deno.env.get(TOTP_ENV_KEY) || '').trim();
       if (!secret) {
         return json({ success: false, message: 'Chưa cài mã khôi phục. Owner vào Admin tạo mã trước.' });
       }
@@ -550,7 +555,13 @@ serve(async (req) => {
     if (action === 'status') {
       const gate = await requirePermission(req, supabaseAdmin, 'maintenance.toggle');
       if (gate instanceof Response) return withCors(gate);
-      const configured = Boolean((Deno.env.get(TOTP_ENV_KEY) || '').trim());
+      let configured = Boolean((Deno.env.get(TOTP_ENV_KEY) || '').trim());
+      if (!configured) {
+        try {
+          const { data: row } = await supabaseAdmin.from('system_secrets').select('value').eq('key', 'maintenance_totp_secret').maybeSingle();
+          configured = Boolean(String(row?.value || '').trim());
+        } catch { /* giu nguyen */ }
+      }
       return json({ success: true, configured });
     }
 
@@ -572,7 +583,27 @@ serve(async (req) => {
       });
     }
 
-    return json({ success: false, message: 'Thiếu action (setup/status/verify).' }, 400);
+    if (action === 'confirm') {
+      const gate = await requirePermission(req, supabaseAdmin, 'owner.view_rotate_secrets');
+      if (gate instanceof Response) return withCors(gate);
+      const secret = String(payload.secret || '').trim().toUpperCase();
+      const code = String(payload.code || '').replace(/\D/g, '');
+      if (!secret || code.length !== 6) {
+        return json({ success: false, message: 'Nhập đủ mã 6 số từ Google Authenticator để xác nhận.' });
+      }
+      const ok = await verifyTotp(secret, code, Date.now());
+      if (!ok) {
+        return json({ success: false, message: 'Mã xác nhận không đúng — chưa lưu. Kiểm tra lại mã trong Google Authenticator rồi nhập mã mới nhất.' });
+      }
+      const { error: saveErr } = await supabaseAdmin.from('system_secrets').upsert(
+        { key: 'maintenance_totp_secret', value: secret, updated_at: new Date().toISOString() },
+        { onConflict: 'key' }
+      );
+      if (saveErr) return json({ success: false, message: 'Lưu mã thất bại: ' + saveErr.message }, 500);
+      return json({ success: true, message: 'Đã xác nhận và lưu mã khôi phục. Mã này dùng được ngay ở trang 404.' });
+    }
+
+    return json({ success: false, message: 'Thiếu action (setup/status/verify/confirm).' }, 400);
   } catch (e: any) {
     return json({ success: false, message: e?.message || 'Lỗi hệ thống.' }, 500);
   }
