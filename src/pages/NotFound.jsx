@@ -59,75 +59,112 @@ export default function NotFound() {
     const drawFish = (f, t) => {
       const x = f.x * w;
       const y = f.y * h;
-      const s = f.size;
-      const wag = Math.sin(t / 160 + f.phase) * 0.45;
-      // bóng đổ dưới cá
-      ctx.save();
-      ctx.translate(x + 7, y + 11);
-      ctx.rotate(f.angle);
-      ctx.fillStyle = 'rgba(2,20,30,0.35)';
-      ctx.beginPath();
-      ctx.ellipse(0, 0, s * 1.05, s * 0.4, 0, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.restore();
+      const s = f.size * 1.55;
+      const swim = t / 190 + f.phase;
+      // Xương sống uốn sóng: đầu ít lắc, đuôi lắc mạnh dần như cá thật
+      const SEG = 14;
+      const spine = [];
+      for (let i = 0; i <= SEG; i++) {
+        const u = i / SEG; // 0 đầu, 1 đuôi
+        const along = s * (1 - u * 2.1);
+        const sway = Math.sin(swim - u * 3.4) * s * 0.34 * u * u;
+        spine.push({ along, sway, u });
+      }
+      const widthAt = (u) => s * 0.34 * Math.sin(Math.PI * Math.min(1, 0.12 + u * 0.95)) * (1 - u * 0.55) + s * 0.02;
       ctx.save();
       ctx.translate(x, y);
       ctx.rotate(f.angle);
-      // vây hai bên mờ
-      ctx.fillStyle = f.colors[0];
-      ctx.globalAlpha = 0.4;
+      // bóng mờ dưới nước
+      ctx.save();
+      ctx.translate(9, 14);
+      ctx.fillStyle = 'rgba(2,22,34,0.32)';
+      ctx.filter = 'blur(5px)';
+      ctx.beginPath();
+      spine.forEach((pt, i) => {
+        const wd = widthAt(pt.u);
+        if (i === 0) ctx.moveTo(pt.along, pt.sway - wd);
+        else ctx.lineTo(pt.along, pt.sway - wd);
+      });
+      for (let i = SEG; i >= 0; i--) ctx.lineTo(spine[i].along, spine[i].sway + widthAt(spine[i].u));
+      ctx.closePath(); ctx.fill();
+      ctx.restore();
+      // đuôi xòe mềm nhiều sợi
+      const tail = spine[SEG];
+      const tailSway = Math.sin(swim - 3.4) * 0.55;
+      ctx.save();
+      ctx.translate(tail.along, tail.sway);
+      ctx.rotate(tailSway);
+      for (let k = -3; k <= 3; k++) {
+        ctx.strokeStyle = f.colors[0];
+        ctx.globalAlpha = 0.32;
+        ctx.lineWidth = s * 0.1;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.quadraticCurveTo(-s * 0.55, k * s * 0.13 + Math.sin(swim + k) * s * 0.06, -s * 1.05, k * s * 0.24);
+        ctx.stroke();
+      }
+      ctx.restore();
+      // vây ngực trong mờ
       [-1, 1].forEach((side) => {
         ctx.save();
-        ctx.translate(s * 0.15, side * s * 0.3);
-        ctx.rotate(side * (0.7 + wag * 0.5));
+        const base = spine[3];
+        ctx.translate(base.along, base.sway + side * widthAt(0.22) * 0.85);
+        ctx.rotate(side * (0.85 + Math.sin(swim * 1.4) * 0.22));
+        ctx.fillStyle = f.colors[0];
+        ctx.globalAlpha = 0.38;
         ctx.beginPath();
-        ctx.ellipse(s * 0.28, 0, s * 0.34, s * 0.13, 0, 0, Math.PI * 2);
+        ctx.ellipse(s * 0.3, 0, s * 0.36, s * 0.12, 0, 0, Math.PI * 2);
         ctx.fill();
         ctx.restore();
       });
+      // thân: tô từng đoạn theo xương sống, chuyển màu đầu đậm đuôi nhạt
+      for (let i = SEG - 1; i >= 0; i--) {
+        const a = spine[i];
+        const b = spine[i + 1];
+        const wa = widthAt(a.u);
+        const wb = widthAt(b.u);
+        ctx.globalAlpha = 0.96;
+        ctx.fillStyle = i % 3 === 0 ? f.colors[0] : f.colors[1];
+        if (f.colors[1] === '#ffffff' || f.colors[1] === '#fff7ed' || f.colors[1] === '#fffbeb') {
+          ctx.fillStyle = i % 4 === 0 ? f.colors[0] : '#fdf6ec';
+        }
+        ctx.beginPath();
+        ctx.moveTo(a.along, a.sway - wa);
+        ctx.lineTo(b.along, b.sway - wb);
+        ctx.lineTo(b.along, b.sway + wb);
+        ctx.lineTo(a.along, a.sway + wa);
+        ctx.closePath();
+        ctx.fill();
+      }
+      // vệt sáng dọc sống lưng
+      ctx.strokeStyle = 'rgba(255,255,255,0.35)';
+      ctx.lineWidth = s * 0.05;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      spine.slice(0, 9).forEach((pt, i) => {
+        if (i === 0) ctx.moveTo(pt.along, pt.sway - widthAt(pt.u) * 0.35);
+        else ctx.lineTo(pt.along, pt.sway - widthAt(pt.u) * 0.35);
+      });
+      ctx.stroke();
+      // mắt + râu cá chép
+      const head = spine[0];
       ctx.globalAlpha = 1;
-      ctx.save();
-      ctx.translate(-s * 0.9, 0);
-      ctx.rotate(wag);
-      ctx.fillStyle = f.colors[0];
-      ctx.globalAlpha = 0.75;
-      ctx.beginPath();
-      ctx.moveTo(0, 0);
-      ctx.lineTo(-s * 0.85, -s * 0.42);
-      ctx.lineTo(-s * 0.7, 0);
-      ctx.lineTo(-s * 0.85, s * 0.42);
-      ctx.closePath();
-      ctx.fill();
-      ctx.restore();
-      ctx.globalAlpha = 0.95;
-      const grad = ctx.createLinearGradient(-s, 0, s, 0);
-      grad.addColorStop(0, f.colors[1]);
-      grad.addColorStop(1, f.colors[0]);
-      ctx.fillStyle = grad;
-      ctx.beginPath();
-      ctx.ellipse(0, 0, s, s * 0.38, 0, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = f.colors[0];
-      ctx.globalAlpha = 0.8;
-      ctx.beginPath();
-      ctx.ellipse(s * 0.25, -s * 0.08, s * 0.34, s * 0.2, 0.4, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.beginPath();
-      ctx.ellipse(-s * 0.35, s * 0.1, s * 0.26, s * 0.16, -0.3, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.globalAlpha = 1;
-      ctx.fillStyle = '#0f172a';
-      ctx.beginPath();
-      ctx.arc(s * 0.72, -s * 0.14, Math.max(1.6, s * 0.07), 0, Math.PI * 2);
-      ctx.fill();
-      ctx.beginPath();
-      ctx.arc(s * 0.72, s * 0.14, Math.max(1.6, s * 0.07), 0, Math.PI * 2);
-      ctx.fill();
+      ctx.fillStyle = '#0b1220';
+      [-1, 1].forEach((side) => {
+        ctx.beginPath();
+        ctx.arc(head.along - s * 0.12, head.sway + side * s * 0.16, Math.max(1.8, s * 0.055), 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(253,246,236,0.75)';
+        ctx.lineWidth = 1.3;
+        ctx.beginPath();
+        ctx.moveTo(head.along + s * 0.02, head.sway + side * s * 0.08);
+        ctx.quadraticCurveTo(head.along + s * 0.3, head.sway + side * s * 0.3, head.along + s * 0.42, head.sway + side * s * 0.2);
+        ctx.stroke();
+      });
       ctx.restore();
     };
 
-    const pads = Array.from({ length: 7 }, () => ({ x: Math.random(), y: Math.random(), r: 22 + Math.random() * 34, a: Math.random() * Math.PI * 2 }));
-    const bubbles = Array.from({ length: 26 }, () => ({ x: Math.random(), y: Math.random(), r: 1 + Math.random() * 3, sp: 0.0004 + Math.random() * 0.0009 }));
     const tick = (t) => {
       const bg = ctx.createRadialGradient(w * 0.5, h * 0.35, 60, w * 0.5, h * 0.55, Math.max(w, h) * 0.85);
       bg.addColorStop(0, '#155e75');

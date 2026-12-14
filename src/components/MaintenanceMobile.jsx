@@ -1,29 +1,19 @@
-import { useState } from 'react';
 import MaintenanceRecoveryForm from './MaintenanceRecoveryForm';
+import Caveman404 from './Caveman404';
 
-// Man hinh bao tri rieng cho giao dien mobile (/mobile): thay cho man hinh
-// xam 404 cua ban may tinh. Anh ky su cam bien canh bao lay tu mang
-// (Vectorgrove); neu anh khong tai duoc thi an anh di, tieu de van hien.
-const ENGINEER_IMAGE_URL = 'https://thumbnails.vectorgrove.com/neutral/13/8e6/138e6ffe.jpg';
-
+// Man hinh bao tri mobile: cung hoat canh 404 tho dan nhu ban may tinh.
 export default function MaintenanceMobile() {
-    const [imageOk, setImageOk] = useState(true);
-
     return (
-        <div className="min-h-screen w-full flex flex-col items-center justify-center bg-white px-6 py-10 font-sans text-center">
-            {imageOk && (
-                <img
-                    src={ENGINEER_IMAGE_URL}
-                    alt="Kỹ sư đang bảo trì"
-                    onError={() => setImageOk(false)}
-                    className="w-full max-w-xs object-contain mb-6"
-                />
-            )}
-            <h1 className="text-2xl font-bold text-slate-900 leading-tight">
-                Máy chủ đang bảo trì
+        <div className="min-h-screen w-full flex flex-col items-center justify-center bg-[#f7f7f5] px-6 py-10 font-sans text-center">
+            <h1 className="text-slate-900 font-medium leading-none" style={{ fontSize: '64px' }}>
+                404
             </h1>
-            <p className="text-sm font-medium text-slate-500 leading-relaxed mt-3 max-w-xs">
-                Hệ thống đang được bảo trì, vui lòng quay lại sau.
+            <Caveman404 />
+            <p className="text-slate-800 font-medium text-xl">
+                Look like you're lost
+            </p>
+            <p className="text-slate-500 text-sm mt-1">
+                the page you are looking for not available!
             </p>
             <MaintenanceRecoveryForm />
         </div>
