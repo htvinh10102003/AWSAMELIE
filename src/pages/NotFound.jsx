@@ -61,9 +61,31 @@ export default function NotFound() {
       const y = f.y * h;
       const s = f.size;
       const wag = Math.sin(t / 160 + f.phase) * 0.45;
+      // bóng đổ dưới cá
+      ctx.save();
+      ctx.translate(x + 7, y + 11);
+      ctx.rotate(f.angle);
+      ctx.fillStyle = 'rgba(2,20,30,0.35)';
+      ctx.beginPath();
+      ctx.ellipse(0, 0, s * 1.05, s * 0.4, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
       ctx.save();
       ctx.translate(x, y);
       ctx.rotate(f.angle);
+      // vây hai bên mờ
+      ctx.fillStyle = f.colors[0];
+      ctx.globalAlpha = 0.4;
+      [-1, 1].forEach((side) => {
+        ctx.save();
+        ctx.translate(s * 0.15, side * s * 0.3);
+        ctx.rotate(side * (0.7 + wag * 0.5));
+        ctx.beginPath();
+        ctx.ellipse(s * 0.28, 0, s * 0.34, s * 0.13, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      });
+      ctx.globalAlpha = 1;
       ctx.save();
       ctx.translate(-s * 0.9, 0);
       ctx.rotate(wag);
@@ -104,8 +126,53 @@ export default function NotFound() {
       ctx.restore();
     };
 
+    const pads = Array.from({ length: 7 }, () => ({ x: Math.random(), y: Math.random(), r: 22 + Math.random() * 34, a: Math.random() * Math.PI * 2 }));
+    const bubbles = Array.from({ length: 26 }, () => ({ x: Math.random(), y: Math.random(), r: 1 + Math.random() * 3, sp: 0.0004 + Math.random() * 0.0009 }));
     const tick = (t) => {
-      ctx.clearRect(0, 0, w, h);
+      const bg = ctx.createRadialGradient(w * 0.5, h * 0.35, 60, w * 0.5, h * 0.55, Math.max(w, h) * 0.85);
+      bg.addColorStop(0, '#155e75');
+      bg.addColorStop(0.55, '#083344');
+      bg.addColorStop(1, '#04202e');
+      ctx.fillStyle = bg;
+      ctx.fillRect(0, 0, w, h);
+      // tia sáng xuyên nước
+      ctx.save();
+      ctx.globalAlpha = 0.05 + Math.sin(t / 2400) * 0.015;
+      ctx.fillStyle = '#bae6fd';
+      for (let i = 0; i < 4; i++) {
+        const lx = w * (0.15 + i * 0.24) + Math.sin(t / 3000 + i) * 18;
+        ctx.beginPath();
+        ctx.moveTo(lx, 0); ctx.lineTo(lx + 46, 0); ctx.lineTo(lx + 150, h); ctx.lineTo(lx + 40, h);
+        ctx.closePath(); ctx.fill();
+      }
+      ctx.restore();
+      // lá sen
+      pads.forEach((pad) => {
+        const px = pad.x * w + Math.sin(t / 2600 + pad.a) * 5;
+        const py = pad.y * h + Math.cos(t / 3100 + pad.a) * 4;
+        ctx.save();
+        ctx.translate(px, py);
+        ctx.rotate(pad.a);
+        ctx.fillStyle = 'rgba(21,101,52,0.55)';
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.arc(0, 0, pad.r, 0.35, Math.PI * 2 - 0.35);
+        ctx.closePath(); ctx.fill();
+        ctx.strokeStyle = 'rgba(74,222,128,0.25)';
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+        ctx.restore();
+      });
+      // bong bóng
+      bubbles.forEach((b) => {
+        b.y -= b.sp;
+        if (b.y < -0.02) { b.y = 1.02; b.x = Math.random(); }
+        ctx.strokeStyle = 'rgba(186,230,253,0.35)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.arc(b.x * w + Math.sin(t / 700 + b.r * 9) * 3, b.y * h, b.r, 0, Math.PI * 2);
+        ctx.stroke();
+      });
       for (let i = ripples.length - 1; i >= 0; i--) {
         const r = ripples[i];
         r.r += 0.9; r.a -= 0.006;
