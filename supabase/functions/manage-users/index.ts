@@ -429,7 +429,7 @@ serve(async (req) => {
     const isReqOwner = isOwnerUser(reqUser); // Kiểm tra Tài khoản chủ
     const canManageAccounts = hasPermission(reqUser, 'users.manage_accounts');
 
-    const { action, email, password, fullName, role, permissions, revoked_permissions, isOwner, userId, avatarUrl, removeAvatar, filterUserId, filterAction, filterOrderId, logLimit, logOffset, webhookId } = await req.json();
+    const { action, email, password, fullName, role, permissions, revoked_permissions, isOwner, userId, avatarUrl, removeAvatar, filterUserId, filterAction, filterOrderId, logLimit, logOffset, webhookId, sourceUserId, targetUserId } = await req.json();
 
     // Anh dai dien: chi chap nhan URL public cua bucket Storage `avatars`
     // (xem supabase/20261110_avatars_storage_bucket.sql + src/lib/avatar.js).
@@ -641,6 +641,56 @@ serve(async (req) => {
       });
       if (logErr) console.error('set_role_permissions: khong ghi duoc admin_action_logs:', logErr.message);
       return new Response(JSON.stringify({ success: true, user: updated, saved: { role, permissions: finalPerms, revoked_permissions: cleanRevoked } }), {
+        headers: { ...corsHeaders, 'Content-Type': 'application/json' }
+      });
+    }
+
+    // 4c. SAO CHEP QUYEN A -> B (chi Owner qua users.manage_roles):
+    // chi sao chep quyen le + quyen bi tat, giu nguyen vai tro cua B,
+    // ghi de toan bo. Khong nguon/dich Owner, khong A = B.
+    if (action === 'copy_permissions') {
+      const gate = await requirePermission(req, supabaseAdmin, 'users.manage_roles');
+      if (gate instanceof Response) return gate;
+      if (!sourceUserId || !targetUserId) {
+        return new Response(JSON.stringify({ error: 'Thiếu tài khoản nguồn hoặc đích!' }), { status: 400, headers: corsHeaders });
+      }
+      if (sourceUserId === targetUserId) {
+        return new Response(JSON.stringify({ error: 'Không sao chép quyền cho chính tài khoản đó!' }), { status: 400, headers: corsHeaders });
+      }
+      const { data: { user: source } } = await supabaseAdmin.auth.admin.getUserById(sourceUserId);
+      const { data: { user: target } } = await supabaseAdmin.auth.admin.getUserById(targetUserId);
+      if (!source || !target) {
+        return new Response(JSON.stringify({ error: 'Không tìm thấy tài khoản nguồn hoặc đích!' }), { status: 404, headers: corsHeaders });
+      }
+      const isOwnerAcct = (u: any) => u.email === SUPER_OWNER_EMAIL || getRole(u) === 'owner';
+      if (isOwnerAcct(source)) {
+        return new Response(JSON.stringify({ error: 'Không sao chép quyền từ tài khoản Owner!' }), { status: 400, headers: corsHeaders });
+      }
+      if (isOwnerAcct(target)) {
+        return new Response(JSON.stringify({ error: 'Không sao chép quyền sang tài khoản Owner!' }), { status: 400, headers: corsHeaders });
+      }
+      const CATALOG_IDS = new Set(PERMISSIONS.map((p) => p.id));
+      const srcMeta = (source as any).app_metadata || {};
+      const cleanRevoked = [...new Set((Array.isArray(srcMeta.revoked_permissions) ? srcMeta.revoked_permissions : [])
+        .filter((p: unknown) => typeof p === 'string' && CATALOG_IDS.has(p)))];
+      const revokedSet = new Set(cleanRevoked);
+      const cleanPerms = [...new Set((Array.isArray(srcMeta.permissions) ? srcMeta.permissions : [])
+        .filter((p: unknown) => typeof p === 'string' && CATALOG_IDS.has(p) && !p.startsWith('owner.') && p !== 'users.manage_roles' && !revokedSet.has(p)))];
+      const targetRole = getRole(target as any);
+      const { error } = await supabaseAdmin.auth.admin.updateUserById(targetUserId, {
+        app_metadata: { role: targetRole, permissions: cleanPerms, revoked_permissions: cleanRevoked },
+      });
+      if (error) throw error;
+      const { error: upErr } = await supabaseAdmin.from('system_configs').upsert({ key: `session_revoked_${targetUserId}`, value: new Date().toISOString() }, { onConflict: 'key' });
+      if (upErr) console.error('copy_permissions: khong ghi duoc session_revoked:', upErr.message);
+      const { error: logErr } = await supabaseAdmin.from('admin_action_logs').insert({
+        user_id: reqUser.id, user_email: reqUser.email || null,
+        action: 'user_copy_permissions', target_type: 'user', target_id: targetUserId,
+        details: { source_email: source.email, target_email: target.email, role_kept: targetRole, permissions: cleanPerms, revoked_permissions: cleanRevoked },
+        result: 'ok',
+      });
+      if (logErr) console.error('copy_permissions: khong ghi duoc admin_action_logs:', logErr.message);
+      return new Response(JSON.stringify({ success: true, saved: { role: targetRole, permissions: cleanPerms, revoked_permissions: cleanRevoked } }), {
         headers: { ...corsHeaders, 'Content-Type': 'application/json' }
       });
     }

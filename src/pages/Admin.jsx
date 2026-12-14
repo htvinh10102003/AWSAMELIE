@@ -119,6 +119,10 @@ export default function Admin() {
   const [permRevoked, setPermRevoked] = useState([]);
   const [permSaving, setPermSaving] = useState(false);
   const [permMsg, setPermMsg] = useState('');
+  const [copySrcId, setCopySrcId] = useState('');
+  const [copyDstId, setCopyDstId] = useState('');
+  const [copySaving, setCopySaving] = useState(false);
+  const [copyMsg, setCopyMsg] = useState('');
 
   // --- CONFIGS API ---
   const [apiConfigs, setApiConfigs] = useState(() => ({ nhanh_app_id: '', nhanh_business_id: '', nhanh_access_code: '', nhanh_verify_code: loadStoredVerifyCode() }));
@@ -718,6 +722,23 @@ export default function Admin() {
     } catch (err) {
       setPermMsg(` Lỗi lưu phân quyền: ${err.message}`);
     } finally { setPermSaving(false); }
+  };
+
+  const handleCopyPerms = async () => {
+    const src = users.find((u) => u.id === copySrcId);
+    const dst = users.find((u) => u.id === copyDstId);
+    if (!src || !dst) { setCopyMsg('Lỗi: chưa chọn đủ tài khoản nguồn và đích.'); return; }
+    if (src.id === dst.id) { setCopyMsg('Lỗi: không sao chép quyền cho chính tài khoản đó.'); return; }
+    if (isOwnerUser(src) || isOwnerUser(dst)) { setCopyMsg('Lỗi: không sao chép quyền từ hoặc sang tài khoản Owner.'); return; }
+    if (!window.confirm(`Sao chép quyền từ ${src.email} sang ${dst.email}? Quyền lẻ và quyền bị tắt của ${dst.email} sẽ bị ghi đè toàn bộ, vai trò ${roleLabel(getUserRole(dst))} giữ nguyên. Tài khoản đích sẽ phải đăng nhập lại.`)) return;
+    setCopySaving(true); setCopyMsg('');
+    try {
+      await callUserManagementApi({ action: 'copy_permissions', sourceUserId: src.id, targetUserId: dst.id });
+      setCopyMsg(`Đã sao chép quyền từ [${src.email}] sang [${dst.email}]. Tài khoản đích sẽ phải đăng nhập lại.`);
+      await fetchSystemUsers();
+    } catch (err) {
+      setCopyMsg(`Lỗi sao chép quyền: ${err.message}`);
+    } finally { setCopySaving(false); }
   };
 
   const handleDeleteUser = async (targetUser) => {
@@ -2596,6 +2617,58 @@ export default function Admin() {
               )}
             </>
           )}
+        </div>
+      )}
+
+      {activeTab === 'users_management' && isOwner && (
+        <div className="bg-white p-6 sm:p-8 border border-slate-200/80 rounded-2xl shadow-sm">
+          <h3 className="text-base font-bold text-slate-900 flex items-center gap-2 pb-4 mb-4 border-b border-slate-200">
+            <ShieldAlert size={20} className="text-amber-600" /> Sao chép quyền giữa tài khoản
+            <span className="text-xs font-bold px-2 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200">CHỈ OWNER</span>
+          </h3>
+          <p className="text-sm text-slate-500 font-medium mb-4">Sao chép quyền lẻ và quyền bị tắt từ tài khoản nguồn sang tài khoản đích, ghi đè toàn bộ. Vai trò của tài khoản đích giữ nguyên. Không sao chép từ hoặc sang tài khoản Owner.</p>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
+            <div>
+              <label className="block mb-1.5 text-xs font-bold text-slate-500 uppercase tracking-wider">Tài khoản nguồn (A)</label>
+              <select value={copySrcId} onChange={e => { setCopySrcId(e.target.value); setCopyMsg(''); }} className="w-full px-4 py-3 border border-slate-200 rounded-xl outline-none bg-slate-50 text-sm font-bold cursor-pointer">
+                <option value="">— Chọn tài khoản nguồn —</option>
+                {users.filter(u => !isOwnerUser(u)).map(u => (
+                  <option key={u.id} value={u.id}>{u.user_metadata?.full_name || u.email} — {u.email} ({roleLabel(getUserRole(u))})</option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block mb-1.5 text-xs font-bold text-slate-500 uppercase tracking-wider">Tài khoản đích (B)</label>
+              <select value={copyDstId} onChange={e => { setCopyDstId(e.target.value); setCopyMsg(''); }} className="w-full px-4 py-3 border border-slate-200 rounded-xl outline-none bg-slate-50 text-sm font-bold cursor-pointer">
+                <option value="">— Chọn tài khoản đích —</option>
+                {users.filter(u => !isOwnerUser(u) && u.id !== copySrcId).map(u => (
+                  <option key={u.id} value={u.id}>{u.user_metadata?.full_name || u.email} — {u.email} ({roleLabel(getUserRole(u))})</option>
+                ))}
+              </select>
+            </div>
+          </div>
+          {(() => {
+            const src = users.find(u => u.id === copySrcId);
+            const dst = users.find(u => u.id === copyDstId);
+            if (!src || !dst) return null;
+            const srcGrants = getExtraGrants(src); const srcRevoked = getRevokedPermissions(src);
+            const dstGrants = getExtraGrants(dst); const dstRevoked = getRevokedPermissions(dst);
+            const label = (id) => PERMISSIONS.find(p => p.id === id)?.label || id;
+            const added = srcGrants.filter(id => !dstGrants.includes(id));
+            const removed = dstGrants.filter(id => !srcGrants.includes(id));
+            return (
+              <div className="bg-slate-50 border border-slate-200 rounded-xl px-4 py-3 mb-4 text-sm space-y-1">
+                <p className="font-medium text-slate-700">Nguồn có <span className="font-bold">{srcGrants.length} quyền lẻ</span> và <span className="font-bold">{srcRevoked.length} quyền bị tắt</span>. Đích giữ vai trò <span className="font-bold">{roleLabel(getUserRole(dst))}</span>, quyền lẻ hiện tại {dstGrants.length}, quyền bị tắt hiện tại {dstRevoked.length} sẽ bị ghi đè.</p>
+                {added.length > 0 && <p className="font-medium text-emerald-700">Đích sẽ được thêm quyền lẻ: {added.map(label).join(', ')}</p>}
+                {removed.length > 0 && <p className="font-medium text-red-600">Đích sẽ bị gỡ quyền lẻ: {removed.map(label).join(', ')}</p>}
+                {added.length === 0 && removed.length === 0 && <p className="font-medium text-slate-500">Quyền lẻ hai tài khoản đang giống nhau.</p>}
+              </div>
+            );
+          })()}
+          {copyMsg && <p className={`text-sm font-bold mb-4 ${copyMsg.includes('Lỗi') ? 'text-red-600' : 'text-emerald-600'}`}>{copyMsg}</p>}
+          <button onClick={handleCopyPerms} disabled={copySaving || !copySrcId || !copyDstId} className="px-6 py-3 bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-bold rounded-xl shadow-sm transition cursor-pointer disabled:opacity-50 flex items-center gap-2">
+            {copySaving ? <Loader2 size={16} className="animate-spin" /> : <SaveIcon />} Sao chép quyền
+          </button>
         </div>
       )}
 

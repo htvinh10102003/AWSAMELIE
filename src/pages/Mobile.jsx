@@ -21,7 +21,6 @@ import ChristmasHat from '../components/ChristmasHat';
 import ChristmasMusic from '../components/ChristmasMusic';
 import { TET_IMG_LANTERN, TET_IMG_SILK, TET_IMG_FRAME } from '../themes/tet-2027/tetImages';
 import { TET_DEFAULTS } from '../lib/tetConfig';
-import { LockedButton } from '../components/ui';
 import PackingOrders from './PackingOrders';
 
 // Giao diện điện thoại riêng, chỉ xem nhanh và thao tác gọn trên điện thoại.
@@ -175,12 +174,12 @@ const applyPrintFilters = (orders, { stale, overdue, status, channel }) => (orde
     (channel === 'all' || String(o.sale_channel ?? '') === channel)
 );
 const TABS = [
-    { id: 'print', label: 'Đơn in', icon: Printer },
+    { id: 'print', label: 'Đơn in', icon: Printer, perm: 'page.print_orders.bao_cao_don' },
     // Tab Đóng gói chỉ hiện khi được tick quyền trang Đóng gói.
     { id: 'packing', label: 'Đóng gói', icon: PackageCheck, perm: 'page.packing.dong_goi_don_hang' },
-    { id: 'location', label: 'Vị trí', icon: MapPin },
-    { id: 'search', label: 'Tìm đơn', icon: Search },
-    { id: 'reconcile', label: 'Đối soát', icon: ClipboardList },
+    { id: 'location', label: 'Vị trí', icon: MapPin, perm: 'page.inventory_report.vi_tri_san_pham' },
+    { id: 'search', label: 'Tìm đơn', icon: Search, perm: 'page.print_orders.bao_cao_dac_biet' },
+    { id: 'reconcile', label: 'Đối soát', icon: ClipboardList, perm: 'page.standalone_doi_soat' },
     { id: 'settings', label: 'Cài đặt', icon: Settings },
 ];
 
@@ -329,11 +328,11 @@ export default function Mobile() {
     const user = session?.user || null;
     const role = getUserRole(user);
     const isOwner = isOwnerUser(user);
-    const isAdminOrOwner = isOwner || isAdminRole(role);
     const canToggleMaintenance = hasPermission(user, 'maintenance.toggle');
     const canPack = hasPermission(user, 'page.packing.dong_goi_don_hang');
     const visibleTabs = TABS.filter((t) => !t.perm || hasPermission(user, t.perm));
-    const canEditLocation = isAdminOrOwner;
+    const activeTab = visibleTabs.some((t) => t.id === tab) ? tab : (visibleTabs[0]?.id || 'settings');
+    const canEditLocation = hasPermission(user, 'config.edit');
 
     useEffect(() => {
         supabase.auth.getSession().then(({ data: { session: s } }) => { setSession(s); setAuthLoading(false); });
@@ -1119,7 +1118,7 @@ export default function Mobile() {
                         <div className="text-xs text-slate-300">Xem nhanh trên điện thoại</div>
                     </div>
                     {tab !== 'packing' && (
-                    <button onClick={tab === 'reconcile' ? () => { fetchRecon(); } : fetchAllocation} disabled={loading || reconLoading} className="p-3 rounded-lg bg-white/10 hover:bg-white/20 disabled:opacity-50" aria-label="Làm mới">
+                    <button onClick={activeTab === 'reconcile' ? () => { fetchRecon(); } : fetchAllocation} disabled={loading || reconLoading} className="p-3 rounded-lg bg-white/10 hover:bg-white/20 disabled:opacity-50" aria-label="Làm mới">
                         <RefreshCw size={18} className={(loading || reconLoading) ? 'animate-spin' : ''} />
                     </button>
                     )}
@@ -1133,7 +1132,7 @@ export default function Mobile() {
                     </div>
                 )}
                 {christmasEnabled ? (<div className="px-3 pt-3"><ChristmasBanner /></div>) : tetEnabled && (<div className="px-3 pt-3"><TetBanner tetYearLabel={tetConfig.yearLabel} tetCanChi={tetConfig.canChi} /></div>)}
-                {tab === 'print' && (
+                {activeTab === 'print' && (
                     <div className="bg-slate-100 px-3 pt-2 pb-2 space-y-2 border-b border-slate-200">
                         <div className="flex items-baseline justify-between px-1">
                             <span className="font-bold text-slate-900 text-base">Đơn in</span>
@@ -1179,7 +1178,7 @@ export default function Mobile() {
                         </div>
                     </div>
                 )}
-                {tab === 'location' && (
+                {activeTab === 'location' && (
                     <div className="bg-slate-100 px-3 pt-2 pb-2 border-b border-slate-200">
                         <div className="flex gap-2">
                             <div className="relative flex-1">
@@ -1190,7 +1189,7 @@ export default function Mobile() {
                         </div>
                     </div>
                 )}
-                {tab === 'search' && (
+                {activeTab === 'search' && (
                     <div className="bg-slate-100 px-3 pt-2 pb-2 space-y-2 border-b border-slate-200">
                         <div className="grid grid-cols-2 gap-2 bg-slate-100 border border-slate-200 rounded-2xl p-1.5">
                             <button onClick={() => { setSearchMode('carrier'); setDbSearched(false); setDbSearchResults([]); }} className={`py-3 rounded-xl text-sm font-bold ${searchMode === 'carrier' ? 'bg-emerald-600 text-white shadow-sm' : 'text-slate-500 hover:bg-white'}`}>Mã vận đơn</button>
@@ -1213,7 +1212,7 @@ export default function Mobile() {
             <main className="px-3 py-3 space-y-3">
                 {/* Giữ mounted khi chuyển tab để không mất tiến độ đóng gói dở */}
                 {canPack && (
-                    <div className={tab === 'packing' ? '' : 'hidden'}>
+                    <div className={activeTab === 'packing' ? '' : 'hidden'}>
                         <PackingOrders embedded />
                     </div>
                 )}
@@ -1225,7 +1224,7 @@ export default function Mobile() {
                     </div>
                 )}
 
-                {tab === 'print' && (
+                {activeTab === 'print' && (
                     <>
                         {loading && <div className="text-center text-sm text-slate-500 font-medium py-10">Đang tải...</div>}
                         {!loading && visibleList.length === 0 && <div className="text-center text-sm text-slate-500 py-10">Không tìm thấy đơn nào.</div>}
@@ -1238,19 +1237,19 @@ export default function Mobile() {
                     </>
                 )}
 
-                {tab === 'location' && (
+                {activeTab === 'location' && (
                     <div className="space-y-3">
                         {locLoading && <div className="text-center text-sm text-slate-500 font-medium py-6">Đang tìm...</div>}
                         {!locLoading && locSearched && locResults.length === 0 && <div className="text-center text-sm text-slate-500 py-6">Không tìm thấy sản phẩm nào.</div>}
                         {!locLoading && locResults.map((p, i) => (
-                            <button key={i} type="button" aria-disabled={!canEditLocation} title={!canEditLocation ? 'Bạn không có quyền sửa vị trí sản phẩm.' : undefined} onClick={() => { if (!canEditLocation) { alert('Bạn không có quyền sửa vị trí sản phẩm.'); return; } setLocEdit(p); setLocNew(p.location_code || ''); setLocAllSizes(false); setLocMessage(''); }} className={`w-full bg-white rounded-2xl border border-slate-200 shadow-sm p-3 flex items-center justify-between gap-3 text-left ${!canEditLocation ? 'cursor-not-allowed' : ''}`}>
+                            <button key={i} type="button" onClick={() => { if (!canEditLocation) return; setLocEdit(p); setLocNew(p.location_code || ''); setLocAllSizes(false); setLocMessage(''); }} className={`w-full bg-white rounded-2xl border border-slate-200 shadow-sm p-3 flex items-center justify-between gap-3 text-left `}>
                                 <div className="min-w-0">
                                     <div className="font-bold text-slate-900 text-sm leading-tight">{p.product_name}</div>
                                     <div className="text-xs text-slate-500 font-mono mt-0.5">{p.product_code}</div>
                                     <div className={`text-xs font-bold mt-0.5 ${Number(p.on_hand) > 0 ? 'text-emerald-700' : 'text-red-500'}`}>Tồn trong kho: {p.on_hand ?? '—'}</div>
                                 </div>
                                 <span className="flex items-center gap-1.5 shrink-0">
-                                    {canEditLocation ? <Pencil size={14} className="text-slate-400" /> : <Lock size={14} className="text-slate-400" />}
+                                    {canEditLocation && <Pencil size={14} className="text-slate-400" />}
                                     <span className={`px-3 py-1.5 rounded-lg text-sm font-bold ${p.location_code ? 'bg-blue-100 text-blue-800' : 'bg-slate-100 text-slate-500'}`}>
                                         {p.location_code || 'Chưa gán vị trí'}
                                     </span>
@@ -1260,7 +1259,7 @@ export default function Mobile() {
                     </div>
                 )}
 
-                {tab === 'search' && (
+                {activeTab === 'search' && (
                     <div className="space-y-3">
                         {dbSearching && <div className="text-center text-sm text-slate-500 font-medium py-10">Đang tìm...</div>}
                         {!dbSearching && !dbSearched && <div className="text-center text-sm text-slate-500 py-10">Nhập {searchMode === 'carrier' ? 'mã vận đơn' : 'ID đơn'} rồi bấm Tìm đơn, hoặc bấm Quét để quét mã trên đơn.</div>}
@@ -1293,7 +1292,7 @@ export default function Mobile() {
                     </div>
                 )}
 
-                {tab === 'reconcile' && (
+                {activeTab === 'reconcile' && (
                     <div className="space-y-3">
                         <div className="flex items-baseline justify-between border-b border-slate-200 pb-2">
                             <div className="font-bold text-slate-900 text-base">Đối soát hôm nay</div>
@@ -1334,7 +1333,7 @@ export default function Mobile() {
                     </div>
                 )}
 
-                {tab === 'settings' && (
+                {activeTab === 'settings' && (
                     <div className="space-y-3">
                         <Section icon={User} title="Tài khoản">
                             <div className="text-sm"><span className="text-slate-500">Email: </span><span className="font-bold text-slate-900 break-all">{user.email}</span></div>
@@ -1376,38 +1375,35 @@ export default function Mobile() {
                             (khong qua edge, RLS tat) nen mo cho Quan ly
                             bang hasPermission se la leo thang quyen moi;
                             muon mo thi phai gate phia server truoc. */}
+                        {hasPermission(user, 'sheets.scan') && (
                         <Section icon={FileSpreadsheet} title="Quét Google Sheet">
-                            {hasPermission(user, 'sheets.scan') ? (
+                            {hasPermission(user, 'sheets.scan') && (
                                 <button onClick={() => handleSheetScan('daily')} disabled={sheetDailyLoading} className="w-full py-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-sm font-bold disabled:opacity-50">Quét đơn đi</button>
-                            ) : (
-                                <LockedButton notice="Bạn không có quyền quét Google Sheet (cần quyền sheets.scan)." className="w-full py-3 bg-slate-100 text-slate-400 rounded-xl text-sm font-bold justify-center">Quét đơn đi</LockedButton>
                             )}
                             {sheetDailyMsg && <div className="text-sm font-medium text-slate-700">{sheetDailyMsg}</div>}
-                            {hasPermission(user, 'sheets.scan') ? (
+                            {hasPermission(user, 'sheets.scan') && (
                                 <button onClick={() => handleSheetScan('print')} disabled={sheetPrintLoading} className="w-full py-3 bg-white border border-slate-300 hover:bg-slate-50 rounded-xl text-sm font-bold text-slate-700 disabled:opacity-50">Quét đơn in</button>
-                            ) : (
-                                <LockedButton notice="Bạn không có quyền quét Google Sheet (cần quyền sheets.scan)." className="w-full py-3 bg-slate-100 border border-slate-200 text-slate-400 rounded-xl text-sm font-bold justify-center">Quét đơn in</LockedButton>
                             )}
                             {sheetPrintMsg && <div className="text-sm font-medium text-slate-700">{sheetPrintMsg}</div>}
                         </Section>
+                        )}
 
+                        {(hasPermission(user, 'sync.trigger') || hasPermission(user, 'returns.sync')) && (
                         <Section icon={RefreshCw} title="Đồng bộ nhanh">
-                            {hasPermission(user, 'sync.trigger') ? (
+                            {hasPermission(user, 'sync.trigger') && (
                                 <button onClick={handleSyncOrdersMobile} disabled={syncOrdersLoading} className="w-full py-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-sm font-bold disabled:opacity-50">{syncOrdersLoading ? 'Đang kéo đơn...' : 'Kéo đơn Nhanh (3 ngày)'}</button>
-                            ) : (
-                                <LockedButton notice="Bạn không có quyền đồng bộ đơn (cần quyền sync.trigger)." className="w-full py-3 bg-slate-100 text-slate-400 rounded-xl text-sm font-bold justify-center">Kéo đơn Nhanh (3 ngày)</LockedButton>
                             )}
                             {syncOrdersMsg && <div className="text-sm font-medium text-slate-700">{syncOrdersMsg}</div>}
-                            {(hasPermission(user, 'returns.sync') || hasPermission(user, 'sync.trigger')) ? (
+                            {(hasPermission(user, 'returns.sync') || hasPermission(user, 'sync.trigger')) && (
                                 <button onClick={handleSyncReturnsMobile} disabled={syncReturnsLoading} className="w-full py-3 bg-white border border-slate-300 hover:bg-slate-50 rounded-xl text-sm font-bold text-slate-700 disabled:opacity-50">{syncReturnsLoading ? 'Đang kéo đơn hoàn...' : 'Kéo đơn hoàn (30 ngày)'}</button>
-                            ) : (
-                                <LockedButton notice="Bạn không có quyền kéo đơn hoàn (cần quyền returns.sync)." className="w-full py-3 bg-slate-100 border border-slate-200 text-slate-400 rounded-xl text-sm font-bold justify-center">Kéo đơn hoàn (30 ngày)</LockedButton>
                             )}
                             {syncReturnsMsg && <div className="text-sm font-medium text-slate-700">{syncReturnsMsg}</div>}
                         </Section>
+                        )}
 
+                        {hasPermission(user, 'admin.themes') && (
                         <Section icon={Palette} title="Giao diện Tết / Giáng sinh">
-                            {hasPermission(user, 'admin.themes') ? (
+                            {hasPermission(user, 'admin.themes') && (
                                 <>
                                     <div className="flex items-center justify-between gap-2">
                                         <span className="text-sm font-medium text-slate-800">Giao diện Giáng sinh</span>
@@ -1419,10 +1415,9 @@ export default function Mobile() {
                                     </div>
                                     {themeMsg && <div className="text-sm font-medium text-slate-700">{themeMsg}</div>}
                                 </>
-                            ) : (
-                                <LockedButton notice="Bạn không có quyền cài đặt giao diện lễ (cần quyền admin.themes)." className="w-full py-3 bg-slate-100 text-slate-400 rounded-xl text-sm font-bold justify-center">Cài đặt giao diện lễ</LockedButton>
                             )}
                         </Section>
+                        )}
 
                         <Section icon={ShieldCheck} title="Quyền của tôi">
                             <div className="text-sm text-slate-700">Vai trò <span className="font-bold text-slate-900">{roleLabel(role)}{isOwner ? ' (Owner)' : ''}</span> · đang có <span className="font-bold text-slate-900">{effectivePermissions(user).length}/{PERMISSIONS.length}</span> quyền</div>
@@ -1436,8 +1431,9 @@ export default function Mobile() {
                             )}
                         </Section>
 
+                        {hasPermission(user, 'admin.action_logs') && (
                         <Section icon={ScrollText} title="Nhật ký thao tác gần đây">
-                            {hasPermission(user, 'admin.action_logs') ? (
+                            {hasPermission(user, 'admin.action_logs') && (
                                 <>
                                     <button onClick={loadMobileLogs} disabled={mobileLogsLoading} className="w-full py-3 bg-white border border-slate-300 hover:bg-slate-50 rounded-xl text-sm font-bold text-slate-700 disabled:opacity-50">{mobileLogsLoading ? 'Đang tải...' : mobileLogs ? 'Tải lại nhật ký' : 'Xem 15 thao tác gần nhất'}</button>
                                     {mobileLogsMsg && <div className="text-sm font-medium text-red-700">{mobileLogsMsg}</div>}
@@ -1453,10 +1449,9 @@ export default function Mobile() {
                                             </div>
                                         ))}</div>)}
                                 </>
-                            ) : (
-                                <LockedButton notice="Bạn không có quyền xem nhật ký thao tác (cần quyền admin.action_logs)." className="w-full py-3 bg-slate-100 text-slate-400 rounded-xl text-sm font-bold justify-center">Xem nhật ký thao tác</LockedButton>
                             )}
                         </Section>
+                        )}
 
                         <Section icon={Wifi} title="Kiểm tra kết nối">
                             <button onClick={checkConnection} disabled={connLoading} className="w-full py-3 bg-white border border-slate-300 hover:bg-slate-50 rounded-xl text-sm font-bold text-slate-700 disabled:opacity-50">{connLoading ? 'Đang kiểm tra...' : 'Kiểm tra máy chủ'}</button>
@@ -1517,7 +1512,7 @@ export default function Mobile() {
             <nav className="fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur border-t border-slate-200 shadow-[0_-4px_16px_rgba(15,23,42,0.06)]" style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}>
                 <div className="mx-auto max-w-[480px] flex items-stretch gap-1 px-2 py-2">
                     {visibleTabs.map(({ id, label, icon: Icon }) => {
-                        const active = tab === id;
+                        const active = activeTab === id;
                         const badge = id === 'reconcile' ? reconTotals.needReturn.filter(isHandoverWarningAny).length
                             : 0;
                         return (
