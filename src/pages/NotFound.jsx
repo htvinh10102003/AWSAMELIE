@@ -24,7 +24,7 @@ export default function NotFound() {
       x: Math.random(), y: Math.random(),
       angle: Math.random() * Math.PI * 2,
       speed: 0.35 + Math.random() * 0.5,
-      size: 14 + Math.random() * 16,
+      size: 18 + Math.random() * 18,
       phase: Math.random() * Math.PI * 2,
       colors: COLORS[i % COLORS.length],
       wander: Math.random() * Math.PI * 2,
@@ -40,6 +40,9 @@ export default function NotFound() {
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     };
     resize();
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(resize) : null;
+    if (ro) ro.observe(canvas.parentElement);
+    const resizeTimer = setTimeout(resize, 300);
     window.addEventListener('resize', resize);
 
     const onMove = (e) => {
@@ -253,6 +256,8 @@ export default function NotFound() {
 
     return () => {
       cancelAnimationFrame(raf);
+      if (ro) ro.disconnect();
+      clearTimeout(resizeTimer);
       window.removeEventListener('resize', resize);
       parent.removeEventListener('pointermove', onMove);
       parent.removeEventListener('touchmove', onMove);
@@ -262,7 +267,7 @@ export default function NotFound() {
 
   return (
     <div className="relative overflow-hidden rounded-3xl min-h-[78vh] flex flex-col items-center justify-center text-center animate-in fade-in duration-500 bg-gradient-to-b from-sky-950 via-cyan-950 to-teal-950 touch-none select-none">
-      <canvas ref={canvasRef} className="absolute inset-0" />
+      <canvas ref={canvasRef} className="absolute inset-0 w-full h-full" style={{ zIndex: 1 }} />
       <div className="relative z-10 px-6 pointer-events-none">
         <h1 className="text-7xl md:text-8xl font-extrabold text-white/90 tracking-tight drop-shadow-lg">404</h1>
         <h2 className="text-xl md:text-2xl font-bold text-cyan-100 mt-2">Trang này lạc xuống hồ cá rồi</h2>

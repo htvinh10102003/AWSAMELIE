@@ -10,3 +10,10 @@ ReactDOM.createRoot(document.getElementById('root')).render(
     <App />
   </React.StrictMode>
 )
+// Dang ky service worker o moi trang (khong chi /mobile) de Chrome
+// du dieu kien cho "Cai dat ung dung" tu bat ky trang nao.
+if ('serviceWorker' in navigator && !['localhost', '127.0.0.1'].includes(window.location.hostname)) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('/sw.js').catch(() => {});
+  });
+}
