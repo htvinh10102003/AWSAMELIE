@@ -80,7 +80,7 @@ export default function Login() {
       const from = location.state?.from;
       const validFrom = typeof from === 'string' && from.startsWith('/') && !from.startsWith('//') && from !== '/login' ? from : null;
       const isMobileDevice = /Mobi|Android|iPhone|iPad/i.test(navigator.userAgent);
-      navigate(validFrom || (isMobileDevice ? '/mobile' : '/admin'), { replace: true });
+      navigate(validFrom || (isMobileDevice ? '/mobile' : '/order-report-special'), { replace: true });
     }
     setLoading(false);
   };
@@ -106,7 +106,7 @@ export default function Login() {
     try {
       const { error } = await Promise.race([
         supabase.auth.resetPasswordForEmail(email, {
-          redirectTo: `${window.location.origin}/admin`,
+          redirectTo: `${window.location.origin}/order-report-special`,
         }),
         timeoutPromise,
       ]);
