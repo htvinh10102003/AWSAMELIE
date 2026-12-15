@@ -17,3 +17,11 @@ if ('serviceWorker' in navigator && !['localhost', '127.0.0.1'].includes(window.
     navigator.serviceWorker.register('/sw.js').catch(() => {});
   });
 }
+
+// File trang doi ten sau deploy: preload loi thi tu tai lai 1 lan.
+window.addEventListener('vite:preloadError', (event) => {
+  event.preventDefault();
+  import('./components/ChunkErrorBoundary').then((m) => {
+    if (!m.reloadOnceForChunkError()) window.location.reload();
+  }).catch(() => window.location.reload());
+});
