@@ -3519,8 +3519,15 @@ export default function OrderReport({ initialSpecialMode = false }) {
                                         // không vẽ dòng nào nên đơn "biến mất" khỏi bảng dù
                                         // tổng số + phân trang vẫn đếm nó.
                                         const rowsToRender = products.length > 0 ? products : [null];
+                                        const allocOrder = allocationStockById.get(order.id)?.order;
+                                        const shortQueue = [...(allocOrder?.debug_shortItems || [])];
+                                        const shortByIndex = rowsToRender.map((prod) => {
+                                            if (!prod) return undefined;
+                                            const qi = shortQueue.findIndex(i => i.name === prod.product_name);
+                                            return qi >= 0 ? shortQueue.splice(qi, 1)[0] : undefined;
+                                        });
                                         return rowsToRender.map((prod, index) => {
-                                            const shortItem = prod ? data.holding?.concat(data.outOfStock)?.find(o => o.id === order.id)?.debug_shortItems?.find(i => i.name === prod.product_name) : undefined;
+                                            const shortItem = shortByIndex[index];
 
                                             return (
                                                 <tr key={`${order.id}-${index}`} 
@@ -3644,13 +3651,28 @@ export default function OrderReport({ initialSpecialMode = false }) {
                                                     </td>
 
                                                     {/* Cột 8: Báo cáo đặc biệt luôn hiển thị tình trạng kho, báo cáo cũ giữ theo cột đã chọn */}
-                                                    {specialMode && index === 0 && (
-                                                        <td rowSpan={rowCount} className="py-4 px-5 align-top">
-                                                            {getStockBadge(order)}
+                                                    {specialMode && (
+                                                        <td className="py-3.5 px-5 align-top">
+                                                            {(() => {
+                                                                const info = getStockInfo(order);
+                                                                if (!prod) return <div className="bg-red-50 text-red-600 rounded px-2 py-1 text-xs font-bold border border-red-100 inline-flex items-center gap-1"><XCircle size={12} /> Thiếu sản phẩm</div>;
+                                                                if (info.key === 'printable' || ((info.key === 'holding' || info.key === 'outOfStock') && !shortItem)) {
+                                                                    return <div className="bg-green-50 text-green-700 rounded px-2 py-1 text-xs font-bold border border-green-100 inline-flex items-center gap-1"><CheckCircle size={12} /> Đủ</div>;
+                                                                }
+                                                                if (shortItem) {
+                                                                    return (
+                                                                        <div className="bg-red-50 text-red-600 rounded px-2 py-1 text-xs font-medium border border-red-100">
+                                                                            <div className="flex items-center gap-1 mb-0.5 font-bold"><XCircle size={12} /> Thiếu {shortItem.missing}</div>
+                                                                            <span className="text-slate-500">Cần {shortItem.req} • Đã giữ {shortItem.allocated} • Tồn {shortItem.remaining}</span>
+                                                                        </div>
+                                                                    );
+                                                                }
+                                                                return index === 0 ? getStockBadge(order) : null;
+                                                            })()}
                                                             {/* Chỉ đơn đủ hàng mới có ngày tồn, lấy từ dòng allocation
                                                                 (cùng giá trị printable_date như báo cáo cũ); không có
                                                                 ngày thì chỉ hiện badge kho, không đoán "Hôm nay". */}
-                                                            {getStockInfo(order).key === 'printable' && (() => {
+                                                            {index === 0 && getStockInfo(order).key === 'printable' && (() => {
                                                                 const agingDate = allocationStockById.get(order.id)?.order?.printable_date;
                                                                 return agingDate ? <div className="mt-1.5">{renderAgingBadge(agingDate)}</div> : null;
                                                             })()}
@@ -3667,7 +3689,7 @@ export default function OrderReport({ initialSpecialMode = false }) {
                                                                 </div>
                                                             ) : (
                                                                 <div className="text-green-600 text-xs font-medium flex items-center gap-1 bg-green-50 rounded px-2 py-1 border border-green-100">
-                                                                    <CheckCircle size={12} /> Giữ hàng
+                                                                    <CheckCircle size={12} /> Đủ
                                                                 </div>
                                                             )}
                                                         </td>
