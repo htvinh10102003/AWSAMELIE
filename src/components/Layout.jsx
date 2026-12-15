@@ -625,9 +625,9 @@ export default function Layout() {
       items: [
         {
           id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard,
-          matchRoutes: ['/', '/dashboard-', '/status-transitions'],
+          matchRoutes: ['/dashboard', '/dashboard-', '/status-transitions'],
           subItems: [
-            { path: '/', label: 'Đơn đi hàng ngày', icon: TrendingUp },
+            { path: '/dashboard', label: 'Đơn đi hàng ngày', icon: TrendingUp },
             { path: '/dashboard-returns', label: 'SL Đơn hoàn theo ngày', icon: BarChart2 },
             { path: '/dashboard-kpi', label: 'Tổng quan KPI tháng', icon: Target },
             { path: '/status-transitions', label: 'Tra cứu luân chuyển', icon: History }

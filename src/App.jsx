@@ -67,7 +67,8 @@ export default function App() {
         <Route path="/" element={<Layout />}>
 
           {/* 📊 TAB DASHBOARD (TỔNG QUAN) - Cụm featureId="dashboard" */}
-          <Route index element={
+          <Route index element={<Navigate to="/order-report-special" replace />} />
+          <Route path="dashboard" element={
             <FeatureGuard featureId="dashboard" subFeatureId="don_di_hang_ngay">
               <Dashboard />
             </FeatureGuard>
