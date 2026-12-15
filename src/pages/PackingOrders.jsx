@@ -30,7 +30,7 @@ function fmtTimeVN(iso) {
 }
 
 export default function PackingOrders({ embedded = false }) {
-  const [scanMode, setScanMode] = useState('carrier'); // 'carrier' | 'nhanhId'
+  const [scanMode, setScanMode] = useState('carrier'); // 'carrier' | 'nhanhId' | 'ecomId'
   const [input, setInput] = useState('');
   const [phase, setPhase] = useState('scanOrder'); // 'scanOrder' | 'packing'
   const [order, setOrder] = useState(null);
@@ -144,6 +144,15 @@ export default function PackingOrders({ embedded = false }) {
         const r = await supabase.from('orders').select(select).eq('id', code).order('created_at', { ascending: false }).limit(5);
         if (r.error) throw r.error;
         data = r.data;
+      } else if (st.scanMode === 'ecomId') {
+        const r = await supabase.from('orders').select(select).eq('ecom_order_id', code).order('created_at', { ascending: false }).limit(20);
+        if (r.error) throw r.error;
+        data = r.data;
+        if (!data || data.length === 0) {
+          const r2 = await supabase.from('orders').select(select).ilike('ecom_order_id', escapeLike(code)).order('created_at', { ascending: false }).limit(20);
+          if (r2.error) throw r2.error;
+          data = r2.data;
+        }
       } else {
         const r = await supabase.from('orders').select(select).eq('carrier_code', code).order('created_at', { ascending: false }).limit(20);
         if (r.error) throw r.error;
@@ -575,6 +584,7 @@ export default function PackingOrders({ embedded = false }) {
           >
             <option value="carrier">Mã vận đơn</option>
             <option value="nhanhId">ID đơn Nhanh</option>
+            <option value="ecomId">Mã đơn sàn</option>
           </select>
           <form
             onSubmit={(e) => { e.preventDefault(); if (phase === 'scanOrder') { enqueueCode(input); setInput(''); } }}
@@ -585,7 +595,7 @@ export default function PackingOrders({ embedded = false }) {
               value={input}
               onChange={(e) => setInput(e.target.value)}
               disabled={phase === 'packing'}
-              placeholder={scanMode === 'nhanhId' ? 'Nhập ID đơn Nhanh...' : 'Nhập mã vận đơn...'}
+              placeholder={scanMode === 'nhanhId' ? 'Nhập ID đơn Nhanh...' : scanMode === 'ecomId' ? 'Nhập mã đơn sàn...' : 'Nhập mã vận đơn...'}
               className="flex-1 min-w-0 text-lg font-medium border-2 border-slate-300 rounded-xl px-4 py-3.5 outline-none focus:border-emerald-600 disabled:bg-slate-50 disabled:text-slate-400"
               autoComplete="off"
               autoCapitalize="characters"
@@ -815,7 +825,7 @@ export default function PackingOrders({ embedded = false }) {
         onClose={() => setCameraOpen(false)}
         onCode={enqueueCode}
         feedback={banner}
-        title={phase === 'packing' ? 'Quét barcode sản phẩm' : scanMode === 'nhanhId' ? 'Quét ID đơn Nhanh' : 'Quét mã vận đơn'}
+        title={phase === 'packing' ? 'Quét barcode sản phẩm' : scanMode === 'nhanhId' ? 'Quét ID đơn Nhanh' : scanMode === 'ecomId' ? 'Quét mã đơn sàn' : 'Quét mã vận đơn'}
         hint={phase === 'packing' && order ? `Đơn ${order.carrier_code || order.id} · đã quét ${prog.done}/${prog.needed}` : 'Đưa mã vạch vào khung xanh'}
       />
     </div>
