@@ -224,10 +224,22 @@ ${schema}
     const permOk = act.type === "send_order" ? settings.permSendOrder : settings.permNhanhEdit;
     if (!permOk) return "Quyền này đang tắt trong cài đặt bot, chủ bot bật trong Admin thì tôi làm được";
     if (!allowed) return "Bạn không có quyền ra lệnh sửa/gửi đơn, chỉ chủ bot và người được cấp quyền mới dùng được";
-    if (!act.orderId) return "Thiếu mã đơn, bạn cho tôi mã đơn Nhanh nhé";
+    if (!act.orderId) return "Thiếu mã đơn, bạn cho tôi mã đơn nhé";
+    const code = String(act.orderId).trim();
+    const found = new Map<string, any>();
+    for (const col of ["id", "ecom_order_id", "carrier_code"]) {
+      const { data: rows } = await sb.from("orders").select("id,ecom_order_id,carrier_code,status").eq(col, code).limit(10);
+      for (const r of rows || []) found.set(String(r.id), r);
+    }
+    const matches = [...found.values()];
+    if (!matches.length) return `Không tìm thấy đơn ${code} trong hệ thống, kiểm tra lại mã nhé`;
+    if (matches.length > 1) return `Mã ${code} trùng ${matches.length} đơn (ID Nhanh: ${matches.map((m:any)=>m.id).join(", ")}), bạn cho tôi đúng ID Nhanh của đơn cần thao tác nhé`;
+    const ord = matches[0];
+    act.orderId = String(ord.id);
     await setSecret(sb, "zalo_pending_action", JSON.stringify({ chatId, fromId: askerId, action: act, at: Date.now() }));
-    const desc = act.type === "edit_note" ? `sửa ghi chú nội bộ đơn ${act.orderId} thành "${act.value}"` : act.type === "edit_status" ? `đổi trạng thái đơn ${act.orderId} sang ${STATUS_NAMES[Number(act.value)] || act.value}` : `gửi đơn ${act.orderId} sang hãng vận chuyển`;
-    return `Chuẩn bị ${desc}. Nhắc tên bot rồi gõ xacnhan để thực hiện, gõ huy để bỏ (hết hạn sau 5 phút)`;
+    const idLine = `${ord.ecom_order_id ? `mã sàn ${ord.ecom_order_id}, ` : ""}ID Nhanh ${ord.id}, trạng thái hiện tại ${STATUS_NAMES[Number(ord.status)] || ord.status}`;
+    const desc = act.type === "edit_note" ? `sửa ghi chú nội bộ thành "${act.value}"` : act.type === "edit_status" ? `đổi trạng thái sang ${STATUS_NAMES[Number(act.value)] || act.value}` : `gửi sang hãng vận chuyển`;
+    return `Chuẩn bị ${desc} cho đơn (${idLine}). Nhắc tên bot rồi gõ xacnhan để thực hiện, gõ huy để bỏ (hết hạn sau 5 phút)`;
   }
   let data = "";
   if (plan.tool === "sheet") data = await aiTool(sb, "sheet", String(plan.arg || ""));
@@ -337,6 +349,12 @@ serve(async (req) => {
             else {
               const act = pending.action;
               await setSecret(sb, "zalo_pending_action", "null");
+              const stNow = await getBotSettings(sb);
+              const ownerNow = await getSecret(sb, "zalo_owner_id");
+              const stillAllowed = (!!ownerNow && ownerNow === fromId) || (stNow.allowedUsers || []).includes(fromId);
+              const permNow = act.type === "send_order" ? stNow.permSendOrder : stNow.permNhanhEdit;
+              if (!permNow || !stillAllowed) await reply("Quyền đã bị tắt nên thao tác bị hủy, không thực hiện nữa");
+              else
               if (act.type === "edit_note") { await nhanhPos(sb, "/order/edit", { info: { id: Number(act.orderId), privateDescription: String(act.value || "") } }); await reply(`Đã sửa ghi chú nội bộ đơn ${act.orderId}`); }
               else if (act.type === "edit_status") { await nhanhPos(sb, "/order/edit", { info: { id: Number(act.orderId), status: Number(act.value) } }); await reply(`Đã đổi trạng thái đơn ${act.orderId} sang ${STATUS_NAMES[Number(act.value)] || act.value}`); }
               else if (act.type === "send_order") { const d = await nhanhPos(sb, "/order/sendcarrier", { orderId: Number(act.orderId) }); await reply(`Đã gửi đơn ${act.orderId} sang hãng${d.data?.carrierCode ? ", mã vận đơn " + d.data.carrierCode : ""}`); }
