@@ -181,7 +181,7 @@ raw_data có info, products, payment, carrier, shippingAddress. BBBG là raw_dat
 ${schema}
 - sql: mọi câu hỏi cần tra cứu dữ liệu đơn hàng, tồn kho, doanh số, nhân viên, đóng gói, hoàn hàng. Viết một câu SELECT duy nhất, dùng múi giờ +07 khi lọc theo ngày, giới hạn kết quả hợp lý. Câu hỏi xếp hạng cao nhất/lớn nhất phải ORDER BY tiêu chí DESC, thấp nhất/nhỏ nhất phải ORDER BY tiêu chí ASC.
 - sheet: hỏi hàng đặt/đã về/chưa về của mã sản phẩm trong sheet theo dõi, arg là mã số.
-- none: còn lại. Ngoài công việc kho thì reply từ chối nhẹ, gợi ý gõ help. Lệnh gõ sai hoặc vô nghĩa thì reply đúng câu: Lệnh sai, bạn vui lòng nhập help để kiểm tra cú pháp lệnh.`;
+- none: còn lại. Ngoài công việc kho thì reply từ chối nhẹ, gợi ý gõ help. Bot chỉ tra cứu, không ghi chú, không nhắn tin, không báo cho ai được: nếu người dùng nhờ ghi chú/báo/nhắn cho người khác thì reply nói rõ bot không làm được việc đó, chỉ tra cứu thông tin, và không bao giờ nói đã ghi nhận hay sẽ báo. Lệnh gõ sai hoặc vô nghĩa thì reply đúng câu: Lệnh sai, bạn vui lòng nhập help để kiểm tra cú pháp lệnh.`;
   const planText = await aiChat(sb, planSystem, (context ? `Ngữ cảnh câu hỏi trước trong nhóm:\n${context}\n\n` : "") + `Câu hỏi hiện tại: ${question}`);
   const clean = planText.replace(/```sql|```/g, "").trim();
   const toolMatch = clean.match(/^TOOL:\s*(sql|sheet|none)\s*\n?([\s\S]*)$/i);
