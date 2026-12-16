@@ -43,7 +43,7 @@ function isWarning(o: any, nowVn: Date) {
   if (nowVn.getUTCHours() < 12) return c.getTime() < startToday;
   return (same(c, nowVn) && c.getUTCHours() < 18) || c.getTime() < startToday;
 }
-async function report(sb: any, type: string, chatOverride = "") {
+async function report(sb: any, type: string, chatOverride = "", asker = "") {
   const token = await getSecret(sb, "zalo_bot_token"); const chatId = chatOverride || await getSecret(sb, "zalo_group_chat_id");
   if (!token) throw new Error("Chưa cài mã bot Zalo");
   if (!chatId) throw new Error("Chưa ghi mã nhóm Zalo (nhắc tên bot trong nhóm)");
@@ -60,7 +60,7 @@ async function report(sb: any, type: string, chatOverride = "") {
     }
     orders.forEach((o:any)=>{ if (confMap[String(o.id)]) o.confirmed_at = confMap[String(o.id)]; });
     const red = orders.filter((o:any)=>![40,43,59,60,61,71,72,74,58,63,64].includes(Number(o.status)) && isWarning(o, nowVn));
-    const n = await sendList(token, chatId, `Đơn quá hạn cần đi gấp ${hhmm} ${today}`, red.map((o:any)=>`- ${displayId(o)}${o.carrier_code?` | ${o.carrier_code}`:""}`));
+    const n = await sendList(token, chatId, `${asker}Đơn quá hạn cần đi gấp ${hhmm} ${today}`, red.map((o:any)=>`- ${displayId(o)}${o.carrier_code?` | ${o.carrier_code}`:""}`));
     return { type, count: red.length, messages: n };
   }
   if (type === "stale") {
@@ -70,7 +70,7 @@ async function report(sb: any, type: string, chatOverride = "") {
     const orders: any[] = [];
     for (let i=0;i<ids.length;i+=200){ const {data,error}=await sb.from("orders").select("id,carrier_code,status,sale_channel,ecom_order_id").in("id",ids.slice(i,i+200)); if(error) throw error; orders.push(...(data||[])); }
     const stale = orders.filter((o:any)=>o.carrier_code && [54,55,56,57,42].includes(Number(o.status)));
-    const n = await sendList(token, chatId, `Đơn có mã vận đơn, đủ hàng quá 1 ngày ${hhmm} ${today}`, stale.map((o:any)=>`- ${displayId(o)} | ${o.carrier_code}`));
+    const n = await sendList(token, chatId, `${asker}Đơn có mã vận đơn, đủ hàng quá 1 ngày ${hhmm} ${today}`, stale.map((o:any)=>`- ${displayId(o)} | ${o.carrier_code}`));
     return { type, count: stale.length, messages: n };
   }
   if (type === "summary") {
@@ -78,7 +78,7 @@ async function report(sb: any, type: string, chatOverride = "") {
     const packedRows = await fetchAll(sb, "orders", "id", (q:any)=>q.gte("packed_at",dayStart).lte("packed_at",dayEnd));
     const cancelled = printed.filter((o:any)=>[58,63,64].includes(Number(o.status))).length;
     const notPacked = printed.filter((o:any)=>![40,43,59,60,61,71,72,74,58,63,64].includes(Number(o.status))).length;
-    await sendZalo(token, chatId, `Tổng kết đơn ${today} lúc ${hhmm}\n- Đã đóng gói hôm nay: ${packedRows.length}\n- Chưa đóng gói, kho cần trả về: ${notPacked}\n- Bị hủy hôm nay: ${cancelled}\n- Đã in hôm nay: ${printed.length}`);
+    await sendZalo(token, chatId, `${asker}Tổng kết đơn ${today} lúc ${hhmm}\n- Đã đóng gói hôm nay: ${packedRows.length}\n- Chưa đóng gói, kho cần trả về: ${notPacked}\n- Bị hủy hôm nay: ${cancelled}\n- Đã in hôm nay: ${printed.length}`);
     return { type, packed: packedRows.length, notPacked, cancelled, printed: printed.length };
   }
   throw new Error("Loại báo cáo không hợp lệ");
@@ -110,17 +110,23 @@ serve(async (req) => {
         const parts = cmdIdx >= 0 ? allParts.slice(cmdIdx) : allParts;
         const cmdRaw = (parts[0] || "").toLowerCase().replace(/^\//, "");
         const cmd = cmdRaw === "checkdon" ? "check" : cmdRaw;
+        const askerName = String(msg.from?.display_name || "").trim();
+        const asker = askerName ? `${askerName}: ` : "";
+        const reply = (t: string) => sendZalo(token, String(chat.id), asker + t);
+        let typingTimer: number | undefined;
         try {
           if (["check","checkhang","kiemtra","baocao","thieuhang"].includes(cmd)) {
-            try { await fetch(`https://bot-api.zaloplatforms.com/bot${token}/sendChatAction`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ chat_id: String(chat.id), action: "typing" }) }); } catch {}
+            const pingTyping = () => { fetch(`https://bot-api.zaloplatforms.com/bot${token}/sendChatAction`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ chat_id: String(chat.id), action: "typing" }) }).catch(() => {}); };
+            pingTyping();
+            typingTimer = setInterval(pingTyping, 4000);
           }
           if (cmd === "check") {
             const code = parts[1] || "";
-            if (!code) await sendZalo(token, String(chat.id), "Dùng: check <mã đơn>");
+            if (!code) await reply("Dùng: check <mã đơn>");
             else {
               const { data: rows } = await sb.from("orders").select("id,sale_channel,ecom_order_id,carrier_code,order_products(product_name,quantity)").or(`id.eq.${/^\d+$/.test(code)?code:-1},ecom_order_id.eq.${code},carrier_code.eq.${code}`).limit(1);
               const o = rows?.[0];
-              if (!o) await sendZalo(token, String(chat.id), `Không tìm thấy đơn ${code}`);
+              if (!o) await reply(`Không tìm thấy đơn ${code}`);
               else {
                 // Chi liet ke san pham du hang theo phan bo ton kho
                 // (wms-allocation): san pham trong debug_shortItems la
@@ -140,12 +146,12 @@ serve(async (req) => {
                   if (qi >= 0) { queue.splice(qi, 1); return false; }
                   return true;
                 }).map((pr: any) => `${pr.product_name} x${pr.quantity}`);
-                await sendZalo(token, String(chat.id), `Đơn ${displayId(o)} đã có:\n${lines.length ? lines.join("\n") : "Chưa có sản phẩm nào đủ hàng"}`);
+                await reply(`Đơn ${displayId(o)} đã có:\n${lines.length ? lines.join("\n") : "Chưa có sản phẩm nào đủ hàng"}`);
               }
             }
           } else if (cmd === "checkhang") {
             const code = parts[1] || "";
-            if (!code) await sendZalo(token, String(chat.id), "Dùng: checkhang <mã hàng>");
+            if (!code) await reply("Dùng: checkhang <mã hàng>");
             else {
               const csvRes = await fetch("https://docs.google.com/spreadsheets/d/1qbCQQHRuxOCMYCH1mDbyfCTo9WmJpkeSpyIaMNFZBD0/export?format=csv&gid=0");
               const csv = await csvRes.text();
@@ -172,14 +178,14 @@ serve(async (req) => {
                 if (!groups.has(base)) groups.set(base, []);
                 groups.get(base)!.push(`-${size} đặt ${r[1] || 0}, đã về ${r[2] || 0}, chưa về ${r[3] || 0}`);
               }
-              if (groups.size === 0) await sendZalo(token, String(chat.id), `Không tìm thấy mã ${code} trong sheet theo dõi hàng`);
+              if (groups.size === 0) await reply(`Không tìm thấy mã ${code} trong sheet theo dõi hàng`);
               else {
                 const blocks = [...groups.entries()].map(([base, lines]) => `Mã ${base}\n${lines.join("\n")}`);
-                await sendZalo(token, String(chat.id), blocks.join("\n\n"));
+                await reply(blocks.join("\n\n"));
               }
             }
           } else if (cmd === "help") {
-            await sendZalo(token, String(chat.id), [
+            await reply([
               "Các lệnh của bot (nhắc tên bot rồi gõ lệnh):",
               "check <mã đơn> - sản phẩm đủ hàng của đơn",
               "checkhang <mã hàng> - hàng đặt/đã về/chưa về từ sheet, vd checkhang 685",
@@ -191,8 +197,8 @@ serve(async (req) => {
           } else if (cmd === "baocao") {
             const kind = (parts[1] || "").toLowerCase();
             const map: Record<string,string> = { quahan: "overdue", duhang: "stale", tongket: "summary" };
-            if (!map[kind]) await sendZalo(token, String(chat.id), "Dùng: baocao quahan | baocao duhang | baocao tongket");
-            else await report(sb, map[kind], String(chat.id));
+            if (!map[kind]) await reply("Dùng: baocao quahan | baocao duhang | baocao tongket");
+            else await report(sb, map[kind], String(chat.id), asker);
           } else if (cmd === "thieuhang") {
             const ar = await fetch(`${Deno.env.get("SUPABASE_URL")}/functions/v1/wms-allocation`, { method: "POST", headers: { Authorization: `Bearer ${Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")}`, "Content-Type": "application/json" }, body: "{}" });
             const alloc = await ar.json().catch(() => null);
@@ -207,8 +213,8 @@ serve(async (req) => {
               }
             }
             const sorted = [...agg.entries()].sort((a,b) => b[1].missing - a[1].missing).slice(0, 20);
-            if (!sorted.length) await sendZalo(token, String(chat.id), "Không có đơn nào quá 15 ngày còn thiếu hàng.");
-            else await sendZalo(token, String(chat.id), "Sản phẩm của đơn quá 15 ngày vẫn thiếu hàng (20 mục thiếu nhiều nhất):\n" + sorted.map(([name,v]) => `- ${name}: thiếu ${v.missing}, ${v.orders} đơn chờ`).join("\n"));
+            if (!sorted.length) await reply("Không có đơn nào quá 15 ngày còn thiếu hàng.");
+            else await reply("Sản phẩm của đơn quá 15 ngày vẫn thiếu hàng (20 mục thiếu nhiều nhất):\n" + sorted.map(([name,v]) => `- ${name}: thiếu ${v.missing}, ${v.orders} đơn chờ`).join("\n"));
           } else if (cmd === "kiemtra") {
             const args = parts.slice(1);
             let carrier: string | null = null; let untilDate: string | null = null;
@@ -219,17 +225,18 @@ serve(async (req) => {
             }
             const r = await fetch(`${Deno.env.get("SUPABASE_URL")}/functions/v1/nhanh-order-actions`, { method: "POST", headers: { apikey: Deno.env.get("SUPABASE_ANON_KEY") || "", Authorization: `Bearer ${Deno.env.get("SUPABASE_ANON_KEY") || ""}`, "Content-Type": "application/json" }, body: JSON.stringify({ action: "previewPrintRequest", secret: Deno.env.get("PRINT_REQUEST_SECRET") || "", channel: "both", limit: null, carrier, untilDate }) });
             const preview = await r.json().catch(() => null);
-            if (!preview?.success) await sendZalo(token, String(chat.id), `Không đếm được đơn đủ hàng: ${preview?.message || "lỗi không rõ"}`);
+            if (!preview?.success) await reply(`Không đếm được đơn đủ hàng: ${preview?.message || "lỗi không rõ"}`);
             else {
               const c = preview.counts || {};
               const lines = ["Đơn đủ hàng để in:", `Shopee: ${Number(c.shopee)||0} đơn Đã xác nhận`, `TikTok: ${Number(c.tiktok)||0} đơn Chờ khách xác nhận`, `Tổng: ${Number(c.total)||0} đơn`];
               if (carrier) lines.push(`ĐVVC: ${carrier}`);
               if (untilDate) lines.push(`Đến hết ngày ${untilDate.split("-").reverse().join("/")}`);
               (preview.warnings || []).forEach((w: string) => lines.push(`Lưu ý: ${w}`));
-              await sendZalo(token, String(chat.id), lines.join("\n"));
+              await reply(lines.join("\n"));
             }
           }
-        } catch (e) { try { await sendZalo(token, String(chat.id), "Lỗi xử lý lệnh: " + String((e as Error).message || e)); } catch {} }
+        } catch (e) { try { await reply("Lỗi xử lý lệnh: " + String((e as Error).message || e)); } catch {} }
+        finally { if (typingTimer !== undefined) clearInterval(typingTimer); }
       }
       return json({ ok: true });
     }
