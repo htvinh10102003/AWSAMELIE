@@ -42,8 +42,8 @@ function isWarning(o: any, nowVn: Date) {
   if (nowVn.getUTCHours() < 12) return same(c, yest);
   return (same(c, nowVn) && c.getUTCHours() < 14) || same(c, yest);
 }
-async function report(sb: any, type: string) {
-  const token = await getSecret(sb, "zalo_bot_token"); const chatId = await getSecret(sb, "zalo_group_chat_id");
+async function report(sb: any, type: string, chatOverride = "") {
+  const token = await getSecret(sb, "zalo_bot_token"); const chatId = chatOverride || await getSecret(sb, "zalo_group_chat_id");
   if (!token) throw new Error("Chưa cài mã bot Zalo");
   if (!chatId) throw new Error("Chưa ghi mã nhóm Zalo (nhắc tên bot trong nhóm)");
   const nowVn = vnNow(); const today = vnDateStr(nowVn);
@@ -98,7 +98,7 @@ serve(async (req) => {
       const token = await getSecret(sb, "zalo_bot_token");
       if (token && chat?.id && text) {
         const allParts = text.split(/\s+/).filter(Boolean);
-        const cmdIdx = allParts.findIndex((w) => ["check","checkdon","checkhang","kiemtra","/check","/kiemtra"].includes(w.toLowerCase()));
+        const cmdIdx = allParts.findIndex((w) => ["check","checkdon","checkhang","kiemtra","help","baocao","thieuhang","/check","/kiemtra","/help"].includes(w.toLowerCase()));
         const parts = cmdIdx >= 0 ? allParts.slice(cmdIdx) : allParts;
         const cmdRaw = (parts[0] || "").toLowerCase().replace(/^\//, "");
         const cmd = cmdRaw === "checkdon" ? "check" : cmdRaw;
@@ -167,6 +167,37 @@ serve(async (req) => {
                 await sendZalo(token, String(chat.id), blocks.join("\n\n"));
               }
             }
+          } else if (cmd === "help") {
+            await sendZalo(token, String(chat.id), [
+              "Các lệnh của bot (nhắc tên bot rồi gõ lệnh):",
+              "check <mã đơn> - sản phẩm đủ hàng của đơn",
+              "checkhang <mã hàng> - hàng đặt/đã về/chưa về từ sheet, vd checkhang 685",
+              "kiemtra [ĐVVC] [ngày] - đếm đơn đủ hàng để in",
+              "baocao quahan|duhang|tongket - gọi báo cáo ngay",
+              "thieuhang - sản phẩm của đơn quá 1 tháng vẫn thiếu hàng",
+              "help - danh sách lệnh này",
+            ].join("\n"));
+          } else if (cmd === "baocao") {
+            const kind = (parts[1] || "").toLowerCase();
+            const map: Record<string,string> = { quahan: "overdue", duhang: "stale", tongket: "summary" };
+            if (!map[kind]) await sendZalo(token, String(chat.id), "Dùng: baocao quahan | baocao duhang | baocao tongket");
+            else await report(sb, map[kind], String(chat.id));
+          } else if (cmd === "thieuhang") {
+            const ar = await fetch(`${Deno.env.get("SUPABASE_URL")}/functions/v1/wms-allocation`, { method: "POST", headers: { Authorization: `Bearer ${Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")}`, "Content-Type": "application/json" }, body: "{}" });
+            const alloc = await ar.json().catch(() => null);
+            const cutoff = Date.now() - 30*24*3600*1000;
+            const agg = new Map<string, { missing: number; orders: number }>();
+            for (const o of [...(alloc?.holding || []), ...(alloc?.outOfStock || [])]) {
+              if (new Date(o.created_at).getTime() > cutoff) continue;
+              for (const i of (o.debug_shortItems || [])) {
+                const cur = agg.get(i.name) || { missing: 0, orders: 0 };
+                cur.missing += Number(i.missing) || 0; cur.orders += 1;
+                agg.set(i.name, cur);
+              }
+            }
+            const sorted = [...agg.entries()].sort((a,b) => b[1].missing - a[1].missing).slice(0, 20);
+            if (!sorted.length) await sendZalo(token, String(chat.id), "Không có đơn nào quá 1 tháng còn thiếu hàng.");
+            else await sendZalo(token, String(chat.id), "Sản phẩm của đơn quá 1 tháng vẫn thiếu hàng (20 mục thiếu nhiều nhất):\n" + sorted.map(([name,v]) => `- ${name}: thiếu ${v.missing}, ${v.orders} đơn chờ`).join("\n"));
           } else if (cmd === "kiemtra") {
             const args = parts.slice(1);
             let carrier: string | null = null; let untilDate: string | null = null;
