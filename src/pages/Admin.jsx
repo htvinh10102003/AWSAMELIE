@@ -2491,6 +2491,12 @@ export default function Admin() {
                   <input type="password" value={groqKey} onChange={(e) => setGroqKey(e.target.value)} placeholder={zaloStatus?.groqConfigured ? 'Đã cài khóa Groq, dán để thay' : 'Dán khóa Groq API dự phòng'} className="flex-1 px-3 py-2.5 border border-slate-300 rounded-xl outline-none focus:border-slate-900 bg-white text-slate-900 text-sm" />
                   <button onClick={async () => { setZaloBusy(true); try { const { data, error } = await supabase.functions.invoke('zalo-notify', { body: { action: 'save_ai_keys', geminiKey: geminiKey.trim(), groqKey: groqKey.trim() } }); if (error) throw error; setGeminiKey(''); setGroqKey(''); setZaloMsg(data?.message || 'Đã lưu khóa AI.'); loadZaloStatus(); } catch (err) { setZaloMsg('Lỗi: ' + (err.message || err)); } finally { setZaloBusy(false); } }} disabled={zaloBusy} className="px-4 py-2.5 bg-slate-900 text-white text-sm font-bold rounded-xl hover:bg-slate-800 disabled:opacity-50">Lưu khóa AI</button>
                 </div>
+                <div className="flex flex-wrap items-center gap-2 max-w-3xl mt-2">
+                  <span className="text-sm font-bold text-slate-700">Chế độ chửi của trợ lý AI:</span>
+                  {[['off','Tắt'],['vui','Chửi vui'],['matday','Chửi mất dạy']].map(([mode,label]) => (
+                    <button key={mode} onClick={async () => { setZaloBusy(true); try { const { error } = await supabase.functions.invoke('zalo-notify', { body: { action: 'save_swearing', mode } }); if (error) throw error; setZaloMsg('Đã đặt chế độ chửi: ' + label); loadZaloStatus(); } catch (err) { setZaloMsg('Lỗi: ' + (err.message || err)); } finally { setZaloBusy(false); } }} disabled={zaloBusy} className={`px-4 py-2 text-sm font-bold rounded-xl border disabled:opacity-50 ${(zaloStatus?.swearing || 'off') === mode ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'}`}>{label}</button>
+                  ))}
+                </div>
               </div>
           </div>
           )}
