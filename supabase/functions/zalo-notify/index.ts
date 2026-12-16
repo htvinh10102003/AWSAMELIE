@@ -111,6 +111,9 @@ serve(async (req) => {
         const cmdRaw = (parts[0] || "").toLowerCase().replace(/^\//, "");
         const cmd = cmdRaw === "checkdon" ? "check" : cmdRaw;
         try {
+          if (["check","checkhang","kiemtra","baocao","thieuhang"].includes(cmd)) {
+            try { await fetch(`https://bot-api.zaloplatforms.com/bot${token}/sendChatAction`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ chat_id: String(chat.id), action: "typing" }) }); } catch {}
+          }
           if (cmd === "check") {
             const code = parts[1] || "";
             if (!code) await sendZalo(token, String(chat.id), "Dùng: check <mã đơn>");
@@ -182,7 +185,7 @@ serve(async (req) => {
               "checkhang <mã hàng> - hàng đặt/đã về/chưa về từ sheet, vd checkhang 685",
               "kiemtra [ĐVVC] [ngày] - đếm đơn đủ hàng để in",
               "baocao quahan|duhang|tongket - gọi báo cáo ngay",
-              "thieuhang - sản phẩm của đơn quá 1 tháng vẫn thiếu hàng",
+              "thieuhang - sản phẩm của đơn quá 15 ngày vẫn thiếu hàng",
               "help - danh sách lệnh này",
             ].join("\n"));
           } else if (cmd === "baocao") {
@@ -193,7 +196,7 @@ serve(async (req) => {
           } else if (cmd === "thieuhang") {
             const ar = await fetch(`${Deno.env.get("SUPABASE_URL")}/functions/v1/wms-allocation`, { method: "POST", headers: { Authorization: `Bearer ${Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")}`, "Content-Type": "application/json" }, body: "{}" });
             const alloc = await ar.json().catch(() => null);
-            const cutoff = Date.now() - 30*24*3600*1000;
+            const cutoff = Date.now() - 15*24*3600*1000;
             const agg = new Map<string, { missing: number; orders: number }>();
             for (const o of [...(alloc?.holding || []), ...(alloc?.outOfStock || [])]) {
               if (new Date(o.created_at).getTime() > cutoff) continue;
@@ -204,8 +207,8 @@ serve(async (req) => {
               }
             }
             const sorted = [...agg.entries()].sort((a,b) => b[1].missing - a[1].missing).slice(0, 20);
-            if (!sorted.length) await sendZalo(token, String(chat.id), "Không có đơn nào quá 1 tháng còn thiếu hàng.");
-            else await sendZalo(token, String(chat.id), "Sản phẩm của đơn quá 1 tháng vẫn thiếu hàng (20 mục thiếu nhiều nhất):\n" + sorted.map(([name,v]) => `- ${name}: thiếu ${v.missing}, ${v.orders} đơn chờ`).join("\n"));
+            if (!sorted.length) await sendZalo(token, String(chat.id), "Không có đơn nào quá 15 ngày còn thiếu hàng.");
+            else await sendZalo(token, String(chat.id), "Sản phẩm của đơn quá 15 ngày vẫn thiếu hàng (20 mục thiếu nhiều nhất):\n" + sorted.map(([name,v]) => `- ${name}: thiếu ${v.missing}, ${v.orders} đơn chờ`).join("\n"));
           } else if (cmd === "kiemtra") {
             const args = parts.slice(1);
             let carrier: string | null = null; let untilDate: string | null = null;
