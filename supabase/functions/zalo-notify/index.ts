@@ -125,7 +125,9 @@ serve(async (req) => {
         try {
           const blockedList: string[] = JSON.parse((await getSecret(sb, "zalo_blocked")) || "[]");
           const isBlocked = knownCmds.includes(cmd) && !!fromId && blockedList.includes(fromId);
-          if (isBlocked) {
+          if (cmdIdx < 0) {
+            await reply("Lệnh sai, bạn vui lòng nhập help để kiểm tra cú pháp lệnh");
+          } else if (isBlocked) {
             await reply("Bạn đã bị block");
           } else if (cmd === "toilachu") {
             const ownerId = await getSecret(sb, "zalo_owner_id");
