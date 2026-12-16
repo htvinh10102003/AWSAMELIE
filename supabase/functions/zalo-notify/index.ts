@@ -163,7 +163,7 @@ async function aiTool(sb: any, tool: string, arg: string): Promise<string> {
   }
   return "";
 }
-async function aiAnswer(sb: any, question: string): Promise<string> {
+async function aiAnswer(sb: any, question: string, context = ""): Promise<string> {
   const today = vnDateStr(vnNow());
   const schema = `Hôm nay ${today} (giờ Việt Nam). Bảng public chính:
 - orders(id, depot_id, created_by_name, created_at, updated_at, description, private_description, status, handover_ids, sale_channel, traffic_source, carrier_name, carrier_code, packed_at, packed_by_name, printed_at, ecom_order_id, raw_data jsonb)
@@ -182,7 +182,7 @@ ${schema}
 - sql: mọi câu hỏi cần tra cứu dữ liệu đơn hàng, tồn kho, doanh số, nhân viên, đóng gói, hoàn hàng. Viết một câu SELECT duy nhất, dùng múi giờ +07 khi lọc theo ngày, giới hạn kết quả hợp lý. Câu hỏi xếp hạng cao nhất/lớn nhất phải ORDER BY tiêu chí DESC, thấp nhất/nhỏ nhất phải ORDER BY tiêu chí ASC.
 - sheet: hỏi hàng đặt/đã về/chưa về của mã sản phẩm trong sheet theo dõi, arg là mã số.
 - none: còn lại. Ngoài công việc kho thì reply từ chối nhẹ, gợi ý gõ help. Lệnh gõ sai hoặc vô nghĩa thì reply đúng câu: Lệnh sai, bạn vui lòng nhập help để kiểm tra cú pháp lệnh.`;
-  const planText = await aiChat(sb, planSystem, question);
+  const planText = await aiChat(sb, planSystem, (context ? `Ngữ cảnh câu hỏi trước trong nhóm:\n${context}\n\n` : "") + `Câu hỏi hiện tại: ${question}`);
   const clean = planText.replace(/```sql|```/g, "").trim();
   const toolMatch = clean.match(/^TOOL:\s*(sql|sheet|none)\s*\n?([\s\S]*)$/i);
   let plan: any = {};
@@ -278,7 +278,10 @@ serve(async (req) => {
                 const pingTyping = () => { fetch(`https://bot-api.zaloplatforms.com/bot${token}/sendChatAction`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ chat_id: String(chat.id), action: "typing" }) }).catch(() => {}); };
                 pingTyping(); typingTimer = setInterval(pingTyping, 4000);
                 const question = text.replace(/@Bot WMS Announcement/gi, "").trim();
-                const answer = await aiAnswer(sb, question);
+                const ctxAll = JSON.parse((await getSecret(sb, "zalo_ai_context")) || "{}");
+                const answer = await aiAnswer(sb, question, ctxAll[String(chat.id)] || "");
+                ctxAll[String(chat.id)] = `Hỏi: ${question}\nĐáp: ${answer}`.slice(0, 1500);
+                await setSecret(sb, "zalo_ai_context", JSON.stringify(ctxAll));
                 usage.counts[fromId] = used + 1;
                 await setSecret(sb, "zalo_ai_usage", JSON.stringify(usage));
                 await reply(answer);
