@@ -214,6 +214,8 @@ export const PERMISSIONS = [
   { id: 'users.manage_accounts', group: 'Tác vụ', label: 'Quản lý tài khoản (sửa / xóa / khóa / đá ra)' },
   { id: 'products.view_cost', group: 'Tác vụ', label: 'Xem giá nhập / giá vốn sản phẩm' },
   { id: 'returns.check_delete', group: 'Tác vụ', label: 'Xóa biên bản kiểm tra hoàn / xem toàn bộ lịch sử phiên' },
+  { id: 'admin.zalo_bot', group: 'Tác vụ', label: 'Cài đặt bot Zalo & trợ lý AI' },
+  { id: 'admin.maintenance_recovery', group: 'Tác vụ', label: 'Tạo mã khôi phục bảo trì' },
   { id: 'owner.change_owner', group: 'Tác vụ', label: 'Owner: Đổi chủ sở hữu' },
   { id: 'owner.grant_owner_manager', group: 'Tác vụ', label: 'Owner: Cấp / thu hồi vai trò Owner & Manager' },
   { id: 'owner.view_rotate_secrets', group: 'Tác vụ', label: 'Owner: Xem / xoay secret Nhanh.vn' },
@@ -270,7 +272,7 @@ const OWNER_ONLY_IDS = ['owner.change_owner', 'owner.grant_owner_manager', 'owne
 
 // Quyền chỉ cấp lẻ theo từng tài khoản (Owner tick trong màn Phân quyền),
 // KHÔNG nằm trong gói mặc định của bất kỳ vai trò nào (kể cả Manager).
-const PER_ACCOUNT_ONLY_IDS = ['page.print_orders.bao_cao_dac_biet', 'orders.create', 'admin.db_cleanup', 'orders.print_sort_product', 'orders.print_insert_location', 'products.view_cost'];
+const PER_ACCOUNT_ONLY_IDS = ['page.print_orders.bao_cao_dac_biet', 'orders.create', 'admin.db_cleanup', 'orders.print_sort_product', 'orders.print_insert_location', 'products.view_cost', 'admin.zalo_bot', 'admin.maintenance_recovery'];
 
 const ALL_PERMISSION_IDS = PERMISSIONS.map((p) => p.id);
 

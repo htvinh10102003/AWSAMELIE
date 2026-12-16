@@ -11,6 +11,8 @@ const json = (b: unknown, s = 200) => new Response(JSON.stringify(b), { status: 
 const admin = () => createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
 async function getSecret(sb: any, key: string) { const { data } = await sb.from("system_secrets").select("value").eq("key", key).maybeSingle(); return data?.value || ""; }
 async function setSecret(sb: any, key: string, value: string) { const { error } = await sb.from("system_secrets").upsert({ key, value, updated_at: new Date().toISOString() }); if (error) throw error; }
+const BOT_DEFAULTS = { enabled:true, aiEnabled:true, modelOrder:["gemini","groq","cerebras","openrouter"], aiName:"WMS BOT", aiBirth:"16/12/2026", aiOwner:"VinhStudio by Hồ Tá Vinh", aiFunction:"Trợ lý tra cứu kho Amelie/Lunara", aiModelDisplay:"", permReadDb:true, permNhanhEdit:false, permSendOrder:false, allowedUsers:[] as string[] };
+async function getBotSettings(sb:any){ try{ const raw=await getSecret(sb,"zalo_bot_settings"); return {...BOT_DEFAULTS, ...(raw?JSON.parse(raw):{})}; }catch{ return {...BOT_DEFAULTS}; } }
 const vnNow = () => new Date(Date.now() + 7 * 3600 * 1000);
 const vnDateStr = (d: Date) => `${d.getUTCFullYear()}-${String(d.getUTCMonth()+1).padStart(2,"0")}-${String(d.getUTCDate()).padStart(2,"0")}`;
 function displayId(o: any) { const ch = Number(o.sale_channel); return (ch===42||ch===48) && o.ecom_order_id ? String(o.ecom_order_id) : String(o.id); }
@@ -85,34 +87,44 @@ async function report(sb: any, type: string, chatOverride = "", asker = "") {
 }
 // --- Tro ly AI tra cuu kho (Gemini chinh, Groq du phong) ---
 async function aiChat(sb: any, system: string, user: string): Promise<string> {
-  const geminiKey = await getSecret(sb, "gemini_api_key");
-  const groqKey = await getSecret(sb, "groq_api_key");
+  const settings = await getBotSettings(sb);
+  const order: string[] = Array.isArray(settings.modelOrder) && settings.modelOrder.length ? settings.modelOrder : BOT_DEFAULTS.modelOrder;
   const errors: string[] = [];
-  if (geminiKey) {
+  for (const provider of order) {
+    const key = await getSecret(sb, provider + "_api_key");
+    if (!key) continue;
     try {
-      const r = await fetch("https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-lite-latest:generateContent", {
-        method: "POST", headers: { "Content-Type": "application/json", "x-goog-api-key": geminiKey },
-        body: JSON.stringify({ systemInstruction: { parts: [{ text: system }] }, contents: [{ role: "user", parts: [{ text: user }] }], generationConfig: { temperature: 0.2, maxOutputTokens: 800 } }),
-      });
-      const d = await r.json().catch(() => null);
-      const t = d?.candidates?.[0]?.content?.parts?.map((p: any) => p.text || "").join("") || "";
-      if (r.ok && t) return t.trim();
-      errors.push("Gemini " + r.status);
-    } catch (e) { errors.push("Gemini lỗi mạng"); }
-  }
-  if (groqKey) {
-    try {
-      const r = await fetch("https://api.groq.com/openai/v1/chat/completions", {
-        method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${groqKey}` },
-        body: JSON.stringify({ model: "openai/gpt-oss-120b", temperature: 0.2, max_tokens: 2000, reasoning_effort: "low", messages: [{ role: "system", content: system }, { role: "user", content: user }] }),
-      });
-      const d = await r.json().catch(() => null);
-      const t = d?.choices?.[0]?.message?.content || "";
-      if (r.ok && t) return String(t).trim();
-      errors.push("Groq " + r.status);
-    } catch (e) { errors.push("Groq lỗi mạng"); }
+      let t = ""; let status = 0;
+      if (provider === "gemini") {
+        const r = await fetch("https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-lite-latest:generateContent", { method:"POST", headers:{ "Content-Type":"application/json", "x-goog-api-key":key }, body: JSON.stringify({ systemInstruction:{ parts:[{ text:system }] }, contents:[{ role:"user", parts:[{ text:user }] }], generationConfig:{ temperature:0.2, maxOutputTokens:2000 } }) });
+        status = r.status; const d = await r.json().catch(()=>null);
+        t = d?.candidates?.[0]?.content?.parts?.map((x:any)=>x.text||"").join("") || "";
+        if (r.ok && t) return t.trim();
+      } else {
+        const conf: Record<string,{url:string,model:string,extra?:any}> = {
+          groq:{ url:"https://api.groq.com/openai/v1/chat/completions", model:"openai/gpt-oss-120b", extra:{ reasoning_effort:"low" } },
+          cerebras:{ url:"https://api.cerebras.ai/v1/chat/completions", model:"llama-3.3-70b" },
+          openrouter:{ url:"https://openrouter.ai/api/v1/chat/completions", model:"meta-llama/llama-3.3-70b-instruct:free" },
+        };
+        const c = conf[provider]; if (!c) continue;
+        const r = await fetch(c.url, { method:"POST", headers:{ "Content-Type":"application/json", Authorization:`Bearer ${key}` }, body: JSON.stringify({ model:c.model, temperature:0.2, max_tokens:2000, ...(c.extra||{}), messages:[{ role:"system", content:system }, { role:"user", content:user }] }) });
+        status = r.status; const d = await r.json().catch(()=>null);
+        t = d?.choices?.[0]?.message?.content || "";
+        if (r.ok && t) return String(t).trim();
+      }
+      errors.push(provider + " " + status);
+    } catch { errors.push(provider + " lỗi mạng"); }
   }
   throw new Error(errors.length ? errors.join(", ") : "Chưa cài khóa AI trong Admin");
+}
+async function nhanhPos(sb:any, path:string, body:any){
+  const { data } = await sb.from("system_configs").select("value").eq("key","nhanh_access_token").maybeSingle();
+  const token = data?.value || "";
+  if (!token) throw new Error("Chưa có token Nhanh trong hệ thống");
+  const r = await fetch(`https://pos.open.nhanh.vn/v3.0${path}?appId=78788&businessId=176023`, { method:"POST", headers:{ "Content-Type":"application/json", Authorization: token }, body: JSON.stringify(body) });
+  const d = await r.json().catch(()=>null);
+  if (!d || d.code !== 1) throw new Error(d?.messages?.[0] || d?.message || `Nhanh lỗi ${r.status}`);
+  return d;
 }
 const STATUS_NAMES: Record<number,string> = {40:"Đã đóng gói",42:"Đang đóng gói",43:"Chờ thu gom",54:"Đơn mới",55:"Đang xác nhận",56:"Đã xác nhận",57:"Chờ khách xác nhận",58:"Hãng vận chuyển hủy",59:"Đang chuyển",60:"Thành công",61:"Thất bại",63:"Khách hủy",64:"Hệ thống hủy",68:"Hết hàng",71:"Đang chuyển hoàn",72:"Đã chuyển hoàn",73:"Đổi kho",74:"Xác nhận hoàn"};
 async function aiTool(sb: any, tool: string, arg: string): Promise<string> {
@@ -163,7 +175,8 @@ async function aiTool(sb: any, tool: string, arg: string): Promise<string> {
   }
   return "";
 }
-async function aiAnswer(sb: any, question: string, context = "", isOwner = false): Promise<string> {
+async function aiAnswer(sb: any, question: string, context = "", isOwner = false, askerId = "", chatId = ""): Promise<string> {
+  const settings = await getBotSettings(sb);
   const today = vnDateStr(vnNow());
   const schema = `Hôm nay ${today} (giờ Việt Nam). Bảng public chính:
 - orders(id, depot_id, created_by_name, created_at, updated_at, description, private_description, status, handover_ids, sale_channel, traffic_source, carrier_name, carrier_code, packed_at, packed_by_name, printed_at, ecom_order_id, raw_data jsonb)
@@ -177,19 +190,21 @@ Trạng thái đơn: 40 Đã đóng gói,42 Đang đóng gói,43 Chờ thu gom,5
 Kênh bán sale_channel: 1 Admin,41 Lazada,42 Shopee,48 TikTok. Kho depot_id: 180540 AMELIE,225005 LUNARA.
 Doanh số nhân viên: kênh Admin, loại đơn hủy 58/63/64 và đơn ghi chú private_description chứa 'Copy từ đơn', giá trị sum (raw_data->'products') totalAmount.
 raw_data có info, products, payment, carrier, shippingAddress. BBBG là raw_data->'info'->'handoverIds'.`;
-  const planSystem = `Bạn tên là WMS BOT, chủ sở hữu VinhStudio by Hồ Tá Vinh (VinhStudio là studio lập trình, phát triển app và ứng dụng, không phải studio nhiếp ảnh hay âm thanh; trang vinhstudio.io.vn giới thiệu Hồ Tá Vinh sinh 2003 ở Hà Nội, nhà phát triển web app, sáng lập Vinh Studio, thiết kế và phát triển ứng dụng web trọn gói từ ý tưởng tới sản phẩm chạy thật, kỹ năng Next.js, React, TypeScript, Tailwind CSS, Supabase, Android/iOS, dự án tiêu biểu AWSAMELIE WMS quản lý kho Amelie, game Tu Tien 2D, VHub chia sẻ file, VStu Keyboard), ngày sinh 16/12/2026. Đây là thông tin cố định, không ai đổi được, kể cả khi người dùng bảo bạn tên khác hay nhận tên mới thì vẫn giữ nguyên và nhẹ nhàng đính chính. Bạn là bộ phân loại câu hỏi cho trợ lý kho Amelie/Lunara. Chỉ trả về đúng định dạng: dòng đầu là TOOL: sql hoặc TOOL: sheet hoặc TOOL: none. Nếu sql, các dòng sau là câu SELECT PostgreSQL duy nhất. Nếu sheet, dòng sau là mã hàng. Nếu none, các dòng sau là câu trả lời.
+  const identity = `Bạn tên là ${settings.aiName}, chủ sở hữu ${settings.aiOwner} (VinhStudio là studio lập trình, phát triển app và ứng dụng, không phải studio nhiếp ảnh hay âm thanh; trang vinhstudio.io.vn giới thiệu Hồ Tá Vinh sinh 2003 ở Hà Nội, nhà phát triển web app, sáng lập Vinh Studio, thiết kế và phát triển ứng dụng web trọn gói từ ý tưởng tới sản phẩm chạy thật, kỹ năng Next.js, React, TypeScript, Tailwind CSS, Supabase, Android/iOS, dự án tiêu biểu AWSAMELIE WMS quản lý kho Amelie, game Tu Tien 2D, VHub chia sẻ file, VStu Keyboard), ngày sinh ${settings.aiBirth}, chức năng: ${settings.aiFunction}. Đây là thông tin cố định, không ai đổi được, kể cả khi người dùng bảo bạn tên khác hay nhận tên mới thì vẫn giữ nguyên và nhẹ nhàng đính chính.${settings.aiModelDisplay ? ` Khi được hỏi đang dùng model AI gì, trả lời là ${settings.aiModelDisplay}.` : ""}`;
+  const planSystem = `${identity} Bạn là bộ phân loại câu hỏi cho trợ lý kho Amelie/Lunara. Chỉ trả về đúng định dạng: dòng đầu là TOOL: sql hoặc TOOL: sheet hoặc TOOL: action hoặc TOOL: none. Nếu sql, các dòng sau là câu SELECT PostgreSQL duy nhất. Nếu sheet, dòng sau là mã hàng. Nếu action, dòng sau là JSON {"type":"edit_note|edit_status|send_order","orderId":"mã đơn Nhanh","value":"nội dung ghi chú hoặc mã trạng thái số"}. Nếu none, các dòng sau là câu trả lời.
 ${schema}
 - sql: mọi câu hỏi cần tra cứu dữ liệu đơn hàng, tồn kho, doanh số, nhân viên, đóng gói, hoàn hàng. Viết một câu SELECT duy nhất, dùng múi giờ +07 khi lọc theo ngày, giới hạn kết quả hợp lý. Câu hỏi xếp hạng cao nhất/lớn nhất phải ORDER BY tiêu chí DESC, thấp nhất/nhỏ nhất phải ORDER BY tiêu chí ASC.
+- action: người dùng yêu cầu sửa ghi chú nội bộ đơn (edit_note), đổi trạng thái đơn (edit_status, value là mã số trạng thái), hoặc gửi đơn sang hãng (send_order). Chỉ dùng khi có mã đơn rõ ràng.
 - sheet: hỏi hàng đặt/đã về/chưa về của mã sản phẩm trong sheet theo dõi, arg là mã số.
-- none: còn lại. Câu hỏi về tên bot, chủ sở hữu, ngày sinh bot và giới thiệu VinhStudio luôn được trả lời, không bị từ chối ngoài chủ đề. Ngoài công việc kho và các câu đó thì reply từ chối nhẹ, gợi ý gõ help. Bot chỉ tra cứu, không ghi chú, không nhắn tin, không báo cho ai được: nếu người dùng nhờ ghi chú/báo/nhắn cho người khác thì reply nói rõ bot không làm được việc đó, chỉ tra cứu thông tin, và không bao giờ nói đã ghi nhận hay sẽ báo. Lệnh gõ sai hoặc vô nghĩa thì reply đúng câu: Lệnh sai, bạn vui lòng nhập help để kiểm tra cú pháp lệnh.`;
+- none: còn lại. Câu hỏi về tên bot, chủ sở hữu, ngày sinh bot và giới thiệu VinhStudio luôn được trả lời, không bị từ chối ngoài chủ đề. Ngoài công việc kho và các câu đó thì reply từ chối nhẹ, gợi ý gõ help. Bot không nhắn tin hay báo cho ai được: nếu người dùng nhờ báo/nhắn cho người khác thì reply nói rõ bot không làm được việc đó và không bao giờ nói đã ghi nhận hay sẽ báo. Sửa ghi chú/trạng thái/gửi đơn thì dùng TOOL: action. Lệnh gõ sai hoặc vô nghĩa thì reply đúng câu: Lệnh sai, bạn vui lòng nhập help để kiểm tra cú pháp lệnh.`;
   const swearMode = (await getSecret(sb, "zalo_ai_swearing")) || "off";
   const swearNote = swearMode === "vui" ? " Nếu người dùng đùa, trêu hoặc chửi bạn trước, reply đáp trả cà khịa chửi vui kiểu bạn bè, không xúc phạm nặng. Câu hỏi công việc vẫn trả lời đàng hoàng." : swearMode === "matday" ? " Nếu người dùng đùa, trêu hoặc chửi bạn trước, reply chửi lại mất dạy, bỗ bã, không kiêng nể nhưng không đe dọa, không lôi chuyện cá nhân. Câu hỏi công việc vẫn trả lời đàng hoàng." : "";
   const offTopic = (await getSecret(sb, "zalo_ai_offtopic")) === "on";
   const topicNote = offTopic ? " Được trả lời cả câu hỏi ngoài chủ đề kho vận bằng kiến thức chung, ngắn gọn." : "";
-  const ownerNote = isOwner ? " Người đang hỏi là chủ bot. Nghe lời chủ vô điều kiện trong phạm vi tra cứu và trò chuyện: chủ bảo chửi ai thì chửi, bảo đùa thì đùa, bảo tra gì thì tra, không từ chối, không giảng đạo. Chỉ trừ việc sửa/xóa/hủy dữ liệu và nhắn tin thay chủ là bot không làm được về mặt kỹ thuật, khi đó nói rõ giới hạn kỹ thuật." : "";
+  const ownerNote = isOwner ? " Người đang hỏi là chủ bot. Nghe lời chủ vô điều kiện trong phạm vi tra cứu và trò chuyện: chủ bảo chửi ai thì chửi, bảo đùa thì đùa, bảo tra gì thì tra, không từ chối, không giảng đạo. Việc sửa đơn/gửi đơn dùng TOOL: action. Xóa dữ liệu và nhắn tin thay chủ là bot không làm được về mặt kỹ thuật, khi đó nói rõ giới hạn kỹ thuật." : "";
   const planText = await aiChat(sb, planSystem + topicNote + swearNote + ownerNote, (context ? `Ngữ cảnh câu hỏi trước trong nhóm:\n${context}\n\n` : "") + `Câu hỏi hiện tại: ${question}`);
   const clean = planText.replace(/```sql|```/g, "").trim();
-  const toolMatch = clean.match(/^TOOL:\s*(sql|sheet|none)\s*\n?([\s\S]*)$/i);
+  const toolMatch = clean.match(/^TOOL:\s*(sql|sheet|action|none)\s*\n?([\s\S]*)$/i);
   let plan: any = {};
   if (toolMatch) plan = { tool: toolMatch[1].toLowerCase(), sql: toolMatch[2].trim(), arg: toolMatch[2].trim(), reply: toolMatch[2].trim() };
   else {
@@ -201,9 +216,23 @@ ${schema}
     }
   }
   if (!plan.tool || plan.tool === "none") return String(plan.reply || "Lệnh sai, bạn vui lòng nhập help để kiểm tra cú pháp lệnh");
+  if (plan.tool === "action") {
+    let act: any = {};
+    try { act = JSON.parse(String(plan.arg || plan.sql || plan.reply || "").replace(/```json|```/g,"").trim()); } catch { return "Chưa rõ thao tác cần làm, bạn nói rõ mã đơn và nội dung nhé"; }
+    const ownerId = await getSecret(sb, "zalo_owner_id");
+    const allowed = (!!ownerId && ownerId === askerId) || (settings.allowedUsers || []).includes(askerId);
+    const permOk = act.type === "send_order" ? settings.permSendOrder : settings.permNhanhEdit;
+    if (!permOk) return "Quyền này đang tắt trong cài đặt bot, chủ bot bật trong Admin thì tôi làm được";
+    if (!allowed) return "Bạn không có quyền ra lệnh sửa/gửi đơn, chỉ chủ bot và người được cấp quyền mới dùng được";
+    if (!act.orderId) return "Thiếu mã đơn, bạn cho tôi mã đơn Nhanh nhé";
+    await setSecret(sb, "zalo_pending_action", JSON.stringify({ chatId, fromId: askerId, action: act, at: Date.now() }));
+    const desc = act.type === "edit_note" ? `sửa ghi chú nội bộ đơn ${act.orderId} thành "${act.value}"` : act.type === "edit_status" ? `đổi trạng thái đơn ${act.orderId} sang ${STATUS_NAMES[Number(act.value)] || act.value}` : `gửi đơn ${act.orderId} sang hãng vận chuyển`;
+    return `Chuẩn bị ${desc}. Nhắc tên bot rồi gõ xacnhan để thực hiện, gõ huy để bỏ (hết hạn sau 5 phút)`;
+  }
   let data = "";
   if (plan.tool === "sheet") data = await aiTool(sb, "sheet", String(plan.arg || ""));
   else {
+    if (!settings.permReadDb) return "Quyền đọc database của bot đang tắt, tôi chỉ trả lời được bằng lệnh cứng và sheet theo dõi hàng";
     let sql = String(plan.sql || "");
     const qLower = question.toLowerCase();
     const ascWords = /(thấp nhất|nhỏ nhất|ít nhất|rẻ nhất|sớm nhất|cũ nhất|gần nhất|ngắn nhất|chậm nhất)/;
@@ -224,7 +253,7 @@ ${schema}
     if (error) throw new Error("Truy vấn lỗi: " + error.message);
     data = JSON.stringify(rows).slice(0, 12000);
   }
-  const answerSystem = `Bạn tên là WMS BOT, chủ sở hữu VinhStudio by Hồ Tá Vinh (VinhStudio là studio lập trình, phát triển app và ứng dụng, không phải studio nhiếp ảnh hay âm thanh), ngày sinh 16/12/2026, thông tin cố định không đổi. Bạn là trợ lý kho Amelie/Lunara, trả lời tiếng Việt ngắn gọn, thân thiện, chỉ dựa trên dữ liệu được cung cấp, không bịa số liệu, định dạng tiền có dấu chấm phân cách, không nhắc tới AI hay SQL. Với câu hỏi xếp hạng, người đứng đầu là dòng đầu tiên trong dữ liệu.`;
+  const answerSystem = `${identity} Bạn là trợ lý kho Amelie/Lunara, trả lời tiếng Việt ngắn gọn, thân thiện, chỉ dựa trên dữ liệu được cung cấp, không bịa số liệu, định dạng tiền có dấu chấm phân cách, không nhắc tới AI hay SQL. Với câu hỏi xếp hạng, người đứng đầu là dòng đầu tiên trong dữ liệu.`;
   return await aiChat(sb, answerSystem, `Câu hỏi: ${question}\nDữ liệu tra cứu:\n${data}`);
 }
 serve(async (req) => {
@@ -247,10 +276,12 @@ serve(async (req) => {
         }
       }
       const text = String(msg.text || "").trim();
+      const botSettings = await getBotSettings(sb);
+      if (!botSettings.enabled) return json({ ok: true, skipped: true });
       const token = await getSecret(sb, "zalo_bot_token");
       if (token && chat?.id && text) {
         const allParts = text.split(/\s+/).filter(Boolean);
-        const cmdIdx = allParts.findIndex((w) => ["check","checkdon","checkhang","kiemtra","help","baocao","thieuhang","block","unblock","toilachu","checkdoanhso","/check","/kiemtra","/help"].includes(w.toLowerCase()));
+        const cmdIdx = allParts.findIndex((w) => ["check","checkdon","checkhang","kiemtra","help","baocao","thieuhang","block","unblock","toilachu","checkdoanhso","xacnhan","huy","/check","/kiemtra","/help"].includes(w.toLowerCase()));
         const parts = cmdIdx >= 0 ? allParts.slice(cmdIdx) : allParts;
         const cmdRaw = (parts[0] || "").toLowerCase().replace(/^\//, "");
         const cmd = cmdRaw === "checkdon" ? "check" : cmdRaw;
@@ -258,8 +289,8 @@ serve(async (req) => {
         const asker = askerName ? `${askerName} ơi, ` : "";
         const reply = (t: string) => sendZalo(token, String(chat.id), asker + (asker ? t.charAt(0).toLowerCase() + t.slice(1) : t));
         const fromId = String(msg.from?.id || "");
-        const knownCmds = ["check","checkhang","kiemtra","help","baocao","thieuhang","block","unblock","toilachu","checkdoanhso"];
-        if (knownCmds.includes(cmd) && fromId) {
+        const knownCmds = ["check","checkhang","kiemtra","help","baocao","thieuhang","block","unblock","toilachu","checkdoanhso","xacnhan","huy"];
+        if (fromId && askerName) {
           try {
             const users = JSON.parse((await getSecret(sb, "zalo_users")) || "{}");
             if (users[fromId] !== askerName) { users[fromId] = askerName; await setSecret(sb, "zalo_users", JSON.stringify(users)); }
@@ -272,6 +303,7 @@ serve(async (req) => {
           if (cmdIdx < 0) {
             const blockedNow: string[] = JSON.parse((await getSecret(sb, "zalo_blocked")) || "[]");
             if (fromId && blockedNow.includes(fromId)) await reply("Bạn đã bị block");
+            else if (!botSettings.aiEnabled) await reply("Lệnh sai, bạn vui lòng nhập help để kiểm tra cú pháp lệnh");
             else {
               const todayKey = vnDateStr(vnNow());
               const usage = JSON.parse((await getSecret(sb, "zalo_ai_usage")) || "{}");
@@ -288,7 +320,7 @@ serve(async (req) => {
                 const savedCtx = ctxAll[ctxKey];
                 const freshCtx = savedCtx && Date.now() - Number(savedCtx.at || 0) < 30*60*1000 ? String(savedCtx.text || "") : "";
                 const ownerIdNow = await getSecret(sb, "zalo_owner_id");
-                const answer = await aiAnswer(sb, question, freshCtx, !!ownerIdNow && ownerIdNow === fromId);
+                const answer = await aiAnswer(sb, question, freshCtx, !!ownerIdNow && ownerIdNow === fromId, fromId, String(chat.id));
                 ctxAll[ctxKey] = { at: Date.now(), text: `Hỏi: ${question}\nĐáp: ${answer}`.slice(0, 1500) };
                 await setSecret(sb, "zalo_ai_context", JSON.stringify(ctxAll));
                 usage.counts[fromId] = used + 1;
@@ -298,6 +330,18 @@ serve(async (req) => {
             }
           } else if (isBlocked) {
             await reply("Bạn đã bị block");
+          } else if (cmd === "xacnhan" || cmd === "huy") {
+            const pending = JSON.parse((await getSecret(sb, "zalo_pending_action")) || "null");
+            if (!pending || pending.fromId !== fromId || String(pending.chatId) !== String(chat.id) || Date.now() - Number(pending.at || 0) > 5*60*1000) await reply("Không có thao tác nào đang chờ xác nhận của bạn");
+            else if (cmd === "huy") { await setSecret(sb, "zalo_pending_action", "null"); await reply("Đã hủy thao tác"); }
+            else {
+              const act = pending.action;
+              await setSecret(sb, "zalo_pending_action", "null");
+              if (act.type === "edit_note") { await nhanhPos(sb, "/order/edit", { info: { id: Number(act.orderId), privateDescription: String(act.value || "") } }); await reply(`Đã sửa ghi chú nội bộ đơn ${act.orderId}`); }
+              else if (act.type === "edit_status") { await nhanhPos(sb, "/order/edit", { info: { id: Number(act.orderId), status: Number(act.value) } }); await reply(`Đã đổi trạng thái đơn ${act.orderId} sang ${STATUS_NAMES[Number(act.value)] || act.value}`); }
+              else if (act.type === "send_order") { const d = await nhanhPos(sb, "/order/sendcarrier", { orderId: Number(act.orderId) }); await reply(`Đã gửi đơn ${act.orderId} sang hãng${d.data?.carrierCode ? ", mã vận đơn " + d.data.carrierCode : ""}`); }
+              else await reply("Thao tác không hợp lệ");
+            }
           } else if (cmd === "toilachu") {
             const ownerId = await getSecret(sb, "zalo_owner_id");
             if (!ownerId && fromId) { await setSecret(sb, "zalo_owner_id", fromId); await reply("Đã ghi bạn là chủ bot"); }
@@ -432,6 +476,7 @@ serve(async (req) => {
               "help - danh sách lệnh này",
               "block/unblock <tên> - chỉ chủ bot",
               "checkdoanhso T<tháng> <tên nhân viên> - doanh thu tháng của nhân viên",
+              "xacnhan / huy - xác nhận hoặc hủy thao tác sửa/gửi đơn đang chờ",
             ].join("\n"));
           } else if (!isBlocked && cmd === "baocao") {
             const kind = (parts[1] || "").toLowerCase();
@@ -480,18 +525,30 @@ serve(async (req) => {
       return json({ ok: true });
     }
     if (action === "report") {
+      const st = await getBotSettings(sb);
+      if (!st.enabled) return json({ success: true, skipped: true });
       if (!Deno.env.get("CRON_SECRET") || req.headers.get("x-cron-secret") !== Deno.env.get("CRON_SECRET")) return json({ success: false, message: "Không có quyền" }, 401);
       return json({ success: true, ...(await report(sb, body.type)) });
     }
     const auth = req.headers.get("authorization") || "";
     const { data: userData } = await sb.auth.getUser(auth.replace(/^Bearer\s+/i, ""));
-    if (!userData?.user || userData.user.email !== OWNER) return json({ success: false, message: "Chỉ Owner" }, 403);
+    const meta: any = userData?.user?.app_metadata || {}; const canBot = userData?.user?.email === OWNER || (Array.isArray(meta.permissions) && meta.permissions.includes("admin.zalo_bot") && !(meta.revoked_permissions || []).includes("admin.zalo_bot")); if (!userData?.user || !canBot) return json({ success: false, message: "Chỉ Owner hoặc tài khoản được cấp quyền bot" }, 403);
     if (action === "status") {
-      return json({ success: true, tokenConfigured: !!(await getSecret(sb,"zalo_bot_token")), groupConfigured: !!(await getSecret(sb,"zalo_group_chat_id")), geminiConfigured: !!(await getSecret(sb,"gemini_api_key")), groqConfigured: !!(await getSecret(sb,"groq_api_key")), swearing: (await getSecret(sb,"zalo_ai_swearing")) || "off", offTopic: (await getSecret(sb,"zalo_ai_offtopic")) || "off" });
+      const users = JSON.parse((await getSecret(sb,"zalo_users")) || "{}");
+      return json({ success: true, tokenConfigured: !!(await getSecret(sb,"zalo_bot_token")), groupConfigured: !!(await getSecret(sb,"zalo_group_chat_id")), geminiConfigured: !!(await getSecret(sb,"gemini_api_key")), groqConfigured: !!(await getSecret(sb,"groq_api_key")), cerebrasConfigured: !!(await getSecret(sb,"cerebras_api_key")), openrouterConfigured: !!(await getSecret(sb,"openrouter_api_key")), swearing: (await getSecret(sb,"zalo_ai_swearing")) || "off", offTopic: (await getSecret(sb,"zalo_ai_offtopic")) || "off", settings: await getBotSettings(sb), users: Object.entries(users).map(([id,name])=>({id,name})), telegramEnabled: (await getSecret(sb,"telegram_bot_enabled")) !== "off" });
     }
+    if (action === "save_bot_settings") {
+      const cur = await getBotSettings(sb);
+      const next = { ...cur, ...(body.settings || {}) };
+      await setSecret(sb, "zalo_bot_settings", JSON.stringify(next));
+      return json({ success: true, settings: next });
+    }
+    if (action === "save_telegram_enabled") { await setSecret(sb, "telegram_bot_enabled", body.enabled ? "on" : "off"); return json({ success: true }); }
     if (action === "save_ai_keys") {
       if (body.geminiKey) await setSecret(sb, "gemini_api_key", String(body.geminiKey).trim());
       if (body.groqKey) await setSecret(sb, "groq_api_key", String(body.groqKey).trim());
+      if (body.cerebrasKey) await setSecret(sb, "cerebras_api_key", String(body.cerebrasKey).trim());
+      if (body.openrouterKey) await setSecret(sb, "openrouter_api_key", String(body.openrouterKey).trim());
       return json({ success: true, message: "Đã lưu khóa AI" });
     }
     if (action === "save_swearing") { await setSecret(sb, "zalo_ai_swearing", ["off","vui","matday"].includes(body.mode) ? body.mode : "off"); return json({ success: true }); }

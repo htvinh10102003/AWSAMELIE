@@ -1809,6 +1809,10 @@ serve(async (req) => {
   const sb = createClient(env.supabaseUrl, env.serviceRoleKey, {
     auth: { persistSession: false },
   });
+  try {
+    const { data: tgSetting } = await sb.from("system_secrets").select("value").eq("key", "telegram_bot_enabled").maybeSingle();
+    if (tgSetting?.value === "off") return new Response("ok", { status: 200, headers: corsHeaders });
+  } catch {}
   const work = handleUpdate(env, sb, update).catch((e) =>
     console.error("Lỗi xử lý update Telegram:", e),
   );

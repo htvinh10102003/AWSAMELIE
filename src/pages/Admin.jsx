@@ -64,6 +64,21 @@ const loadStoredVerifyCode = () => {
   }
 };
 
+
+const PERM_SECTIONS = [
+  ['Dashboard', (p) => p.id.startsWith('page.dashboard')],
+  ['Đơn in', (p) => p.id.startsWith('page.print_orders') || p.id.startsWith('orders.') || p.id === 'page.standalone_khai_gia'],
+  ['Đóng gói', (p) => p.id.startsWith('page.packing')],
+  ['Báo cáo đơn hoàn', (p) => p.id.startsWith('page.return_orders') || p.id.startsWith('returns.')],
+  ['Báo cáo kiểm kê', (p) => p.id.startsWith('page.inventory_check')],
+  ['Đối soát đơn cuối ngày', (p) => p.id === 'page.standalone_doi_soat'],
+  ['Báo cáo tồn kho', (p) => p.id.startsWith('page.inventory_report') || p.id.startsWith('inventory.') || p.id === 'products.view_cost'],
+  ['Khiếu nại', (p) => p.id.startsWith('page.complaints') || p.id === 'complaints.video_upload'],
+  ['Quản lý KPI & Lỗi', (p) => p.id.startsWith('page.kpi') || p.id.startsWith('kpi.')],
+  ['Cập nhật & Hiệu chỉnh', (p) => p.id.startsWith('page.system_adjust')],
+  ['Quản trị hệ thống', (p) => true],
+];
+
 export default function Admin() {
   const [isAuthLoading, setIsAuthLoading] = useState(true);
   const [activeTab, setActiveTab] = useState('configs'); 
@@ -258,6 +273,9 @@ export default function Admin() {
   const [zaloToken, setZaloToken] = useState('');
   const [geminiKey, setGeminiKey] = useState('');
   const [groqKey, setGroqKey] = useState('');
+  const [cerebrasKey, setCerebrasKey] = useState('');
+  const [openrouterKey, setOpenrouterKey] = useState('');
+  const [botCfg, setBotCfg] = useState(null);
   const [zaloStatus, setZaloStatus] = useState(null);
   const [zaloMsg, setZaloMsg] = useState('');
   const [zaloBusy, setZaloBusy] = useState(false);
@@ -1181,9 +1199,10 @@ export default function Admin() {
     try {
       const { data, error } = await supabase.functions.invoke('zalo-notify', { body: { action: 'status' } });
       if (error) throw error;
-      setZaloStatus(data);
+      setZaloStatus(data); if (data?.settings) setBotCfg(data.settings);
     } catch { setZaloStatus({ tokenConfigured: false, groupConfigured: false }); }
   };
+  const saveBotCfg = async (patch, msg) => { const next = { ...(botCfg || {}), ...patch }; setBotCfg(next); setZaloBusy(true); try { const { data, error } = await supabase.functions.invoke('zalo-notify', { body: { action: 'save_bot_settings', settings: next } }); if (error) throw error; if (data?.settings) setBotCfg(data.settings); setZaloMsg(msg || 'Đã lưu cài đặt bot.'); } catch (err) { setZaloMsg('Lỗi: ' + (err.message || err)); } finally { setZaloBusy(false); } };
   const handleSaveZaloToken = async () => {
     if (!zaloToken.trim()) { setZaloMsg('Dán mã bot Zalo vào ô trước đã.'); return; }
     setZaloBusy(true); setZaloMsg('');
@@ -1545,6 +1564,11 @@ export default function Admin() {
               {((webhookData?.counts?.failed || 0) > 0 || webhookSilence) && (
                 <span className="absolute -top-1.5 -right-1.5 min-w-[20px] h-5 px-1 rounded-full bg-red-600 text-white text-[11px] font-bold flex items-center justify-center">{(webhookData?.counts?.failed || 0) > 0 ? webhookData.counts.failed : '!'}</span>
               )}
+            </button>
+          )}
+          {(isOwner || hasPermission(permUser, 'admin.zalo_bot')) && (
+            <button onClick={() => { setActiveTab('bots'); setUserMessage(''); loadZaloStatus(); }} className={`flex-1 md:flex-none px-6 py-2.5 rounded-xl text-sm font-bold transition-all duration-300 whitespace-nowrap ${activeTab === 'bots' ? 'bg-slate-900 text-white shadow' : 'text-slate-500 hover:text-slate-800 hover:bg-slate-200/50'}`}>
+              Cài đặt Bot
             </button>
           )}
           <button onClick={() => { setActiveTab('profile'); setUserMessage(''); }} className={`flex-1 md:flex-none px-6 py-2.5 rounded-xl text-sm font-bold transition-all duration-300 whitespace-nowrap ${activeTab === 'profile' ? 'bg-slate-900 text-white shadow' : 'text-slate-500 hover:text-slate-800 hover:bg-slate-200/50'}`}>
@@ -2468,8 +2492,22 @@ export default function Admin() {
                   </div>
                 )}
               </div>
-              {isOwner && (<div className="mt-6 pt-5 border-t border-slate-200">
-                <div className="text-sm font-bold text-slate-900 mb-1">Bot Zalo thông báo đơn</div>
+              
+          </div>
+          )}
+
+
+        </div>
+      )}
+
+      {/* ============================================================== */}
+      {/* TAB: QUẢN LÝ TÀI KHOẢN (USERS) */}
+      {/* ============================================================== */}
+
+      {activeTab === 'bots' && (isOwner || hasPermission(permUser, 'admin.zalo_bot')) && (
+        <div>
+{(isOwner || hasPermission(permUser, 'admin.zalo_bot')) && (<div className="bg-white p-6 sm:p-8 rounded-2xl shadow-sm border-2 border-slate-200">
+                <div className="text-sm font-bold text-slate-900 mb-1">Bot Zalo</div>
                 <p className="text-xs text-slate-500 mb-4 max-w-3xl leading-relaxed">
                   Dán mã bot Zalo vào đây rồi bấm lưu. Sau đó mời bot vào nhóm kho bằng đường dẫn trong ứng dụng tạo bot, trưởng nhóm xác nhận, rồi nhắc tên bot trong nhóm một lần để hệ thống ghi mã nhóm. Lịch gửi: 10h30 và 15h30 đơn có mã vận đơn đủ hàng quá 1 ngày, 11h và 16h đơn quá hạn, 17h tổng kết ngày.
                 </p>
@@ -2489,7 +2527,9 @@ export default function Admin() {
                 <div className="flex flex-col sm:flex-row gap-2 max-w-3xl mt-2">
                   <input type="password" value={geminiKey} onChange={(e) => setGeminiKey(e.target.value)} placeholder={zaloStatus?.geminiConfigured ? 'Đã cài khóa Gemini, dán để thay' : 'Dán khóa Gemini API vào đây'} className="flex-1 px-3 py-2.5 border border-slate-300 rounded-xl outline-none focus:border-slate-900 bg-white text-slate-900 text-sm" />
                   <input type="password" value={groqKey} onChange={(e) => setGroqKey(e.target.value)} placeholder={zaloStatus?.groqConfigured ? 'Đã cài khóa Groq, dán để thay' : 'Dán khóa Groq API dự phòng'} className="flex-1 px-3 py-2.5 border border-slate-300 rounded-xl outline-none focus:border-slate-900 bg-white text-slate-900 text-sm" />
-                  <button onClick={async () => { setZaloBusy(true); try { const { data, error } = await supabase.functions.invoke('zalo-notify', { body: { action: 'save_ai_keys', geminiKey: geminiKey.trim(), groqKey: groqKey.trim() } }); if (error) throw error; setGeminiKey(''); setGroqKey(''); setZaloMsg(data?.message || 'Đã lưu khóa AI.'); loadZaloStatus(); } catch (err) { setZaloMsg('Lỗi: ' + (err.message || err)); } finally { setZaloBusy(false); } }} disabled={zaloBusy} className="px-4 py-2.5 bg-slate-900 text-white text-sm font-bold rounded-xl hover:bg-slate-800 disabled:opacity-50">Lưu khóa AI</button>
+                  <input type="password" value={cerebrasKey} onChange={(e) => setCerebrasKey(e.target.value)} placeholder={zaloStatus?.cerebrasConfigured ? 'Đã cài khóa Cerebras, dán để thay' : 'Dán khóa Cerebras API'} className="flex-1 px-3 py-2.5 border border-slate-300 rounded-xl outline-none focus:border-slate-900 bg-white text-slate-900 text-sm" />
+                  <input type="password" value={openrouterKey} onChange={(e) => setOpenrouterKey(e.target.value)} placeholder={zaloStatus?.openrouterConfigured ? 'Đã cài khóa OpenRouter, dán để thay' : 'Dán khóa OpenRouter API'} className="flex-1 px-3 py-2.5 border border-slate-300 rounded-xl outline-none focus:border-slate-900 bg-white text-slate-900 text-sm" />
+                  <button onClick={async () => { setZaloBusy(true); try { const { data, error } = await supabase.functions.invoke('zalo-notify', { body: { action: 'save_ai_keys', geminiKey: geminiKey.trim(), groqKey: groqKey.trim(), cerebrasKey: cerebrasKey.trim(), openrouterKey: openrouterKey.trim() } }); if (error) throw error; setGeminiKey(''); setGroqKey(''); setCerebrasKey(''); setOpenrouterKey(''); setZaloMsg(data?.message || 'Đã lưu khóa AI.'); loadZaloStatus(); } catch (err) { setZaloMsg('Lỗi: ' + (err.message || err)); } finally { setZaloBusy(false); } }} disabled={zaloBusy} className="px-4 py-2.5 bg-slate-900 text-white text-sm font-bold rounded-xl hover:bg-slate-800 disabled:opacity-50">Lưu khóa AI</button>
                 </div>
                 <div className="flex flex-wrap items-center gap-2 max-w-3xl mt-2">
                   <span className="text-sm font-bold text-slate-700">Chế độ chửi của trợ lý AI:</span>
@@ -2503,17 +2543,74 @@ export default function Admin() {
                     <button key={mode} onClick={async () => { setZaloBusy(true); try { const { error } = await supabase.functions.invoke('zalo-notify', { body: { action: 'save_offtopic', mode } }); if (error) throw error; setZaloMsg('Đã ' + (mode === 'on' ? 'bật' : 'tắt') + ' trả lời ngoài chủ đề kho'); loadZaloStatus(); } catch (err) { setZaloMsg('Lỗi: ' + (err.message || err)); } finally { setZaloBusy(false); } }} disabled={zaloBusy} className={`px-4 py-2 text-sm font-bold rounded-xl border disabled:opacity-50 ${(zaloStatus?.offTopic || 'off') === mode ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'}`}>{label}</button>
                   ))}
                 </div>
-              </div>)}
+              
+                <div className="mt-5 pt-4 border-t border-slate-200 space-y-4 max-w-3xl">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-sm font-bold text-slate-700">Bot Zalo:</span>
+                    {[['enabled','Bật bot'],['aiEnabled','Bật AI (tắt thì chỉ lệnh cứng)']].map(([k,label]) => (
+                      <button key={k} disabled={zaloBusy || !botCfg} onClick={() => saveBotCfg({ [k]: !botCfg[k] })} className={`px-4 py-2 text-sm font-bold rounded-xl border disabled:opacity-50 ${botCfg?.[k] ? 'bg-emerald-600 text-white border-emerald-600' : 'bg-white text-slate-500 border-slate-300'}`}>{label}: {botCfg?.[k] ? 'Bật' : 'Tắt'}</button>
+                    ))}
+                  </div>
+                  <div>
+                    <div className="text-sm font-bold text-slate-700 mb-2">Thứ tự ưu tiên model AI (hết hạn mức tự chuyển model sau):</div>
+                    <div className="space-y-1.5">
+                      {(botCfg?.modelOrder || []).map((m, i) => (
+                        <div key={m} className="flex items-center gap-2 text-sm">
+                          <span className="w-6 font-bold text-slate-500">{i + 1}.</span>
+                          <span className="font-bold text-slate-800 capitalize w-28">{m}</span>
+                          <span className="text-xs text-slate-500">{zaloStatus?.[m + 'Configured'] ? 'Đã cài khóa' : 'Chưa cài khóa'}</span>
+                          <button disabled={zaloBusy || i === 0} onClick={() => { const o = [...botCfg.modelOrder]; [o[i-1], o[i]] = [o[i], o[i-1]]; saveBotCfg({ modelOrder: o }); }} className="px-2 py-1 border border-slate-300 rounded-lg bg-white disabled:opacity-40">Lên</button>
+                          <button disabled={zaloBusy || i === botCfg.modelOrder.length - 1} onClick={() => { const o = [...botCfg.modelOrder]; [o[i+1], o[i]] = [o[i], o[i+1]]; saveBotCfg({ modelOrder: o }); }} className="px-2 py-1 border border-slate-300 rounded-lg bg-white disabled:opacity-40">Xuống</button>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-sm font-bold text-slate-700 mb-2">Cấu hình cứng AI:</div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      {[['aiName','Tên bot'],['aiBirth','Ngày sinh'],['aiOwner','Chủ sở hữu'],['aiFunction','Chức năng'],['aiModelDisplay','Tên model hiển thị khi được hỏi (để trống thì nói thật)']].map(([k,label]) => (
+                        <label key={k} className="text-xs font-bold text-slate-500">{label}
+                          <input value={botCfg?.[k] || ''} onChange={(e) => setBotCfg({ ...botCfg, [k]: e.target.value })} className="mt-1 w-full px-3 py-2.5 border border-slate-300 rounded-xl outline-none focus:border-slate-900 bg-white text-slate-900 text-sm font-medium" />
+                        </label>
+                      ))}
+                    </div>
+                    <button disabled={zaloBusy || !botCfg} onClick={() => saveBotCfg({}, 'Đã lưu cấu hình AI.')} className="mt-2 px-4 py-2.5 bg-slate-900 text-white text-sm font-bold rounded-xl disabled:opacity-50">Lưu cấu hình AI</button>
+                  </div>
+                  <div>
+                    <div className="text-sm font-bold text-slate-700 mb-2">Quyền của bot:</div>
+                    <div className="flex flex-wrap gap-2">
+                      {[['permReadDb','Đọc toàn bộ database'],['permNhanhEdit','Sửa đơn Nhanh (ghi chú/trạng thái)'],['permSendOrder','Gửi đơn sang hãng']].map(([k,label]) => (
+                        <button key={k} disabled={zaloBusy || !botCfg} onClick={() => saveBotCfg({ [k]: !botCfg[k] })} className={`px-4 py-2 text-sm font-bold rounded-xl border disabled:opacity-50 ${botCfg?.[k] ? 'bg-emerald-600 text-white border-emerald-600' : 'bg-white text-slate-500 border-slate-300'}`}>{label}: {botCfg?.[k] ? 'Bật' : 'Tắt'}</button>
+                      ))}
+                    </div>
+                    <p className="text-xs text-slate-500 mt-2">Sửa/gửi đơn luôn hỏi xác nhận trong nhóm trước khi thực hiện, chỉ chủ bot và người được chọn dưới đây ra lệnh được.</p>
+                  </div>
+                  <div>
+                    <div className="text-sm font-bold text-slate-700 mb-2">Người được ra lệnh sửa/gửi đơn (ngoài chủ bot):</div>
+                    {(zaloStatus?.users || []).length === 0 ? <p className="text-xs text-slate-500">Chưa có ai tương tác với bot.</p> : (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                        {(zaloStatus.users).map((u) => (
+                          <label key={u.id} className="flex items-center gap-2 text-sm font-medium text-slate-700 bg-white border border-slate-200 rounded-lg px-3 py-2 cursor-pointer">
+                            <input type="checkbox" className="accent-emerald-600" checked={(botCfg?.allowedUsers || []).includes(u.id)} onChange={(e) => { const cur = botCfg?.allowedUsers || []; saveBotCfg({ allowedUsers: e.target.checked ? [...cur, u.id] : cur.filter((x) => x !== u.id) }); }} />
+                            <span>{u.name || '(chưa có tên)'} <span className="text-xs text-slate-400">ID {u.id}</span></span>
+                          </label>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+</div>)}
+          <div className="bg-white p-6 sm:p-8 rounded-2xl shadow-sm border-2 border-slate-200 mt-6">
+            <div className="text-sm font-bold text-slate-900 mb-1">Bot Telegram</div>
+            <p className="text-xs text-slate-500 mb-4 max-w-3xl leading-relaxed">Bot in đơn sàn từ xa. Cài đặt chi tiết (email máy in, lọc đơn) dùng lệnh /setting ngay trong Telegram. Tắt bot ở đây thì bot không xử lý tin nhắn nữa.</p>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-sm font-bold text-slate-700">Bot Telegram:</span>
+              <button disabled={zaloBusy} onClick={async () => { setZaloBusy(true); try { const { error } = await supabase.functions.invoke('zalo-notify', { body: { action: 'save_telegram_enabled', enabled: !(zaloStatus?.telegramEnabled !== false) } }); if (error) throw error; setZaloMsg('Đã ' + (zaloStatus?.telegramEnabled !== false ? 'tắt' : 'bật') + ' bot Telegram.'); loadZaloStatus(); } catch (err) { setZaloMsg('Lỗi: ' + (err.message || err)); } finally { setZaloBusy(false); } }} className={`px-4 py-2 text-sm font-bold rounded-xl border disabled:opacity-50 ${zaloStatus?.telegramEnabled !== false ? 'bg-emerald-600 text-white border-emerald-600' : 'bg-white text-slate-500 border-slate-300'}`}>{zaloStatus?.telegramEnabled !== false ? 'Đang bật' : 'Đang tắt'}</button>
+            </div>
           </div>
-          )}
-
-
         </div>
       )}
 
-      {/* ============================================================== */}
-      {/* TAB: QUẢN LÝ TÀI KHOẢN (USERS) */}
-      {/* ============================================================== */}
       {activeTab === 'users_management' && (
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 sm:gap-8 animate-in fade-in slide-in-from-bottom-4 duration-500">
           
@@ -2687,29 +2784,29 @@ export default function Admin() {
                 <p className="text-sm font-bold text-amber-700 bg-amber-50 border border-amber-200 rounded-xl px-4 py-3">Tài khoản Owner có toàn bộ quyền — không đổi vai trò / quyền ở đây.</p>
               ) : (
                 <>
-                  {['Trang', 'Tác vụ'].map(group => (
+                  {PERM_SECTIONS.map(([group, match]) => { const sectionPerms = PERMISSIONS.filter(p => match(p) && !PERM_SECTIONS.slice(0, PERM_SECTIONS.findIndex(([g]) => g === group)).some(([, m]) => m(p))); if (!sectionPerms.length) return null; return (
                     <div key={group} className="mb-5">
-                      <h4 className="text-sm font-bold text-slate-800 uppercase tracking-wide mb-3 border-b border-slate-200 pb-2">{group === 'Trang' ? 'Quyền trang' : 'Quyền tác vụ'}</h4>
+                      <h4 className="text-sm font-bold text-slate-800 uppercase tracking-wide mb-3 border-b border-slate-200 pb-2">{group} <span className="text-slate-400 normal-case">({sectionPerms.length} quyền)</span></h4>
                       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
-                        {PERMISSIONS.filter(p => p.group === group && !p.id.startsWith('owner.')).map(p => {
+                        {sectionPerms.map(p => {
                           const inPackage = (ROLE_PACKAGES[permRole] || []).includes(p.id);
                           const isRevoked = inPackage && permRevoked.includes(p.id);
-                          const checked = inPackage ? !isRevoked : permGrants.includes(p.id);
+                          const isOwnerPerm = p.id.startsWith('owner.'); const checked = isOwnerPerm ? false : inPackage ? !isRevoked : permGrants.includes(p.id);
                           return (
                             <label key={p.id} className={`flex items-start gap-2 px-3 py-2 rounded-lg border text-sm font-medium cursor-pointer transition ${isRevoked ? 'bg-amber-50 border-amber-300 text-amber-800' : inPackage ? 'bg-slate-50 border-slate-200 text-slate-500' : 'bg-white border-slate-200 text-slate-700 hover:border-slate-400'}`}>
                               <input
                                 type="checkbox"
                                 checked={checked}
-                                onChange={() => handlePermToggle(p.id)}
+                                disabled={isOwnerPerm} onChange={() => handlePermToggle(p.id)}
                                 className={`mt-0.5 cursor-pointer ${isRevoked ? 'accent-amber-600' : 'accent-emerald-600'}`}
                               />
-                              <span>{p.label}{isRevoked && <span className="ml-1 text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-100 text-amber-700 border border-amber-200 align-middle">Đã tắt</span>}{inPackage && <span className="block text-xs text-slate-400 font-medium">Có sẵn theo gói {roleLabel(permRole)}</span>}</span>
+                              <span>{p.label}{isOwnerPerm && <span className="ml-1 text-[10px] font-bold px-1.5 py-0.5 rounded bg-red-50 text-red-700 border border-red-200 align-middle">Chỉ Owner</span>}{isRevoked && <span className="ml-1 text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-100 text-amber-700 border border-amber-200 align-middle">Đã tắt</span>}{inPackage && <span className="block text-xs text-slate-400 font-medium">Có sẵn theo gói {roleLabel(permRole)}</span>}</span>
                             </label>
                           );
                         })}
                       </div>
                     </div>
-                  ))}
+                  ); })}
 
                   <div className="bg-slate-50 border border-slate-200 rounded-xl px-4 py-3 mb-4 text-sm">
                     {(() => {
