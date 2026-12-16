@@ -202,7 +202,7 @@ serve(async (req) => {
       const token = await getSecret(sb, "zalo_bot_token");
       if (token && chat?.id && text) {
         const allParts = text.split(/\s+/).filter(Boolean);
-        const cmdIdx = allParts.findIndex((w) => ["check","checkdon","checkhang","kiemtra","help","baocao","thieuhang","block","unblock","toilachu","/check","/kiemtra","/help"].includes(w.toLowerCase()));
+        const cmdIdx = allParts.findIndex((w) => ["check","checkdon","checkhang","kiemtra","help","baocao","thieuhang","block","unblock","toilachu","checkdoanhso","/check","/kiemtra","/help"].includes(w.toLowerCase()));
         const parts = cmdIdx >= 0 ? allParts.slice(cmdIdx) : allParts;
         const cmdRaw = (parts[0] || "").toLowerCase().replace(/^\//, "");
         const cmd = cmdRaw === "checkdon" ? "check" : cmdRaw;
@@ -210,7 +210,7 @@ serve(async (req) => {
         const asker = askerName ? `${askerName} ơi, ` : "";
         const reply = (t: string) => sendZalo(token, String(chat.id), asker + (asker ? t.charAt(0).toLowerCase() + t.slice(1) : t));
         const fromId = String(msg.from?.id || "");
-        const knownCmds = ["check","checkhang","kiemtra","help","baocao","thieuhang","block","unblock","toilachu"];
+        const knownCmds = ["check","checkhang","kiemtra","help","baocao","thieuhang","block","unblock","toilachu","checkdoanhso"];
         if (knownCmds.includes(cmd) && fromId) {
           try {
             const users = JSON.parse((await getSecret(sb, "zalo_users")) || "{}");
@@ -270,7 +270,7 @@ serve(async (req) => {
             }
           } else if (false) {
           }
-          if (!isBlocked && ["check","checkhang","kiemtra","baocao","thieuhang"].includes(cmd)) {
+          if (!isBlocked && ["check","checkhang","kiemtra","baocao","thieuhang","checkdoanhso"].includes(cmd)) {
             const pingTyping = () => { fetch(`https://bot-api.zaloplatforms.com/bot${token}/sendChatAction`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ chat_id: String(chat.id), action: "typing" }) }).catch(() => {}); };
             pingTyping();
             typingTimer = setInterval(pingTyping, 4000);
@@ -339,6 +339,33 @@ serve(async (req) => {
                 await reply(blocks.join("\n\n"));
               }
             }
+          } else if (cmd === "checkdoanhso") {
+            const monthArg = (parts[1] || "").toUpperCase();
+            const nameArg = parts.slice(2).join(" ").trim();
+            let month = 0; let year = vnNow().getUTCFullYear();
+            const m1 = monthArg.match(/^T?(\d{1,2})$/); const m2 = monthArg.match(/^(\d{1,2})\/(\d{4})$/);
+            if (m2) { month = Number(m2[1]); year = Number(m2[2]); }
+            else if (m1) { month = Number(m1[1]); if (month > vnNow().getUTCMonth() + 1) year -= 1; }
+            if (!month || month < 1 || month > 12 || !nameArg) await reply("Dùng: checkdoanhso T<tháng> <tên nhân viên>, ví dụ checkdoanhso T10 Phạm Thị Thảo");
+            else {
+              const norm = (t: string) => t.normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/đ/g, "d").replace(/Đ/g, "D").toLowerCase().trim();
+              const start = `${year}-${String(month).padStart(2,"0")}-01T00:00:00+07:00`;
+              const endDate = new Date(Date.UTC(year, month, 1));
+              const end = `${endDate.getUTCFullYear()}-${String(endDate.getUTCMonth()+1).padStart(2,"0")}-01T00:00:00+07:00`;
+              const rows = await fetchAll(sb, "orders", "id,status,created_by_name,products:raw_data->products", (q:any)=>q.gte("created_at",start).lt("created_at",end));
+              const names = [...new Set(rows.map((r:any)=>String(r.created_by_name||"").trim()).filter(Boolean))];
+              const matched = names.filter((n)=>norm(n) === norm(nameArg));
+              const partial = matched.length ? matched : names.filter((n)=>norm(n).includes(norm(nameArg)));
+              if (!partial.length) await reply(`Không thấy nhân viên ${nameArg} tạo đơn trong T${month}/${year}`);
+              else if (partial.length > 1) await reply(`Tên ${nameArg} khớp nhiều người: ${partial.join(", ")}. Gõ rõ họ tên nhé`);
+              else {
+                const emp = partial[0];
+                const mine = rows.filter((r:any)=>String(r.created_by_name||"").trim() === emp && ![58,63,64,71,72,74].includes(Number(r.status)));
+                let total = 0;
+                for (const r of mine) for (const pr of (r.products || [])) total += Number(pr.totalAmount ?? ((Number(pr.price)||0)*(Number(pr.quantity)||0) - (Number(pr.discount)||0))) || 0;
+                await reply(`Doanh thu T${month}/${year} của ${emp} là ${total.toLocaleString("vi-VN")} đ từ ${mine.length} đơn`);
+              }
+            }
           } else if (!isBlocked && cmd === "help") {
             await reply([
               "Các lệnh của bot (nhắc tên bot rồi gõ lệnh):",
@@ -349,6 +376,7 @@ serve(async (req) => {
               "thieuhang - sản phẩm của đơn quá 15 ngày vẫn thiếu hàng",
               "help - danh sách lệnh này",
               "block/unblock <tên> - chỉ chủ bot",
+              "checkdoanhso T<tháng> <tên nhân viên> - doanh thu tháng của nhân viên",
             ].join("\n"));
           } else if (cmd === "baocao") {
             const kind = (parts[1] || "").toLowerCase();
