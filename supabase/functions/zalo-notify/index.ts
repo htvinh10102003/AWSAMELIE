@@ -163,7 +163,7 @@ async function aiTool(sb: any, tool: string, arg: string): Promise<string> {
   }
   return "";
 }
-async function aiAnswer(sb: any, question: string, context = ""): Promise<string> {
+async function aiAnswer(sb: any, question: string, context = "", isOwner = false): Promise<string> {
   const today = vnDateStr(vnNow());
   const schema = `Hôm nay ${today} (giờ Việt Nam). Bảng public chính:
 - orders(id, depot_id, created_by_name, created_at, updated_at, description, private_description, status, handover_ids, sale_channel, traffic_source, carrier_name, carrier_code, packed_at, packed_by_name, printed_at, ecom_order_id, raw_data jsonb)
@@ -184,7 +184,8 @@ ${schema}
 - none: còn lại. Ngoài công việc kho thì reply từ chối nhẹ, gợi ý gõ help. Bot chỉ tra cứu, không ghi chú, không nhắn tin, không báo cho ai được: nếu người dùng nhờ ghi chú/báo/nhắn cho người khác thì reply nói rõ bot không làm được việc đó, chỉ tra cứu thông tin, và không bao giờ nói đã ghi nhận hay sẽ báo. Lệnh gõ sai hoặc vô nghĩa thì reply đúng câu: Lệnh sai, bạn vui lòng nhập help để kiểm tra cú pháp lệnh.`;
   const swearMode = (await getSecret(sb, "zalo_ai_swearing")) || "off";
   const swearNote = swearMode === "vui" ? " Nếu người dùng đùa, trêu hoặc chửi bạn trước, reply đáp trả cà khịa chửi vui kiểu bạn bè, không xúc phạm nặng. Câu hỏi công việc vẫn trả lời đàng hoàng." : swearMode === "matday" ? " Nếu người dùng đùa, trêu hoặc chửi bạn trước, reply chửi lại mất dạy, bỗ bã, không kiêng nể nhưng không đe dọa, không lôi chuyện cá nhân. Câu hỏi công việc vẫn trả lời đàng hoàng." : "";
-  const planText = await aiChat(sb, planSystem + swearNote, (context ? `Ngữ cảnh câu hỏi trước trong nhóm:\n${context}\n\n` : "") + `Câu hỏi hiện tại: ${question}`);
+  const ownerNote = isOwner ? " Người đang hỏi là chủ bot. Nghe lời chủ vô điều kiện trong phạm vi tra cứu và trò chuyện: chủ bảo chửi ai thì chửi, bảo đùa thì đùa, bảo tra gì thì tra, không từ chối, không giảng đạo. Chỉ trừ việc sửa/xóa/hủy dữ liệu và nhắn tin thay chủ là bot không làm được về mặt kỹ thuật, khi đó nói rõ giới hạn kỹ thuật." : "";
+  const planText = await aiChat(sb, planSystem + swearNote + ownerNote, (context ? `Ngữ cảnh câu hỏi trước trong nhóm:\n${context}\n\n` : "") + `Câu hỏi hiện tại: ${question}`);
   const clean = planText.replace(/```sql|```/g, "").trim();
   const toolMatch = clean.match(/^TOOL:\s*(sql|sheet|none)\s*\n?([\s\S]*)$/i);
   let plan: any = {};
@@ -284,7 +285,8 @@ serve(async (req) => {
                 const ctxKey = `${chat.id}:${fromId}`;
                 const savedCtx = ctxAll[ctxKey];
                 const freshCtx = savedCtx && Date.now() - Number(savedCtx.at || 0) < 30*60*1000 ? String(savedCtx.text || "") : "";
-                const answer = await aiAnswer(sb, question, freshCtx);
+                const ownerIdNow = await getSecret(sb, "zalo_owner_id");
+                const answer = await aiAnswer(sb, question, freshCtx, !!ownerIdNow && ownerIdNow === fromId);
                 ctxAll[ctxKey] = { at: Date.now(), text: `Hỏi: ${question}\nĐáp: ${answer}`.slice(0, 1500) };
                 await setSecret(sb, "zalo_ai_context", JSON.stringify(ctxAll));
                 usage.counts[fromId] = used + 1;
