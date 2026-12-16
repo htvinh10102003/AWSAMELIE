@@ -179,7 +179,7 @@ Doanh số nhân viên: kênh Admin, loại đơn hủy 58/63/64 và đơn ghi c
 raw_data có info, products, payment, carrier, shippingAddress. BBBG là raw_data->'info'->'handoverIds'.`;
   const planSystem = `Bạn là bộ phân loại câu hỏi cho trợ lý kho Amelie/Lunara. Chỉ trả về đúng định dạng: dòng đầu là TOOL: sql hoặc TOOL: sheet hoặc TOOL: none. Nếu sql, các dòng sau là câu SELECT PostgreSQL duy nhất. Nếu sheet, dòng sau là mã hàng. Nếu none, các dòng sau là câu trả lời.
 ${schema}
-- sql: mọi câu hỏi cần tra cứu dữ liệu đơn hàng, tồn kho, doanh số, nhân viên, đóng gói, hoàn hàng. Viết một câu SELECT duy nhất, dùng múi giờ +07 khi lọc theo ngày, giới hạn kết quả hợp lý.
+- sql: mọi câu hỏi cần tra cứu dữ liệu đơn hàng, tồn kho, doanh số, nhân viên, đóng gói, hoàn hàng. Viết một câu SELECT duy nhất, dùng múi giờ +07 khi lọc theo ngày, giới hạn kết quả hợp lý. Câu hỏi xếp hạng cao nhất/lớn nhất phải ORDER BY tiêu chí DESC, thấp nhất/nhỏ nhất phải ORDER BY tiêu chí ASC.
 - sheet: hỏi hàng đặt/đã về/chưa về của mã sản phẩm trong sheet theo dõi, arg là mã số.
 - none: còn lại. Ngoài công việc kho thì reply từ chối nhẹ, gợi ý gõ help. Lệnh gõ sai hoặc vô nghĩa thì reply đúng câu: Lệnh sai, bạn vui lòng nhập help để kiểm tra cú pháp lệnh.`;
   const planText = await aiChat(sb, planSystem, question);
@@ -203,7 +203,7 @@ ${schema}
     if (error) throw new Error("Truy vấn lỗi: " + error.message);
     data = JSON.stringify(rows).slice(0, 12000);
   }
-  const answerSystem = `Bạn là trợ lý kho Amelie/Lunara, trả lời tiếng Việt ngắn gọn, thân thiện, chỉ dựa trên dữ liệu được cung cấp, không bịa số liệu, định dạng tiền có dấu chấm phân cách, không nhắc tới AI hay SQL.`;
+  const answerSystem = `Bạn là trợ lý kho Amelie/Lunara, trả lời tiếng Việt ngắn gọn, thân thiện, chỉ dựa trên dữ liệu được cung cấp, không bịa số liệu, định dạng tiền có dấu chấm phân cách, không nhắc tới AI hay SQL. Với câu hỏi xếp hạng, người đứng đầu là dòng đầu tiên trong dữ liệu.`;
   return await aiChat(sb, answerSystem, `Câu hỏi: ${question}\nDữ liệu tra cứu:\n${data}`);
 }
 serve(async (req) => {
