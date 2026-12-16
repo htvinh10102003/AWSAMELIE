@@ -199,7 +199,16 @@ ${schema}
   let data = "";
   if (plan.tool === "sheet") data = await aiTool(sb, "sheet", String(plan.arg || ""));
   else {
-    const { data: rows, error } = await sb.rpc("ai_readonly_sql", { q: String(plan.sql || "") });
+    let sql = String(plan.sql || "");
+    const qLower = question.toLowerCase();
+    const wantDesc = /(cao nhất|lớn nhất|nhiều nhất|đứng đầu|top)/.test(qLower);
+    const wantAsc = /(thấp nhất|nhỏ nhất|ít nhất)/.test(qLower);
+    if ((wantDesc || wantAsc) && /order\s+by/i.test(sql)) {
+      if (/\basc\b/i.test(sql) && wantDesc) sql = sql.replace(/\basc\b/i, "DESC");
+      else if (/\bdesc\b/i.test(sql) && wantAsc) sql = sql.replace(/\bdesc\b/i, "ASC");
+      else if (!/\b(desc|asc)\b/i.test(sql)) sql = sql.replace(/(order\s+by\s+[^;]*?)(\s+limit\s+\d+)?\s*;?\s*$/i, `$1 ${wantDesc ? "DESC" : "ASC"}$2`);
+    }
+    const { data: rows, error } = await sb.rpc("ai_readonly_sql", { q: sql });
     if (error) throw new Error("Truy vấn lỗi: " + error.message);
     data = JSON.stringify(rows).slice(0, 12000);
   }
