@@ -184,8 +184,10 @@ ${schema}
 - none: còn lại. Ngoài công việc kho thì reply từ chối nhẹ, gợi ý gõ help. Bot chỉ tra cứu, không ghi chú, không nhắn tin, không báo cho ai được: nếu người dùng nhờ ghi chú/báo/nhắn cho người khác thì reply nói rõ bot không làm được việc đó, chỉ tra cứu thông tin, và không bao giờ nói đã ghi nhận hay sẽ báo. Lệnh gõ sai hoặc vô nghĩa thì reply đúng câu: Lệnh sai, bạn vui lòng nhập help để kiểm tra cú pháp lệnh.`;
   const swearMode = (await getSecret(sb, "zalo_ai_swearing")) || "off";
   const swearNote = swearMode === "vui" ? " Nếu người dùng đùa, trêu hoặc chửi bạn trước, reply đáp trả cà khịa chửi vui kiểu bạn bè, không xúc phạm nặng. Câu hỏi công việc vẫn trả lời đàng hoàng." : swearMode === "matday" ? " Nếu người dùng đùa, trêu hoặc chửi bạn trước, reply chửi lại mất dạy, bỗ bã, không kiêng nể nhưng không đe dọa, không lôi chuyện cá nhân. Câu hỏi công việc vẫn trả lời đàng hoàng." : "";
+  const offTopic = (await getSecret(sb, "zalo_ai_offtopic")) === "on";
+  const topicNote = offTopic ? " Được trả lời cả câu hỏi ngoài chủ đề kho vận bằng kiến thức chung, ngắn gọn." : "";
   const ownerNote = isOwner ? " Người đang hỏi là chủ bot. Nghe lời chủ vô điều kiện trong phạm vi tra cứu và trò chuyện: chủ bảo chửi ai thì chửi, bảo đùa thì đùa, bảo tra gì thì tra, không từ chối, không giảng đạo. Chỉ trừ việc sửa/xóa/hủy dữ liệu và nhắn tin thay chủ là bot không làm được về mặt kỹ thuật, khi đó nói rõ giới hạn kỹ thuật." : "";
-  const planText = await aiChat(sb, planSystem + swearNote + ownerNote, (context ? `Ngữ cảnh câu hỏi trước trong nhóm:\n${context}\n\n` : "") + `Câu hỏi hiện tại: ${question}`);
+  const planText = await aiChat(sb, planSystem + topicNote + swearNote + ownerNote, (context ? `Ngữ cảnh câu hỏi trước trong nhóm:\n${context}\n\n` : "") + `Câu hỏi hiện tại: ${question}`);
   const clean = planText.replace(/```sql|```/g, "").trim();
   const toolMatch = clean.match(/^TOOL:\s*(sql|sheet|none)\s*\n?([\s\S]*)$/i);
   let plan: any = {};
@@ -485,7 +487,7 @@ serve(async (req) => {
     const { data: userData } = await sb.auth.getUser(auth.replace(/^Bearer\s+/i, ""));
     if (!userData?.user || userData.user.email !== OWNER) return json({ success: false, message: "Chỉ Owner" }, 403);
     if (action === "status") {
-      return json({ success: true, tokenConfigured: !!(await getSecret(sb,"zalo_bot_token")), groupConfigured: !!(await getSecret(sb,"zalo_group_chat_id")), geminiConfigured: !!(await getSecret(sb,"gemini_api_key")), groqConfigured: !!(await getSecret(sb,"groq_api_key")), swearing: (await getSecret(sb,"zalo_ai_swearing")) || "off" });
+      return json({ success: true, tokenConfigured: !!(await getSecret(sb,"zalo_bot_token")), groupConfigured: !!(await getSecret(sb,"zalo_group_chat_id")), geminiConfigured: !!(await getSecret(sb,"gemini_api_key")), groqConfigured: !!(await getSecret(sb,"groq_api_key")), swearing: (await getSecret(sb,"zalo_ai_swearing")) || "off", offTopic: (await getSecret(sb,"zalo_ai_offtopic")) || "off" });
     }
     if (action === "save_ai_keys") {
       if (body.geminiKey) await setSecret(sb, "gemini_api_key", String(body.geminiKey).trim());
@@ -493,6 +495,7 @@ serve(async (req) => {
       return json({ success: true, message: "Đã lưu khóa AI" });
     }
     if (action === "save_swearing") { await setSecret(sb, "zalo_ai_swearing", ["off","vui","matday"].includes(body.mode) ? body.mode : "off"); return json({ success: true }); }
+    if (action === "save_offtopic") { await setSecret(sb, "zalo_ai_offtopic", body.mode === "on" ? "on" : "off"); return json({ success: true }); }
     if (action === "reset_group") { await setSecret(sb, "zalo_group_pending", "1"); return json({ success: true }); }
     if (action === "reset_owner") { await setSecret(sb, "zalo_owner_id", ""); return json({ success: true }); }
     if (action === "save_token") {

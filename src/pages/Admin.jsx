@@ -2497,6 +2497,12 @@ export default function Admin() {
                     <button key={mode} onClick={async () => { setZaloBusy(true); try { const { error } = await supabase.functions.invoke('zalo-notify', { body: { action: 'save_swearing', mode } }); if (error) throw error; setZaloMsg('Đã đặt chế độ chửi: ' + label); loadZaloStatus(); } catch (err) { setZaloMsg('Lỗi: ' + (err.message || err)); } finally { setZaloBusy(false); } }} disabled={zaloBusy} className={`px-4 py-2 text-sm font-bold rounded-xl border disabled:opacity-50 ${(zaloStatus?.swearing || 'off') === mode ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'}`}>{label}</button>
                   ))}
                 </div>
+                <div className="flex flex-wrap items-center gap-2 max-w-3xl mt-2">
+                  <span className="text-sm font-bold text-slate-700">Trả lời ngoài chủ đề kho:</span>
+                  {[['off','Tắt'],['on','Bật']].map(([mode,label]) => (
+                    <button key={mode} onClick={async () => { setZaloBusy(true); try { const { error } = await supabase.functions.invoke('zalo-notify', { body: { action: 'save_offtopic', mode } }); if (error) throw error; setZaloMsg('Đã ' + (mode === 'on' ? 'bật' : 'tắt') + ' trả lời ngoài chủ đề kho'); loadZaloStatus(); } catch (err) { setZaloMsg('Lỗi: ' + (err.message || err)); } finally { setZaloBusy(false); } }} disabled={zaloBusy} className={`px-4 py-2 text-sm font-bold rounded-xl border disabled:opacity-50 ${(zaloStatus?.offTopic || 'off') === mode ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'}`}>{label}</button>
+                  ))}
+                </div>
               </div>)}
           </div>
           )}
