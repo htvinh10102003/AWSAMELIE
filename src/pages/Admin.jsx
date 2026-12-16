@@ -1474,7 +1474,7 @@ export default function Admin() {
   // som thi render dau (dang tai) khong chay, render sau chay them ->
   // React error #310 "Rendered more hooks than during the previous
   // render", trang Admin trang toan bo (loi that gap 2026-12-02).
-  useEffect(() => { if (isOwner) loadTotpStatus(); loadZaloStatus(); }, [isOwner]);
+  useEffect(() => { if (isOwner) { loadTotpStatus(); loadZaloStatus(); } }, [isOwner]);
   useEffect(() => { if (isOwner) loadSecretStatus(); }, [isOwner]);
 
   if (isAuthLoading) {
@@ -2468,7 +2468,7 @@ export default function Admin() {
                   </div>
                 )}
               </div>
-              <div className="mt-6 pt-5 border-t border-slate-200">
+              {isOwner && (<div className="mt-6 pt-5 border-t border-slate-200">
                 <div className="text-sm font-bold text-slate-900 mb-1">Bot Zalo thông báo đơn</div>
                 <p className="text-xs text-slate-500 mb-4 max-w-3xl leading-relaxed">
                   Dán mã bot Zalo vào đây rồi bấm lưu. Sau đó mời bot vào nhóm kho bằng đường dẫn trong ứng dụng tạo bot, trưởng nhóm xác nhận, rồi nhắc tên bot trong nhóm một lần để hệ thống ghi mã nhóm. Lịch gửi: 10h30 và 15h30 đơn có mã vận đơn đủ hàng quá 1 ngày, 11h và 16h đơn quá hạn, 17h tổng kết ngày.
@@ -2497,7 +2497,7 @@ export default function Admin() {
                     <button key={mode} onClick={async () => { setZaloBusy(true); try { const { error } = await supabase.functions.invoke('zalo-notify', { body: { action: 'save_swearing', mode } }); if (error) throw error; setZaloMsg('Đã đặt chế độ chửi: ' + label); loadZaloStatus(); } catch (err) { setZaloMsg('Lỗi: ' + (err.message || err)); } finally { setZaloBusy(false); } }} disabled={zaloBusy} className={`px-4 py-2 text-sm font-bold rounded-xl border disabled:opacity-50 ${(zaloStatus?.swearing || 'off') === mode ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'}`}>{label}</button>
                   ))}
                 </div>
-              </div>
+              </div>)}
           </div>
           )}
 
