@@ -360,7 +360,7 @@ serve(async (req) => {
               else if (partial.length > 1) await reply(`Tên ${nameArg} khớp nhiều người: ${partial.join(", ")}. Gõ rõ họ tên nhé`);
               else {
                 const emp = partial[0];
-                const mine = rows.filter((r:any)=>String(r.created_by_name||"").trim() === emp && ![58,63,64,71,72,74].includes(Number(r.status)));
+                const mine = rows.filter((r:any)=>String(r.created_by_name||"").trim() === emp && ![58,63,64].includes(Number(r.status)));
                 let total = 0;
                 for (const r of mine) for (const pr of (r.products || [])) total += Number(pr.totalAmount ?? ((Number(pr.price)||0)*(Number(pr.quantity)||0) - (Number(pr.discount)||0))) || 0;
                 await reply(`Doanh thu T${month}/${year} của ${emp} là ${total.toLocaleString("vi-VN")} đ từ ${mine.length} đơn`);
