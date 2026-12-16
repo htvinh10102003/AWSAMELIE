@@ -112,7 +112,7 @@ const buildHistCheckDetail = (order, products) => {
 const isHandoverWarning = (order) => {
   const ch = String(order?.sale_channel);
   if (ch !== '42' && ch !== '48') return false;
-  const created = order?.created_at ? toVnDate(order.created_at) : null;
+  const created = (order?.confirmed_at || order?.created_at) ? toVnDate(order.confirmed_at || order.created_at) : null;
   if (!created) return false;
   const nowVn = toVnDate(new Date().toISOString());
   if (!nowVn) return false;
@@ -121,9 +121,9 @@ const isHandoverWarning = (order) => {
   if (nowVn.getUTCHours() < 12) {
     const yest = new Date(Date.UTC(nowVn.getUTCFullYear(), nowVn.getUTCMonth(), nowVn.getUTCDate()));
     yest.setUTCDate(yest.getUTCDate() - 1);
-    return sameVnDate(created, yest);
+    return created < new Date(Date.UTC(nowVn.getUTCFullYear(), nowVn.getUTCMonth(), nowVn.getUTCDate()));
   }
-  return sameVnDate(created, nowVn) && created.getUTCHours() < 14;
+  return sameVnDate(created, nowVn) && created.getUTCHours() < 18;
 };
 
 // Buổi chiều (>= 12h): đơn từng tô đỏ buổi sáng (tạo ngày hôm qua, giờ
@@ -135,15 +135,13 @@ const isHandoverWarning = (order) => {
 const isHandoverWarningBlink = (order) => {
   const ch = String(order?.sale_channel);
   if (ch !== '42' && ch !== '48') return false;
-  const created = order?.created_at ? toVnDate(order.created_at) : null;
+  const created = (order?.confirmed_at || order?.created_at) ? toVnDate(order.confirmed_at || order.created_at) : null;
   if (!created) return false;
   const nowVn = toVnDate(new Date().toISOString());
   if (!nowVn || nowVn.getUTCHours() < 12) return false;
   if (nowVn.getUTCDay() === 0) return false;
   const sameVnDate = (a, b) => a.getUTCFullYear() === b.getUTCFullYear() && a.getUTCMonth() === b.getUTCMonth() && a.getUTCDate() === b.getUTCDate();
-  const yest = new Date(Date.UTC(nowVn.getUTCFullYear(), nowVn.getUTCMonth(), nowVn.getUTCDate()));
-  yest.setUTCDate(yest.getUTCDate() - 1);
-  return sameVnDate(created, yest);
+  return created < new Date(Date.UTC(nowVn.getUTCFullYear(), nowVn.getUTCMonth(), nowVn.getUTCDate()));
 };
 
 // Viền đỏ cần đi gấp: đỏ đứng yên HOẶC đỏ nhấp nháy (buổi chiều).
@@ -553,6 +551,20 @@ export default function OrderReconciliation() {
           }
           mergedToday = mergedToday.map(o => (Object.prototype.hasOwnProperty.call(rawMap, String(o.id)) ? { ...o, raw_data: rawMap[String(o.id)] } : o));
         } catch (e) { console.error('Không kéo được raw_data cho đối soát:', e.message); }
+      }
+      // Thoi diem xac nhan tu lich su chuyen trang thai (56/57 lan dau),
+      // lam moc tinh qua han thay ngay tao.
+      if (todayIds.length > 0) {
+        try {
+          const confMap = {};
+          for (let i = 0; i < todayIds.length; i += 200) {
+            const chunk = todayIds.slice(i, i + 200);
+            const { data: histRows, error: histErr } = await supabase.from('order_histories').select('order_id, created_at').in('order_id', chunk).in('status_new', [56, 57]).order('created_at', { ascending: true });
+            if (histErr) throw histErr;
+            (histRows || []).forEach(h => { if (!confMap[String(h.order_id)]) confMap[String(h.order_id)] = h.created_at; });
+          }
+          mergedToday = mergedToday.map(o => (confMap[String(o.id)] ? { ...o, confirmed_at: confMap[String(o.id)] } : o));
+        } catch (e) { console.error('Không kéo được thời điểm xác nhận:', e.message); }
       }
       setTodayOrders(mergedToday);
     } catch (err) {

@@ -36,11 +36,12 @@ async function fetchAll(sb: any, table: string, select: string, build: (q: any) 
 function isWarning(o: any, nowVn: Date) {
   const ch = String(o.sale_channel); if (ch !== "42" && ch !== "48") return false;
   if (nowVn.getUTCDay() === 0) return false;
-  const c = new Date(new Date(o.created_at).getTime() + 7*3600*1000);
+  const c = new Date(new Date(o.confirmed_at || o.created_at).getTime() + 7*3600*1000);
   const same = (a: Date, b: Date) => a.getUTCFullYear()===b.getUTCFullYear() && a.getUTCMonth()===b.getUTCMonth() && a.getUTCDate()===b.getUTCDate();
   const yest = new Date(Date.UTC(nowVn.getUTCFullYear(), nowVn.getUTCMonth(), nowVn.getUTCDate())); yest.setUTCDate(yest.getUTCDate()-1);
-  if (nowVn.getUTCHours() < 12) return same(c, yest);
-  return (same(c, nowVn) && c.getUTCHours() < 14) || same(c, yest);
+  const startToday = Date.UTC(nowVn.getUTCFullYear(), nowVn.getUTCMonth(), nowVn.getUTCDate());
+  if (nowVn.getUTCHours() < 12) return c.getTime() < startToday;
+  return (same(c, nowVn) && c.getUTCHours() < 18) || c.getTime() < startToday;
 }
 async function report(sb: any, type: string, chatOverride = "") {
   const token = await getSecret(sb, "zalo_bot_token"); const chatId = chatOverride || await getSecret(sb, "zalo_group_chat_id");
@@ -51,6 +52,13 @@ async function report(sb: any, type: string, chatOverride = "") {
   const hhmm = `${String(nowVn.getUTCHours()).padStart(2,"0")}:${String(nowVn.getUTCMinutes()).padStart(2,"0")}`;
   if (type === "overdue") {
     const orders = await fetchAll(sb, "orders", "id,created_at,carrier_code,status,sale_channel,ecom_order_id,printed_at", (q:any)=>q.gte("printed_at",dayStart).lte("printed_at",dayEnd));
+    const confMap: Record<string,string> = {};
+    const ids = orders.map((o:any)=>o.id);
+    for (let i=0;i<ids.length;i+=200) {
+      const { data: hist } = await sb.from("order_histories").select("order_id,created_at").in("order_id", ids.slice(i,i+200)).in("status_new",[56,57]).order("created_at",{ascending:true});
+      (hist||[]).forEach((h:any)=>{ if(!confMap[String(h.order_id)]) confMap[String(h.order_id)] = h.created_at; });
+    }
+    orders.forEach((o:any)=>{ if (confMap[String(o.id)]) o.confirmed_at = confMap[String(o.id)]; });
     const red = orders.filter((o:any)=>![40,43,59,60,61,71,72,74,58,63,64].includes(Number(o.status)) && isWarning(o, nowVn));
     const n = await sendList(token, chatId, `Đơn quá hạn cần đi gấp ${hhmm} ${today}`, red.map((o:any)=>`- ${displayId(o)}${o.carrier_code?` | ${o.carrier_code}`:""}`));
     return { type, count: red.length, messages: n };
