@@ -204,7 +204,7 @@ ${schema}
     const ascWords = /(thấp nhất|nhỏ nhất|ít nhất|rẻ nhất|sớm nhất|cũ nhất|gần nhất|ngắn nhất|chậm nhất)/;
     const isRanking = /nhất|đứng đầu|\btop\b/.test(qLower);
     if (isRanking && !/order\s+by/i.test(sql)) {
-      const retry = await aiChat(sb, planSystem, question + "\nLưu ý: câu hỏi xếp hạng, bắt buộc có ORDER BY đúng chiều và LIMIT hợp lý.");
+      const retry = await aiChat(sb, planSystem, (context ? `Ngữ cảnh câu hỏi trước:\n${context}\n\n` : "") + question + "\nLưu ý: câu hỏi xếp hạng, bắt buộc có ORDER BY đúng chiều và LIMIT hợp lý.");
       const m = retry.replace(/```sql|```/g, "").trim().match(/^TOOL:\s*sql\s*\n?([\s\S]*)$/i);
       if (m) sql = m[1].trim();
     }
@@ -279,8 +279,11 @@ serve(async (req) => {
                 pingTyping(); typingTimer = setInterval(pingTyping, 4000);
                 const question = text.replace(/@Bot WMS Announcement/gi, "").trim();
                 const ctxAll = JSON.parse((await getSecret(sb, "zalo_ai_context")) || "{}");
-                const answer = await aiAnswer(sb, question, ctxAll[String(chat.id)] || "");
-                ctxAll[String(chat.id)] = `Hỏi: ${question}\nĐáp: ${answer}`.slice(0, 1500);
+                const ctxKey = `${chat.id}:${fromId}`;
+                const savedCtx = ctxAll[ctxKey];
+                const freshCtx = savedCtx && Date.now() - Number(savedCtx.at || 0) < 30*60*1000 ? String(savedCtx.text || "") : "";
+                const answer = await aiAnswer(sb, question, freshCtx);
+                ctxAll[ctxKey] = { at: Date.now(), text: `Hỏi: ${question}\nĐáp: ${answer}`.slice(0, 1500) };
                 await setSecret(sb, "zalo_ai_context", JSON.stringify(ctxAll));
                 usage.counts[fromId] = used + 1;
                 await setSecret(sb, "zalo_ai_usage", JSON.stringify(usage));
