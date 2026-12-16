@@ -106,21 +106,59 @@ serve(async (req) => {
       const token = await getSecret(sb, "zalo_bot_token");
       if (token && chat?.id && text) {
         const allParts = text.split(/\s+/).filter(Boolean);
-        const cmdIdx = allParts.findIndex((w) => ["check","checkdon","checkhang","kiemtra","help","baocao","thieuhang","/check","/kiemtra","/help"].includes(w.toLowerCase()));
+        const cmdIdx = allParts.findIndex((w) => ["check","checkdon","checkhang","kiemtra","help","baocao","thieuhang","block","unblock","toilachu","/check","/kiemtra","/help"].includes(w.toLowerCase()));
         const parts = cmdIdx >= 0 ? allParts.slice(cmdIdx) : allParts;
         const cmdRaw = (parts[0] || "").toLowerCase().replace(/^\//, "");
         const cmd = cmdRaw === "checkdon" ? "check" : cmdRaw;
         const askerName = String(msg.from?.display_name || "").trim();
         const asker = askerName ? `${askerName} ơi, ` : "";
         const reply = (t: string) => sendZalo(token, String(chat.id), asker + (asker ? t.charAt(0).toLowerCase() + t.slice(1) : t));
+        const fromId = String(msg.from?.id || "");
+        const knownCmds = ["check","checkhang","kiemtra","help","baocao","thieuhang","block","unblock","toilachu"];
+        if (knownCmds.includes(cmd) && fromId) {
+          try {
+            const users = JSON.parse((await getSecret(sb, "zalo_users")) || "{}");
+            if (users[fromId] !== askerName) { users[fromId] = askerName; await setSecret(sb, "zalo_users", JSON.stringify(users)); }
+          } catch {}
+        }
         let typingTimer: number | undefined;
         try {
+          const blockedList: string[] = JSON.parse((await getSecret(sb, "zalo_blocked")) || "[]");
+          if (knownCmds.includes(cmd) && fromId && blockedList.includes(fromId)) {
+            await reply("Bạn đã bị block");
+          } else if (cmd === "toilachu") {
+            const ownerId = await getSecret(sb, "zalo_owner_id");
+            if (!ownerId && fromId) { await setSecret(sb, "zalo_owner_id", fromId); await reply("Đã ghi bạn là chủ bot"); }
+            else if (ownerId === fromId) await reply("Bạn đang là chủ bot rồi");
+            else await reply("Bot đã có chủ rồi");
+          } else if (cmd === "block" || cmd === "unblock") {
+            const ownerId = await getSecret(sb, "zalo_owner_id");
+            if (!ownerId) await reply("Chưa có chủ bot, chủ bot gõ toilachu trước nhé");
+            else if (ownerId !== fromId) await reply("Bạn không có quyền dùng lệnh này");
+            else {
+              const targetName = parts.slice(1).join(" ").trim();
+              if (!targetName) await reply(`Dùng: ${cmd} <tên người dùng>`);
+              else {
+                const users = JSON.parse((await getSecret(sb, "zalo_users")) || "{}");
+                const matches = Object.entries(users).filter(([, n]) => String(n).toLowerCase() === targetName.toLowerCase());
+                if (!matches.length) await reply(`Chưa thấy ${targetName} dùng bot, bảo họ gõ thử một lệnh trước nhé`);
+                else if (matches.length > 1) await reply(`Có ${matches.length} người tên ${targetName}, chưa phân biệt được`);
+                else {
+                  const targetId = matches[0][0];
+                  let list: string[] = JSON.parse((await getSecret(sb, "zalo_blocked")) || "[]");
+                  if (cmd === "block") { if (!list.includes(targetId)) list.push(targetId); await setSecret(sb, "zalo_blocked", JSON.stringify(list)); await reply(`Đã block ${targetName}`); }
+                  else { list = list.filter((x) => x !== targetId); await setSecret(sb, "zalo_blocked", JSON.stringify(list)); await reply(`Đã unblock ${targetName}`); }
+                }
+              }
+            }
+          } else if (false) {
+          }
           if (["check","checkhang","kiemtra","baocao","thieuhang"].includes(cmd)) {
             const pingTyping = () => { fetch(`https://bot-api.zaloplatforms.com/bot${token}/sendChatAction`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ chat_id: String(chat.id), action: "typing" }) }).catch(() => {}); };
             pingTyping();
             typingTimer = setInterval(pingTyping, 4000);
           }
-          if (cmd === "check") {
+          else if (cmd === "check") {
             const code = parts[1] || "";
             if (!code) await reply("Dùng: check <mã đơn>");
             else {
@@ -193,6 +231,7 @@ serve(async (req) => {
               "baocao quahan|duhang|tongket - gọi báo cáo ngay",
               "thieuhang - sản phẩm của đơn quá 15 ngày vẫn thiếu hàng",
               "help - danh sách lệnh này",
+              "block/unblock <tên> - chỉ chủ bot",
             ].join("\n"));
           } else if (cmd === "baocao") {
             const kind = (parts[1] || "").toLowerCase();
