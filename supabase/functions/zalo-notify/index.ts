@@ -104,7 +104,7 @@ async function aiChat(sb: any, system: string, user: string): Promise<string> {
     try {
       const r = await fetch("https://api.groq.com/openai/v1/chat/completions", {
         method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${groqKey}` },
-        body: JSON.stringify({ model: "llama-3.3-70b-versatile", temperature: 0.2, max_tokens: 2000, messages: [{ role: "system", content: system }, { role: "user", content: user }] }),
+        body: JSON.stringify({ model: "openai/gpt-oss-120b", temperature: 0.2, max_tokens: 2000, reasoning_effort: "low", messages: [{ role: "system", content: system }, { role: "user", content: user }] }),
       });
       const d = await r.json().catch(() => null);
       const t = d?.choices?.[0]?.message?.content || "";
