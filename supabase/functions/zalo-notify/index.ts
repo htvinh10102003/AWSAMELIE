@@ -1,0 +1,124 @@
+import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
+import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+
+// Bot Zalo thong bao don (Vinh duyet 16/12/2026).
+// - save_token/status/test: chi Owner (JWT), token luu system_secrets.
+// - webhook: Zalo goi, xac thuc X-Bot-Api-Secret-Token, ghi ma nhom.
+// - report: pg_cron goi bang x-cron-secret, type overdue|stale|summary.
+const cors = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-cron-secret, x-bot-api-secret-token", "Access-Control-Allow-Methods": "POST, OPTIONS" };
+const OWNER = "contact.hotavinh@gmail.com";
+const json = (b: unknown, s = 200) => new Response(JSON.stringify(b), { status: s, headers: { ...cors, "Content-Type": "application/json" } });
+const admin = () => createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
+async function getSecret(sb: any, key: string) { const { data } = await sb.from("system_secrets").select("value").eq("key", key).maybeSingle(); return data?.value || ""; }
+async function setSecret(sb: any, key: string, value: string) { const { error } = await sb.from("system_secrets").upsert({ key, value, updated_at: new Date().toISOString() }); if (error) throw error; }
+const vnNow = () => new Date(Date.now() + 7 * 3600 * 1000);
+const vnDateStr = (d: Date) => `${d.getUTCFullYear()}-${String(d.getUTCMonth()+1).padStart(2,"0")}-${String(d.getUTCDate()).padStart(2,"0")}`;
+function displayId(o: any) { const ch = Number(o.sale_channel); return (ch===42||ch===48) && o.ecom_order_id ? String(o.ecom_order_id) : String(o.id); }
+async function sendZalo(token: string, chatId: string, text: string) {
+  const r = await fetch(`https://bot-api.zaloplatforms.com/bot${token}/sendMessage`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ chat_id: chatId, text }) });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok || d.ok === false) throw new Error(d.description || d.message || `Zalo ${r.status}`);
+  return d;
+}
+async function sendList(token: string, chatId: string, title: string, lines: string[]) {
+  if (!lines.length) { await sendZalo(token, chatId, `${title}\nKhông có đơn nào.`); return 1; }
+  const chunks: string[][] = []; let cur: string[] = []; let len = title.length + 30;
+  for (const l of lines) { if (len + l.length + 1 > 1900 && cur.length) { chunks.push(cur); cur = []; len = title.length + 30; } cur.push(l); len += l.length + 1; }
+  if (cur.length) chunks.push(cur);
+  for (let i = 0; i < chunks.length; i++) await sendZalo(token, chatId, `${title} (${lines.length} đơn)${chunks.length>1?` - phần ${i+1}/${chunks.length}`:""}\n${chunks[i].join("\n")}`);
+  return chunks.length;
+}
+async function fetchAll(sb: any, table: string, select: string, build: (q: any) => any) {
+  const out: any[] = [];
+  for (let from = 0; ; from += 1000) { const { data, error } = await build(sb.from(table).select(select)).range(from, from + 999); if (error) throw error; out.push(...(data||[])); if (!data || data.length < 1000) break; }
+  return out;
+}
+function isWarning(o: any, nowVn: Date) {
+  const ch = String(o.sale_channel); if (ch !== "42" && ch !== "48") return false;
+  if (nowVn.getUTCDay() === 0) return false;
+  const c = new Date(new Date(o.created_at).getTime() + 7*3600*1000);
+  const same = (a: Date, b: Date) => a.getUTCFullYear()===b.getUTCFullYear() && a.getUTCMonth()===b.getUTCMonth() && a.getUTCDate()===b.getUTCDate();
+  const yest = new Date(Date.UTC(nowVn.getUTCFullYear(), nowVn.getUTCMonth(), nowVn.getUTCDate())); yest.setUTCDate(yest.getUTCDate()-1);
+  if (nowVn.getUTCHours() < 12) return same(c, yest);
+  return (same(c, nowVn) && c.getUTCHours() < 14) || same(c, yest);
+}
+async function report(sb: any, type: string) {
+  const token = await getSecret(sb, "zalo_bot_token"); const chatId = await getSecret(sb, "zalo_group_chat_id");
+  if (!token) throw new Error("Chưa cài mã bot Zalo");
+  if (!chatId) throw new Error("Chưa ghi mã nhóm Zalo (nhắc tên bot trong nhóm)");
+  const nowVn = vnNow(); const today = vnDateStr(nowVn);
+  const dayStart = `${today}T00:00:00+07:00`; const dayEnd = `${today}T23:59:59+07:00`;
+  const hhmm = `${String(nowVn.getUTCHours()).padStart(2,"0")}:${String(nowVn.getUTCMinutes()).padStart(2,"0")}`;
+  if (type === "overdue") {
+    const orders = await fetchAll(sb, "orders", "id,created_at,carrier_code,status,sale_channel,ecom_order_id,printed_at", (q:any)=>q.gte("printed_at",dayStart).lte("printed_at",dayEnd));
+    const red = orders.filter((o:any)=>![40,43,59,60,61,71,72,74,58,63,64].includes(Number(o.status)) && isWarning(o, nowVn));
+    const n = await sendList(token, chatId, `Đơn quá hạn cần đi gấp ${hhmm} ${today}`, red.map((o:any)=>`- ${displayId(o)}${o.carrier_code?` | ${o.carrier_code}`:""}`));
+    return { type, count: red.length, messages: n };
+  }
+  if (type === "stale") {
+    const cutoff = new Date(Date.now() - 24*3600*1000).toISOString();
+    const dates = await fetchAll(sb, "orders_printabledate", "order_id,printable_date", (q:any)=>q.lt("printable_date",cutoff));
+    const ids = dates.map((d:any)=>String(d.order_id));
+    const orders: any[] = [];
+    for (let i=0;i<ids.length;i+=200){ const {data,error}=await sb.from("orders").select("id,carrier_code,status,sale_channel,ecom_order_id").in("id",ids.slice(i,i+200)); if(error) throw error; orders.push(...(data||[])); }
+    const stale = orders.filter((o:any)=>o.carrier_code && [54,55,56,57,42].includes(Number(o.status)));
+    const n = await sendList(token, chatId, `Đơn có mã vận đơn, đủ hàng quá 1 ngày ${hhmm} ${today}`, stale.map((o:any)=>`- ${displayId(o)} | ${o.carrier_code}`));
+    return { type, count: stale.length, messages: n };
+  }
+  if (type === "summary") {
+    const printed = await fetchAll(sb, "orders", "id,status,packed_at,printed_at", (q:any)=>q.gte("printed_at",dayStart).lte("printed_at",dayEnd));
+    const packedRows = await fetchAll(sb, "orders", "id", (q:any)=>q.gte("packed_at",dayStart).lte("packed_at",dayEnd));
+    const cancelled = printed.filter((o:any)=>[58,63,64].includes(Number(o.status))).length;
+    const notPacked = printed.filter((o:any)=>![40,43,59,60,61,71,72,74,58,63,64].includes(Number(o.status))).length;
+    await sendZalo(token, chatId, `Tổng kết đơn ${today} lúc ${hhmm}\n- Đã đóng gói hôm nay: ${packedRows.length}\n- Chưa đóng gói, kho cần trả về: ${notPacked}\n- Bị hủy hôm nay: ${cancelled}\n- Đã in hôm nay: ${printed.length}`);
+    return { type, packed: packedRows.length, notPacked, cancelled, printed: printed.length };
+  }
+  throw new Error("Loại báo cáo không hợp lệ");
+}
+serve(async (req) => {
+  if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
+  const sb = admin();
+  try {
+    const body = await req.json().catch(() => ({}));
+    const action = body.action || "";
+    if (action === "webhook" || (!action && body.message)) {
+      const secret = await getSecret(sb, "zalo_webhook_secret");
+      if (secret && req.headers.get("x-bot-api-secret-token") !== secret) return json({ ok: false }, 401);
+      const chat = body.message?.chat || body.result?.message?.chat;
+      if (chat?.id && chat.chat_type === "GROUP") await setSecret(sb, "zalo_group_chat_id", String(chat.id));
+      return json({ ok: true });
+    }
+    if (action === "report") {
+      if (!Deno.env.get("CRON_SECRET") || req.headers.get("x-cron-secret") !== Deno.env.get("CRON_SECRET")) return json({ success: false, message: "Không có quyền" }, 401);
+      return json({ success: true, ...(await report(sb, body.type)) });
+    }
+    const auth = req.headers.get("authorization") || "";
+    const { data: userData } = await sb.auth.getUser(auth.replace(/^Bearer\s+/i, ""));
+    if (!userData?.user || userData.user.email !== OWNER) return json({ success: false, message: "Chỉ Owner" }, 403);
+    if (action === "status") {
+      return json({ success: true, tokenConfigured: !!(await getSecret(sb,"zalo_bot_token")), groupConfigured: !!(await getSecret(sb,"zalo_group_chat_id")) });
+    }
+    if (action === "save_token") {
+      const token = String(body.token || "").trim();
+      if (!/^\d+:.+/.test(token)) return json({ success: false, message: "Mã bot không đúng dạng" }, 400);
+      const r = await fetch(`https://bot-api.zaloplatforms.com/bot${token}/getMe`); const d = await r.json().catch(()=>({}));
+      if (!r.ok || d.ok === false) return json({ success: false, message: "Zalo không nhận mã bot này" }, 400);
+      await setSecret(sb, "zalo_bot_token", token);
+      let secret = await getSecret(sb, "zalo_webhook_secret");
+      if (!secret) { secret = crypto.randomUUID().replaceAll("-",""); await setSecret(sb, "zalo_webhook_secret", secret); }
+      const url = `${Deno.env.get("SUPABASE_URL")}/functions/v1/zalo-notify`;
+      const wr = await fetch(`https://bot-api.zaloplatforms.com/bot${token}/setWebhook`, { method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({ url, secret_token: secret }) });
+      const wd = await wr.json().catch(()=>({}));
+      return json({ success: true, message: "Đã lưu mã bot và đăng ký nhận tin từ Zalo", webhookOk: wr.ok && wd.ok !== false, botName: d.result?.name || d.result?.username || "" });
+    }
+    if (action === "test") {
+      const token = await getSecret(sb,"zalo_bot_token"); const chatId = await getSecret(sb,"zalo_group_chat_id");
+      if (!token) return json({ success:false, message:"Chưa cài mã bot" },400);
+      if (!chatId) return json({ success:false, message:"Chưa ghi mã nhóm. Mời bot vào nhóm rồi nhắc tên bot trong nhóm." },400);
+      await sendZalo(token, chatId, "Bot WMS đã kết nối. Thông báo đơn sẽ gửi vào nhóm này.");
+      return json({ success:true, message:"Đã gửi tin thử vào nhóm" });
+    }
+    if (action === "send_report") return json({ success:true, ...(await report(sb, body.type)) });
+    return json({ success:false, message:"Hành động không hợp lệ" },400);
+  } catch (e) { return json({ success:false, message: String((e as Error).message || e) }, 500); }
+});

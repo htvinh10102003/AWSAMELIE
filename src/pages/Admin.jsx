@@ -255,6 +255,10 @@ export default function Admin() {
   // Mã khôi phục bảo trì (Google Authenticator): secret chỉ trả về 1 lần
   // lúc tạo để quét QR, không lưu trong state lâu dài ngoài phiên này.
   const [totpConfigured, setTotpConfigured] = useState(null);
+  const [zaloToken, setZaloToken] = useState('');
+  const [zaloStatus, setZaloStatus] = useState(null);
+  const [zaloMsg, setZaloMsg] = useState('');
+  const [zaloBusy, setZaloBusy] = useState(false);
   const [totpSecret, setTotpSecret] = useState('');
   const [totpQr, setTotpQr] = useState('');
   const [totpConfirmCode, setTotpConfirmCode] = useState('');
@@ -1171,6 +1175,38 @@ export default function Admin() {
     }
   };
 
+  const loadZaloStatus = async () => {
+    try {
+      const { data, error } = await supabase.functions.invoke('zalo-notify', { body: { action: 'status' } });
+      if (error) throw error;
+      setZaloStatus(data);
+    } catch { setZaloStatus({ tokenConfigured: false, groupConfigured: false }); }
+  };
+  const handleSaveZaloToken = async () => {
+    if (!zaloToken.trim()) { setZaloMsg('Dán mã bot Zalo vào ô trước đã.'); return; }
+    setZaloBusy(true); setZaloMsg('');
+    try {
+      const { data, error } = await supabase.functions.invoke('zalo-notify', { body: { action: 'save_token', token: zaloToken.trim() } });
+      if (error) throw error;
+      if (!data?.success) throw new Error(data?.message || 'Lưu không thành công');
+      setZaloToken('');
+      setZaloMsg((data.message || 'Đã lưu mã bot.') + ' Giờ mời bot vào nhóm kho rồi nhắc tên bot trong nhóm một lần.');
+      loadZaloStatus();
+    } catch (err) { setZaloMsg('Lỗi: ' + (err.message || err)); }
+    finally { setZaloBusy(false); }
+  };
+  const handleTestZalo = async () => {
+    setZaloBusy(true); setZaloMsg('');
+    try {
+      const { data, error } = await supabase.functions.invoke('zalo-notify', { body: { action: 'test' } });
+      if (error) throw error;
+      if (!data?.success) throw new Error(data?.message || 'Gửi thử không thành công');
+      setZaloMsg(data.message || 'Đã gửi tin thử.');
+      loadZaloStatus();
+    } catch (err) { setZaloMsg('Lỗi: ' + (err.message || err)); }
+    finally { setZaloBusy(false); }
+  };
+
   const handleSetupTotp = async () => {
     if (!isOwner) {
       setTotpMsg('Chỉ Chủ sở hữu (Owner) mới được tạo mã khôi phục.');
@@ -1436,7 +1472,7 @@ export default function Admin() {
   // som thi render dau (dang tai) khong chay, render sau chay them ->
   // React error #310 "Rendered more hooks than during the previous
   // render", trang Admin trang toan bo (loi that gap 2026-12-02).
-  useEffect(() => { if (isOwner) loadTotpStatus(); }, [isOwner]);
+  useEffect(() => { if (isOwner) loadTotpStatus(); loadZaloStatus(); }, [isOwner]);
   useEffect(() => { if (isOwner) loadSecretStatus(); }, [isOwner]);
 
   if (isAuthLoading) {
@@ -2429,6 +2465,23 @@ export default function Admin() {
                     </div>
                   </div>
                 )}
+              </div>
+              <div className="mt-6 pt-5 border-t border-slate-200">
+                <div className="text-sm font-bold text-slate-900 mb-1">Bot Zalo thông báo đơn</div>
+                <p className="text-xs text-slate-500 mb-4 max-w-3xl leading-relaxed">
+                  Dán mã bot Zalo vào đây rồi bấm lưu. Sau đó mời bot vào nhóm kho bằng đường dẫn trong ứng dụng tạo bot, trưởng nhóm xác nhận, rồi nhắc tên bot trong nhóm một lần để hệ thống ghi mã nhóm. Lịch gửi: 10h30 và 15h30 đơn có mã vận đơn đủ hàng quá 1 ngày, 11h và 16h đơn quá hạn, 17h tổng kết ngày.
+                </p>
+                {zaloMsg && <div className="p-4 mb-4 rounded-xl font-bold text-sm bg-slate-50 border border-slate-200 text-slate-700">{zaloMsg}</div>}
+                <div className="flex flex-wrap items-center gap-3 mb-3">
+                  <span className={`px-3 py-1.5 rounded-lg text-xs font-bold uppercase tracking-wider ${zaloStatus?.tokenConfigured ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-amber-50 text-amber-700 border border-amber-200'}`}>{zaloStatus === null ? 'Đang kiểm tra...' : zaloStatus.tokenConfigured ? 'Đã cài mã bot' : 'Chưa cài mã bot'}</span>
+                  <span className={`px-3 py-1.5 rounded-lg text-xs font-bold uppercase tracking-wider ${zaloStatus?.groupConfigured ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-amber-50 text-amber-700 border border-amber-200'}`}>{zaloStatus?.groupConfigured ? 'Đã ghi mã nhóm' : 'Chưa ghi mã nhóm'}</span>
+                  <button onClick={loadZaloStatus} className="px-3 py-1.5 bg-white border border-slate-300 text-slate-700 text-xs font-bold rounded-lg hover:bg-slate-50">Kiểm tra lại</button>
+                </div>
+                <div className="flex flex-col sm:flex-row gap-2 max-w-3xl">
+                  <input type="password" value={zaloToken} onChange={(e) => setZaloToken(e.target.value)} placeholder="Dán mã bot Zalo vào đây" className="flex-1 px-3 py-2.5 border border-slate-300 rounded-xl outline-none focus:border-slate-900 bg-white text-slate-900 text-sm" />
+                  <button onClick={handleSaveZaloToken} disabled={zaloBusy} className="px-4 py-2.5 bg-slate-900 text-white text-sm font-bold rounded-xl hover:bg-slate-800 disabled:opacity-50">{zaloBusy ? 'Đang xử lý...' : 'Lưu mã bot'}</button>
+                  <button onClick={handleTestZalo} disabled={zaloBusy} className="px-4 py-2.5 bg-emerald-600 text-white text-sm font-bold rounded-xl hover:bg-emerald-700 disabled:opacity-50">Gửi tin thử vào nhóm</button>
+                </div>
               </div>
           </div>
           )}
