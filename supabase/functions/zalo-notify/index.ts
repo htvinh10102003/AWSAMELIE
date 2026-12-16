@@ -84,8 +84,50 @@ serve(async (req) => {
     if (action === "webhook" || (!action && body.message)) {
       const secret = await getSecret(sb, "zalo_webhook_secret");
       if (secret && req.headers.get("x-bot-api-secret-token") !== secret) return json({ ok: false }, 401);
-      const chat = body.message?.chat || body.result?.message?.chat;
+      const msg = body.message || body.result?.message || {};
+      const chat = msg.chat;
       if (chat?.id && chat.chat_type === "GROUP") await setSecret(sb, "zalo_group_chat_id", String(chat.id));
+      const text = String(msg.text || "").trim();
+      const token = await getSecret(sb, "zalo_bot_token");
+      if (token && chat?.id && text) {
+        const clean = text.replace(/@\S+/g, " ").trim();
+        const parts = clean.split(/\s+/).filter(Boolean);
+        const cmd = (parts[0] || "").toLowerCase().replace(/^\//, "");
+        try {
+          if (cmd === "checkhang") {
+            const code = parts[1] || "";
+            if (!code) await sendZalo(token, String(chat.id), "Dùng: checkhang <mã đơn>");
+            else {
+              const { data: rows } = await sb.from("orders").select("id,sale_channel,ecom_order_id,carrier_code,order_products(product_name,quantity)").or(`id.eq.${/^\d+$/.test(code)?code:-1},ecom_order_id.eq.${code},carrier_code.eq.${code}`).limit(1);
+              const o = rows?.[0];
+              if (!o) await sendZalo(token, String(chat.id), `Không tìm thấy đơn ${code}`);
+              else {
+                const lines = (o.order_products || []).map((pr: any) => `${pr.product_name} x${pr.quantity}`);
+                await sendZalo(token, String(chat.id), `Đơn ${displayId(o)} đã có:\n${lines.length ? lines.join("\n") : "Không có sản phẩm"}`);
+              }
+            }
+          } else if (cmd === "kiemtra") {
+            const args = parts.slice(1);
+            let carrier: string | null = null; let untilDate: string | null = null;
+            for (const a of args) {
+              const m = a.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+              if (m) untilDate = `${m[3]}-${m[2].padStart(2,"0")}-${m[1].padStart(2,"0")}`;
+              else carrier = carrier ? `${carrier} ${a}` : a;
+            }
+            const r = await fetch(`${Deno.env.get("SUPABASE_URL")}/functions/v1/nhanh-order-actions`, { method: "POST", headers: { apikey: Deno.env.get("SUPABASE_ANON_KEY") || "", Authorization: `Bearer ${Deno.env.get("SUPABASE_ANON_KEY") || ""}`, "Content-Type": "application/json" }, body: JSON.stringify({ action: "previewPrintRequest", secret: Deno.env.get("PRINT_REQUEST_SECRET") || "", channel: "both", limit: null, carrier, untilDate }) });
+            const preview = await r.json().catch(() => null);
+            if (!preview?.success) await sendZalo(token, String(chat.id), `Không đếm được đơn đủ hàng: ${preview?.message || "lỗi không rõ"}`);
+            else {
+              const c = preview.counts || {};
+              const lines = ["Đơn đủ hàng để in:", `Shopee: ${Number(c.shopee)||0} đơn Đã xác nhận`, `TikTok: ${Number(c.tiktok)||0} đơn Chờ khách xác nhận`, `Tổng: ${Number(c.total)||0} đơn`];
+              if (carrier) lines.push(`ĐVVC: ${carrier}`);
+              if (untilDate) lines.push(`Đến hết ngày ${untilDate.split("-").reverse().join("/")}`);
+              (preview.warnings || []).forEach((w: string) => lines.push(`Lưu ý: ${w}`));
+              await sendZalo(token, String(chat.id), lines.join("\n"));
+            }
+          }
+        } catch (e) { try { await sendZalo(token, String(chat.id), "Lỗi xử lý lệnh: " + String((e as Error).message || e)); } catch {} }
+      }
       return json({ ok: true });
     }
     if (action === "report") {
