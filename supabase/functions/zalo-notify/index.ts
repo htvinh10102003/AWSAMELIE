@@ -60,7 +60,7 @@ async function report(sb: any, type: string, chatOverride = "", asker = "") {
     }
     orders.forEach((o:any)=>{ if (confMap[String(o.id)]) o.confirmed_at = confMap[String(o.id)]; });
     const red = orders.filter((o:any)=>![40,43,59,60,61,71,72,74,58,63,64].includes(Number(o.status)) && isWarning(o, nowVn));
-    const n = await sendList(token, chatId, `${asker}Đơn quá hạn cần đi gấp ${hhmm} ${today}`, red.map((o:any)=>`- ${displayId(o)}${o.carrier_code?` | ${o.carrier_code}`:""}`));
+    const n = await sendList(token, chatId, `${asker}${asker ? "đ" : "Đ"}ơn quá hạn cần đi gấp ${hhmm} ${today}`, red.map((o:any)=>`- ${displayId(o)}${o.carrier_code?` | ${o.carrier_code}`:""}`));
     return { type, count: red.length, messages: n };
   }
   if (type === "stale") {
@@ -70,7 +70,7 @@ async function report(sb: any, type: string, chatOverride = "", asker = "") {
     const orders: any[] = [];
     for (let i=0;i<ids.length;i+=200){ const {data,error}=await sb.from("orders").select("id,carrier_code,status,sale_channel,ecom_order_id").in("id",ids.slice(i,i+200)); if(error) throw error; orders.push(...(data||[])); }
     const stale = orders.filter((o:any)=>o.carrier_code && [54,55,56,57,42].includes(Number(o.status)));
-    const n = await sendList(token, chatId, `${asker}Đơn có mã vận đơn, đủ hàng quá 1 ngày ${hhmm} ${today}`, stale.map((o:any)=>`- ${displayId(o)} | ${o.carrier_code}`));
+    const n = await sendList(token, chatId, `${asker}${asker ? "đ" : "Đ"}ơn có mã vận đơn, đủ hàng quá 1 ngày ${hhmm} ${today}`, stale.map((o:any)=>`- ${displayId(o)} | ${o.carrier_code}`));
     return { type, count: stale.length, messages: n };
   }
   if (type === "summary") {
@@ -78,7 +78,7 @@ async function report(sb: any, type: string, chatOverride = "", asker = "") {
     const packedRows = await fetchAll(sb, "orders", "id", (q:any)=>q.gte("packed_at",dayStart).lte("packed_at",dayEnd));
     const cancelled = printed.filter((o:any)=>[58,63,64].includes(Number(o.status))).length;
     const notPacked = printed.filter((o:any)=>![40,43,59,60,61,71,72,74,58,63,64].includes(Number(o.status))).length;
-    await sendZalo(token, chatId, `${asker}Tổng kết đơn ${today} lúc ${hhmm}\n- Đã đóng gói hôm nay: ${packedRows.length}\n- Chưa đóng gói, kho cần trả về: ${notPacked}\n- Bị hủy hôm nay: ${cancelled}\n- Đã in hôm nay: ${printed.length}`);
+    await sendZalo(token, chatId, `${asker}${asker ? "t" : "T"}ổng kết đơn ${today} lúc ${hhmm}\n- Đã đóng gói hôm nay: ${packedRows.length}\n- Chưa đóng gói, kho cần trả về: ${notPacked}\n- Bị hủy hôm nay: ${cancelled}\n- Đã in hôm nay: ${printed.length}`);
     return { type, packed: packedRows.length, notPacked, cancelled, printed: printed.length };
   }
   throw new Error("Loại báo cáo không hợp lệ");
@@ -111,8 +111,8 @@ serve(async (req) => {
         const cmdRaw = (parts[0] || "").toLowerCase().replace(/^\//, "");
         const cmd = cmdRaw === "checkdon" ? "check" : cmdRaw;
         const askerName = String(msg.from?.display_name || "").trim();
-        const asker = askerName ? `${askerName}: ` : "";
-        const reply = (t: string) => sendZalo(token, String(chat.id), asker + t);
+        const asker = askerName ? `${askerName} ơi, ` : "";
+        const reply = (t: string) => sendZalo(token, String(chat.id), asker + (asker ? t.charAt(0).toLowerCase() + t.slice(1) : t));
         let typingTimer: number | undefined;
         try {
           if (["check","checkhang","kiemtra","baocao","thieuhang"].includes(cmd)) {
