@@ -101,7 +101,7 @@ serve(async (req) => {
         const cmdIdx = allParts.findIndex((w) => ["check","checkdon","checkhang","kiemtra","/check","/kiemtra"].includes(w.toLowerCase()));
         const parts = cmdIdx >= 0 ? allParts.slice(cmdIdx) : allParts;
         const cmdRaw = (parts[0] || "").toLowerCase().replace(/^\//, "");
-        const cmd = cmdRaw === "checkdon" || cmdRaw === "checkhang" ? "check" : cmdRaw;
+        const cmd = cmdRaw === "checkdon" ? "check" : cmdRaw;
         try {
           if (cmd === "check") {
             const code = parts[1] || "";
@@ -130,6 +130,41 @@ serve(async (req) => {
                   return true;
                 }).map((pr: any) => `${pr.product_name} x${pr.quantity}`);
                 await sendZalo(token, String(chat.id), `Đơn ${displayId(o)} đã có:\n${lines.length ? lines.join("\n") : "Chưa có sản phẩm nào đủ hàng"}`);
+              }
+            }
+          } else if (cmd === "checkhang") {
+            const code = parts[1] || "";
+            if (!code) await sendZalo(token, String(chat.id), "Dùng: checkhang <mã hàng>");
+            else {
+              const csvRes = await fetch("https://docs.google.com/spreadsheets/d/1qbCQQHRuxOCMYCH1mDbyfCTo9WmJpkeSpyIaMNFZBD0/export?format=csv&gid=0");
+              const csv = await csvRes.text();
+              const rows = csv.split(/\r?\n/).map((line) => {
+                const cells: string[] = []; let cur = ""; let inQ = false;
+                for (let i = 0; i < line.length; i++) {
+                  const ch = line[i];
+                  if (inQ) { if (ch === '"') { if (line[i+1] === '"') { cur += '"'; i++; } else inQ = false; } else cur += ch; }
+                  else if (ch === '"') inQ = true;
+                  else if (ch === ",") { cells.push(cur); cur = ""; }
+                  else cur += ch;
+                }
+                cells.push(cur); return cells;
+              });
+              const groups = new Map<string, string[]>();
+              for (const r of rows.slice(1)) {
+                const name = (r[0] || "").trim();
+                if (!name) continue;
+                const tokens = name.split(/\s+/);
+                if (!tokens.includes(code)) continue;
+                const m = name.match(/^(.*) - ([^-]+)$/);
+                const base = m ? m[1].trim() : name;
+                const size = m ? m[2].trim() : "";
+                if (!groups.has(base)) groups.set(base, []);
+                groups.get(base)!.push(`-${size} đặt ${r[1] || 0}, đã về ${r[2] || 0}, chưa về ${r[3] || 0}`);
+              }
+              if (groups.size === 0) await sendZalo(token, String(chat.id), `Không tìm thấy mã ${code} trong sheet theo dõi hàng`);
+              else {
+                const blocks = [...groups.entries()].map(([base, lines]) => `Mã ${base}\n${lines.join("\n")}`);
+                await sendZalo(token, String(chat.id), blocks.join("\n\n"));
               }
             }
           } else if (cmd === "kiemtra") {
