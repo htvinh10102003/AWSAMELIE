@@ -83,6 +83,102 @@ async function report(sb: any, type: string, chatOverride = "", asker = "") {
   }
   throw new Error("Loại báo cáo không hợp lệ");
 }
+// --- Tro ly AI tra cuu kho (Gemini chinh, Groq du phong) ---
+async function aiChat(sb: any, system: string, user: string): Promise<string> {
+  const geminiKey = await getSecret(sb, "gemini_api_key");
+  const groqKey = await getSecret(sb, "groq_api_key");
+  const errors: string[] = [];
+  if (geminiKey) {
+    try {
+      const r = await fetch("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-lite:generateContent", {
+        method: "POST", headers: { "Content-Type": "application/json", "x-goog-api-key": geminiKey },
+        body: JSON.stringify({ systemInstruction: { parts: [{ text: system }] }, contents: [{ role: "user", parts: [{ text: user }] }], generationConfig: { temperature: 0.2, maxOutputTokens: 800 } }),
+      });
+      const d = await r.json().catch(() => null);
+      const t = d?.candidates?.[0]?.content?.parts?.map((p: any) => p.text || "").join("") || "";
+      if (r.ok && t) return t.trim();
+      errors.push("Gemini " + r.status);
+    } catch (e) { errors.push("Gemini lỗi mạng"); }
+  }
+  if (groqKey) {
+    try {
+      const r = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+        method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${groqKey}` },
+        body: JSON.stringify({ model: "openai/gpt-oss-120b", temperature: 0.2, max_tokens: 800, messages: [{ role: "system", content: system }, { role: "user", content: user }] }),
+      });
+      const d = await r.json().catch(() => null);
+      const t = d?.choices?.[0]?.message?.content || "";
+      if (r.ok && t) return String(t).trim();
+      errors.push("Groq " + r.status);
+    } catch (e) { errors.push("Groq lỗi mạng"); }
+  }
+  throw new Error(errors.length ? errors.join(", ") : "Chưa cài khóa AI trong Admin");
+}
+const STATUS_NAMES: Record<number,string> = {40:"Đã đóng gói",42:"Đang đóng gói",43:"Chờ thu gom",54:"Đơn mới",55:"Đang xác nhận",56:"Đã xác nhận",57:"Chờ khách xác nhận",58:"Hãng vận chuyển hủy",59:"Đang chuyển",60:"Thành công",61:"Thất bại",63:"Khách hủy",64:"Hệ thống hủy",68:"Hết hàng",71:"Đang chuyển hoàn",72:"Đã chuyển hoàn",73:"Đổi kho",74:"Xác nhận hoàn"};
+async function aiTool(sb: any, tool: string, arg: string): Promise<string> {
+  if (tool === "order") {
+    const code = arg.trim();
+    const { data: rows } = await sb.from("orders").select("id,sale_channel,ecom_order_id,carrier_code,carrier_name,status,packed_at,printed_at,order_products(product_name,quantity)").or(`id.eq.${/^\d+$/.test(code)?code:-1},ecom_order_id.eq.${code},carrier_code.eq.${code}`).limit(1);
+    const o = rows?.[0];
+    if (!o) return `Không tìm thấy đơn ${code}`;
+    let shortNames: string[] = [];
+    try {
+      const ar = await fetch(`${Deno.env.get("SUPABASE_URL")}/functions/v1/wms-allocation`, { method: "POST", headers: { Authorization: `Bearer ${Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")}`, "Content-Type": "application/json" }, body: "{}" });
+      const alloc = await ar.json().catch(() => null);
+      const found = [...(alloc?.printable||[]),...(alloc?.holding||[]),...(alloc?.outOfStock||[])].find((x:any)=>String(x.id)===String(o.id));
+      if (found) shortNames = (found.debug_shortItems||[]).map((i:any)=>`${i.name} thiếu ${i.missing}`);
+    } catch {}
+    const products = (o.order_products||[]).map((p:any)=>`${p.product_name} x${p.quantity}`).join("; ");
+    return `Đơn ${displayId(o)}, trạng thái ${STATUS_NAMES[Number(o.status)]||o.status}, hãng ${o.carrier_name||"chưa có"}, mã vận đơn ${o.carrier_code||"chưa có"}, sản phẩm: ${products}. ${shortNames.length?`Đang thiếu: ${shortNames.join("; ")}`:"Đủ hàng theo phân bổ tồn kho"}`;
+  }
+  if (tool === "sheet") {
+    const code = arg.trim();
+    const csv = await (await fetch("https://docs.google.com/spreadsheets/d/1qbCQQHRuxOCMYCH1mDbyfCTo9WmJpkeSpyIaMNFZBD0/export?format=csv&gid=0")).text();
+    const lines = csv.split(/\r?\n/).filter((l)=>l.split(",")[0]?.split(/\s+/).includes(code));
+    return lines.length ? `Sheet theo dõi hàng, cột Mã,Số lượng đơn,Đã giao,Còn lại:\n${lines.join("\n")}` : `Không tìm thấy mã ${code} trong sheet theo dõi hàng`;
+  }
+  if (tool === "summary") {
+    const nowVn = vnNow(); const today = vnDateStr(nowVn);
+    const printed = await fetchAll(sb,"orders","id,status",(q:any)=>q.gte("printed_at",`${today}T00:00:00+07:00`).lte("printed_at",`${today}T23:59:59+07:00`));
+    const packed = await fetchAll(sb,"orders","id",(q:any)=>q.gte("packed_at",`${today}T00:00:00+07:00`).lte("packed_at",`${today}T23:59:59+07:00`));
+    const cancelled = printed.filter((o:any)=>[58,63,64].includes(Number(o.status))).length;
+    const notPacked = printed.filter((o:any)=>![40,43,59,60,61,71,72,74,58,63,64].includes(Number(o.status))).length;
+    return `Hôm nay ${today}: đã đóng gói ${packed.length}, chưa đóng gói cần trả về ${notPacked}, bị hủy ${cancelled}, đã in ${printed.length}`;
+  }
+  if (tool === "printable") {
+    const r = await fetch(`${Deno.env.get("SUPABASE_URL")}/functions/v1/nhanh-order-actions`, { method:"POST", headers:{apikey:Deno.env.get("SUPABASE_ANON_KEY")||"",Authorization:`Bearer ${Deno.env.get("SUPABASE_ANON_KEY")||""}`,"Content-Type":"application/json"}, body: JSON.stringify({action:"previewPrintRequest",secret:Deno.env.get("PRINT_REQUEST_SECRET")||"",channel:"both",limit:null,carrier:null,untilDate:null}) });
+    const p = await r.json().catch(()=>null);
+    return p?.success ? `Đơn đủ hàng để in: Shopee ${p.counts?.shopee||0}, TikTok ${p.counts?.tiktok||0}, tổng ${p.counts?.total||0}` : "Không đếm được đơn đủ hàng lúc này";
+  }
+  if (tool === "thieuhang") {
+    const ar = await fetch(`${Deno.env.get("SUPABASE_URL")}/functions/v1/wms-allocation`, { method:"POST", headers:{Authorization:`Bearer ${Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")}`,"Content-Type":"application/json"}, body:"{}" });
+    const alloc = await ar.json().catch(()=>null);
+    const cutoff = Date.now()-15*24*3600*1000; const agg = new Map<string,{missing:number,orders:number}>();
+    for (const o of [...(alloc?.holding||[]),...(alloc?.outOfStock||[])]) {
+      if (new Date(o.created_at).getTime()>cutoff) continue;
+      for (const i of (o.debug_shortItems||[])) { const c=agg.get(i.name)||{missing:0,orders:0}; c.missing+=Number(i.missing)||0; c.orders++; agg.set(i.name,c); }
+    }
+    const sorted=[...agg.entries()].sort((a,b)=>b[1].missing-a[1].missing).slice(0,20);
+    return sorted.length?sorted.map(([n,v])=>`${n}: thiếu ${v.missing}, ${v.orders} đơn chờ`).join("\n"):"Không có đơn nào quá 15 ngày còn thiếu hàng";
+  }
+  return "";
+}
+async function aiAnswer(sb: any, question: string): Promise<string> {
+  const planSystem = `Bạn là bộ phân loại câu hỏi cho trợ lý kho Amelie/Lunara. Chỉ trả về JSON một dòng, không giải thích: {"tool":"order|sheet|summary|printable|thieuhang|none","arg":"mã đơn hoặc mã hàng nếu có","reply":"câu trả lời nếu tool=none"}.
+- order: hỏi về một đơn cụ thể, arg là mã đơn/mã vận đơn/mã sàn.
+- sheet: hỏi hàng đặt/đã về/chưa về của một mã sản phẩm, arg là mã số sản phẩm.
+- summary: hỏi số liệu hôm nay đóng gói/hủy/in/trả về.
+- printable: hỏi đơn đủ hàng để in.
+- thieuhang: hỏi sản phẩm thiếu hàng lâu.
+- none: còn lại. Nếu câu hỏi ngoài công việc kho, reply từ chối nhẹ và gợi ý gõ help. Nếu là lệnh gõ sai hoặc vô nghĩa, reply đúng câu: Lệnh sai, bạn vui lòng nhập help để kiểm tra cú pháp lệnh. Nếu là câu hỏi công việc chung không cần dữ liệu, reply trả lời ngắn gọn.`;
+  const planText = await aiChat(sb, planSystem, question);
+  let plan: any = {};
+  try { plan = JSON.parse(planText.replace(/```json|```/g,"").trim()); } catch { return planText; }
+  if (!plan.tool || plan.tool === "none") return String(plan.reply || "Lệnh sai, bạn vui lòng nhập help để kiểm tra cú pháp lệnh");
+  const data = await aiTool(sb, plan.tool, String(plan.arg||""));
+  const answerSystem = `Bạn là trợ lý kho Amelie/Lunara, trả lời tiếng Việt ngắn gọn, thân thiện, chỉ dựa trên dữ liệu được cung cấp, không bịa số liệu, không nhắc tới AI hay hệ thống.`;
+  return await aiChat(sb, answerSystem, `Câu hỏi: ${question}\nDữ liệu tra cứu:\n${data}`);
+}
 serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
   const sb = admin();
@@ -126,7 +222,25 @@ serve(async (req) => {
           const blockedList: string[] = JSON.parse((await getSecret(sb, "zalo_blocked")) || "[]");
           const isBlocked = knownCmds.includes(cmd) && !!fromId && blockedList.includes(fromId);
           if (cmdIdx < 0) {
-            await reply("Lệnh sai, bạn vui lòng nhập help để kiểm tra cú pháp lệnh");
+            const blockedNow: string[] = JSON.parse((await getSecret(sb, "zalo_blocked")) || "[]");
+            if (fromId && blockedNow.includes(fromId)) await reply("Bạn đã bị block");
+            else {
+              const todayKey = vnDateStr(vnNow());
+              const usage = JSON.parse((await getSecret(sb, "zalo_ai_usage")) || "{}");
+              if (usage.date !== todayKey) { usage.date = todayKey; usage.counts = {}; }
+              usage.counts = usage.counts || {};
+              const used = Number(usage.counts[fromId] || 0);
+              if (used >= 50) await reply("Bạn đã dùng hết 50 câu hỏi trợ lý hôm nay, mai hỏi tiếp nhé");
+              else {
+                const pingTyping = () => { fetch(`https://bot-api.zaloplatforms.com/bot${token}/sendChatAction`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ chat_id: String(chat.id), action: "typing" }) }).catch(() => {}); };
+                pingTyping(); typingTimer = setInterval(pingTyping, 4000);
+                const question = text.replace(/@Bot WMS Announcement/gi, "").trim();
+                const answer = await aiAnswer(sb, question);
+                usage.counts[fromId] = used + 1;
+                await setSecret(sb, "zalo_ai_usage", JSON.stringify(usage));
+                await reply(answer);
+              }
+            }
           } else if (isBlocked) {
             await reply("Bạn đã bị block");
           } else if (cmd === "toilachu") {
@@ -290,8 +404,15 @@ serve(async (req) => {
     const { data: userData } = await sb.auth.getUser(auth.replace(/^Bearer\s+/i, ""));
     if (!userData?.user || userData.user.email !== OWNER) return json({ success: false, message: "Chỉ Owner" }, 403);
     if (action === "status") {
-      return json({ success: true, tokenConfigured: !!(await getSecret(sb,"zalo_bot_token")), groupConfigured: !!(await getSecret(sb,"zalo_group_chat_id")) });
+      return json({ success: true, tokenConfigured: !!(await getSecret(sb,"zalo_bot_token")), groupConfigured: !!(await getSecret(sb,"zalo_group_chat_id")), geminiConfigured: !!(await getSecret(sb,"gemini_api_key")), groqConfigured: !!(await getSecret(sb,"groq_api_key")) });
     }
+    if (action === "save_ai_keys") {
+      if (body.geminiKey) await setSecret(sb, "gemini_api_key", String(body.geminiKey).trim());
+      if (body.groqKey) await setSecret(sb, "groq_api_key", String(body.groqKey).trim());
+      return json({ success: true, message: "Đã lưu khóa AI" });
+    }
+    if (action === "reset_group") { await setSecret(sb, "zalo_group_pending", "1"); return json({ success: true }); }
+    if (action === "reset_owner") { await setSecret(sb, "zalo_owner_id", ""); return json({ success: true }); }
     if (action === "save_token") {
       const token = String(body.token || "").trim();
       if (!/^\d+:.+/.test(token)) return json({ success: false, message: "Mã bot không đúng dạng" }, 400);
