@@ -201,12 +201,19 @@ ${schema}
   else {
     let sql = String(plan.sql || "");
     const qLower = question.toLowerCase();
-    const wantDesc = /(cao nhất|lớn nhất|nhiều nhất|đứng đầu|top)/.test(qLower);
-    const wantAsc = /(thấp nhất|nhỏ nhất|ít nhất)/.test(qLower);
-    if ((wantDesc || wantAsc) && /order\s+by/i.test(sql)) {
-      if (/\basc\b/i.test(sql) && wantDesc) sql = sql.replace(/\basc\b/i, "DESC");
-      else if (/\bdesc\b/i.test(sql) && wantAsc) sql = sql.replace(/\bdesc\b/i, "ASC");
-      else if (!/\b(desc|asc)\b/i.test(sql)) sql = sql.replace(/(order\s+by\s+[^;]*?)(\s+limit\s+\d+)?\s*;?\s*$/i, `$1 ${wantDesc ? "DESC" : "ASC"}$2`);
+    const ascWords = /(thấp nhất|nhỏ nhất|ít nhất|rẻ nhất|sớm nhất|cũ nhất|gần nhất|ngắn nhất|chậm nhất)/;
+    const isRanking = /nhất|đứng đầu|\btop\b/.test(qLower);
+    if (isRanking && !/order\s+by/i.test(sql)) {
+      const retry = await aiChat(sb, planSystem, question + "\nLưu ý: câu hỏi xếp hạng, bắt buộc có ORDER BY đúng chiều và LIMIT hợp lý.");
+      const m = retry.replace(/```sql|```/g, "").trim().match(/^TOOL:\s*sql\s*\n?([\s\S]*)$/i);
+      if (m) sql = m[1].trim();
+    }
+    if (isRanking && /order\s+by/i.test(sql)) {
+      const wantAsc = ascWords.test(qLower);
+      const tail = sql.slice(sql.toLowerCase().lastIndexOf("order by"));
+      if (wantAsc && /\bdesc\b/i.test(tail)) sql = sql.slice(0, sql.length - tail.length) + tail.replace(/\bdesc\b/i, "ASC");
+      else if (!wantAsc && /\basc\b/i.test(tail)) sql = sql.slice(0, sql.length - tail.length) + tail.replace(/\basc\b/i, "DESC");
+      else if (!/\b(desc|asc)\b/i.test(tail)) sql = sql.replace(/(order\s+by\s+[^;]*?)(\s+limit\s+\d+)?\s*;?\s*$/i, `$1 ${wantAsc ? "ASC" : "DESC"}$2`);
     }
     const { data: rows, error } = await sb.rpc("ai_readonly_sql", { q: sql });
     if (error) throw new Error("Truy vấn lỗi: " + error.message);
