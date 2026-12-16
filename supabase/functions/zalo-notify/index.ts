@@ -124,7 +124,8 @@ serve(async (req) => {
         let typingTimer: number | undefined;
         try {
           const blockedList: string[] = JSON.parse((await getSecret(sb, "zalo_blocked")) || "[]");
-          if (knownCmds.includes(cmd) && fromId && blockedList.includes(fromId)) {
+          const isBlocked = knownCmds.includes(cmd) && !!fromId && blockedList.includes(fromId);
+          if (isBlocked) {
             await reply("Bạn đã bị block");
           } else if (cmd === "toilachu") {
             const ownerId = await getSecret(sb, "zalo_owner_id");
@@ -153,12 +154,12 @@ serve(async (req) => {
             }
           } else if (false) {
           }
-          if (["check","checkhang","kiemtra","baocao","thieuhang"].includes(cmd)) {
+          if (!isBlocked && ["check","checkhang","kiemtra","baocao","thieuhang"].includes(cmd)) {
             const pingTyping = () => { fetch(`https://bot-api.zaloplatforms.com/bot${token}/sendChatAction`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ chat_id: String(chat.id), action: "typing" }) }).catch(() => {}); };
             pingTyping();
             typingTimer = setInterval(pingTyping, 4000);
           }
-          else if (cmd === "check") {
+          if (!isBlocked && cmd === "check") {
             const code = parts[1] || "";
             if (!code) await reply("Dùng: check <mã đơn>");
             else {
@@ -222,7 +223,7 @@ serve(async (req) => {
                 await reply(blocks.join("\n\n"));
               }
             }
-          } else if (cmd === "help") {
+          } else if (!isBlocked && cmd === "help") {
             await reply([
               "Các lệnh của bot (nhắc tên bot rồi gõ lệnh):",
               "check <mã đơn> - sản phẩm đủ hàng của đơn",
