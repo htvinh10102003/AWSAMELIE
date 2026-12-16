@@ -22,6 +22,10 @@ if ('serviceWorker' in navigator && !['localhost', '127.0.0.1'].includes(window.
 window.addEventListener('vite:preloadError', (event) => {
   event.preventDefault();
   import('./components/ChunkErrorBoundary').then((m) => {
-    if (!m.reloadOnceForChunkError()) window.location.reload();
-  }).catch(() => window.location.reload());
+    if (m.reloadOnceForChunkError()) return;
+    const root = document.getElementById('root');
+    if (root) {
+      root.innerHTML = '<div style="min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;padding:24px;text-align:center;font-family:sans-serif;background:#fff"><p style="color:#1e293b;font-weight:700;font-size:18px;margin:0">Trang tải không thành công</p><p style="color:#64748b;font-size:14px;margin:0">Có thể web vừa cập nhật bản mới hoặc mạng đang chập chờn.</p><button onclick="window.location.reload()" style="padding:10px 20px;background:#0f172a;color:#fff;font-size:14px;font-weight:700;border:0;border-radius:12px;cursor:pointer">Tải lại trang</button></div>';
+    }
+  }).catch(() => {});
 });
