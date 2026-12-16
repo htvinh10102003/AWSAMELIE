@@ -164,19 +164,36 @@ async function aiTool(sb: any, tool: string, arg: string): Promise<string> {
   return "";
 }
 async function aiAnswer(sb: any, question: string): Promise<string> {
-  const planSystem = `Bạn là bộ phân loại câu hỏi cho trợ lý kho Amelie/Lunara. Chỉ trả về JSON một dòng, không giải thích: {"tool":"order|sheet|summary|printable|thieuhang|none","arg":"mã đơn hoặc mã hàng nếu có","reply":"câu trả lời nếu tool=none"}.
-- order: hỏi về một đơn cụ thể, arg là mã đơn/mã vận đơn/mã sàn.
-- sheet: hỏi hàng đặt/đã về/chưa về của một mã sản phẩm, arg là mã số sản phẩm.
-- summary: hỏi số liệu hôm nay đóng gói/hủy/in/trả về.
-- printable: hỏi đơn đủ hàng để in.
-- thieuhang: hỏi sản phẩm thiếu hàng lâu.
-- none: còn lại. Nếu câu hỏi ngoài công việc kho, reply từ chối nhẹ và gợi ý gõ help. Nếu là lệnh gõ sai hoặc vô nghĩa, reply đúng câu: Lệnh sai, bạn vui lòng nhập help để kiểm tra cú pháp lệnh. Nếu là câu hỏi công việc chung không cần dữ liệu, reply trả lời ngắn gọn.`;
+  const today = vnDateStr(vnNow());
+  const schema = `Hôm nay ${today} (giờ Việt Nam). Bảng public chính:
+- orders(id, depot_id, created_by_name, created_at, updated_at, description, private_description, status, handover_ids, sale_channel, traffic_source, carrier_name, carrier_code, packed_at, packed_by_name, printed_at, ecom_order_id, raw_data jsonb)
+- order_products(id, order_id, product_id, product_code, product_name, quantity, price)
+- product_inventories(product_id, product_code, product_name, remain, shipping, available, on_hand, location_code, last_synced)
+- order_histories(id, order_id, created_at, created_by_name, status_old, status_new, step)
+- packing_logs(id, order_id, packed_by_name, packed_at, carrier_code, items, manual)
+- orders_printabledate(order_id, printable_date)
+- ecom_return_orders(return_id, original_ecom_order_id, reason_name, platform_name, amount, return_created_at, products, raw_data)
+Trạng thái đơn: 40 Đã đóng gói,42 Đang đóng gói,43 Chờ thu gom,54 Mới,55 Đang xác nhận,56 Đã xác nhận,57 Chờ khách xác nhận,58 Hãng hủy,59 Đang chuyển,60 Thành công,61 Thất bại,63 Khách hủy,64 Hệ thống hủy,68 Hết hàng,71 Đang chuyển hoàn,72 Đã chuyển hoàn,73 Đổi kho,74 Xác nhận hoàn.
+Kênh bán sale_channel: 1 Admin,41 Lazada,42 Shopee,48 TikTok. Kho depot_id: 180540 AMELIE,225005 LUNARA.
+Doanh số nhân viên: kênh Admin, loại đơn hủy 58/63/64 và đơn ghi chú private_description chứa 'Copy từ đơn', giá trị sum (raw_data->'products') totalAmount.
+raw_data có info, products, payment, carrier, shippingAddress. BBBG là raw_data->'info'->'handoverIds'.`;
+  const planSystem = `Bạn là bộ phân loại câu hỏi cho trợ lý kho Amelie/Lunara. Chỉ trả về JSON một dòng: {"tool":"sql|sheet|none","sql":"câu SELECT PostgreSQL nếu tool=sql","arg":"mã hàng nếu tool=sheet","reply":"câu trả lời nếu tool=none"}.
+${schema}
+- sql: mọi câu hỏi cần tra cứu dữ liệu đơn hàng, tồn kho, doanh số, nhân viên, đóng gói, hoàn hàng. Viết một câu SELECT duy nhất, dùng múi giờ +07 khi lọc theo ngày, giới hạn kết quả hợp lý.
+- sheet: hỏi hàng đặt/đã về/chưa về của mã sản phẩm trong sheet theo dõi, arg là mã số.
+- none: còn lại. Ngoài công việc kho thì reply từ chối nhẹ, gợi ý gõ help. Lệnh gõ sai hoặc vô nghĩa thì reply đúng câu: Lệnh sai, bạn vui lòng nhập help để kiểm tra cú pháp lệnh.`;
   const planText = await aiChat(sb, planSystem, question);
   let plan: any = {};
-  try { plan = JSON.parse(planText.replace(/```json|```/g,"").trim()); } catch { return planText; }
+  try { plan = JSON.parse(planText.replace(/```json|```/g, "").trim()); } catch { return planText; }
   if (!plan.tool || plan.tool === "none") return String(plan.reply || "Lệnh sai, bạn vui lòng nhập help để kiểm tra cú pháp lệnh");
-  const data = await aiTool(sb, plan.tool, String(plan.arg||""));
-  const answerSystem = `Bạn là trợ lý kho Amelie/Lunara, trả lời tiếng Việt ngắn gọn, thân thiện, chỉ dựa trên dữ liệu được cung cấp, không bịa số liệu, không nhắc tới AI hay hệ thống.`;
+  let data = "";
+  if (plan.tool === "sheet") data = await aiTool(sb, "sheet", String(plan.arg || ""));
+  else {
+    const { data: rows, error } = await sb.rpc("ai_readonly_sql", { q: String(plan.sql || "") });
+    if (error) throw new Error("Truy vấn lỗi: " + error.message);
+    data = JSON.stringify(rows).slice(0, 12000);
+  }
+  const answerSystem = `Bạn là trợ lý kho Amelie/Lunara, trả lời tiếng Việt ngắn gọn, thân thiện, chỉ dựa trên dữ liệu được cung cấp, không bịa số liệu, định dạng tiền có dấu chấm phân cách, không nhắc tới AI hay SQL.`;
   return await aiChat(sb, answerSystem, `Câu hỏi: ${question}\nDữ liệu tra cứu:\n${data}`);
 }
 serve(async (req) => {
