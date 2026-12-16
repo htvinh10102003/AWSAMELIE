@@ -2481,6 +2481,7 @@ export default function Admin() {
                   <input type="password" value={zaloToken} onChange={(e) => setZaloToken(e.target.value)} placeholder="Dán mã bot Zalo vào đây" className="flex-1 px-3 py-2.5 border border-slate-300 rounded-xl outline-none focus:border-slate-900 bg-white text-slate-900 text-sm" />
                   <button onClick={handleSaveZaloToken} disabled={zaloBusy} className="px-4 py-2.5 bg-slate-900 text-white text-sm font-bold rounded-xl hover:bg-slate-800 disabled:opacity-50">{zaloBusy ? 'Đang xử lý...' : 'Lưu mã bot'}</button>
                   <button onClick={handleTestZalo} disabled={zaloBusy} className="px-4 py-2.5 bg-emerald-600 text-white text-sm font-bold rounded-xl hover:bg-emerald-700 disabled:opacity-50">Gửi tin thử vào nhóm</button>
+                  <button onClick={async () => { setZaloBusy(true); try { const { data, error } = await supabase.functions.invoke('zalo-notify', { body: { action: 'reset_group' } }); if (error) throw error; setZaloMsg('Đã mở đổi nhóm: nhắc bot trong nhóm mới để đặt làm nhóm thông báo.'); } catch (err) { setZaloMsg('Lỗi: ' + (err.message || err)); } finally { setZaloBusy(false); } }} disabled={zaloBusy} className="px-4 py-2.5 bg-white border border-slate-300 text-slate-700 text-sm font-bold rounded-xl hover:bg-slate-50 disabled:opacity-50">Đổi nhóm thông báo</button>
                 </div>
               </div>
           </div>

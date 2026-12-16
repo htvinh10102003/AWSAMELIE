@@ -86,24 +86,50 @@ serve(async (req) => {
       if (secret && req.headers.get("x-bot-api-secret-token") !== secret) return json({ ok: false }, 401);
       const msg = body.message || body.result?.message || {};
       const chat = msg.chat;
-      if (chat?.id && chat.chat_type === "GROUP") await setSecret(sb, "zalo_group_chat_id", String(chat.id));
+      if (chat?.id && chat.chat_type === "GROUP") {
+        const existingGroup = await getSecret(sb, "zalo_group_chat_id");
+        const pending = await getSecret(sb, "zalo_group_pending");
+        if (!existingGroup || pending === "1") {
+          await setSecret(sb, "zalo_group_chat_id", String(chat.id));
+          if (pending === "1") await setSecret(sb, "zalo_group_pending", "0");
+        }
+      }
       const text = String(msg.text || "").trim();
       const token = await getSecret(sb, "zalo_bot_token");
       if (token && chat?.id && text) {
-        const clean = text.replace(/@\S+/g, " ").trim();
-        const parts = clean.split(/\s+/).filter(Boolean);
-        const cmd = (parts[0] || "").toLowerCase().replace(/^\//, "");
+        const allParts = text.split(/\s+/).filter(Boolean);
+        const cmdIdx = allParts.findIndex((w) => ["check","checkdon","checkhang","kiemtra","/check","/kiemtra"].includes(w.toLowerCase()));
+        const parts = cmdIdx >= 0 ? allParts.slice(cmdIdx) : allParts;
+        const cmdRaw = (parts[0] || "").toLowerCase().replace(/^\//, "");
+        const cmd = cmdRaw === "checkdon" || cmdRaw === "checkhang" ? "check" : cmdRaw;
         try {
-          if (cmd === "checkhang") {
+          if (cmd === "check") {
             const code = parts[1] || "";
-            if (!code) await sendZalo(token, String(chat.id), "Dùng: checkhang <mã đơn>");
+            if (!code) await sendZalo(token, String(chat.id), "Dùng: check <mã đơn>");
             else {
               const { data: rows } = await sb.from("orders").select("id,sale_channel,ecom_order_id,carrier_code,order_products(product_name,quantity)").or(`id.eq.${/^\d+$/.test(code)?code:-1},ecom_order_id.eq.${code},carrier_code.eq.${code}`).limit(1);
               const o = rows?.[0];
               if (!o) await sendZalo(token, String(chat.id), `Không tìm thấy đơn ${code}`);
               else {
-                const lines = (o.order_products || []).map((pr: any) => `${pr.product_name} x${pr.quantity}`);
-                await sendZalo(token, String(chat.id), `Đơn ${displayId(o)} đã có:\n${lines.length ? lines.join("\n") : "Không có sản phẩm"}`);
+                // Chi liet ke san pham du hang theo phan bo ton kho
+                // (wms-allocation): san pham trong debug_shortItems la
+                // thieu, con lai la du. Don khong nam trong phan bo
+                // (da dong goi...) thi liet ke tat ca.
+                let shortNames: string[] | null = null;
+                try {
+                  const ar = await fetch(`${Deno.env.get("SUPABASE_URL")}/functions/v1/wms-allocation`, { method: "POST", headers: { Authorization: `Bearer ${Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")}`, "Content-Type": "application/json" }, body: "{}" });
+                  const alloc = await ar.json().catch(() => null);
+                  const found = [...(alloc?.printable || []), ...(alloc?.holding || []), ...(alloc?.outOfStock || [])].find((x: any) => String(x.id) === String(o.id));
+                  if (found) shortNames = (found.debug_shortItems || []).map((i: any) => i.name);
+                } catch {}
+                const queue = shortNames ? [...shortNames] : null;
+                const lines = (o.order_products || []).filter((pr: any) => {
+                  if (!queue) return true;
+                  const qi = queue.indexOf(pr.product_name);
+                  if (qi >= 0) { queue.splice(qi, 1); return false; }
+                  return true;
+                }).map((pr: any) => `${pr.product_name} x${pr.quantity}`);
+                await sendZalo(token, String(chat.id), `Đơn ${displayId(o)} đã có:\n${lines.length ? lines.join("\n") : "Chưa có sản phẩm nào đủ hàng"}`);
               }
             }
           } else if (cmd === "kiemtra") {
