@@ -177,14 +177,24 @@ Trạng thái đơn: 40 Đã đóng gói,42 Đang đóng gói,43 Chờ thu gom,5
 Kênh bán sale_channel: 1 Admin,41 Lazada,42 Shopee,48 TikTok. Kho depot_id: 180540 AMELIE,225005 LUNARA.
 Doanh số nhân viên: kênh Admin, loại đơn hủy 58/63/64 và đơn ghi chú private_description chứa 'Copy từ đơn', giá trị sum (raw_data->'products') totalAmount.
 raw_data có info, products, payment, carrier, shippingAddress. BBBG là raw_data->'info'->'handoverIds'.`;
-  const planSystem = `Bạn là bộ phân loại câu hỏi cho trợ lý kho Amelie/Lunara. Chỉ trả về JSON một dòng: {"tool":"sql|sheet|none","sql":"câu SELECT PostgreSQL nếu tool=sql","arg":"mã hàng nếu tool=sheet","reply":"câu trả lời nếu tool=none"}.
+  const planSystem = `Bạn là bộ phân loại câu hỏi cho trợ lý kho Amelie/Lunara. Chỉ trả về đúng định dạng: dòng đầu là TOOL: sql hoặc TOOL: sheet hoặc TOOL: none. Nếu sql, các dòng sau là câu SELECT PostgreSQL duy nhất. Nếu sheet, dòng sau là mã hàng. Nếu none, các dòng sau là câu trả lời.
 ${schema}
 - sql: mọi câu hỏi cần tra cứu dữ liệu đơn hàng, tồn kho, doanh số, nhân viên, đóng gói, hoàn hàng. Viết một câu SELECT duy nhất, dùng múi giờ +07 khi lọc theo ngày, giới hạn kết quả hợp lý.
 - sheet: hỏi hàng đặt/đã về/chưa về của mã sản phẩm trong sheet theo dõi, arg là mã số.
 - none: còn lại. Ngoài công việc kho thì reply từ chối nhẹ, gợi ý gõ help. Lệnh gõ sai hoặc vô nghĩa thì reply đúng câu: Lệnh sai, bạn vui lòng nhập help để kiểm tra cú pháp lệnh.`;
   const planText = await aiChat(sb, planSystem, question);
+  const clean = planText.replace(/```sql|```/g, "").trim();
+  const toolMatch = clean.match(/^TOOL:\s*(sql|sheet|none)\s*\n?([\s\S]*)$/i);
   let plan: any = {};
-  try { plan = JSON.parse(planText.replace(/```json|```/g, "").trim()); } catch { return planText; }
+  if (toolMatch) plan = { tool: toolMatch[1].toLowerCase(), sql: toolMatch[2].trim(), arg: toolMatch[2].trim(), reply: toolMatch[2].trim() };
+  else {
+    try { plan = JSON.parse(clean); }
+    catch {
+      const sqlMatch = clean.match(/"sql"\s*:\s*"([\s\S]*?)"\s*[,}]/);
+      if (sqlMatch) plan = { tool: "sql", sql: sqlMatch[1].replace(/\\n/g, "\n").replace(/\\"/g, '"') };
+      else return "Lệnh sai, bạn vui lòng nhập help để kiểm tra cú pháp lệnh";
+    }
+  }
   if (!plan.tool || plan.tool === "none") return String(plan.reply || "Lệnh sai, bạn vui lòng nhập help để kiểm tra cú pháp lệnh");
   let data = "";
   if (plan.tool === "sheet") data = await aiTool(sb, "sheet", String(plan.arg || ""));
