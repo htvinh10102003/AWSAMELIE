@@ -352,7 +352,7 @@ serve(async (req) => {
               const start = `${year}-${String(month).padStart(2,"0")}-01T00:00:00+07:00`;
               const endDate = new Date(Date.UTC(year, month, 1));
               const end = `${endDate.getUTCFullYear()}-${String(endDate.getUTCMonth()+1).padStart(2,"0")}-01T00:00:00+07:00`;
-              const rows = await fetchAll(sb, "orders", "id,status,created_by_name,products:raw_data->products", (q:any)=>q.gte("created_at",start).lt("created_at",end));
+              const rows = await fetchAll(sb, "orders", "id,status,sale_channel,created_by_name,products:raw_data->products", (q:any)=>q.gte("created_at",start).lt("created_at",end));
               const names = [...new Set(rows.map((r:any)=>String(r.created_by_name||"").trim()).filter(Boolean))];
               const matched = names.filter((n)=>norm(n) === norm(nameArg));
               const partial = matched.length ? matched : names.filter((n)=>norm(n).includes(norm(nameArg)));
@@ -360,7 +360,7 @@ serve(async (req) => {
               else if (partial.length > 1) await reply(`Tên ${nameArg} khớp nhiều người: ${partial.join(", ")}. Gõ rõ họ tên nhé`);
               else {
                 const emp = partial[0];
-                const mine = rows.filter((r:any)=>String(r.created_by_name||"").trim() === emp && ![58,63,64].includes(Number(r.status)));
+                const mine = rows.filter((r:any)=>String(r.created_by_name||"").trim() === emp && Number(r.sale_channel) === 1 && ![58,63,64].includes(Number(r.status)));
                 let total = 0;
                 for (const r of mine) for (const pr of (r.products || [])) total += Number(pr.totalAmount ?? ((Number(pr.price)||0)*(Number(pr.quantity)||0) - (Number(pr.discount)||0))) || 0;
                 await reply(`Doanh thu T${month}/${year} của ${emp} là ${total.toLocaleString("vi-VN")} đ từ ${mine.length} đơn`);
