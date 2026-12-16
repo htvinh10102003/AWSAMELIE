@@ -304,7 +304,7 @@ serve(async (req) => {
                 await reply(`Đơn ${displayId(o)} đã có:\n${lines.length ? lines.join("\n") : "Chưa có sản phẩm nào đủ hàng"}`);
               }
             }
-          } else if (cmd === "checkhang") {
+          } else if (!isBlocked && cmd === "checkhang") {
             const code = parts[1] || "";
             if (!code) await reply("Dùng: checkhang <mã hàng>");
             else {
@@ -339,7 +339,7 @@ serve(async (req) => {
                 await reply(blocks.join("\n\n"));
               }
             }
-          } else if (cmd === "checkdoanhso") {
+          } else if (!isBlocked && cmd === "checkdoanhso") {
             const monthArg = (parts[1] || "").toUpperCase();
             const nameArg = parts.slice(2).join(" ").trim();
             let month = 0; let year = vnNow().getUTCFullYear();
@@ -378,12 +378,12 @@ serve(async (req) => {
               "block/unblock <tên> - chỉ chủ bot",
               "checkdoanhso T<tháng> <tên nhân viên> - doanh thu tháng của nhân viên",
             ].join("\n"));
-          } else if (cmd === "baocao") {
+          } else if (!isBlocked && cmd === "baocao") {
             const kind = (parts[1] || "").toLowerCase();
             const map: Record<string,string> = { quahan: "overdue", duhang: "stale", tongket: "summary" };
             if (!map[kind]) await reply("Dùng: baocao quahan | baocao duhang | baocao tongket");
             else await report(sb, map[kind], String(chat.id), asker);
-          } else if (cmd === "thieuhang") {
+          } else if (!isBlocked && cmd === "thieuhang") {
             const ar = await fetch(`${Deno.env.get("SUPABASE_URL")}/functions/v1/wms-allocation`, { method: "POST", headers: { Authorization: `Bearer ${Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")}`, "Content-Type": "application/json" }, body: "{}" });
             const alloc = await ar.json().catch(() => null);
             const cutoff = Date.now() - 15*24*3600*1000;
@@ -399,7 +399,7 @@ serve(async (req) => {
             const sorted = [...agg.entries()].sort((a,b) => b[1].missing - a[1].missing).slice(0, 20);
             if (!sorted.length) await reply("Không có đơn nào quá 15 ngày còn thiếu hàng.");
             else await reply("Sản phẩm của đơn quá 15 ngày vẫn thiếu hàng (20 mục thiếu nhiều nhất):\n" + sorted.map(([name,v]) => `- ${name}: thiếu ${v.missing}, ${v.orders} đơn chờ`).join("\n"));
-          } else if (cmd === "kiemtra") {
+          } else if (!isBlocked && cmd === "kiemtra") {
             const args = parts.slice(1);
             let carrier: string | null = null; let untilDate: string | null = null;
             for (const a of args) {
