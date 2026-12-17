@@ -279,6 +279,7 @@ export default function Admin() {
   const [zaloStatus, setZaloStatus] = useState(null);
   const [zaloMsg, setZaloMsg] = useState('');
   const [zaloBusy, setZaloBusy] = useState(false);
+  const [sheetTabsState, setSheetTabsState] = useState(null); // {row, tabs, loading, error}
   const [totpSecret, setTotpSecret] = useState('');
   const [totpQr, setTotpQr] = useState('');
   const [totpConfirmCode, setTotpConfirmCode] = useState('');
@@ -1203,6 +1204,35 @@ export default function Admin() {
     } catch { setZaloStatus({ tokenConfigured: false, groupConfigured: false }); }
   };
   const saveBotCfg = async (patch, msg) => { const next = { ...(botCfg || {}), ...patch }; setBotCfg(next); setZaloBusy(true); try { const { data, error } = await supabase.functions.invoke('zalo-notify', { body: { action: 'save_bot_settings', settings: next } }); if (error) throw error; if (data?.settings) setBotCfg(data.settings); setZaloMsg(msg || 'Đã lưu cài đặt bot.'); } catch (err) { setZaloMsg('Lỗi: ' + (err.message || err)); } finally { setZaloBusy(false); } };
+  const suggestSheetDesc = (sheetName, tabName) => {
+    const base = String(sheetName || '').replace(/^báo cáo\s+/i, '').trim() || 'sheet';
+    const tab = String(tabName || '').trim();
+    const low = tab.toLowerCase();
+    const month = tab.match(/^(\d{1,2})\/(\d{4})$/);
+    if (month) return `Dữ liệu ${base} tháng ${Number(month[1])}/${month[2]}, tra cứu khi hỏi ${base} tháng ${Number(month[1])}`;
+    if (low.includes('nhóm lỗi')) return `Thống kê lỗi ${base} theo nhóm lỗi, tra cứu khi hỏi nhóm lỗi nào nhiều nhất`;
+    if (low.includes('lý do hoàn') || low.includes('lí do hoàn')) return `Thống kê lý do hoàn ${base}, tra cứu khi hỏi vì sao đơn hoàn, lý do hoàn nào nhiều nhất`;
+    if (low.includes('năng suất')) return `Báo cáo năng suất ${base}, tra cứu khi hỏi năng suất, sản lượng theo ngày hoặc theo người`;
+    if (low.includes('tổng hợp')) return `Tổng hợp ${base} theo mã và ngày, tra cứu khi hỏi tổng số theo mã sản phẩm hoặc theo ngày`;
+    if (low.startsWith('dssp')) return `Danh sách sản phẩm ${base}, tra cứu khi hỏi mã sản phẩm thuộc ${base}`;
+    return `Dữ liệu tab ${tab} của ${sheetName || 'sheet'}, tra cứu khi hỏi về ${low}`;
+  };
+  const handleListSheetTabs = async (i, sh) => {
+    if (sheetTabsState?.row === i && !sheetTabsState.loading) { setSheetTabsState(null); return; }
+    if (!String(sh.url || '').includes('spreadsheets/d/')) { setZaloMsg('Dán đường dẫn Google Sheet vào dòng này trước đã.'); return; }
+    setSheetTabsState({ row: i, tabs: [], loading: true, error: '' });
+    try {
+      const { data, error } = await supabase.functions.invoke('zalo-notify', { body: { action: 'list_sheet_tabs', url: sh.url } });
+      if (error) throw error;
+      if (!data?.success) throw new Error(data?.message || 'Không liệt kê được tab');
+      setSheetTabsState({ row: i, tabs: data.tabs || [], loading: false, error: '' });
+    } catch (err) { setSheetTabsState({ row: i, tabs: [], loading: false, error: err.message || String(err) }); }
+  };
+  const handleAddSheetTab = (sh, tab) => {
+    const row = { name: `${sh.name || 'Sheet'} - ${tab.name}`, url: tab.url, description: suggestSheetDesc(sh.name, tab.name) };
+    setBotCfg({ ...botCfg, sheets: [...(botCfg?.sheets || []), row] });
+    setZaloMsg(`Đã thêm dòng "${row.name}" với mô tả gợi ý, sửa lại nếu cần rồi bấm Lưu sheet.`);
+  };
   const handleSaveZaloToken = async () => {
     if (!zaloToken.trim()) { setZaloMsg('Dán mã bot Zalo vào ô trước đã.'); return; }
     setZaloBusy(true); setZaloMsg('');
@@ -2589,11 +2619,34 @@ export default function Admin() {
                     <div className="text-sm font-bold text-slate-700 mb-2">Google Sheet liên kết (AI tự chọn sheet theo mô tả để tra cứu):</div>
                     <div className="space-y-2">
                       {(botCfg?.sheets || []).map((sh, i) => (
-                        <div key={i} className="grid grid-cols-1 sm:grid-cols-[1fr_2fr_2fr_auto] gap-2 items-start">
+                        <div key={i}>
+                        <div className="grid grid-cols-1 sm:grid-cols-[1fr_2fr_2fr_auto_auto] gap-2 items-start">
                           <input value={sh.name || ''} placeholder="Tên sheet, vd Báo cáo KCS" onChange={(e) => { const arr = [...botCfg.sheets]; arr[i] = { ...arr[i], name: e.target.value }; setBotCfg({ ...botCfg, sheets: arr }); }} className="px-3 py-2.5 border border-slate-300 rounded-xl outline-none focus:border-slate-900 bg-white text-slate-900 text-sm font-medium" />
                           <input value={sh.url || ''} placeholder="Đường dẫn Google Sheet" onChange={(e) => { const arr = [...botCfg.sheets]; arr[i] = { ...arr[i], url: e.target.value }; setBotCfg({ ...botCfg, sheets: arr }); }} className="px-3 py-2.5 border border-slate-300 rounded-xl outline-none focus:border-slate-900 bg-white text-slate-900 text-sm font-medium" />
                           <input value={sh.description || ''} placeholder="Mô tả dữ liệu, tra cứu gì ở đây" onChange={(e) => { const arr = [...botCfg.sheets]; arr[i] = { ...arr[i], description: e.target.value }; setBotCfg({ ...botCfg, sheets: arr }); }} className="px-3 py-2.5 border border-slate-300 rounded-xl outline-none focus:border-slate-900 bg-white text-slate-900 text-sm font-medium" />
+                          <button disabled={zaloBusy} onClick={() => handleListSheetTabs(i, sh)} className="px-3 py-2.5 border border-slate-300 rounded-xl bg-white text-sm font-bold text-slate-600 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap">{sheetTabsState?.row === i && sheetTabsState.loading ? 'Đang tải...' : 'Liệt kê tab'}</button>
                           <button disabled={zaloBusy} onClick={() => saveBotCfg({ sheets: botCfg.sheets.filter((_, j) => j !== i) }, 'Đã xóa sheet.')} className="px-3 py-2.5 border border-slate-300 rounded-xl bg-white text-sm font-bold text-slate-600 hover:bg-slate-50 disabled:opacity-50">Xóa</button>
+                        </div>
+                        {sheetTabsState?.row === i && (
+                          <div className="mt-2 ml-1 p-3 border border-slate-200 rounded-xl bg-slate-50">
+                            {sheetTabsState.loading ? <p className="text-xs text-slate-500">Đang đọc danh sách tab...</p>
+                              : sheetTabsState.error ? <p className="text-xs text-red-600 font-medium">{sheetTabsState.error}</p>
+                              : (
+                                <div className="flex flex-wrap gap-1.5">
+                                  {sheetTabsState.tabs.map((tab) => {
+                                    const added = (botCfg?.sheets || []).some((x) => String(x.url || '').includes(`gid=${tab.gid}`) && String(x.url || '').split('/d/')[1]?.split('/')[0] === String(tab.url).split('/d/')[1]?.split('/')[0]);
+                                    return (
+                                      <span key={tab.gid} className="inline-flex items-center gap-1.5 px-2.5 py-1.5 bg-white border border-slate-200 rounded-lg text-xs font-medium text-slate-700">
+                                        {tab.name}
+                                        <button disabled={added} onClick={() => handleAddSheetTab(sh, tab)} className="font-bold text-emerald-700 hover:text-emerald-800 disabled:text-slate-400">{added ? 'Đã thêm' : '+ Thêm'}</button>
+                                      </span>
+                                    );
+                                  })}
+                                </div>
+                              )}
+                            <p className="text-xs text-slate-500 mt-2">Thêm tab sẽ tạo dòng riêng có mã gid, mô tả tự gợi ý theo tên tab và sửa được. Dòng không có mã gid thì bot quét tất cả tab.</p>
+                          </div>
+                        )}
                         </div>
                       ))}
                     </div>

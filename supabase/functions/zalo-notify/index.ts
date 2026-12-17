@@ -209,6 +209,22 @@ async function mcpCall(sb:any, tool:string, args:any): Promise<string> {
   return text;
 }
 const normText = (t:string) => t.normalize("NFD").replace(/[\u0300-\u036f]/g,"").replace(/đ/g,"d").replace(/Đ/g,"D").toLowerCase();
+async function listSheetTabs(url:string): Promise<{name:string,gid:string,url:string}[]> {
+  const idMatch = String(url||"").match(/spreadsheets\/d\/([A-Za-z0-9_-]+)/);
+  if (!idMatch) throw new Error("Đường dẫn Google Sheet không hợp lệ");
+  const res = await fetch(`https://docs.google.com/spreadsheets/d/${idMatch[1]}/htmlview`);
+  if (!res.ok) throw new Error(`Không đọc được sheet (lỗi ${res.status}), kiểm tra quyền chia sẻ "bất kỳ ai có đường dẫn đều xem được"`);
+  const html = await res.text();
+  const tabs: {name:string,gid:string,url:string}[] = [];
+  const seen = new Set<string>();
+  for (const m of html.matchAll(/items\.push\(\{name: "((?:\\.|[^"\\])*)",[^}]*gid: "(\d+)"/g)) {
+    if (seen.has(m[2])) continue; seen.add(m[2]);
+    let name = m[1];
+    try { name = JSON.parse(`"${m[1].replace(/\\x([0-9a-fA-F]{2})/g, "\\u00$1")}"`); } catch { name = m[1].replace(/\\\//g, "/").replace(/\\x26/g, "&"); }
+    tabs.push({ name, gid: m[2], url: `https://docs.google.com/spreadsheets/d/${idMatch[1]}/edit#gid=${m[2]}` });
+  }
+  return tabs;
+}
 async function sheetFetch(settings:any, arg:string): Promise<string> {
   const sheets = Array.isArray(settings.sheets) && settings.sheets.length ? settings.sheets : BOT_DEFAULTS.sheets;
   const [namePart, ...rest] = arg.split("|");
@@ -233,14 +249,7 @@ async function sheetFetch(settings:any, arg:string): Promise<string> {
   let tabs: {gid:string|null,name:string}[] = [];
   if (gidMatch) tabs = [{ gid: gidMatch[1], name: "" }];
   else {
-    try {
-      const html = await (await fetch(`https://docs.google.com/spreadsheets/d/${idMatch[1]}/htmlview`)).text();
-      const seen = new Set<string>();
-      for (const m of html.matchAll(/items\.push\(\{name: "([^"]+)",[^}]*gid: "(\d+)"/g)) {
-        if (seen.has(m[2])) continue; seen.add(m[2]);
-        tabs.push({ gid: m[2], name: m[1].replace(/\\\//g, "/").replace(/\\x26/g, "&") });
-      }
-    } catch {}
+    try { tabs = (await listSheetTabs(url)).map((t) => ({ gid: t.gid, name: t.name })); } catch {}
     if (!tabs.length) tabs = [{ gid: null, name: "" }];
   }
   const results = (await Promise.all(tabs.slice(0, 15).map((t) => fetchTab(t.gid, t.name)))).filter(Boolean) as any[];
@@ -667,6 +676,13 @@ serve(async (req) => {
     if (action === "status") {
       const users = JSON.parse((await getSecret(sb,"zalo_users")) || "{}");
       return json({ success: true, tokenConfigured: !!(await getSecret(sb,"zalo_bot_token")), groupConfigured: !!(await getSecret(sb,"zalo_group_chat_id")), geminiConfigured: !!(await getSecret(sb,"gemini_api_key")), groqConfigured: !!(await getSecret(sb,"groq_api_key")), cerebrasConfigured: !!(await getSecret(sb,"cerebras_api_key")), openrouterConfigured: !!(await getSecret(sb,"openrouter_api_key")), swearing: (await getSecret(sb,"zalo_ai_swearing")) || "off", offTopic: (await getSecret(sb,"zalo_ai_offtopic")) || "off", settings: await getBotSettings(sb), users: Object.entries(users).map(([id,name])=>({id,name})), telegramEnabled: (await getSecret(sb,"telegram_bot_enabled")) !== "off" });
+    }
+    if (action === "list_sheet_tabs") {
+      try {
+        const tabs = await listSheetTabs(String(body.url || ""));
+        if (!tabs.length) return json({ success: false, message: "Không thấy tab nào, kiểm tra sheet đã chia sẻ công khai chưa" }, 400);
+        return json({ success: true, tabs });
+      } catch (e) { return json({ success: false, message: String((e as Error).message || e) }, 400); }
     }
     if (action === "save_bot_settings") {
       const cur = await getBotSettings(sb);
