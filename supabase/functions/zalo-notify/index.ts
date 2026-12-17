@@ -82,13 +82,17 @@ async function report(sb: any, type: string, chatOverride = "", asker = "") {
     const orders: any[] = [];
     for (let i=0;i<ids.length;i+=200){ const {data,error}=await sb.from("orders").select("id,created_at,carrier_code,status,sale_channel,ecom_order_id,description,private_description").in("id",ids.slice(i,i+200)).lt("created_at", new Date(cutoffMs).toISOString()); if(error) throw error; orders.push(...(data||[])); }
     const excluded = [40,43,57,58,59,60,61,63,64,68,71,72,73,74];
+    let muted: string[] = [];
+    try { muted = JSON.parse((await getSecret(sb, "zalo_tonthang_muted")) || "[]").map(String); } catch {}
     const list = orders.filter((o:any)=>{
+      if (muted.includes(String(o.id))) return false;
       if (excluded.includes(Number(o.status))) return false;
       const note = `${o.private_description||""} ${o.description||""}`;
       if (/đổi/i.test(note) || /\bdoi\b/i.test(note)) return false;
       if (/SPX[A-Za-z0-9]+/i.test(note)) return false;
       return true;
     }).sort((a:any,b:any)=>new Date(a.created_at).getTime()-new Date(b.created_at).getTime());
+    if (!list.length && !asker) return { type, count: 0, messages: 0, skipped: true };
     const lines = list.slice(0,100).map((o:any)=>`- ${displayId(o)} | ${Math.floor((Date.now()-new Date(o.created_at).getTime())/86400000)} ngày${o.carrier_code?` | ${o.carrier_code}`:""}`);
     if (list.length>100) lines.push(`... và ${list.length-100} đơn nữa`);
     const n = await sendList(token, chatId, `${asker}${asker ? "đ" : "Đ"}ơn đủ hàng tạo quá 1 tháng chưa đi ${hhmm} ${today}`, lines);
@@ -373,7 +377,7 @@ serve(async (req) => {
       const token = await getSecret(sb, "zalo_bot_token");
       if (token && chat?.id && text) {
         const allParts = text.split(/\s+/).filter(Boolean);
-        const cmdIdx = allParts.findIndex((w) => ["check","checkdon","checkhang","kiemtra","help","baocao","thieuhang","block","unblock","toilachu","checkdoanhso","xacnhan","huy","/check","/kiemtra","/help"].includes(w.toLowerCase()));
+        const cmdIdx = allParts.findIndex((w) => ["check","checkdon","checkhang","kiemtra","help","baocao","thieuhang","block","unblock","toilachu","checkdoanhso","xacnhan","huy","khongnhac","nhaclai","/check","/kiemtra","/help"].includes(w.toLowerCase()));
         const parts = cmdIdx >= 0 ? allParts.slice(cmdIdx) : allParts;
         const cmdRaw = (parts[0] || "").toLowerCase().replace(/^\//, "");
         const cmd = cmdRaw === "checkdon" ? "check" : cmdRaw;
@@ -384,7 +388,7 @@ serve(async (req) => {
         const asker = address ? `${address} ơi, ` : "";
         const reply = (t: string) => sendZalo(token, String(chat.id), asker + (asker ? t.charAt(0).toLowerCase() + t.slice(1) : t));
         const fromId = String(msg.from?.id || "");
-        const knownCmds = ["check","checkhang","kiemtra","help","baocao","thieuhang","block","unblock","toilachu","checkdoanhso","xacnhan","huy"];
+        const knownCmds = ["check","checkhang","kiemtra","help","baocao","thieuhang","block","unblock","toilachu","checkdoanhso","xacnhan","huy","khongnhac","nhaclai"];
         if (fromId && askerName) {
           try {
             const users = JSON.parse((await getSecret(sb, "zalo_users")) || "{}");
@@ -465,6 +469,31 @@ serve(async (req) => {
                   let list: string[] = JSON.parse((await getSecret(sb, "zalo_blocked")) || "[]");
                   if (cmd === "block") { if (!list.includes(targetId)) list.push(targetId); await setSecret(sb, "zalo_blocked", JSON.stringify(list)); await reply(`Đã block ${targetName}`); }
                   else { list = list.filter((x) => x !== targetId); await setSecret(sb, "zalo_blocked", JSON.stringify(list)); await reply(`Đã unblock ${targetName}`); }
+                }
+              }
+            }
+          } else if (cmd === "khongnhac" || cmd === "nhaclai") {
+            const ownerId = await getSecret(sb, "zalo_owner_id");
+            const allowed = (!!ownerId && ownerId === fromId) || (botSettings.allowedUsers || []).includes(fromId);
+            if (!allowed) await reply("Bạn không có quyền dùng lệnh này");
+            else {
+              const code = (parts[1] || "").trim();
+              if (!code) await reply(`Dùng: ${cmd} <mã đơn>`);
+              else {
+                const found = new Map<string, any>();
+                for (const col of ["id", "ecom_order_id", "carrier_code"]) {
+                  const { data: rows } = await sb.from("orders").select("id,ecom_order_id,carrier_code,sale_channel").eq(col, code).limit(10);
+                  for (const r of rows || []) found.set(String(r.id), r);
+                }
+                const matches = [...found.values()];
+                if (!matches.length) await reply(`Không tìm thấy đơn ${code} trong hệ thống, kiểm tra lại mã nhé`);
+                else if (matches.length > 1) await reply(`Mã ${code} trùng ${matches.length} đơn (ID Nhanh: ${matches.map((m:any)=>m.id).join(", ")}), bạn cho tôi đúng ID Nhanh nhé`);
+                else {
+                  const ord = matches[0];
+                  let list: string[] = [];
+                  try { list = JSON.parse((await getSecret(sb, "zalo_tonthang_muted")) || "[]").map(String); } catch {}
+                  if (cmd === "khongnhac") { if (!list.includes(String(ord.id))) list.push(String(ord.id)); await setSecret(sb, "zalo_tonthang_muted", JSON.stringify(list)); await reply(`Đã ghi nhớ, báo cáo tồn tháng sẽ không nhắc đơn ${displayId(ord)} nữa`); }
+                  else { list = list.filter((x) => x !== String(ord.id)); await setSecret(sb, "zalo_tonthang_muted", JSON.stringify(list)); await reply(`Đã bỏ ghi nhớ, báo cáo tồn tháng sẽ nhắc lại đơn ${displayId(ord)}`); }
                 }
               }
             }
@@ -578,6 +607,7 @@ serve(async (req) => {
               "block/unblock <tên> - chỉ chủ bot",
               "checkdoanhso T<tháng> <tên nhân viên> - doanh thu tháng của nhân viên",
               "xacnhan / huy - xác nhận hoặc hủy thao tác sửa/gửi đơn đang chờ",
+              "khongnhac <mã đơn> / nhaclai <mã đơn> - bỏ qua hoặc nhắc lại đơn trong báo cáo tồn tháng (chủ bot/người được cấp quyền)",
             ].join("\n"));
           } else if (!isBlocked && cmd === "baocao") {
             const kind = (parts[1] || "").toLowerCase();
