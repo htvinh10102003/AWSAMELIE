@@ -15,8 +15,14 @@ const vnDateStr = (d: Date) => `${d.getUTCFullYear()}-${String(d.getUTCMonth()+1
 function displayId(o: any) { const ch = Number(o.sale_channel); return (ch===42||ch===48) && o.ecom_order_id ? String(o.ecom_order_id) : String(o.id); }
 const STATUS_NAMES: Record<number,string> = {40:"Đã đóng gói",42:"Đang đóng gói",43:"Chờ thu gom",54:"Đơn mới",55:"Đang xác nhận",56:"Đã xác nhận",57:"Chờ khách xác nhận",58:"Hãng vận chuyển hủy",59:"Đang chuyển",60:"Thành công",61:"Thất bại",63:"Khách hủy",64:"Hệ thống hủy",68:"Hết hàng",71:"Đang chuyển hoàn",72:"Đã chuyển hoàn",73:"Đổi kho",74:"Xác nhận hoàn"};
 async function fetchAll(sb: any, table: string, select: string, build: (q: any) => any) {
-  const out: any[] = [];
-  for (let from = 0; ; from += 1000) { const { data, error } = await build(sb.from(table).select(select)).range(from, from + 999); if (error) throw error; out.push(...(data||[])); if (!data || data.length < 1000) break; }
+  const first = await build(sb.from(table).select(select, { count: "exact" })).range(0, 999);
+  if (first.error) throw first.error;
+  const out: any[] = [...(first.data || [])];
+  const total = first.count ?? out.length;
+  if (total <= 1000) return out;
+  const ranges: number[] = []; for (let from = 1000; from < total; from += 1000) ranges.push(from);
+  const pages = await Promise.all(ranges.map((from) => build(sb.from(table).select(select)).range(from, from + 999)));
+  for (const pg of pages) { if (pg.error) throw pg.error; out.push(...(pg.data || [])); }
   return out;
 }
 function isWarning(o: any, nowVn: Date) {
@@ -28,10 +34,22 @@ function isWarning(o: any, nowVn: Date) {
   if (nowVn.getUTCHours() < 12) return c.getTime() < startToday;
   return (same(c, nowVn) && c.getUTCHours() < 18) || c.getTime() < startToday;
 }
+let allocCache: { at: number; data: any } | null = null;
 async function allocation(sb: any) {
-  const ar = await fetch(`${Deno.env.get("SUPABASE_URL")}/functions/v1/wms-allocation`, { method: "POST", headers: { Authorization: `Bearer ${Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")}`, "Content-Type": "application/json" }, body: "{}" });
-  return await ar.json().catch(() => null);
+  if (allocCache && Date.now() - allocCache.at < 30000) return allocCache.data;
+  const ar = await fetch(`${Deno.env.get("SUPABASE_URL")}/functions/v1/wms-allocation`, { method: "POST", headers: { Authorization: `Bearer ${Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")}`, "Content-Type": "application/json" }, body: "{}", signal: AbortSignal.timeout(20000) });
+  const data = await ar.json().catch(() => null);
+  if (data) allocCache = { at: Date.now(), data };
+  return data;
 }
+let secretCache: { at: number; value: string } | null = null;
+async function mcpSecret(sb: any) {
+  if (secretCache && Date.now() - secretCache.at < 60000) return secretCache.value;
+  const value = await getSecret(sb, "wms_mcp_secret");
+  secretCache = { at: Date.now(), value };
+  return value;
+}
+let sheetCache: { at: number; csv: string } | null = null;
 
 const TOOLS = [
   { name: "check_order", description: "Tra cứu một đơn theo ID Nhanh, mã đơn sàn hoặc mã vận đơn: trạng thái, hãng, sản phẩm, đủ/thiếu hàng theo phân bổ tồn kho", inputSchema: { type: "object", properties: { code: { type: "string", description: "Mã đơn" } }, required: ["code"] } },
@@ -49,7 +67,7 @@ async function callTool(sb: any, name: string, args: any): Promise<string> {
   const today = vnDateStr(vnNow());
   const dayStart = `${today}T00:00:00+07:00`; const dayEnd = `${today}T23:59:59+07:00`;
   if (name === "check_order") {
-    const code = String(args?.code || "").trim();
+    const code = String(args?.code || "").trim().replace(/[,()"]/g, "");
     const { data: rows } = await sb.from("orders").select("id,sale_channel,ecom_order_id,carrier_code,carrier_name,status,packed_at,printed_at,created_by_name,order_products(product_name,quantity)").or(`id.eq.${/^\d+$/.test(code)?code:-1},ecom_order_id.eq.${code},carrier_code.eq.${code}`).limit(1);
     const o = rows?.[0];
     if (!o) return `Không tìm thấy đơn ${code}`;
@@ -64,7 +82,8 @@ async function callTool(sb: any, name: string, args: any): Promise<string> {
   }
   if (name === "check_stock_sheet") {
     const code = String(args?.code || "").trim();
-    const csv = await (await fetch("https://docs.google.com/spreadsheets/d/1qbCQQHRuxOCMYCH1mDbyfCTo9WmJpkeSpyIaMNFZBD0/export?format=csv&gid=0")).text();
+    if (!sheetCache || Date.now() - sheetCache.at > 60000) sheetCache = { at: Date.now(), csv: await (await fetch("https://docs.google.com/spreadsheets/d/1qbCQQHRuxOCMYCH1mDbyfCTo9WmJpkeSpyIaMNFZBD0/export?format=csv&gid=0", { signal: AbortSignal.timeout(15000) })).text() };
+    const csv = sheetCache.csv;
     const lines = csv.split(/\r?\n/).filter((l)=>l.split(",")[0]?.split(/\s+/).includes(code));
     return lines.length ? `Sheet theo dõi hàng, cột Mã,Số lượng đơn,Đã giao,Còn lại:\n${lines.join("\n")}` : `Không tìm thấy mã ${code} trong sheet theo dõi hàng`;
   }
@@ -80,7 +99,7 @@ async function callTool(sb: any, name: string, args: any): Promise<string> {
     const start = `${year}-${String(month).padStart(2,"0")}-01T00:00:00+07:00`;
     const endDate = new Date(Date.UTC(year, month, 1));
     const end = `${endDate.getUTCFullYear()}-${String(endDate.getUTCMonth()+1).padStart(2,"0")}-01T00:00:00+07:00`;
-    const rows = await fetchAll(sb, "orders", "id,status,sale_channel,created_by_name,private_description,products:raw_data->products", (q:any)=>q.gte("created_at",start).lt("created_at",end));
+    const rows = await fetchAll(sb, "orders", "id,status,sale_channel,created_by_name,private_description,products:raw_data->products", (q:any)=>q.gte("created_at",start).lt("created_at",end).eq("sale_channel",1).not("status","in","(58,63,64)"));
     const names = [...new Set(rows.map((r:any)=>String(r.created_by_name||"").trim()).filter(Boolean))];
     const matched = names.filter((n)=>norm(n) === norm(nameArg));
     const partial = matched.length ? matched : names.filter((n)=>norm(n).includes(norm(nameArg)));
@@ -93,13 +112,12 @@ async function callTool(sb: any, name: string, args: any): Promise<string> {
     return `Doanh thu T${month}/${year} của ${emp} là ${total.toLocaleString("vi-VN")} đ từ ${mine.length} đơn`;
   }
   if (name === "overdue_orders") {
-    const orders = await fetchAll(sb, "orders", "id,created_at,carrier_code,status,sale_channel,ecom_order_id,printed_at", (q:any)=>q.gte("printed_at",dayStart).lte("printed_at",dayEnd));
+    const orders = await fetchAll(sb, "orders", "id,created_at,carrier_code,status,sale_channel,ecom_order_id,printed_at", (q:any)=>q.gte("printed_at",dayStart).lte("printed_at",dayEnd).in("sale_channel",[42,48]).not("status","in","(40,43,59,60,61,71,72,74,58,63,64)"));
     const confMap: Record<string,string> = {};
     const ids = orders.map((o:any)=>o.id);
-    for (let i=0;i<ids.length;i+=200) {
-      const { data: hist } = await sb.from("order_histories").select("order_id,created_at").in("order_id", ids.slice(i,i+200)).in("status_new",[56,57]).order("created_at",{ascending:true});
-      (hist||[]).forEach((h:any)=>{ if(!confMap[String(h.order_id)]) confMap[String(h.order_id)] = h.created_at; });
-    }
+    const chunks: any[][] = []; for (let i=0;i<ids.length;i+=200) chunks.push(ids.slice(i,i+200));
+    const histResults = await Promise.all(chunks.map((c) => sb.from("order_histories").select("order_id,created_at").in("order_id", c).in("status_new",[56,57]).order("created_at",{ascending:true})));
+    for (const { data: hist } of histResults) (hist||[]).forEach((h:any)=>{ const k=String(h.order_id); if(!confMap[k] || h.created_at < confMap[k]) confMap[k] = h.created_at; });
     orders.forEach((o:any)=>{ if (confMap[String(o.id)]) o.confirmed_at = confMap[String(o.id)]; });
     const red = orders.filter((o:any)=>![40,43,59,60,61,71,72,74,58,63,64].includes(Number(o.status)) && isWarning(o, vnNow()));
     return red.length ? `Đơn quá hạn cần đi gấp ${today} (${red.length} đơn):\n${red.slice(0,100).map((o:any)=>`- ${displayId(o)}${o.carrier_code?` | ${o.carrier_code}`:""}`).join("\n")}` : `Không có đơn quá hạn hôm nay ${today}`;
@@ -109,16 +127,21 @@ async function callTool(sb: any, name: string, args: any): Promise<string> {
     const dates = await fetchAll(sb, "orders_printabledate", "order_id,printable_date", (q:any)=>q.lt("printable_date",cutoff));
     const ids = dates.map((d:any)=>String(d.order_id));
     const orders: any[] = [];
-    for (let i=0;i<ids.length;i+=200){ const {data,error}=await sb.from("orders").select("id,carrier_code,status,sale_channel,ecom_order_id").in("id",ids.slice(i,i+200)); if(error) throw error; orders.push(...(data||[])); }
+    const chunks: string[][] = []; for (let i=0;i<ids.length;i+=200) chunks.push(ids.slice(i,i+200));
+    const results = await Promise.all(chunks.map((c) => sb.from("orders").select("id,carrier_code,status,sale_channel,ecom_order_id").in("id",c).in("status",[54,55,56,57,42]).not("carrier_code","is",null)));
+    for (const {data,error} of results){ if(error) throw error; orders.push(...(data||[])); }
     const stale = orders.filter((o:any)=>o.carrier_code && [54,55,56,57,42].includes(Number(o.status)));
     return stale.length ? `Đơn có mã vận đơn, đủ hàng quá 1 ngày (${stale.length} đơn):\n${stale.slice(0,100).map((o:any)=>`- ${displayId(o)} | ${o.carrier_code}`).join("\n")}` : "Không có đơn đủ hàng quá 1 ngày";
   }
   if (name === "summary_today") {
-    const printed = await fetchAll(sb,"orders","id,status",(q:any)=>q.gte("printed_at",dayStart).lte("printed_at",dayEnd));
-    const packed = await fetchAll(sb,"orders","id",(q:any)=>q.gte("packed_at",dayStart).lte("packed_at",dayEnd));
-    const cancelled = printed.filter((o:any)=>[58,63,64].includes(Number(o.status))).length;
-    const notPacked = printed.filter((o:any)=>![40,43,59,60,61,71,72,74,58,63,64].includes(Number(o.status))).length;
-    return `Hôm nay ${today}: đã đóng gói ${packed.length}, chưa đóng gói cần trả về ${notPacked}, bị hủy ${cancelled}, đã in ${printed.length}`;
+    const cnt = (build:(q:any)=>any) => build(sb.from("orders").select("id",{count:"exact",head:true})).then((r:any)=>r.count||0);
+    const [printedN, packedN, cancelled, notPacked] = await Promise.all([
+      cnt((q:any)=>q.gte("printed_at",dayStart).lte("printed_at",dayEnd)),
+      cnt((q:any)=>q.gte("packed_at",dayStart).lte("packed_at",dayEnd)),
+      cnt((q:any)=>q.gte("printed_at",dayStart).lte("printed_at",dayEnd).in("status",[58,63,64])),
+      cnt((q:any)=>q.gte("printed_at",dayStart).lte("printed_at",dayEnd).not("status","in","(40,43,59,60,61,71,72,74,58,63,64)")),
+    ]);
+    return `Hôm nay ${today}: đã đóng gói ${packedN}, chưa đóng gói cần trả về ${notPacked}, bị hủy ${cancelled}, đã in ${printedN}`;
   }
   if (name === "thieu_hang") {
     const alloc = await allocation(sb);
@@ -150,7 +173,7 @@ serve(async (req) => {
   const id = body.id ?? null;
   const rpcError = (code: number, message: string) => json({ jsonrpc: "2.0", id, error: { code, message } });
   try {
-    const secret = await getSecret(sb, "wms_mcp_secret");
+    const secret = await mcpSecret(sb);
     if (!secret || req.headers.get("x-mcp-secret") !== secret) return rpcError(-32001, "Sai hoặc thiếu x-mcp-secret");
     const method = String(body.method || "");
     if (method === "initialize") {
