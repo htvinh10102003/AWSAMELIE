@@ -223,6 +223,8 @@ async function sheetFetch(settings:any, arg:string): Promise<string> {
   const results = (await Promise.all(tabs.slice(0, 15).map((t) => fetchTab(t.gid, t.name)))).filter(Boolean) as any[];
   if (!results.length) return `Không đọc được sheet ${sheet.name}, kiểm tra quyền chia sẻ "bất kỳ ai có đường dẫn đều xem được"`;
   const withRows = results.filter((r) => r.rows.length);
+  const monthMatch = query.match(/thang\s*(\d{1,2})/i) || normText(query).match(/thang\s*(\d{1,2})/);
+  if (monthMatch) withRows.sort((a,b)=> (normText(b.tabName).includes(`${Number(monthMatch[1])}/`) ? 1:0) - (normText(a.tabName).includes(`${Number(monthMatch[1])}/`) ? 1:0));
   if (!withRows.length) return `Không tìm thấy "${query}" trong sheet ${sheet.name} (${results.length} tab: ${results.map((r)=>r.tabName).filter(Boolean).join(", ")})`;
   return withRows.map((r) => `Sheet ${sheet.name}${r.tabName ? `, tab ${r.tabName}` : ""} (${sheet.description||""}), cột: ${r.header}\n${r.rows.join("\n")}`).join("\n\n").slice(0, 10000);
 }
