@@ -75,6 +75,25 @@ async function report(sb: any, type: string, chatOverride = "", asker = "") {
     const n = await sendList(token, chatId, `${asker}${asker ? "đ" : "Đ"}ơn có mã vận đơn, đủ hàng quá 1 ngày ${hhmm} ${today}`, stale.map((o:any)=>`- ${displayId(o)} | ${o.carrier_code}`));
     return { type, count: stale.length, messages: n };
   }
+  if (type === "tonthang") {
+    const cutoffMs = Date.now() - 30*24*3600*1000;
+    const dates = await fetchAll(sb, "orders_printabledate", "order_id,printable_date", (q:any)=>q);
+    const ids = dates.map((d:any)=>String(d.order_id));
+    const orders: any[] = [];
+    for (let i=0;i<ids.length;i+=200){ const {data,error}=await sb.from("orders").select("id,created_at,carrier_code,status,sale_channel,ecom_order_id,description,private_description").in("id",ids.slice(i,i+200)).lt("created_at", new Date(cutoffMs).toISOString()); if(error) throw error; orders.push(...(data||[])); }
+    const excluded = [40,43,57,58,59,60,61,63,64,68,71,72,73,74];
+    const list = orders.filter((o:any)=>{
+      if (excluded.includes(Number(o.status))) return false;
+      const note = `${o.private_description||""} ${o.description||""}`;
+      if (/đổi/i.test(note) || /\bdoi\b/i.test(note)) return false;
+      if (/SPX[A-Za-z0-9]+/i.test(note)) return false;
+      return true;
+    }).sort((a:any,b:any)=>new Date(a.created_at).getTime()-new Date(b.created_at).getTime());
+    const lines = list.slice(0,100).map((o:any)=>`- ${displayId(o)} | ${Math.floor((Date.now()-new Date(o.created_at).getTime())/86400000)} ngày${o.carrier_code?` | ${o.carrier_code}`:""}`);
+    if (list.length>100) lines.push(`... và ${list.length-100} đơn nữa`);
+    const n = await sendList(token, chatId, `${asker}${asker ? "đ" : "Đ"}ơn đủ hàng tạo quá 1 tháng chưa đi ${hhmm} ${today}`, lines);
+    return { type, count: list.length, messages: n };
+  }
   if (type === "summary") {
     const printed = await fetchAll(sb, "orders", "id,status,packed_at,printed_at", (q:any)=>q.gte("printed_at",dayStart).lte("printed_at",dayEnd));
     const packedRows = await fetchAll(sb, "orders", "id", (q:any)=>q.gte("packed_at",dayStart).lte("packed_at",dayEnd));
@@ -553,7 +572,7 @@ serve(async (req) => {
               "check <mã đơn> - sản phẩm đủ hàng của đơn",
               "checkhang <mã hàng> - hàng đặt/đã về/chưa về từ sheet, vd checkhang 685",
               "kiemtra [ĐVVC] [ngày] - đếm đơn đủ hàng để in",
-              "baocao quahan|duhang|tongket - gọi báo cáo ngay",
+              "baocao quahan|duhang|tongket|tonthang - gọi báo cáo ngay",
               "thieuhang - sản phẩm của đơn quá 15 ngày vẫn thiếu hàng",
               "help - danh sách lệnh này",
               "block/unblock <tên> - chỉ chủ bot",
@@ -562,8 +581,8 @@ serve(async (req) => {
             ].join("\n"));
           } else if (!isBlocked && cmd === "baocao") {
             const kind = (parts[1] || "").toLowerCase();
-            const map: Record<string,string> = { quahan: "overdue", duhang: "stale", tongket: "summary" };
-            if (!map[kind]) await reply("Dùng: baocao quahan | baocao duhang | baocao tongket");
+            const map: Record<string,string> = { quahan: "overdue", duhang: "stale", tongket: "summary", tonthang: "tonthang" };
+            if (!map[kind]) await reply("Dùng: baocao quahan | baocao duhang | baocao tongket | baocao tonthang");
             else await report(sb, map[kind], String(chat.id), asker);
           } else if (!isBlocked && cmd === "thieuhang") {
             const ar = await fetch(`${Deno.env.get("SUPABASE_URL")}/functions/v1/wms-allocation`, { method: "POST", headers: { Authorization: `Bearer ${Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")}`, "Content-Type": "application/json" }, body: "{}" });
