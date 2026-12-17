@@ -360,7 +360,9 @@ serve(async (req) => {
         const cmd = cmdRaw === "checkdon" ? "check" : cmdRaw;
         const askerName = String(msg.from?.display_name || "").trim();
         const xungHo = String(botSettings.xungHo?.[String(msg.from?.id || "")] || "").trim();
-        const asker = (xungHo || askerName) ? `${xungHo || askerName} ơi, ` : "";
+        const shortName = askerName.split(/\s+/).pop() || askerName;
+        const address = xungHo ? (normText(xungHo).includes(normText(shortName)) ? xungHo : `${xungHo} ${shortName}`) : askerName;
+        const asker = address ? `${address} ơi, ` : "";
         const reply = (t: string) => sendZalo(token, String(chat.id), asker + (asker ? t.charAt(0).toLowerCase() + t.slice(1) : t));
         const fromId = String(msg.from?.id || "");
         const knownCmds = ["check","checkhang","kiemtra","help","baocao","thieuhang","block","unblock","toilachu","checkdoanhso","xacnhan","huy"];
@@ -394,7 +396,7 @@ serve(async (req) => {
                 const savedCtx = ctxAll[ctxKey];
                 const freshCtx = savedCtx && Date.now() - Number(savedCtx.at || 0) < 30*60*1000 ? String(savedCtx.text || "") : "";
                 const ownerIdNow = await getSecret(sb, "zalo_owner_id");
-                const answer = await aiAnswer(sb, question, freshCtx, !!ownerIdNow && ownerIdNow === fromId, fromId, String(chat.id), xungHo || askerName);
+                const answer = await aiAnswer(sb, question, freshCtx, !!ownerIdNow && ownerIdNow === fromId, fromId, String(chat.id), address);
                 ctxAll[ctxKey] = { at: Date.now(), text: `Hỏi: ${question}\nĐáp: ${answer}`.slice(0, 1500) };
                 await setSecret(sb, "zalo_ai_context", JSON.stringify(ctxAll));
                 usage.counts[fromId] = used + 1;
