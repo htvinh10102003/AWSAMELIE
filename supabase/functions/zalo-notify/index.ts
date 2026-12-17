@@ -196,7 +196,7 @@ async function sheetFetch(settings:any, arg:string): Promise<string> {
   const idMatch = url.match(/spreadsheets\/d\/([A-Za-z0-9_-]+)/);
   if (!idMatch) return `Sheet ${sheet.name} chưa có đường dẫn hợp lệ trong cài đặt bot`;
   const gidMatch = url.match(/[#&?]gid=(\d+)/);
-  const csvUrl = `https://docs.google.com/spreadsheets/d/${idMatch[1]}/export?format=csv&gid=${gidMatch?gidMatch[1]:"0"}`;
+  const csvUrl = `https://docs.google.com/spreadsheets/d/${idMatch[1]}/export?format=csv${gidMatch?`&gid=${gidMatch[1]}`:""}`;
   const res = await fetch(csvUrl);
   if (!res.ok) return `Không đọc được sheet ${sheet.name} (lỗi ${res.status}), kiểm tra quyền chia sẻ "bất kỳ ai có đường dẫn đều xem được"`;
   const csv = await res.text();
