@@ -196,18 +196,35 @@ async function sheetFetch(settings:any, arg:string): Promise<string> {
   const idMatch = url.match(/spreadsheets\/d\/([A-Za-z0-9_-]+)/);
   if (!idMatch) return `Sheet ${sheet.name} chưa có đường dẫn hợp lệ trong cài đặt bot`;
   const gidMatch = url.match(/[#&?]gid=(\d+)/);
-  const csvUrl = `https://docs.google.com/spreadsheets/d/${idMatch[1]}/export?format=csv${gidMatch?`&gid=${gidMatch[1]}`:""}`;
-  const res = await fetch(csvUrl);
-  if (!res.ok) return `Không đọc được sheet ${sheet.name} (lỗi ${res.status}), kiểm tra quyền chia sẻ "bất kỳ ai có đường dẫn đều xem được"`;
-  const csv = await res.text();
-  const lines = csv.split(/\r?\n/).filter((l)=>l.trim());
-  if (!lines.length) return `Sheet ${sheet.name} trống`;
-  const header = lines[0];
   const terms = normText(query).split(/\s+/).filter((t)=>t.length>=2);
-  let rows = terms.length ? lines.slice(1).filter((l)=>{ const nl = normText(l); return terms.every((t)=>nl.includes(t)); }) : lines.slice(1, 41);
-  if (!rows.length && terms.length) rows = lines.slice(1).filter((l)=>terms.some((t)=>normText(l).includes(t)));
-  if (!rows.length) return `Không tìm thấy "${query}" trong sheet ${sheet.name}. Cột của sheet: ${header}`;
-  return `Sheet ${sheet.name} (${sheet.description||""}), cột: ${header}\n${rows.slice(0,40).join("\n")}`.slice(0, 8000);
+  const fetchTab = async (gid: string | null, tabName: string) => {
+    const csvUrl = `https://docs.google.com/spreadsheets/d/${idMatch[1]}/export?format=csv${gid?`&gid=${gid}`:""}`;
+    const res = await fetch(csvUrl);
+    if (!res.ok) return null;
+    const lines = (await res.text()).split(/\r?\n/).filter((l)=>l.trim());
+    if (!lines.length) return null;
+    let rows = terms.length ? lines.slice(1).filter((l)=>{ const nl = normText(l); return terms.every((t)=>nl.includes(t)); }) : lines.slice(1, 21);
+    if (!rows.length && terms.length) rows = lines.slice(1).filter((l)=>terms.some((t)=>normText(l).includes(t)));
+    return { tabName, header: lines[0], rows: rows.slice(0, 25) };
+  };
+  let tabs: {gid:string|null,name:string}[] = [];
+  if (gidMatch) tabs = [{ gid: gidMatch[1], name: "" }];
+  else {
+    try {
+      const html = await (await fetch(`https://docs.google.com/spreadsheets/d/${idMatch[1]}/htmlview`)).text();
+      const seen = new Set<string>();
+      for (const m of html.matchAll(/items\.push\(\{name: "([^"]+)",[^}]*gid: "(\d+)"/g)) {
+        if (seen.has(m[2])) continue; seen.add(m[2]);
+        tabs.push({ gid: m[2], name: m[1].replace(/\\\//g, "/").replace(/\\x26/g, "&") });
+      }
+    } catch {}
+    if (!tabs.length) tabs = [{ gid: null, name: "" }];
+  }
+  const results = (await Promise.all(tabs.slice(0, 15).map((t) => fetchTab(t.gid, t.name)))).filter(Boolean) as any[];
+  if (!results.length) return `Không đọc được sheet ${sheet.name}, kiểm tra quyền chia sẻ "bất kỳ ai có đường dẫn đều xem được"`;
+  const withRows = results.filter((r) => r.rows.length);
+  if (!withRows.length) return `Không tìm thấy "${query}" trong sheet ${sheet.name} (${results.length} tab: ${results.map((r)=>r.tabName).filter(Boolean).join(", ")})`;
+  return withRows.map((r) => `Sheet ${sheet.name}${r.tabName ? `, tab ${r.tabName}` : ""} (${sheet.description||""}), cột: ${r.header}\n${r.rows.join("\n")}`).join("\n\n").slice(0, 10000);
 }
 async function aiAnswer(sb: any, question: string, context = "", isOwner = false, askerId = "", chatId = "", askerAddress = ""): Promise<string> {
   const settings = await getBotSettings(sb);
