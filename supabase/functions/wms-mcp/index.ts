@@ -1,0 +1,176 @@
+import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
+import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+
+// MCP server bao cao kho AWSAMELIE (JSON-RPC 2.0 over HTTP).
+// Auth: header x-mcp-secret = system_secrets.wms_mcp_secret.
+// Tools chi doc: check_order, check_stock_sheet, doanh_so,
+// overdue_orders, stale_orders, summary_today, thieu_hang,
+// printable_count, query_database (SELECT qua ai_readonly_sql).
+const cors = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-mcp-secret", "Access-Control-Allow-Methods": "POST, OPTIONS" };
+const json = (b: unknown, s = 200) => new Response(JSON.stringify(b), { status: s, headers: { ...cors, "Content-Type": "application/json" } });
+const admin = () => createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
+async function getSecret(sb: any, key: string) { const { data } = await sb.from("system_secrets").select("value").eq("key", key).maybeSingle(); return data?.value || ""; }
+const vnNow = () => new Date(Date.now() + 7 * 3600 * 1000);
+const vnDateStr = (d: Date) => `${d.getUTCFullYear()}-${String(d.getUTCMonth()+1).padStart(2,"0")}-${String(d.getUTCDate()).padStart(2,"0")}`;
+function displayId(o: any) { const ch = Number(o.sale_channel); return (ch===42||ch===48) && o.ecom_order_id ? String(o.ecom_order_id) : String(o.id); }
+const STATUS_NAMES: Record<number,string> = {40:"Đã đóng gói",42:"Đang đóng gói",43:"Chờ thu gom",54:"Đơn mới",55:"Đang xác nhận",56:"Đã xác nhận",57:"Chờ khách xác nhận",58:"Hãng vận chuyển hủy",59:"Đang chuyển",60:"Thành công",61:"Thất bại",63:"Khách hủy",64:"Hệ thống hủy",68:"Hết hàng",71:"Đang chuyển hoàn",72:"Đã chuyển hoàn",73:"Đổi kho",74:"Xác nhận hoàn"};
+async function fetchAll(sb: any, table: string, select: string, build: (q: any) => any) {
+  const out: any[] = [];
+  for (let from = 0; ; from += 1000) { const { data, error } = await build(sb.from(table).select(select)).range(from, from + 999); if (error) throw error; out.push(...(data||[])); if (!data || data.length < 1000) break; }
+  return out;
+}
+function isWarning(o: any, nowVn: Date) {
+  const ch = String(o.sale_channel); if (ch !== "42" && ch !== "48") return false;
+  if (nowVn.getUTCDay() === 0) return false;
+  const c = new Date(new Date(o.confirmed_at || o.created_at).getTime() + 7*3600*1000);
+  const same = (a: Date, b: Date) => a.getUTCFullYear()===b.getUTCFullYear() && a.getUTCMonth()===b.getUTCMonth() && a.getUTCDate()===b.getUTCDate();
+  const startToday = Date.UTC(nowVn.getUTCFullYear(), nowVn.getUTCMonth(), nowVn.getUTCDate());
+  if (nowVn.getUTCHours() < 12) return c.getTime() < startToday;
+  return (same(c, nowVn) && c.getUTCHours() < 18) || c.getTime() < startToday;
+}
+async function allocation(sb: any) {
+  const ar = await fetch(`${Deno.env.get("SUPABASE_URL")}/functions/v1/wms-allocation`, { method: "POST", headers: { Authorization: `Bearer ${Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")}`, "Content-Type": "application/json" }, body: "{}" });
+  return await ar.json().catch(() => null);
+}
+
+const TOOLS = [
+  { name: "check_order", description: "Tra cứu một đơn theo ID Nhanh, mã đơn sàn hoặc mã vận đơn: trạng thái, hãng, sản phẩm, đủ/thiếu hàng theo phân bổ tồn kho", inputSchema: { type: "object", properties: { code: { type: "string", description: "Mã đơn" } }, required: ["code"] } },
+  { name: "check_stock_sheet", description: "Tra sheet theo dõi hàng: số lượng đặt/đã về/chưa về của một mã sản phẩm", inputSchema: { type: "object", properties: { code: { type: "string", description: "Mã số sản phẩm, vd 685" } }, required: ["code"] } },
+  { name: "doanh_so", description: "Doanh số tháng của một nhân viên (kênh Admin, loại đơn hủy và đơn copy, giá trị sau giảm giá không gồm phí ship)", inputSchema: { type: "object", properties: { month: { type: "string", description: "Tháng, vd T11 hoặc 11/2026" }, name: { type: "string", description: "Tên nhân viên tạo đơn" } }, required: ["month", "name"] } },
+  { name: "overdue_orders", description: "Danh sách đơn quá hạn cần đi gấp hôm nay (tính từ giờ xác nhận)", inputSchema: { type: "object", properties: {} } },
+  { name: "stale_orders", description: "Danh sách đơn có mã vận đơn, đủ hàng quá 1 ngày chưa đóng gói", inputSchema: { type: "object", properties: {} } },
+  { name: "summary_today", description: "Tổng kết hôm nay: đã đóng gói, chưa đóng gói cần trả về, bị hủy, đã in", inputSchema: { type: "object", properties: {} } },
+  { name: "thieu_hang", description: "Sản phẩm của đơn quá 15 ngày vẫn thiếu hàng, top 20 thiếu nhiều nhất", inputSchema: { type: "object", properties: {} } },
+  { name: "printable_count", description: "Đếm đơn Shopee/TikTok đủ hàng để in", inputSchema: { type: "object", properties: {} } },
+  { name: "query_database", description: "Chạy một câu SELECT PostgreSQL chỉ đọc trên database kho (tối đa 200 dòng, bảng khóa bí mật bị chặn)", inputSchema: { type: "object", properties: { sql: { type: "string", description: "Câu SELECT duy nhất" } }, required: ["sql"] } },
+];
+
+async function callTool(sb: any, name: string, args: any): Promise<string> {
+  const today = vnDateStr(vnNow());
+  const dayStart = `${today}T00:00:00+07:00`; const dayEnd = `${today}T23:59:59+07:00`;
+  if (name === "check_order") {
+    const code = String(args?.code || "").trim();
+    const { data: rows } = await sb.from("orders").select("id,sale_channel,ecom_order_id,carrier_code,carrier_name,status,packed_at,printed_at,created_by_name,order_products(product_name,quantity)").or(`id.eq.${/^\d+$/.test(code)?code:-1},ecom_order_id.eq.${code},carrier_code.eq.${code}`).limit(1);
+    const o = rows?.[0];
+    if (!o) return `Không tìm thấy đơn ${code}`;
+    let shortNames: string[] = [];
+    try {
+      const alloc = await allocation(sb);
+      const found = [...(alloc?.printable||[]),...(alloc?.holding||[]),...(alloc?.outOfStock||[])].find((x:any)=>String(x.id)===String(o.id));
+      if (found) shortNames = (found.debug_shortItems||[]).map((i:any)=>`${i.name} thiếu ${i.missing}`);
+    } catch {}
+    const products = (o.order_products||[]).map((p:any)=>`${p.product_name} x${p.quantity}`).join("; ");
+    return `Đơn ${displayId(o)} (ID Nhanh ${o.id}), trạng thái ${STATUS_NAMES[Number(o.status)]||o.status}, hãng ${o.carrier_name||"chưa có"}, mã vận đơn ${o.carrier_code||"chưa có"}, nhân viên tạo ${o.created_by_name||"không rõ"}, sản phẩm: ${products}. ${shortNames.length?`Đang thiếu: ${shortNames.join("; ")}`:"Đủ hàng theo phân bổ tồn kho"}`;
+  }
+  if (name === "check_stock_sheet") {
+    const code = String(args?.code || "").trim();
+    const csv = await (await fetch("https://docs.google.com/spreadsheets/d/1qbCQQHRuxOCMYCH1mDbyfCTo9WmJpkeSpyIaMNFZBD0/export?format=csv&gid=0")).text();
+    const lines = csv.split(/\r?\n/).filter((l)=>l.split(",")[0]?.split(/\s+/).includes(code));
+    return lines.length ? `Sheet theo dõi hàng, cột Mã,Số lượng đơn,Đã giao,Còn lại:\n${lines.join("\n")}` : `Không tìm thấy mã ${code} trong sheet theo dõi hàng`;
+  }
+  if (name === "doanh_so") {
+    const monthArg = String(args?.month || "").toUpperCase().trim();
+    const nameArg = String(args?.name || "").trim();
+    let month = 0; let year = vnNow().getUTCFullYear();
+    const m1 = monthArg.match(/^T?(\d{1,2})$/); const m2 = monthArg.match(/^(\d{1,2})\/(\d{4})$/);
+    if (m2) { month = Number(m2[1]); year = Number(m2[2]); }
+    else if (m1) { month = Number(m1[1]); if (month > vnNow().getUTCMonth() + 1) year -= 1; }
+    if (!month || month < 1 || month > 12 || !nameArg) return "Thiếu tháng hoặc tên nhân viên";
+    const norm = (t: string) => t.normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/đ/g, "d").replace(/Đ/g, "D").toLowerCase().trim();
+    const start = `${year}-${String(month).padStart(2,"0")}-01T00:00:00+07:00`;
+    const endDate = new Date(Date.UTC(year, month, 1));
+    const end = `${endDate.getUTCFullYear()}-${String(endDate.getUTCMonth()+1).padStart(2,"0")}-01T00:00:00+07:00`;
+    const rows = await fetchAll(sb, "orders", "id,status,sale_channel,created_by_name,private_description,products:raw_data->products", (q:any)=>q.gte("created_at",start).lt("created_at",end));
+    const names = [...new Set(rows.map((r:any)=>String(r.created_by_name||"").trim()).filter(Boolean))];
+    const matched = names.filter((n)=>norm(n) === norm(nameArg));
+    const partial = matched.length ? matched : names.filter((n)=>norm(n).includes(norm(nameArg)));
+    if (!partial.length) return `Không thấy nhân viên ${nameArg} tạo đơn trong T${month}/${year}`;
+    if (partial.length > 1) return `Tên ${nameArg} khớp nhiều người: ${partial.join(", ")}`;
+    const emp = partial[0];
+    const mine = rows.filter((r:any)=>String(r.created_by_name||"").trim() === emp && Number(r.sale_channel) === 1 && ![58,63,64].includes(Number(r.status)) && !norm(String(r.private_description||"")).includes("copy tu don"));
+    let total = 0;
+    for (const r of mine) for (const pr of (r.products || [])) total += Number(pr.totalAmount ?? ((Number(pr.price)||0)*(Number(pr.quantity)||0) - (Number(pr.discount)||0))) || 0;
+    return `Doanh thu T${month}/${year} của ${emp} là ${total.toLocaleString("vi-VN")} đ từ ${mine.length} đơn`;
+  }
+  if (name === "overdue_orders") {
+    const orders = await fetchAll(sb, "orders", "id,created_at,carrier_code,status,sale_channel,ecom_order_id,printed_at", (q:any)=>q.gte("printed_at",dayStart).lte("printed_at",dayEnd));
+    const confMap: Record<string,string> = {};
+    const ids = orders.map((o:any)=>o.id);
+    for (let i=0;i<ids.length;i+=200) {
+      const { data: hist } = await sb.from("order_histories").select("order_id,created_at").in("order_id", ids.slice(i,i+200)).in("status_new",[56,57]).order("created_at",{ascending:true});
+      (hist||[]).forEach((h:any)=>{ if(!confMap[String(h.order_id)]) confMap[String(h.order_id)] = h.created_at; });
+    }
+    orders.forEach((o:any)=>{ if (confMap[String(o.id)]) o.confirmed_at = confMap[String(o.id)]; });
+    const red = orders.filter((o:any)=>![40,43,59,60,61,71,72,74,58,63,64].includes(Number(o.status)) && isWarning(o, vnNow()));
+    return red.length ? `Đơn quá hạn cần đi gấp ${today} (${red.length} đơn):\n${red.slice(0,100).map((o:any)=>`- ${displayId(o)}${o.carrier_code?` | ${o.carrier_code}`:""}`).join("\n")}` : `Không có đơn quá hạn hôm nay ${today}`;
+  }
+  if (name === "stale_orders") {
+    const cutoff = new Date(Date.now() - 24*3600*1000).toISOString();
+    const dates = await fetchAll(sb, "orders_printabledate", "order_id,printable_date", (q:any)=>q.lt("printable_date",cutoff));
+    const ids = dates.map((d:any)=>String(d.order_id));
+    const orders: any[] = [];
+    for (let i=0;i<ids.length;i+=200){ const {data,error}=await sb.from("orders").select("id,carrier_code,status,sale_channel,ecom_order_id").in("id",ids.slice(i,i+200)); if(error) throw error; orders.push(...(data||[])); }
+    const stale = orders.filter((o:any)=>o.carrier_code && [54,55,56,57,42].includes(Number(o.status)));
+    return stale.length ? `Đơn có mã vận đơn, đủ hàng quá 1 ngày (${stale.length} đơn):\n${stale.slice(0,100).map((o:any)=>`- ${displayId(o)} | ${o.carrier_code}`).join("\n")}` : "Không có đơn đủ hàng quá 1 ngày";
+  }
+  if (name === "summary_today") {
+    const printed = await fetchAll(sb,"orders","id,status",(q:any)=>q.gte("printed_at",dayStart).lte("printed_at",dayEnd));
+    const packed = await fetchAll(sb,"orders","id",(q:any)=>q.gte("packed_at",dayStart).lte("packed_at",dayEnd));
+    const cancelled = printed.filter((o:any)=>[58,63,64].includes(Number(o.status))).length;
+    const notPacked = printed.filter((o:any)=>![40,43,59,60,61,71,72,74,58,63,64].includes(Number(o.status))).length;
+    return `Hôm nay ${today}: đã đóng gói ${packed.length}, chưa đóng gói cần trả về ${notPacked}, bị hủy ${cancelled}, đã in ${printed.length}`;
+  }
+  if (name === "thieu_hang") {
+    const alloc = await allocation(sb);
+    const cutoff = Date.now()-15*24*3600*1000; const agg = new Map<string,{missing:number,orders:number}>();
+    for (const o of [...(alloc?.holding||[]),...(alloc?.outOfStock||[])]) {
+      if (new Date(o.created_at).getTime()>cutoff) continue;
+      for (const i of (o.debug_shortItems||[])) { const c=agg.get(i.name)||{missing:0,orders:0}; c.missing+=Number(i.missing)||0; c.orders++; agg.set(i.name,c); }
+    }
+    const sorted=[...agg.entries()].sort((a,b)=>b[1].missing-a[1].missing).slice(0,20);
+    return sorted.length?sorted.map(([n,v])=>`${n}: thiếu ${v.missing}, ${v.orders} đơn chờ`).join("\n"):"Không có đơn nào quá 15 ngày còn thiếu hàng";
+  }
+  if (name === "printable_count") {
+    const r = await fetch(`${Deno.env.get("SUPABASE_URL")}/functions/v1/nhanh-order-actions`, { method:"POST", headers:{apikey:Deno.env.get("SUPABASE_ANON_KEY")||"",Authorization:`Bearer ${Deno.env.get("SUPABASE_ANON_KEY")||""}`,"Content-Type":"application/json"}, body: JSON.stringify({action:"previewPrintRequest",secret:Deno.env.get("PRINT_REQUEST_SECRET")||"",channel:"both",limit:null,carrier:null,untilDate:null}) });
+    const p = await r.json().catch(()=>null);
+    return p?.success ? `Đơn đủ hàng để in: Shopee ${p.counts?.shopee||0}, TikTok ${p.counts?.tiktok||0}, tổng ${p.counts?.total||0}` : "Không đếm được đơn đủ hàng lúc này";
+  }
+  if (name === "query_database") {
+    const { data: rows, error } = await sb.rpc("ai_readonly_sql", { q: String(args?.sql || "") });
+    if (error) throw new Error("Truy vấn lỗi: " + error.message);
+    return JSON.stringify(rows).slice(0, 12000);
+  }
+  throw new Error(`Tool không tồn tại: ${name}`);
+}
+
+serve(async (req) => {
+  if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
+  const sb = admin();
+  const body = await req.json().catch(() => ({}));
+  const id = body.id ?? null;
+  const rpcError = (code: number, message: string) => json({ jsonrpc: "2.0", id, error: { code, message } });
+  try {
+    const secret = await getSecret(sb, "wms_mcp_secret");
+    if (!secret || req.headers.get("x-mcp-secret") !== secret) return rpcError(-32001, "Sai hoặc thiếu x-mcp-secret");
+    const method = String(body.method || "");
+    if (method === "initialize") {
+      return json({ jsonrpc: "2.0", id, result: { protocolVersion: body.params?.protocolVersion || "2025-03-26", capabilities: { tools: {} }, serverInfo: { name: "awsamelie-wms", version: "1.0.0" } } });
+    }
+    if (method === "notifications/initialized" || method.startsWith("notifications/")) return new Response(null, { status: 202, headers: cors });
+    if (method === "ping") return json({ jsonrpc: "2.0", id, result: {} });
+    if (method === "tools/list") return json({ jsonrpc: "2.0", id, result: { tools: TOOLS } });
+    if (method === "tools/call") {
+      const name = String(body.params?.name || "");
+      const args = body.params?.arguments || {};
+      try {
+        const text = await callTool(sb, name, args);
+        return json({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text }], isError: false } });
+      } catch (e) {
+        return json({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: String((e as Error).message || e) }], isError: true } });
+      }
+    }
+    return rpcError(-32601, `Method không hỗ trợ: ${method}`);
+  } catch (e) {
+    return rpcError(-32603, String((e as Error).message || e));
+  }
+});

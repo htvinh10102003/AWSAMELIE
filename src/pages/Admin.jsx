@@ -2586,14 +2586,33 @@ export default function Admin() {
                     <p className="text-xs text-slate-500 mt-2">Sửa/gửi đơn luôn hỏi xác nhận trong nhóm trước khi thực hiện, chỉ chủ bot và người được chọn dưới đây ra lệnh được.</p>
                   </div>
                   <div>
+                    <div className="text-sm font-bold text-slate-700 mb-2">Google Sheet liên kết (AI tự chọn sheet theo mô tả để tra cứu):</div>
+                    <div className="space-y-2">
+                      {(botCfg?.sheets || []).map((sh, i) => (
+                        <div key={i} className="grid grid-cols-1 sm:grid-cols-[1fr_2fr_2fr_auto] gap-2 items-start">
+                          <input value={sh.name || ''} placeholder="Tên sheet, vd Báo cáo KCS" onChange={(e) => { const arr = [...botCfg.sheets]; arr[i] = { ...arr[i], name: e.target.value }; setBotCfg({ ...botCfg, sheets: arr }); }} className="px-3 py-2.5 border border-slate-300 rounded-xl outline-none focus:border-slate-900 bg-white text-slate-900 text-sm font-medium" />
+                          <input value={sh.url || ''} placeholder="Đường dẫn Google Sheet" onChange={(e) => { const arr = [...botCfg.sheets]; arr[i] = { ...arr[i], url: e.target.value }; setBotCfg({ ...botCfg, sheets: arr }); }} className="px-3 py-2.5 border border-slate-300 rounded-xl outline-none focus:border-slate-900 bg-white text-slate-900 text-sm font-medium" />
+                          <input value={sh.description || ''} placeholder="Mô tả dữ liệu, tra cứu gì ở đây" onChange={(e) => { const arr = [...botCfg.sheets]; arr[i] = { ...arr[i], description: e.target.value }; setBotCfg({ ...botCfg, sheets: arr }); }} className="px-3 py-2.5 border border-slate-300 rounded-xl outline-none focus:border-slate-900 bg-white text-slate-900 text-sm font-medium" />
+                          <button disabled={zaloBusy} onClick={() => saveBotCfg({ sheets: botCfg.sheets.filter((_, j) => j !== i) }, 'Đã xóa sheet.')} className="px-3 py-2.5 border border-slate-300 rounded-xl bg-white text-sm font-bold text-slate-600 hover:bg-slate-50 disabled:opacity-50">Xóa</button>
+                        </div>
+                      ))}
+                    </div>
+                    <div className="flex gap-2 mt-2">
+                      <button disabled={zaloBusy || !botCfg} onClick={() => setBotCfg({ ...botCfg, sheets: [...(botCfg?.sheets || []), { name: '', url: '', description: '' }] })} className="px-4 py-2.5 bg-white border border-slate-300 text-slate-700 text-sm font-bold rounded-xl disabled:opacity-50">Thêm sheet</button>
+                      <button disabled={zaloBusy || !botCfg} onClick={() => saveBotCfg({}, 'Đã lưu danh sách sheet.')} className="px-4 py-2.5 bg-slate-900 text-white text-sm font-bold rounded-xl disabled:opacity-50">Lưu sheet</button>
+                    </div>
+                    <p className="text-xs text-slate-500 mt-2">Sheet cần chia sẻ "Bất kỳ ai có đường dẫn đều xem được" để bot đọc được.</p>
+                  </div>
+                  <div>
                     <div className="text-sm font-bold text-slate-700 mb-2">Người được ra lệnh sửa/gửi đơn (ngoài chủ bot):</div>
                     {(zaloStatus?.users || []).length === 0 ? <p className="text-xs text-slate-500">Chưa có ai tương tác với bot.</p> : (
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
                         {(zaloStatus.users).map((u) => (
-                          <label key={u.id} className="flex items-center gap-2 text-sm font-medium text-slate-700 bg-white border border-slate-200 rounded-lg px-3 py-2 cursor-pointer">
+                          <div key={u.id} className="flex items-center gap-2 text-sm font-medium text-slate-700 bg-white border border-slate-200 rounded-lg px-3 py-2">
                             <input type="checkbox" className="accent-emerald-600" checked={(botCfg?.allowedUsers || []).includes(u.id)} onChange={(e) => { const cur = botCfg?.allowedUsers || []; saveBotCfg({ allowedUsers: e.target.checked ? [...cur, u.id] : cur.filter((x) => x !== u.id) }); }} />
-                            <span>{u.name || '(chưa có tên)'} <span className="text-xs text-slate-400">ID {u.id}</span></span>
-                          </label>
+                            <span className="flex-1">{u.name || '(chưa có tên)'} <span className="text-xs text-slate-400">ID {u.id}</span></span>
+                            <input value={botCfg?.xungHo?.[u.id] || ''} placeholder="Danh xưng, vd anh Vinh" onChange={(e) => setBotCfg({ ...botCfg, xungHo: { ...(botCfg?.xungHo || {}), [u.id]: e.target.value } })} onBlur={() => saveBotCfg({}, 'Đã lưu danh xưng.')} className="w-36 px-2 py-1.5 border border-slate-300 rounded-lg outline-none focus:border-slate-900 bg-white text-slate-900 text-xs font-medium" />
+                          </div>
                         ))}
                       </div>
                     )}

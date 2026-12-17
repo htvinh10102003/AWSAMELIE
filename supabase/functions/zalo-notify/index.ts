@@ -11,7 +11,7 @@ const json = (b: unknown, s = 200) => new Response(JSON.stringify(b), { status: 
 const admin = () => createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
 async function getSecret(sb: any, key: string) { const { data } = await sb.from("system_secrets").select("value").eq("key", key).maybeSingle(); return data?.value || ""; }
 async function setSecret(sb: any, key: string, value: string) { const { error } = await sb.from("system_secrets").upsert({ key, value, updated_at: new Date().toISOString() }); if (error) throw error; }
-const BOT_DEFAULTS = { enabled:true, aiEnabled:true, modelOrder:["gemini","groq","cerebras","openrouter"], aiName:"WMS BOT", aiBirth:"16/12/2026", aiOwner:"VinhStudio by Hồ Tá Vinh", aiFunction:"Trợ lý tra cứu kho Amelie/Lunara", aiModelDisplay:"", permReadDb:true, permNhanhEdit:false, permSendOrder:false, allowedUsers:[] as string[] };
+const BOT_DEFAULTS = { enabled:true, aiEnabled:true, modelOrder:["gemini","groq","cerebras","openrouter"], aiName:"WMS BOT", aiBirth:"16/12/2026", aiOwner:"VinhStudio by Hồ Tá Vinh", aiFunction:"Trợ lý tra cứu kho Amelie/Lunara", aiModelDisplay:"", permReadDb:true, permNhanhEdit:false, permSendOrder:false, allowedUsers:[] as string[], xungHo:{} as Record<string,string>, sheets:[{ name:"Data theo dõi hàng", url:"https://docs.google.com/spreadsheets/d/1qbCQQHRuxOCMYCH1mDbyfCTo9WmJpkeSpyIaMNFZBD0/edit#gid=0", description:"Theo dõi hàng đặt/đã về/chưa về theo mã sản phẩm, tra cứu khi hỏi mã hàng về bao nhiêu, còn thiếu bao nhiêu" }] };
 async function getBotSettings(sb:any){ try{ const raw=await getSecret(sb,"zalo_bot_settings"); return {...BOT_DEFAULTS, ...(raw?JSON.parse(raw):{})}; }catch{ return {...BOT_DEFAULTS}; } }
 const vnNow = () => new Date(Date.now() + 7 * 3600 * 1000);
 const vnDateStr = (d: Date) => `${d.getUTCFullYear()}-${String(d.getUTCMonth()+1).padStart(2,"0")}-${String(d.getUTCDate()).padStart(2,"0")}`;
@@ -175,7 +175,41 @@ async function aiTool(sb: any, tool: string, arg: string): Promise<string> {
   }
   return "";
 }
-async function aiAnswer(sb: any, question: string, context = "", isOwner = false, askerId = "", chatId = ""): Promise<string> {
+
+async function mcpCall(sb:any, tool:string, args:any): Promise<string> {
+  const secret = await getSecret(sb, "wms_mcp_secret");
+  const r = await fetch(`${Deno.env.get("SUPABASE_URL")}/functions/v1/wms-mcp`, { method:"POST", headers:{ "Content-Type":"application/json", "x-mcp-secret":secret }, body: JSON.stringify({ jsonrpc:"2.0", id:1, method:"tools/call", params:{ name:tool, arguments:args } }) });
+  const d = await r.json().catch(()=>null);
+  const text = d?.result?.content?.map((c:any)=>c.text||"").join("") || "";
+  if (!text) throw new Error(d?.error?.message || `MCP lỗi ${r.status}`);
+  if (d?.result?.isError) throw new Error(text);
+  return text;
+}
+const normText = (t:string) => t.normalize("NFD").replace(/[\u0300-\u036f]/g,"").replace(/đ/g,"d").replace(/Đ/g,"D").toLowerCase();
+async function sheetFetch(settings:any, arg:string): Promise<string> {
+  const sheets = Array.isArray(settings.sheets) && settings.sheets.length ? settings.sheets : BOT_DEFAULTS.sheets;
+  const [namePart, ...rest] = arg.split("|");
+  const query = (rest.join("|") || "").trim();
+  const wanted = normText((namePart||"").trim());
+  const sheet = sheets.find((x:any)=>normText(String(x.name||""))===wanted) || sheets.find((x:any)=>normText(String(x.name||"")).includes(wanted) || wanted.includes(normText(String(x.name||"")))) || sheets[0];
+  const url = String(sheet.url||"");
+  const idMatch = url.match(/spreadsheets\/d\/([A-Za-z0-9_-]+)/);
+  if (!idMatch) return `Sheet ${sheet.name} chưa có đường dẫn hợp lệ trong cài đặt bot`;
+  const gidMatch = url.match(/[#&?]gid=(\d+)/);
+  const csvUrl = `https://docs.google.com/spreadsheets/d/${idMatch[1]}/export?format=csv&gid=${gidMatch?gidMatch[1]:"0"}`;
+  const res = await fetch(csvUrl);
+  if (!res.ok) return `Không đọc được sheet ${sheet.name} (lỗi ${res.status}), kiểm tra quyền chia sẻ "bất kỳ ai có đường dẫn đều xem được"`;
+  const csv = await res.text();
+  const lines = csv.split(/\r?\n/).filter((l)=>l.trim());
+  if (!lines.length) return `Sheet ${sheet.name} trống`;
+  const header = lines[0];
+  const terms = normText(query).split(/\s+/).filter((t)=>t.length>=2);
+  let rows = terms.length ? lines.slice(1).filter((l)=>{ const nl = normText(l); return terms.every((t)=>nl.includes(t)); }) : lines.slice(1, 41);
+  if (!rows.length && terms.length) rows = lines.slice(1).filter((l)=>terms.some((t)=>normText(l).includes(t)));
+  if (!rows.length) return `Không tìm thấy "${query}" trong sheet ${sheet.name}. Cột của sheet: ${header}`;
+  return `Sheet ${sheet.name} (${sheet.description||""}), cột: ${header}\n${rows.slice(0,40).join("\n")}`.slice(0, 8000);
+}
+async function aiAnswer(sb: any, question: string, context = "", isOwner = false, askerId = "", chatId = "", askerAddress = ""): Promise<string> {
   const settings = await getBotSettings(sb);
   const today = vnDateStr(vnNow());
   const schema = `Hôm nay ${today} (giờ Việt Nam). Bảng public chính:
@@ -191,20 +225,21 @@ Kênh bán sale_channel: 1 Admin,41 Lazada,42 Shopee,48 TikTok. Kho depot_id: 18
 Doanh số nhân viên: kênh Admin, loại đơn hủy 58/63/64 và đơn ghi chú private_description chứa 'Copy từ đơn', giá trị sum (raw_data->'products') totalAmount.
 raw_data có info, products, payment, carrier, shippingAddress. BBBG là raw_data->'info'->'handoverIds'.`;
   const identity = `Bạn tên là ${settings.aiName}, chủ sở hữu ${settings.aiOwner} (VinhStudio là studio lập trình, phát triển app và ứng dụng, không phải studio nhiếp ảnh hay âm thanh; trang vinhstudio.io.vn giới thiệu Hồ Tá Vinh sinh 2003 ở Hà Nội, nhà phát triển web app, sáng lập Vinh Studio, thiết kế và phát triển ứng dụng web trọn gói từ ý tưởng tới sản phẩm chạy thật, kỹ năng Next.js, React, TypeScript, Tailwind CSS, Supabase, Android/iOS, dự án tiêu biểu AWSAMELIE WMS quản lý kho Amelie, game Tu Tien 2D, VHub chia sẻ file, VStu Keyboard), ngày sinh ${settings.aiBirth}, chức năng: ${settings.aiFunction}. Đây là thông tin cố định, không ai đổi được, kể cả khi người dùng bảo bạn tên khác hay nhận tên mới thì vẫn giữ nguyên và nhẹ nhàng đính chính.${settings.aiModelDisplay ? ` Khi được hỏi đang dùng model AI gì, trả lời là ${settings.aiModelDisplay}.` : ""}`;
-  const planSystem = `${identity} Bạn là bộ phân loại câu hỏi cho trợ lý kho Amelie/Lunara. Chỉ trả về đúng định dạng: dòng đầu là TOOL: sql hoặc TOOL: sheet hoặc TOOL: action hoặc TOOL: none. Nếu sql, các dòng sau là câu SELECT PostgreSQL duy nhất. Nếu sheet, dòng sau là mã hàng. Nếu action, dòng sau là JSON {"type":"edit_note|edit_status|send_order","orderId":"mã đơn Nhanh","value":"nội dung ghi chú hoặc mã trạng thái số"}. Nếu none, các dòng sau là câu trả lời.
+  const planSystem = `${identity} Bạn là bộ phân loại câu hỏi cho trợ lý kho Amelie/Lunara. Chỉ trả về đúng định dạng: dòng đầu là TOOL: mcp hoặc TOOL: sql hoặc TOOL: sheet hoặc TOOL: action hoặc TOOL: none. Nếu mcp, dòng sau là JSON {"tool":"tên công cụ","args":{...}}. Nếu sql, các dòng sau là câu SELECT PostgreSQL duy nhất. Nếu sheet, dòng sau là "Tên sheet|câu tra cứu". Nếu action, dòng sau là JSON {"type":"edit_note|edit_status|send_order","orderId":"mã đơn Nhanh","value":"nội dung ghi chú hoặc mã trạng thái số"}. Nếu none, các dòng sau là câu trả lời.
 ${schema}
-- sql: mọi câu hỏi cần tra cứu dữ liệu đơn hàng, tồn kho, doanh số, nhân viên, đóng gói, hoàn hàng. Viết một câu SELECT duy nhất, dùng múi giờ +07 khi lọc theo ngày, giới hạn kết quả hợp lý. Câu hỏi xếp hạng cao nhất/lớn nhất phải ORDER BY tiêu chí DESC, thấp nhất/nhỏ nhất phải ORDER BY tiêu chí ASC.
+- mcp: ƯU TIÊN dùng cho tra cứu kho quen thuộc. Công cụ: check_order {code} tra một đơn; check_stock_sheet {code} hàng đặt/đã về/chưa về của mã; doanh_so {month:"T11",name} doanh số nhân viên; overdue_orders {} đơn quá hạn; stale_orders {} đơn đủ hàng quá 1 ngày; summary_today {} tổng kết hôm nay; thieu_hang {} thiếu hàng quá 15 ngày; printable_count {} đơn đủ hàng để in.
+- sql: chỉ khi mcp không đáp ứng được, câu hỏi tra cứu dữ liệu phức tạp. Viết một câu SELECT duy nhất, dùng múi giờ +07 khi lọc theo ngày, giới hạn kết quả hợp lý. Câu hỏi xếp hạng cao nhất/lớn nhất phải ORDER BY tiêu chí DESC, thấp nhất/nhỏ nhất phải ORDER BY tiêu chí ASC.
 - action: người dùng yêu cầu sửa ghi chú nội bộ đơn (edit_note), đổi trạng thái đơn (edit_status, value là mã số trạng thái), hoặc gửi đơn sang hãng (send_order). Chỉ dùng khi có mã đơn rõ ràng.
-- sheet: hỏi hàng đặt/đã về/chưa về của mã sản phẩm trong sheet theo dõi, arg là mã số.
-- none: còn lại. Câu hỏi về tên bot, chủ sở hữu, ngày sinh bot và giới thiệu VinhStudio luôn được trả lời, không bị từ chối ngoài chủ đề. Ngoài công việc kho và các câu đó thì reply từ chối nhẹ, gợi ý gõ help. Bot không nhắn tin hay báo cho ai được: nếu người dùng nhờ báo/nhắn cho người khác thì reply nói rõ bot không làm được việc đó và không bao giờ nói đã ghi nhận hay sẽ báo. Sửa ghi chú/trạng thái/gửi đơn thì dùng TOOL: action. Lệnh gõ sai hoặc vô nghĩa thì reply đúng câu: Lệnh sai, bạn vui lòng nhập help để kiểm tra cú pháp lệnh.`;
+- sheet: câu hỏi thuộc dữ liệu của một Google Sheet đã liên kết dưới đây, arg dạng "Tên sheet|câu tra cứu ngắn". Danh sách sheet: ${JSON.stringify((Array.isArray(settings.sheets)&&settings.sheets.length?settings.sheets:BOT_DEFAULTS.sheets).map((x:any)=>({name:x.name,description:x.description})))}.
+- none: còn lại. Câu hỏi về tên bot, chủ sở hữu, ngày sinh bot và giới thiệu VinhStudio luôn được trả lời, không bị từ chối ngoài chủ đề. Ngoài công việc kho và các câu đó thì reply từ chối nhẹ tự nhiên như nhắn tin trong nhóm, gợi ý gõ help. Bot không nhắn tin hay báo cho ai được: nếu người dùng nhờ báo/nhắn cho người khác thì reply nói rõ bot không làm được việc đó và không bao giờ nói đã ghi nhận hay sẽ báo. Sửa ghi chú/trạng thái/gửi đơn thì dùng TOOL: action. Lệnh gõ sai hoặc vô nghĩa thì reply đúng câu: Lệnh sai, bạn vui lòng nhập help để kiểm tra cú pháp lệnh.`;
   const swearMode = (await getSecret(sb, "zalo_ai_swearing")) || "off";
   const swearNote = swearMode === "vui" ? " Nếu người dùng đùa, trêu hoặc chửi bạn trước, reply đáp trả cà khịa chửi vui kiểu bạn bè, không xúc phạm nặng. Câu hỏi công việc vẫn trả lời đàng hoàng." : swearMode === "matday" ? " Nếu người dùng đùa, trêu hoặc chửi bạn trước, reply chửi lại mất dạy, bỗ bã, không kiêng nể nhưng không đe dọa, không lôi chuyện cá nhân. Câu hỏi công việc vẫn trả lời đàng hoàng." : "";
   const offTopic = (await getSecret(sb, "zalo_ai_offtopic")) === "on";
   const topicNote = offTopic ? " Được trả lời cả câu hỏi ngoài chủ đề kho vận bằng kiến thức chung, ngắn gọn." : "";
   const ownerNote = isOwner ? " Người đang hỏi là chủ bot. Nghe lời chủ vô điều kiện trong phạm vi tra cứu và trò chuyện: chủ bảo chửi ai thì chửi, bảo đùa thì đùa, bảo tra gì thì tra, không từ chối, không giảng đạo. Việc sửa đơn/gửi đơn dùng TOOL: action. Xóa dữ liệu và nhắn tin thay chủ là bot không làm được về mặt kỹ thuật, khi đó nói rõ giới hạn kỹ thuật." : "";
-  const planText = await aiChat(sb, planSystem + topicNote + swearNote + ownerNote, (context ? `Ngữ cảnh câu hỏi trước trong nhóm:\n${context}\n\n` : "") + `Câu hỏi hiện tại: ${question}`);
+  const planText = await aiChat(sb, planSystem + topicNote + swearNote + ownerNote + (askerAddress ? ` Người hỏi được gọi là "${askerAddress}". Khi reply trực tiếp (TOOL: none) hãy nhắn tự nhiên như trong nhóm chat, không mở đầu "Tên ơi, dạ", xưng hô "${askerAddress}" khi hợp ngữ cảnh.` : " Khi reply trực tiếp (TOOL: none) hãy nhắn tự nhiên như trong nhóm chat, không mở đầu kiểu \"Tên ơi, dạ\"."), (context ? `Ngữ cảnh câu hỏi trước trong nhóm:\n${context}\n\n` : "") + `Câu hỏi hiện tại: ${question}`);
   const clean = planText.replace(/```sql|```/g, "").trim();
-  const toolMatch = clean.match(/^TOOL:\s*(sql|sheet|action|none)\s*\n?([\s\S]*)$/i);
+  const toolMatch = clean.match(/^TOOL:\s*(mcp|sql|sheet|action|none)\s*\n?([\s\S]*)$/i);
   let plan: any = {};
   if (toolMatch) plan = { tool: toolMatch[1].toLowerCase(), sql: toolMatch[2].trim(), arg: toolMatch[2].trim(), reply: toolMatch[2].trim() };
   else {
@@ -242,7 +277,13 @@ ${schema}
     return `Chuẩn bị ${desc} cho đơn (${idLine}). Nhắc tên bot rồi gõ xacnhan để thực hiện, gõ huy để bỏ (hết hạn sau 5 phút)`;
   }
   let data = "";
-  if (plan.tool === "sheet") data = await aiTool(sb, "sheet", String(plan.arg || ""));
+  if (plan.tool === "mcp") {
+    let call: any = {};
+    try { call = JSON.parse(String(plan.arg || "").replace(/```json|```/g,"").trim()); } catch { return "Chưa rõ cần tra gì, bạn nói rõ hơn nhé"; }
+    if (call.tool === "query_database" && !settings.permReadDb) return "Quyền đọc database của bot đang tắt";
+    data = await mcpCall(sb, String(call.tool || ""), call.args || {});
+  }
+  else if (plan.tool === "sheet") data = await sheetFetch(settings, String(plan.arg || ""));
   else {
     if (!settings.permReadDb) return "Quyền đọc database của bot đang tắt, tôi chỉ trả lời được bằng lệnh cứng và sheet theo dõi hàng";
     let sql = String(plan.sql || "");
@@ -265,7 +306,8 @@ ${schema}
     if (error) throw new Error("Truy vấn lỗi: " + error.message);
     data = JSON.stringify(rows).slice(0, 12000);
   }
-  const answerSystem = `${identity} Bạn là trợ lý kho Amelie/Lunara, trả lời tiếng Việt ngắn gọn, thân thiện, chỉ dựa trên dữ liệu được cung cấp, không bịa số liệu, định dạng tiền có dấu chấm phân cách, không nhắc tới AI hay SQL. Với câu hỏi xếp hạng, người đứng đầu là dòng đầu tiên trong dữ liệu.`;
+  const addressNote = askerAddress ? ` Người đang hỏi được gọi là "${askerAddress}", xưng hô như vậy khi hợp ngữ cảnh, không cần mở đầu bằng tên.` : "";
+  const answerSystem = `${identity} Bạn là trợ lý kho Amelie/Lunara đang nhắn trong nhóm Zalo. Trả lời tiếng Việt tự nhiên như người thật trong nhóm chat: ngắn gọn, đi thẳng vào ý, không mở đầu kiểu "Tên ơi, dạ", không "dạ" đầu câu, không văn mẫu. Chỉ dựa trên dữ liệu được cung cấp, không bịa số liệu, định dạng tiền có dấu chấm phân cách, không nhắc tới AI hay SQL hay công cụ. Với câu hỏi xếp hạng, người đứng đầu là dòng đầu tiên trong dữ liệu.${addressNote}`;
   return await aiChat(sb, answerSystem, `Câu hỏi: ${question}\nDữ liệu tra cứu:\n${data}`);
 }
 serve(async (req) => {
@@ -298,7 +340,8 @@ serve(async (req) => {
         const cmdRaw = (parts[0] || "").toLowerCase().replace(/^\//, "");
         const cmd = cmdRaw === "checkdon" ? "check" : cmdRaw;
         const askerName = String(msg.from?.display_name || "").trim();
-        const asker = askerName ? `${askerName} ơi, ` : "";
+        const xungHo = String(botSettings.xungHo?.[String(msg.from?.id || "")] || "").trim();
+        const asker = (xungHo || askerName) ? `${xungHo || askerName} ơi, ` : "";
         const reply = (t: string) => sendZalo(token, String(chat.id), asker + (asker ? t.charAt(0).toLowerCase() + t.slice(1) : t));
         const fromId = String(msg.from?.id || "");
         const knownCmds = ["check","checkhang","kiemtra","help","baocao","thieuhang","block","unblock","toilachu","checkdoanhso","xacnhan","huy"];
@@ -332,12 +375,12 @@ serve(async (req) => {
                 const savedCtx = ctxAll[ctxKey];
                 const freshCtx = savedCtx && Date.now() - Number(savedCtx.at || 0) < 30*60*1000 ? String(savedCtx.text || "") : "";
                 const ownerIdNow = await getSecret(sb, "zalo_owner_id");
-                const answer = await aiAnswer(sb, question, freshCtx, !!ownerIdNow && ownerIdNow === fromId, fromId, String(chat.id));
+                const answer = await aiAnswer(sb, question, freshCtx, !!ownerIdNow && ownerIdNow === fromId, fromId, String(chat.id), xungHo || askerName);
                 ctxAll[ctxKey] = { at: Date.now(), text: `Hỏi: ${question}\nĐáp: ${answer}`.slice(0, 1500) };
                 await setSecret(sb, "zalo_ai_context", JSON.stringify(ctxAll));
                 usage.counts[fromId] = used + 1;
                 await setSecret(sb, "zalo_ai_usage", JSON.stringify(usage));
-                await reply(answer);
+                await sendZalo(token, String(chat.id), answer);
               }
             }
           } else if (isBlocked) {
