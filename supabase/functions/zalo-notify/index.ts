@@ -386,7 +386,7 @@ serve(async (req) => {
       const token = await getSecret(sb, "zalo_bot_token");
       if (token && chat?.id && text) {
         const allParts = text.split(/\s+/).filter(Boolean);
-        const cmdIdx = allParts.findIndex((w) => ["check","checkdon","checkhang","kiemtra","help","baocao","thieuhang","block","unblock","toilachu","checkdoanhso","xacnhan","huy","khongnhac","nhaclai","/check","/kiemtra","/help"].includes(w.toLowerCase()));
+        const cmdIdx = allParts.findIndex((w) => ["check","checkdon","checkhang","kiemtra","help","baocao","thieuhang","block","unblock","toilachu","checkdoanhso","xacnhan","huy","khongnhac","nhaclai","muse","/check","/kiemtra","/help"].includes(w.toLowerCase()));
         const parts = cmdIdx >= 0 ? allParts.slice(cmdIdx) : allParts;
         const cmdRaw = (parts[0] || "").toLowerCase().replace(/^\//, "");
         const cmd = cmdRaw === "checkdon" ? "check" : cmdRaw;
@@ -397,7 +397,7 @@ serve(async (req) => {
         const asker = address ? `${address} ơi, ` : "";
         const reply = (t: string) => sendZalo(token, String(chat.id), asker + (asker ? t.charAt(0).toLowerCase() + t.slice(1) : t));
         const fromId = String(msg.from?.id || "");
-        const knownCmds = ["check","checkhang","kiemtra","help","baocao","thieuhang","block","unblock","toilachu","checkdoanhso","xacnhan","huy","khongnhac","nhaclai"];
+        const knownCmds = ["check","checkhang","kiemtra","help","baocao","thieuhang","block","unblock","toilachu","checkdoanhso","xacnhan","huy","khongnhac","nhaclai","muse"];
         if (fromId && askerName) {
           try {
             const users = JSON.parse((await getSecret(sb, "zalo_users")) || "{}");
@@ -479,6 +479,21 @@ serve(async (req) => {
                   if (cmd === "block") { if (!list.includes(targetId)) list.push(targetId); await setSecret(sb, "zalo_blocked", JSON.stringify(list)); await reply(`Đã block ${targetName}`); }
                   else { list = list.filter((x) => x !== targetId); await setSecret(sb, "zalo_blocked", JSON.stringify(list)); await reply(`Đã unblock ${targetName}`); }
                 }
+              }
+            }
+          } else if (cmd === "muse") {
+            const ownerId = await getSecret(sb, "zalo_owner_id");
+            const allowed = (!!ownerId && ownerId === fromId) || (botSettings.allowedUsers || []).includes(fromId);
+            if (!allowed) await reply("Bạn không có quyền dùng lệnh này");
+            else {
+              const content = text.replace(/^.*?\bmuse\b/i, "").trim();
+              if (!content) await reply("Dùng: muse <câu hỏi hoặc yêu cầu>");
+              else {
+                let queue: any[] = [];
+                try { queue = JSON.parse((await getSecret(sb, "zalo_muse_queue")) || "[]"); if (!Array.isArray(queue)) queue = []; } catch { queue = []; }
+                queue.push({ id: crypto.randomUUID(), askerName, askerId: fromId, chatId: String(chat.id), text: content, createdAt: new Date().toISOString(), status: "pending" });
+                await setSecret(sb, "zalo_muse_queue", JSON.stringify(queue.slice(-200)));
+                await reply("Đã gửi cho Muse, chờ chút nhé");
               }
             }
           } else if (cmd === "khongnhac" || cmd === "nhaclai") {
@@ -617,6 +632,7 @@ serve(async (req) => {
               "checkdoanhso T<tháng> <tên nhân viên> - doanh thu tháng của nhân viên",
               "xacnhan / huy - xác nhận hoặc hủy thao tác sửa/gửi đơn đang chờ",
               "khongnhac <mã đơn> / nhaclai <mã đơn> - bỏ qua hoặc nhắc lại đơn trong báo cáo tồn tháng (chủ bot/người được cấp quyền)",
+              "muse <câu hỏi hoặc yêu cầu> - gửi cho Muse xử lý rồi trả lời vào đây (chủ bot/người được cấp quyền)",
             ].join("\n"));
           } else if (!isBlocked && cmd === "baocao") {
             const kind = (parts[1] || "").toLowerCase();
@@ -670,6 +686,12 @@ serve(async (req) => {
       if (!Deno.env.get("CRON_SECRET") || req.headers.get("x-cron-secret") !== Deno.env.get("CRON_SECRET")) return json({ success: false, message: "Không có quyền" }, 401);
       return json({ success: true, ...(await report(sb, body.type)) });
     }
+    if (action === "muse_queue_pending") {
+      let queue: any[] = [];
+      try { queue = JSON.parse((await getSecret(sb, "zalo_muse_queue")) || "[]"); if (!Array.isArray(queue)) queue = []; } catch { queue = []; }
+      const pending = queue.filter((q:any) => q.status === "pending");
+      return json({ success: true, pending: pending.length, latestId: pending.length ? String(pending[pending.length-1].id) : "" });
+    }
     const auth = req.headers.get("authorization") || "";
     const { data: userData } = await sb.auth.getUser(auth.replace(/^Bearer\s+/i, ""));
     const meta: any = userData?.user?.app_metadata || {}; const canBot = userData?.user?.email === OWNER || (Array.isArray(meta.permissions) && meta.permissions.includes("admin.zalo_bot") && !(meta.revoked_permissions || []).includes("admin.zalo_bot")); if (!userData?.user || !canBot) return json({ success: false, message: "Chỉ Owner hoặc tài khoản được cấp quyền bot" }, 403);
@@ -721,6 +743,25 @@ serve(async (req) => {
       if (!chatId) return json({ success:false, message:"Chưa ghi mã nhóm. Mời bot vào nhóm rồi nhắc tên bot trong nhóm." },400);
       await sendZalo(token, chatId, "Bot WMS đã kết nối. Thông báo đơn sẽ gửi vào nhóm này.");
       return json({ success:true, message:"Đã gửi tin thử vào nhóm" });
+    }
+    if (action === "muse_queue_list" || action === "muse_queue_done" || action === "muse_queue_fail") {
+      let queue: any[] = [];
+      try { queue = JSON.parse((await getSecret(sb, "zalo_muse_queue")) || "[]"); if (!Array.isArray(queue)) queue = []; } catch { queue = []; }
+      if (action === "muse_queue_list") return json({ success: true, pending: queue.filter((q:any) => q.status === "pending") });
+      const item = queue.find((q:any) => String(q.id) === String(body.id || ""));
+      if (!item) return json({ success: false, message: "Không tìm thấy yêu cầu trong hàng chờ" }, 404);
+      if (item.status !== "pending") return json({ success: false, message: "Yêu cầu này đã xử lý rồi" }, 409);
+      const replyText = String(body.replyText || "").trim();
+      if (replyText) {
+        const token = await getSecret(sb, "zalo_bot_token");
+        if (!token) return json({ success: false, message: "Chưa cài mã bot" }, 400);
+        await sendZalo(token, String(item.chatId), replyText);
+      }
+      item.status = action === "muse_queue_done" ? "done" : "failed";
+      item.replyText = replyText;
+      item.doneAt = new Date().toISOString();
+      await setSecret(sb, "zalo_muse_queue", JSON.stringify(queue.slice(-200)));
+      return json({ success: true, item });
     }
     if (action === "send_report") return json({ success:true, ...(await report(sb, body.type)) });
     return json({ success:false, message:"Hành động không hợp lệ" },400);
