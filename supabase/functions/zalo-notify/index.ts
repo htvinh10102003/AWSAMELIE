@@ -569,7 +569,7 @@ async function computeMetrics(sb:any, metrics:any[]){
       const invMap=new Map<string,number>(); inv.forEach((r:any)=>invMap.set(String(r.product_name||"").trim(),Number(r.on_hand)||0));
       if(m.key==="size_break"){
         // Ban chay 7 ngay (>=7) ma ton thap (<=5 hoac duoi 3 ngay ban) theo tung size.
-        const alerts=[...sold.entries()].filter(([n,q])=>q>=7).map(([n,q])=>({n,q,stock:invMap.get(n)??0})).filter(x=>x.stock<=5||x.stock< x.q/7*3).sort((a,b)=>a.stock-b.stock||b.q-a.q).slice(0,30);
+        const alerts=[...sold.entries()].filter(([n,q])=>q>=7).map(([n,q])=>({n,q,stock:invMap.get(n)??0})).filter(x=>x.stock<20).sort((a,b)=>a.stock-b.stock||b.q-a.q).slice(0,30);
         vars.so_gay_size=String(alerts.length);
         vars.danh_sach_gay_size=alerts.length?alerts.map(x=>`- ${x.n}: bán ${x.q}/7 ngày, tồn ${x.stock}`).join("\n"):"Không có size nào sắp gãy.";
         if(alerts.length)allEmpty=false;
