@@ -13,6 +13,83 @@ async function getSecret(sb: any, key: string) { const { data } = await sb.from(
 async function setSecret(sb: any, key: string, value: string) { const { error } = await sb.from("system_secrets").upsert({ key, value, updated_at: new Date().toISOString() }); if (error) throw error; }
 const BOT_DEFAULTS = { enabled:true, aiEnabled:true, modelOrder:["gemini","groq","cerebras","openrouter"], aiName:"WMS BOT", aiBirth:"16/12/2026", aiOwner:"VinhStudio by Hồ Tá Vinh", aiFunction:"Trợ lý tra cứu kho Amelie/Lunara", aiModelDisplay:"", permReadDb:true, permNhanhEdit:false, permSendOrder:false, allowedUsers:[] as string[], xungHo:{} as Record<string,string>, sheets:[{ name:"Data theo dõi hàng", url:"https://docs.google.com/spreadsheets/d/1qbCQQHRuxOCMYCH1mDbyfCTo9WmJpkeSpyIaMNFZBD0/edit#gid=0", description:"Theo dõi hàng đặt/đã về/chưa về theo mã sản phẩm, tra cứu khi hỏi mã hàng về bao nhiêu, còn thiếu bao nhiêu" }] };
 async function getBotSettings(sb:any){ try{ const raw=await getSecret(sb,"zalo_bot_settings"); return {...BOT_DEFAULTS, ...(raw?JSON.parse(raw):{})}; }catch{ return {...BOT_DEFAULTS}; } }
+
+// mention-guard:start
+// Zalo's documented webhook message has no mentions/reply fields (only
+// message_id/date/message_type/from/chat/text and media fields), so parse
+// undocumented variants defensively and fall back to @Name in text.
+function shouldSkipOtherMention(msg: any, body: any, text: string, botId: string, hardAddressedToBot: boolean): boolean {
+  const replyFields = ["reply_to_message","quoted_message","quote","reference","reply","quoted","reply_to","parent_message","referenced_message","reply_message"];
+  const hasReply = replyFields.some((k) => {
+    const v = msg?.[k] ?? body?.[k];
+    return v !== undefined && v !== null && v !== "" && !(typeof v === "object" && Object.keys(v).length === 0);
+  }) || !!(msg?.reply_to_message_id || msg?.quoted_message_id || msg?.parent_message_id || body?.reply_to_message_id);
+  const rawMentions: any[] = [];
+  for (const src of [msg, body]) {
+    for (const k of ["mentions","mention","entities","tags","tagged_users","mentioned_users"]) {
+      const v = src?.[k];
+      if (Array.isArray(v)) rawMentions.push(...v);
+      else if (v && typeof v === "object") rawMentions.push(v);
+    }
+  }
+  type M = { id: string; name: string; offset: number; isBot: boolean };
+  const mentions: M[] = [];
+  for (const m of rawMentions) {
+    if (typeof m === "string" || typeof m === "number") {
+      const id = String(m);
+      mentions.push({ id, name: "", offset: Number.MAX_SAFE_INTEGER, isBot: !!botId && id === botId });
+      continue;
+    }
+    const type = String(m?.type || "").toLowerCase();
+    if (type && !type.includes("mention") && !type.includes("tag")) continue;
+    const id = String(m?.id ?? m?.user_id ?? m?.userId ?? m?.from?.id ?? m?.user?.id ?? "");
+    const name = String(m?.name ?? m?.display_name ?? m?.displayName ?? m?.from?.display_name ?? m?.user?.display_name ?? "").trim();
+    if (!id && !name) continue;
+    const offset = Number(m?.offset ?? m?.start ?? m?.position ?? Number.MAX_SAFE_INTEGER);
+    mentions.push({ id, name, offset: Number.isFinite(offset) ? offset : Number.MAX_SAFE_INTEGER,
+      isBot: (!!botId && id === botId) || /^bot wms announcement$/i.test(name) || m?.is_bot === true });
+  }
+  if (!mentions.length) {
+    // Text fallback: @Bot WMS Announcement is the bot; any other @Name is
+    // another person. @Muse is the relay target, not a group member.
+    for (const m of text.matchAll(/@([^\s@,;:!?()[\]{}<>]+(?:\s+[^\s@,;:!?()[\]{}<>]+){0,3})/gu)) {
+      const raw = String(m[1] || "").trim();
+      if (!raw || /^muse\b/i.test(raw)) continue;
+      if (/^bot\s+wms\s+announcement\b/i.test(raw)) {
+        mentions.push({ id: botId, name: "Bot WMS Announcement", offset: m.index ?? 0, isBot: true });
+        continue;
+      }
+      // A person tag starts with a capitalised name word (or @all/@everyone);
+      // this avoids treating emails/handles in ordinary text as tags.
+      const first = raw.split(/\s+/)[0];
+      if (!/^[\p{Lu}]/u.test(first) && !/^(all|everyone)$/i.test(first)) continue;
+      mentions.push({ id: "", name: raw, offset: m.index ?? 0, isBot: false });
+    }
+  }
+  mentions.sort((a, b) => a.offset - b.offset);
+  const hasOther = mentions.some((m) => !m.isBot);
+  if (!hasOther || !hasReply) return false;
+  // Only stay silent when replying to the BOT's message while tagging
+  // another person. Tagging another person together with the bot in a
+  // normal message: answer normally. If quoted author is known and is
+  // not the bot, answer; if unknown, bot received it via reply so treat
+  // as reply to bot.
+  let replyAuthorId = ""; let replyAuthorBot = false; let replyAuthorKnown = false;
+  for (const k of replyFields) {
+    const v = msg?.[k] ?? body?.[k];
+    if (v && typeof v === "object") {
+      const a = v.from || v.author || v.sender || v.user || {};
+      replyAuthorId = String(a.id ?? v.from_id ?? v.author_id ?? v.sender_id ?? "");
+      const aName = String(a.display_name ?? a.name ?? v.from_name ?? "");
+      if (replyAuthorId || aName) { replyAuthorKnown = true; replyAuthorBot = (!!botId && replyAuthorId === botId) || /^bot wms announcement$/i.test(aName) || a.is_bot === true; }
+      break;
+    }
+  }
+  if (replyAuthorKnown && !replyAuthorBot) return false;
+  return true;
+}
+// mention-guard:end
+
 const vnNow = () => new Date(Date.now() + 7 * 3600 * 1000);
 const vnDateStr = (d: Date) => `${d.getUTCFullYear()}-${String(d.getUTCMonth()+1).padStart(2,"0")}-${String(d.getUTCDate()).padStart(2,"0")}`;
 function displayId(o: any) { const ch = Number(o.sale_channel); return (ch===42||ch===48) && o.ecom_order_id ? String(o.ecom_order_id) : String(o.id); }
@@ -701,7 +778,7 @@ serve(async (req) => {
         let mentionLen = 0;
         const head = allParts.slice(0, 3).join(" ").toLowerCase().replace(/^@/, "");
         if (head === "bot wms announcement") mentionLen = 3;
-        const candidate = allParts.slice(mentionLen);
+        let candidate = allParts.slice(mentionLen);
         const isHardCommand = (ps: string[]): boolean => {
           const c = (ps[0] || "").toLowerCase().replace(/^\//, "");
           const args = ps.slice(1);
@@ -732,7 +809,18 @@ serve(async (req) => {
             default: return false;
           }
         };
-        const cmdIdx = isHardCommand(candidate) ? mentionLen : -1;
+        let cmdIdx = isHardCommand(candidate) ? mentionLen : -1;
+        // Replying while tagging another person, or tagging another person
+        // in a non-command, is a conversation with that person: stay
+        // completely silent. A hard command right after the bot tag works,
+        // even if another person was tagged before the bot.
+        const afterBotTag = text.match(/@Bot WMS Announcement\s+(.+)$/i)?.[1] || "";
+        const afterBotParts = afterBotTag.split(/\s+/).filter(Boolean);
+        const hardAfterBotTag = !!afterBotTag && isHardCommand(afterBotParts);
+        if (hardAfterBotTag && cmdIdx < 0) { candidate = afterBotParts; cmdIdx = Math.max(0, allParts.length - candidate.length); }
+        if (chat.chat_type === "GROUP" && shouldSkipOtherMention(msg, body, text, token.split(":")[0], hardAfterBotTag)) {
+          return json({ ok: true, skipped: "other_mention" });
+        }
         const parts = candidate;
         const cmdRaw = cmdIdx >= 0 ? (parts[0] || "").toLowerCase().replace(/^\//, "") : "";
         let cmd = cmdRaw === "checkdon" ? "check" : cmdRaw;
