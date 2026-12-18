@@ -71,6 +71,7 @@ async function processOrderEvent(supabase: any, payload: any) {
     is_declared_fee: carrier.declaredFee ? 1 : 0,
     ecom_order_id: ecomOrderId,
     raw_data: payload,
+    ...(Array.isArray(info.handoverIds) && info.handoverIds.length ? { handover_ids: info.handoverIds.map(String) } : {}),
   };
 
   const { error: orderError } = await supabase.from('orders').upsert(mappedOrder, { onConflict: 'id' });

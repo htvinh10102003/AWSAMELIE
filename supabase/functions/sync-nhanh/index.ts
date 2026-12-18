@@ -567,6 +567,7 @@ serve(async (req) => {
               sale_channel: channel.saleChannel || null,
               created_by_name: info.createdBy?.name || info.createdByName || '',
               raw_data: order,
+              ...(Array.isArray(info.handoverIds) && info.handoverIds.length ? { handover_ids: info.handoverIds.map(String) } : {}),
               ecom_order_id: channel.ecomOrderId || channel.appOrderId || null,
               depot_id: info.depotId || null,
               ...(safeDate(info.updatedAt) ? { updated_at: safeDate(info.updatedAt) } : {}),

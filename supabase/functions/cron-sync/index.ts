@@ -507,6 +507,7 @@ serve(async (req) => {
           const mappedOrder = {
             id: String(info.id),
             raw_data: order,
+            ...(Array.isArray(info.handoverIds) && info.handoverIds.length ? { handover_ids: info.handoverIds.map(String) } : {}),
             ecom_order_id: channel.ecomOrderId || channel.appOrderId || null,
             depot_id: info.depotId || null,
             created_by_name: info.createdBy?.name || info.createdByName || '',

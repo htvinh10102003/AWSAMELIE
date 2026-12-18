@@ -629,6 +629,7 @@ export default function OrderReport({ initialSpecialMode = false }) {
     const [searchNote, setSearchNote] = useState('');
     const [searchCustomer, setSearchCustomer] = useState('');
     const [searchHandover, setSearchHandover] = useState('');
+    const [handoverPresenceFilter, setHandoverPresenceFilter] = useState(''); // '' | 'has' | 'none'
     // Ô tìm theo danh sách ID đơn / mã vận đơn (báo cáo đặc biệt): dán
     // nhiều mã, mỗi dòng 1 mã. idListNotFound giữ các mã đã dán mà không
     // tìm thấy đơn nào, để hiện ngay dưới ô nhập.
@@ -848,7 +849,7 @@ export default function OrderReport({ initialSpecialMode = false }) {
     // PostgREST không quá dài; vượt quá thì tab Đơn đã xóa / việc loại
     // đơn đã xóa khỏi các tab khác sẽ không đầy đủ.
     const DELETED_IDS_CAP = 1000;
-    const SPECIAL_COLUMNS = 'handover_ids:raw_data->info->handoverIds, id, created_at, updated_at, packed_at, status, carrier_name, carrier_code, carrier_date, printed_at, sale_channel, ecom_order_id, created_by_name, depot_id, description, private_description, traffic_source, tracking_url, is_declared_fee, order_products (product_code, product_name, quantity)';
+    const SPECIAL_COLUMNS = 'handover_ids, raw_handover:raw_data->info->handoverIds, id, created_at, updated_at, packed_at, status, carrier_name, carrier_code, carrier_date, printed_at, sale_channel, ecom_order_id, created_by_name, depot_id, description, private_description, traffic_source, tracking_url, is_declared_fee, order_products (product_code, product_name, quantity)';
 
     // Escape cho ilike: \ % _ là ký tự đặc biệt; dấu phẩy thì PostgREST
     // không biểu diễn được trong or() nên bỏ đi khỏi mẫu tìm.
@@ -973,7 +974,12 @@ export default function OrderReport({ initialSpecialMode = false }) {
         }
         const handoverCodes = debouncedSearchHandover.split(/[\s,;]+/).map(v => v.trim()).filter(v => /^\d+$/.test(v));
         if (handoverCodes.length) {
-            q = q.or(handoverCodes.map(c => `raw_data->info->handoverIds.cs."[${c}]"`).join(','));
+            q = q.overlaps('handover_ids', handoverCodes);
+        }
+        if (handoverPresenceFilter === 'has') {
+            q = q.not('handover_ids', 'is', null).not('handover_ids', 'eq', '{}');
+        } else if (handoverPresenceFilter === 'none') {
+            q = q.or('handover_ids.is.null,handover_ids.eq.{}');
         }
         const noteTerm = debouncedSearchNote.trim();
         if (noteTerm) {
@@ -1315,7 +1321,7 @@ export default function OrderReport({ initialSpecialMode = false }) {
 
     // Đổi tab / ngày / bộ lọc / sắp xếp thì quay về trang 1 rồi mới tải,
     // để khỏi tải nhầm trang cũ với bộ lọc mới.
-    const specialFilterSig = [specialTab, specialStartDate, specialEndDate, debouncedSearchId, debouncedSearchIdList, debouncedSearchProduct, debouncedSearchNote, debouncedSearchCustomer, debouncedSearchHandover, selectedStatus.join(','), selectedCarrier.join(','), selectedChannel.join(','), selectedCreator.join(','), selectedDepot.join(','), selectedTags.join(','), selectedStock.join(','), printedFilter, missingCarrierFilter ? '1' : '0', specialSortOrder, specialOnlyMissingPrint ? '1' : '0', specialAgingFilter ? '1' : '0', deletedOrderIds.size, specialPageSize].join('|');
+    const specialFilterSig = [specialTab, specialStartDate, specialEndDate, debouncedSearchId, debouncedSearchIdList, debouncedSearchProduct, debouncedSearchNote, debouncedSearchCustomer, debouncedSearchHandover, handoverPresenceFilter, selectedStatus.join(','), selectedCarrier.join(','), selectedChannel.join(','), selectedCreator.join(','), selectedDepot.join(','), selectedTags.join(','), selectedStock.join(','), printedFilter, missingCarrierFilter ? '1' : '0', specialSortOrder, specialOnlyMissingPrint ? '1' : '0', specialAgingFilter ? '1' : '0', deletedOrderIds.size, specialPageSize].join('|');
     useEffect(() => {
         if (!specialMode) return;
         if (specialFilterSigRef.current !== specialFilterSig) {
@@ -1324,7 +1330,7 @@ export default function OrderReport({ initialSpecialMode = false }) {
         }
         fetchSpecialData(specialPage);
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [specialMode, specialTab, specialStartDate, specialEndDate, debouncedSearchId, debouncedSearchIdList, debouncedSearchProduct, debouncedSearchNote, debouncedSearchCustomer, debouncedSearchHandover, selectedStatus, selectedCarrier, selectedChannel, selectedCreator, selectedDepot, selectedTags, selectedStock, printedFilter, missingCarrierFilter, specialSortOrder, specialOnlyMissingPrint, specialAgingFilter, specialPage, specialPageSize, specialReloadToken, deletedOrderIds, data]);
+    }, [specialMode, specialTab, specialStartDate, specialEndDate, debouncedSearchId, debouncedSearchIdList, debouncedSearchProduct, debouncedSearchNote, debouncedSearchCustomer, debouncedSearchHandover, handoverPresenceFilter, selectedStatus, selectedCarrier, selectedChannel, selectedCreator, selectedDepot, selectedTags, selectedStock, printedFilter, missingCarrierFilter, specialSortOrder, specialOnlyMissingPrint, specialAgingFilter, specialPage, specialPageSize, specialReloadToken, deletedOrderIds, data]);
 
     // Đổi trang / đổi số dòng trên trang thì bỏ chọn cũ (các đơn đã tick
     // chỉ thuộc trang cũ; nút Xuất vẫn tính trên trang mới, còn nút Copy
@@ -2477,11 +2483,13 @@ export default function OrderReport({ initialSpecialMode = false }) {
         specialPageOrders.forEach(o => { if (o.depot_id !== null && o.depot_id !== undefined) m.set(String(o.depot_id), DEPOT_NAMES[o.depot_id] || `Kho ${o.depot_id}`); });
         return [...m.entries()].map(([value, label]) => ({ value, label }));
     })();
-    const activeFilterCount = (searchProduct ? 1 : 0) + (searchNote ? 1 : 0) + (searchCustomer ? 1 : 0) + (searchHandover ? 1 : 0) + selectedStatus.length + selectedCarrier.length + selectedChannel.length + selectedCreator.length + selectedDepot.length + selectedTags.length + selectedStock.length + (printedFilter ? 1 : 0) + (missingCarrierFilter ? 1 : 0) + (specialAgingFilter ? 1 : 0);
+    const activeFilterCount = (searchProduct ? 1 : 0) + (searchNote ? 1 : 0) + (searchCustomer ? 1 : 0) + (searchHandover ? 1 : 0) + (handoverPresenceFilter ? 1 : 0) + selectedStatus.length + selectedCarrier.length + selectedChannel.length + selectedCreator.length + selectedDepot.length + selectedTags.length + selectedStock.length + (printedFilter ? 1 : 0) + (missingCarrierFilter ? 1 : 0) + (specialAgingFilter ? 1 : 0);
     const handleClearSpecialFilters = () => {
         setSearchProduct('');
         setSearchNote('');
         setSearchCustomer('');
+        setSearchHandover('');
+        setHandoverPresenceFilter('');
         setSelectedStatus([]);
         setSelectedCarrier([]);
         setSelectedChannel([]);
@@ -3443,7 +3451,14 @@ export default function OrderReport({ initialSpecialMode = false }) {
                                     <input type="text" value={searchProduct} onChange={(e) => setSearchProduct(e.target.value)} placeholder="Tìm tên/mã SP..." className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg outline-none focus:border-slate-700" />
                                     <input type="text" value={searchNote} onChange={(e) => setSearchNote(e.target.value)} placeholder="Lọc nội dung ghi chú..." className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg outline-none focus:border-slate-700" />
                                     <input type="text" value={searchCustomer} onChange={(e) => setSearchCustomer(e.target.value)} placeholder="Tìm tên khách / SĐT..." className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg outline-none focus:border-slate-700" />
-                                    <input type="text" value={searchHandover} onChange={(e) => setSearchHandover(e.target.value)} placeholder="Lọc BBBG, nhiều mã cách dấu phẩy..." className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg outline-none focus:border-slate-700" />
+                                    <div className="space-y-2">
+                                        <input type="text" value={searchHandover} onChange={(e) => setSearchHandover(e.target.value)} placeholder="Lọc BBBG, nhiều mã cách dấu phẩy..." className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg outline-none focus:border-slate-700" />
+                                        <div className="flex rounded-lg border border-slate-300 overflow-hidden text-sm">
+                                            {[['', 'Tất cả'], ['has', 'Đã có BBBG'], ['none', 'Chưa có BBBG']].map(([value, label]) => (
+                                                <button key={value || 'all'} type="button" onClick={() => setHandoverPresenceFilter(value)} className={`flex-1 px-2 py-1.5 ${handoverPresenceFilter === value ? 'bg-slate-900 text-white font-semibold' : 'bg-white text-slate-600 hover:bg-slate-50'}`}>{label}</button>
+                                            ))}
+                                        </div>
+                                    </div>
                                 </div>
                                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                                     <MultiSelect options={effectiveStatusOptions} selected={selectedStatus} onChange={setSelectedStatus} placeholder="Trạng thái" />
@@ -3572,10 +3587,10 @@ export default function OrderReport({ initialSpecialMode = false }) {
                                                                     <span className="font-mono text-purple-600 font-semibold">{order.carrier_code}</span>
                                                                 </div>
                                                             )}
-                                                            {specialMode && Array.isArray(order.handover_ids) && order.handover_ids.length > 0 && (
+                                                            {specialMode && ((Array.isArray(order.handover_ids) && order.handover_ids.length > 0) || (Array.isArray(order.raw_handover) && order.raw_handover.length > 0)) && (
                                                                 <div className="text-xs mb-1 flex items-center gap-1.5">
                                                                     <span className="font-medium bg-blue-100 text-blue-700 px-1.5 py-0.5 rounded shadow-sm border border-blue-200">BBBG</span>
-                                                                    <span className="font-mono text-blue-600 font-semibold">{order.handover_ids.join(', ')}</span>
+                                                                    <span className="font-mono text-blue-600 font-semibold">{(order.handover_ids?.length ? order.handover_ids : order.raw_handover).join(', ')}</span>
                                                                 </div>
                                                             )}
                                                             <div className="text-xs text-slate-400 mt-1">
