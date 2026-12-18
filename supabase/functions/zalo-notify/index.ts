@@ -265,26 +265,45 @@ async function listSheetTabs(url:string): Promise<{name:string,gid:string,url:st
   }
   return tabs;
 }
-async function sheetFetch(settings:any, arg:string): Promise<string> {
+async function sheetFetch(settings:any, arg:string, crossSheet = true): Promise<string> {
   const sheets = Array.isArray(settings.sheets) && settings.sheets.length ? settings.sheets : BOT_DEFAULTS.sheets;
   const [namePart, ...rest] = arg.split("|");
-  const query = (rest.join("|") || "").trim();
+  const query = (rest.join("|") || namePart || "").trim();
   const wanted = normText((namePart||"").trim());
   const sheet = sheets.find((x:any)=>normText(String(x.name||""))===wanted) || sheets.find((x:any)=>normText(String(x.name||"")).includes(wanted) || wanted.includes(normText(String(x.name||"")))) || sheets[0];
   const url = String(sheet.url||"");
   const idMatch = url.match(/spreadsheets\/d\/([A-Za-z0-9_-]+)/);
   if (!idMatch) return `Sheet ${sheet.name} chưa có đường dẫn hợp lệ trong cài đặt bot`;
   const gidMatch = url.match(/[#&?]gid=(\d+)/);
-  const terms = normText(query).split(/\s+/).filter((t)=>t.length>=2);
+  // Mã sản phẩm ngắn (831) là khóa tra cứu chính: khớp theo token trong ô, trả mọi dòng chứa mã đó.
+  const codeTokens = [...new Set((query.match(/\b\d{2,6}\b/g) || []).filter((c)=>!/^(19|20)\d\d$/.test(c)))];
+  const stop = new Set(["lenh","dat","hang","ngay","du","kien","ve","ma","san","pham","kiem","tra","xem","co","khong","trong","cua","la","nao","bao","nhieu","po","don","thang","nam","cho","toi","em","anh","chi","nhe","a","oi"]);
+  const terms = normText(query).split(/[^a-z0-9]+/).filter((t)=>t.length>=2 && !stop.has(t) && !codeTokens.includes(t));
+  const rowHasCode = (line:string, code:string) => line.split(",").some((cell)=> new RegExp(`(^|[^0-9])${code}([^0-9]|$)`).test(cell.trim()));
   const fetchTab = async (gid: string | null, tabName: string) => {
     const csvUrl = `https://docs.google.com/spreadsheets/d/${idMatch[1]}/export?format=csv${gid?`&gid=${gid}`:""}`;
     const res = await fetch(csvUrl);
     if (!res.ok) return null;
     const lines = (await res.text()).split(/\r?\n/).filter((l)=>l.trim());
     if (!lines.length) return null;
-    let rows = terms.length ? lines.slice(1).filter((l)=>{ const nl = normText(l); return terms.every((t)=>nl.includes(t)); }) : lines.slice(1, 21);
-    if (!rows.length && terms.length) rows = lines.slice(1).filter((l)=>terms.some((t)=>normText(l).includes(t)));
-    return { tabName, header: lines[0], rows: rows.slice(0, 25) };
+    const body = lines.slice(1);
+    let rows: string[] = [];
+    if (codeTokens.length) {
+      rows = body.filter((l)=>codeTokens.some((c)=>rowHasCode(l,c)));
+      // Thu hẹp thêm bằng từ khóa phụ chỉ khi vẫn còn dòng khớp; không bao giờ để từ phụ làm mất mã.
+      if (rows.length && terms.length) {
+        const narrowed = rows.filter((l)=>terms.every((t)=>normText(l).includes(t)));
+        if (narrowed.length) rows = narrowed;
+      }
+    } else if (terms.length) {
+      rows = body.filter((l)=>{ const nl = normText(l); return terms.every((t)=>nl.includes(t)); });
+      if (!rows.length) {
+        rows = body.map((l)=>({ l, score: terms.filter((t)=>normText(l).includes(t)).length }))
+          .filter((x)=>x.score>0).sort((a,b)=>b.score-a.score).slice(0,25).map((x)=>x.l);
+      }
+    } else rows = body.slice(0, 20);
+    const headerCells = lines[0].split(",").map((h,i)=>`${i+1}=${h.trim()||"?"}`).join(", ");
+    return { tabName, header: headerCells, rows: rows.slice(0, 60), total: rows.length };
   };
   let tabs: {gid:string|null,name:string}[] = [];
   if (gidMatch) tabs = [{ gid: gidMatch[1], name: "" }];
@@ -297,8 +316,17 @@ async function sheetFetch(settings:any, arg:string): Promise<string> {
   const withRows = results.filter((r) => r.rows.length);
   const monthMatch = query.match(/thang\s*(\d{1,2})/i) || normText(query).match(/thang\s*(\d{1,2})/);
   if (monthMatch) withRows.sort((a,b)=> (normText(b.tabName).includes(`${Number(monthMatch[1])}/`) ? 1:0) - (normText(a.tabName).includes(`${Number(monthMatch[1])}/`) ? 1:0));
-  if (!withRows.length) return `Không tìm thấy "${query}" trong sheet ${sheet.name} (${results.length} tab: ${results.map((r)=>r.tabName).filter(Boolean).join(", ")})`;
-  return withRows.map((r) => `Sheet ${sheet.name}${r.tabName ? `, tab ${r.tabName}` : ""} (${sheet.description||""}), cột: ${r.header}\n${r.rows.join("\n")}`).join("\n\n").slice(0, 10000);
+  if (!withRows.length) {
+    // Mã không có ở sheet được chọn: thử các sheet liên kết còn lại trước khi kết luận không thấy.
+    if (crossSheet && codeTokens.length) {
+      for (const other of sheets.filter((x:any)=>x!==sheet)) {
+        const r = await sheetFetch(settings, `${other.name}|${query}`, false).catch(()=>"");
+        if (r && !r.startsWith("Không tìm thấy") && !r.startsWith("Không đọc được")) return r;
+      }
+    }
+    return `Không tìm thấy "${query}" trong sheet ${sheet.name} (${results.length} tab: ${results.map((r)=>r.tabName).filter(Boolean).join(", ")}). Đã tra theo mã ${codeTokens.join(", ")||query} ở mọi tab và các sheet liên kết khác.`;
+  }
+  return withRows.map((r) => `Sheet ${sheet.name}${r.tabName ? `, tab ${r.tabName}` : ""} (${sheet.description||""}), cột theo thứ tự: ${r.header}. Tổng ${r.total} dòng khớp${codeTokens.length?` mã ${codeTokens.join(", ")}`:""}:\n${r.rows.join("\n")}`).join("\n\n").slice(0, 12000);
 }
 async function aiAnswer(sb: any, question: string, context = "", isOwner = false, askerId = "", chatId = "", askerAddress = ""): Promise<string> {
   const settings = await getBotSettings(sb);
@@ -321,7 +349,7 @@ ${schema}
 - mcp: ƯU TIÊN dùng cho tra cứu kho quen thuộc. Công cụ: check_order {code} tra một đơn; check_stock_sheet {code} hàng đặt/đã về/chưa về của mã; doanh_so {month:"T11",name} doanh số nhân viên; overdue_orders {} đơn quá hạn; stale_orders {} đơn đủ hàng quá 1 ngày; summary_today {} tổng kết hôm nay; thieu_hang {} thiếu hàng quá 15 ngày; printable_count {} đơn đủ hàng để in.
 - sql: chỉ khi mcp không đáp ứng được, câu hỏi tra cứu dữ liệu phức tạp. Viết một câu SELECT duy nhất, dùng múi giờ +07 khi lọc theo ngày, giới hạn kết quả hợp lý. Câu hỏi xếp hạng cao nhất/lớn nhất phải ORDER BY tiêu chí DESC, thấp nhất/nhỏ nhất phải ORDER BY tiêu chí ASC.
 - action: người dùng yêu cầu sửa ghi chú nội bộ đơn (edit_note), đổi trạng thái đơn (edit_status, value là mã số trạng thái), hoặc gửi đơn sang hãng (send_order). Chỉ dùng khi có mã đơn rõ ràng.
-- sheet: câu hỏi thuộc dữ liệu của một Google Sheet đã liên kết dưới đây, arg dạng "Tên sheet|câu tra cứu ngắn". Danh sách sheet: ${JSON.stringify((Array.isArray(settings.sheets)&&settings.sheets.length?settings.sheets:BOT_DEFAULTS.sheets).map((x:any)=>({name:x.name,description:x.description})))}.
+- sheet: câu hỏi thuộc dữ liệu của một Google Sheet đã liên kết dưới đây, arg dạng "Tên sheet|câu tra cứu ngắn". Câu tra cứu giữ NGUYÊN mã sản phẩm người hỏi nêu (vd mã 831 thì arg chỉ cần "831", không thêm chữ lệnh đặt hàng/ngày dự kiến), tuyệt đối không đổi sang mã gần giống (831 không thành 813). Câu hỏi nối tiếp về cùng một mã/sản phẩm trong ngữ cảnh thì giữ đúng mã đó. Danh sách sheet: ${JSON.stringify((Array.isArray(settings.sheets)&&settings.sheets.length?settings.sheets:BOT_DEFAULTS.sheets).map((x:any)=>({name:x.name,description:x.description})))}.
 - none: còn lại. Câu hỏi về tên bot, chủ sở hữu, ngày sinh bot và giới thiệu VinhStudio luôn được trả lời, không bị từ chối ngoài chủ đề. Ngoài công việc kho và các câu đó thì reply từ chối nhẹ tự nhiên như nhắn tin trong nhóm, gợi ý gõ help. Bot không nhắn tin hay báo cho ai được: nếu người dùng nhờ báo/nhắn cho người khác thì reply nói rõ bot không làm được việc đó và không bao giờ nói đã ghi nhận hay sẽ báo. Sửa ghi chú/trạng thái/gửi đơn thì dùng TOOL: action. Lệnh gõ sai hoặc vô nghĩa thì reply đúng câu: Lệnh sai, bạn vui lòng nhập help để kiểm tra cú pháp lệnh.`;
   const swearMode = (await getSecret(sb, "zalo_ai_swearing")) || "off";
   const swearNote = swearMode === "vui" ? " Nếu người dùng đùa, trêu hoặc chửi bạn trước, reply đáp trả cà khịa chửi vui kiểu bạn bè, không xúc phạm nặng. Câu hỏi công việc vẫn trả lời đàng hoàng." : swearMode === "matday" ? " Nếu người dùng đùa, trêu hoặc chửi bạn trước, reply chửi lại mất dạy, bỗ bã, không kiêng nể nhưng không đe dọa, không lôi chuyện cá nhân. Câu hỏi công việc vẫn trả lời đàng hoàng." : "";
@@ -398,8 +426,8 @@ ${schema}
     data = JSON.stringify(rows).slice(0, 12000);
   }
   const addressNote = askerAddress ? ` Người đang hỏi được gọi là "${askerAddress}", xưng hô như vậy khi hợp ngữ cảnh, không cần mở đầu bằng tên.` : "";
-  const answerSystem = `${identity} Bạn là trợ lý kho Amelie/Lunara đang nhắn trong nhóm Zalo. Trả lời tiếng Việt tự nhiên như người thật trong nhóm chat: ngắn gọn, đi thẳng vào ý, không mở đầu kiểu "Tên ơi, dạ", không "dạ" đầu câu, không văn mẫu. Chỉ dựa trên dữ liệu được cung cấp, không bịa số liệu, định dạng tiền có dấu chấm phân cách, không nhắc tới AI hay SQL hay công cụ. Với câu hỏi xếp hạng, người đứng đầu là dòng đầu tiên trong dữ liệu.${addressNote}`;
-  return await aiChat(sb, answerSystem, `Câu hỏi: ${question}\nDữ liệu tra cứu:\n${data}`);
+  const answerSystem = `${identity} Bạn là trợ lý kho Amelie/Lunara đang nhắn trong nhóm Zalo. Trả lời tiếng Việt tự nhiên như người thật trong nhóm chat: ngắn gọn, đi thẳng vào ý, không mở đầu kiểu "Tên ơi, dạ", không "dạ" đầu câu, không văn mẫu. Chỉ dựa trên dữ liệu được cung cấp, không bịa số liệu, định dạng tiền có dấu chấm phân cách, không nhắc tới AI hay SQL hay công cụ. Với câu hỏi xếp hạng, người đứng đầu là dòng đầu tiên trong dữ liệu. NHẤT QUÁN NGỮ CẢNH: câu hỏi nối tiếp vẫn nói về đúng mã/sản phẩm/đơn đã nhắc trong ngữ cảnh, không tự chuyển sang mã gần giống (831 khác 813). Nếu ngữ cảnh hoặc dữ liệu đã từng tìm thấy mã đó thì tuyệt đối không nói không thấy mã. Nếu dữ liệu thiếu một cột người hỏi cần (vd ngày dự kiến về) thì nói rõ sheet không có cột đó, đồng thời vẫn nêu thông tin đã biết của đúng mã đó (lệnh đặt hàng PO, ngày đặt, số lượng) từ dữ liệu/ngữ cảnh.${addressNote}`;
+  return await aiChat(sb, answerSystem, `${context ? `Ngữ cảnh hội thoại trước (câu hỏi và câu trả lời gần nhất, tin được trích dẫn nếu có):\n${context}\n\n` : ""}Câu hỏi hiện tại: ${question}\nDữ liệu tra cứu:\n${data}`);
 }
 serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
@@ -492,13 +520,21 @@ serve(async (req) => {
                 const pingTyping = () => { fetch(`https://bot-api.zaloplatforms.com/bot${token}/sendChatAction`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ chat_id: String(chat.id), action: "typing" }) }).catch(() => {}); };
                 pingTyping(); typingTimer = setInterval(pingTyping, 4000);
                 const question = text.replace(/@Bot WMS Announcement/gi, "").trim();
+                const quotedText = String(msg.reply_to_message?.text || msg.quoted_message?.text || msg.quote?.text || msg.reference?.text || msg.reply?.text || msg.quoted?.text || body.quoted_message?.text || "").trim();
                 const ctxAll = JSON.parse((await getSecret(sb, "zalo_ai_context")) || "{}");
                 const ctxKey = `${chat.id}:${fromId}`;
                 const savedCtx = ctxAll[ctxKey];
-                const freshCtx = savedCtx && Date.now() - Number(savedCtx.at || 0) < 30*60*1000 ? String(savedCtx.text || "") : "";
+                const lastBot = ctxAll[`${chat.id}:lastBot`];
+                const freshCtx = [
+                  quotedText ? `Tin của bot được người hỏi trích dẫn/trả lời trực tiếp: "${quotedText.slice(0, 800)}"` : "",
+                  savedCtx && Date.now() - Number(savedCtx.at || 0) < 30*60*1000 ? String(savedCtx.text || "") : "",
+                  !quotedText && lastBot && Date.now() - Number(lastBot.at || 0) < 30*60*1000 ? `Câu trả lời gần nhất của bot trong nhóm này: "${String(lastBot.text || "").slice(0, 800)}"` : "",
+                ].filter(Boolean).join("\n");
                 const ownerIdNow = await getSecret(sb, "zalo_owner_id");
                 const answer = await aiAnswer(sb, question, freshCtx, !!ownerIdNow && ownerIdNow === fromId, fromId, String(chat.id), address);
-                ctxAll[ctxKey] = { at: Date.now(), text: `Hỏi: ${question}\nĐáp: ${answer}`.slice(0, 1500) };
+                const prevTurns = savedCtx && Date.now() - Number(savedCtx.at || 0) < 30*60*1000 ? String(savedCtx.text || "") : "";
+                ctxAll[ctxKey] = { at: Date.now(), text: `${prevTurns ? prevTurns + "\n" : ""}Hỏi: ${question}\nĐáp: ${answer}`.slice(-3000) };
+                ctxAll[`${chat.id}:lastBot`] = { at: Date.now(), text: answer.slice(0, 1000) };
                 await setSecret(sb, "zalo_ai_context", JSON.stringify(ctxAll));
                 usage.counts[fromId] = used + 1;
                 await setSecret(sb, "zalo_ai_usage", JSON.stringify(usage));
