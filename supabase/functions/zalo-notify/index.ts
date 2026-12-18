@@ -757,10 +757,7 @@ serve(async (req) => {
         if (!token) return json({ success: false, message: "Chưa cài mã bot" }, 400);
         await sendZalo(token, String(item.chatId), replyText);
       }
-      item.status = action === "muse_queue_done" ? "done" : "failed";
-      item.replyText = replyText;
-      item.doneAt = new Date().toISOString();
-      await setSecret(sb, "zalo_muse_queue", JSON.stringify(queue.slice(-200)));
+      await setSecret(sb, "zalo_muse_queue", JSON.stringify(queue.filter((q:any) => String(q.id) !== String(item.id))));
       return json({ success: true, item });
     }
     if (action === "send_report") return json({ success:true, ...(await report(sb, body.type)) });
