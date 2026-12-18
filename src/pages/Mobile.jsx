@@ -538,7 +538,7 @@ export default function Mobile() {
             const { data: rows, error: locErr } = await supabase
                 .from('product_inventories')
                 .select('product_id, product_name, product_code, location_code, on_hand')
-                .or(`product_name.ilike.%${term}%,product_code.ilike.%${term}%`)
+                .ilike('product_name', `%${term}%`)
                 .limit(50);
             if (locErr) throw locErr;
             setLocResults(rows || []);
@@ -1200,7 +1200,7 @@ export default function Mobile() {
                         {locMode === 'search' ? (
                             <div className="flex gap-2">
                                 <div className="relative flex-1">
-                                    <input type="text" value={locQuery} onChange={(e) => setLocQuery(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') handleLocationSearch(); }} placeholder="Tìm tên hoặc mã sản phẩm..." className="w-full pl-10 pr-3 py-3 text-base border border-slate-300 rounded-xl outline-none focus:border-slate-700 bg-white" />
+                                    <input type="text" value={locQuery} onChange={(e) => setLocQuery(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') handleLocationSearch(); }} placeholder="Tìm theo tên sản phẩm..." className="w-full pl-10 pr-3 py-3 text-base border border-slate-300 rounded-xl outline-none focus:border-slate-700 bg-white" />
                                     <Package className="absolute left-3 top-3.5 text-slate-400" size={18} />
                                 </div>
                                 <button onClick={handleLocationSearch} disabled={locLoading} className="px-4 py-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-sm font-bold disabled:opacity-50">Tìm</button>
