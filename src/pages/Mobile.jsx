@@ -220,6 +220,13 @@ export default function Mobile() {
     const [locAllSizes, setLocAllSizes] = useState(false);
     const [locSaving, setLocSaving] = useState(false);
     const [locMessage, setLocMessage] = useState('');
+    // Chế độ trong tab Vị trí: 'search' tìm vị trí | 'noloc' có tồn chưa vị trí.
+    const [locMode, setLocMode] = useState('search');
+    const [noLocItems, setNoLocItems] = useState([]);
+    const [noLocLoading, setNoLocLoading] = useState(false);
+    const [noLocLoaded, setNoLocLoaded] = useState(false);
+    const [noLocQuery, setNoLocQuery] = useState('');
+    const [noLocVisible, setNoLocVisible] = useState(50);
     const [scanning, setScanning] = useState(false);
     const [scanError, setScanError] = useState('');
     const videoRef = useRef(null);
@@ -539,6 +546,31 @@ export default function Mobile() {
         finally { setLocLoading(false); }
     };
 
+    // Hàng có tồn nhưng chưa gán vị trí: tải hết (phân trang 1000/lượt),
+    // tồn cao xếp trước. Chỉ tải lần đầu khi chuyển sang chế độ này.
+    const fetchNoLoc = async () => {
+        setNoLocLoading(true);
+        try {
+            const all = [];
+            for (let from = 0; ; from += 1000) {
+                const { data: rows, error: noLocErr } = await supabase
+                    .from('product_inventories')
+                    .select('product_id, product_name, product_code, location_code, on_hand')
+                    .gt('on_hand', 0)
+                    .or('location_code.is.null,location_code.eq.')
+                    .order('on_hand', { ascending: false })
+                    .range(from, from + 999);
+                if (noLocErr) throw noLocErr;
+                all.push(...(rows || []));
+                if (!rows || rows.length < 1000) break;
+            }
+            // Lọc thêm phía client cho chắc: bỏ vị trí chỉ toàn khoảng trắng.
+            setNoLocItems(all.filter(p => !String(p.location_code || '').trim()));
+            setNoLocLoaded(true);
+        } catch (err) { setNoLocItems([]); }
+        finally { setNoLocLoading(false); }
+    };
+
     const saveLocEdit = async (e) => {
         e.preventDefault();
         if (!locEdit) return;
@@ -568,6 +600,8 @@ export default function Mobile() {
                 if (updated.some(u => u.product_name === p.product_name)) return { ...p, location_code: newLoc };
                 return p;
             }));
+            // Đã gán vị trí thì rời khỏi danh sách "Có tồn chưa vị trí".
+            if (newLoc) setNoLocItems(prev => prev.filter(p => !updated.some(u => u.product_name === p.product_name)));
         } catch (err) { setLocMessage('Lỗi: ' + err.message); }
         finally { setLocSaving(false); }
     };
@@ -1158,14 +1192,28 @@ export default function Mobile() {
                     </div>
                 )}
                 {activeTab === 'location' && (
-                    <div className="bg-slate-100 px-3 pt-2 pb-2 border-b border-slate-200">
-                        <div className="flex gap-2">
-                            <div className="relative flex-1">
-                                <input type="text" value={locQuery} onChange={(e) => setLocQuery(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') handleLocationSearch(); }} placeholder="Tìm tên hoặc mã sản phẩm..." className="w-full pl-10 pr-3 py-3 text-base border border-slate-300 rounded-xl outline-none focus:border-slate-700 bg-white" />
-                                <Package className="absolute left-3 top-3.5 text-slate-400" size={18} />
-                            </div>
-                            <button onClick={handleLocationSearch} disabled={locLoading} className="px-4 py-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-sm font-bold disabled:opacity-50">Tìm</button>
+                    <div className="bg-slate-100 px-3 pt-2 pb-2 space-y-2 border-b border-slate-200">
+                        <div className="grid grid-cols-2 gap-2 bg-slate-100 border border-slate-200 rounded-2xl p-1.5">
+                            <button onClick={() => setLocMode('search')} className={`py-3 rounded-xl text-sm font-bold ${locMode === 'search' ? 'bg-emerald-600 text-white shadow-sm' : 'text-slate-500 hover:bg-white'}`}>Tìm vị trí</button>
+                            <button onClick={() => { setLocMode('noloc'); if (!noLocLoaded && !noLocLoading) fetchNoLoc(); }} className={`py-3 rounded-xl text-sm font-bold ${locMode === 'noloc' ? 'bg-emerald-600 text-white shadow-sm' : 'text-slate-500 hover:bg-white'}`}>Có tồn chưa vị trí{noLocLoaded ? ` (${noLocItems.length})` : ''}</button>
                         </div>
+                        {locMode === 'search' ? (
+                            <div className="flex gap-2">
+                                <div className="relative flex-1">
+                                    <input type="text" value={locQuery} onChange={(e) => setLocQuery(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') handleLocationSearch(); }} placeholder="Tìm tên hoặc mã sản phẩm..." className="w-full pl-10 pr-3 py-3 text-base border border-slate-300 rounded-xl outline-none focus:border-slate-700 bg-white" />
+                                    <Package className="absolute left-3 top-3.5 text-slate-400" size={18} />
+                                </div>
+                                <button onClick={handleLocationSearch} disabled={locLoading} className="px-4 py-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-sm font-bold disabled:opacity-50">Tìm</button>
+                            </div>
+                        ) : (
+                            <div className="flex gap-2">
+                                <div className="relative flex-1">
+                                    <input type="text" value={noLocQuery} onChange={(e) => { setNoLocQuery(e.target.value); setNoLocVisible(50); }} placeholder="Lọc theo tên hoặc mã..." className="w-full pl-10 pr-3 py-3 text-base border border-slate-300 rounded-xl outline-none focus:border-slate-700 bg-white" />
+                                    <Package className="absolute left-3 top-3.5 text-slate-400" size={18} />
+                                </div>
+                                <button onClick={fetchNoLoc} disabled={noLocLoading} className="px-4 py-3 bg-white border border-slate-300 text-slate-700 rounded-xl text-sm font-bold disabled:opacity-50 flex items-center gap-1.5"><RefreshCw size={16} /> Làm mới</button>
+                            </div>
+                        )}
                     </div>
                 )}
                 {activeTab === 'search' && (
@@ -1216,7 +1264,35 @@ export default function Mobile() {
                     </>
                 )}
 
-                {activeTab === 'location' && (
+                {activeTab === 'location' && locMode === 'noloc' && (() => {
+                    const q = noLocQuery.trim().toLowerCase();
+                    const filtered = q ? noLocItems.filter(p => String(p.product_name || '').toLowerCase().includes(q) || String(p.product_code || '').toLowerCase().includes(q)) : noLocItems;
+                    return (
+                    <div className="space-y-3">
+                        <div className="text-sm font-bold text-slate-700">Có tồn chưa vị trí: {filtered.length} sản phẩm{q ? ` (tổng ${noLocItems.length})` : ''}</div>
+                        {noLocLoading && <div className="text-center text-sm text-slate-500 font-medium py-6">Đang tải...</div>}
+                        {!noLocLoading && noLocLoaded && filtered.length === 0 && <div className="text-center text-sm text-slate-500 py-6">Không có sản phẩm nào.</div>}
+                        {!noLocLoading && filtered.slice(0, noLocVisible).map((p, i) => (
+                            <button key={p.product_id ?? i} type="button" onClick={() => { if (!canEditLocation) return; setLocEdit(p); setLocNew(''); setLocAllSizes(false); setLocMessage(''); }} className="w-full bg-white rounded-2xl border border-slate-200 shadow-sm p-3 flex items-center justify-between gap-3 text-left">
+                                <div className="min-w-0">
+                                    <div className="font-bold text-slate-900 text-sm leading-tight">{p.product_name}</div>
+                                    <div className="text-xs text-slate-500 font-mono mt-0.5">{p.product_code}</div>
+                                    <div className="text-xs font-bold mt-0.5 text-emerald-700">Tồn trong kho: {p.on_hand ?? '—'}</div>
+                                </div>
+                                <span className="flex items-center gap-1.5 shrink-0">
+                                    {canEditLocation && <Pencil size={14} className="text-slate-400" />}
+                                    <span className="px-3 py-1.5 rounded-lg text-sm font-bold bg-slate-100 text-slate-500">Chưa gán vị trí</span>
+                                </span>
+                            </button>
+                        ))}
+                        {!noLocLoading && filtered.length > noLocVisible && (
+                            <button onClick={() => setNoLocVisible(c => c + 50)} className="w-full py-3 bg-white border border-slate-300 hover:bg-slate-50 rounded-xl text-sm font-bold text-slate-700">Tải thêm ({filtered.length - noLocVisible} sản phẩm còn lại)</button>
+                        )}
+                    </div>
+                    );
+                })()}
+
+                {activeTab === 'location' && locMode === 'search' && (
                     <div className="space-y-3">
                         {locLoading && <div className="text-center text-sm text-slate-500 font-medium py-6">Đang tìm...</div>}
                         {!locLoading && locSearched && locResults.length === 0 && <div className="text-center text-sm text-slate-500 py-6">Không tìm thấy sản phẩm nào.</div>}
