@@ -140,6 +140,46 @@ async function aiChat(sb: any, system: string, user: string): Promise<string> {
   }
   throw new Error(errors.length ? errors.join(", ") : "Chưa cài khóa AI trong Admin");
 }
+
+// Phan loai y dinh nhan tin co chua chu "muse": chuyen loi cho Muse hay chi nhac toi Muse
+function parseMuseIntent(raw: string): { relay: boolean; content: string; confirm: string } | null {
+  const clean = String(raw || "").replace(/```json|```/g, "").trim();
+  const a = clean.indexOf("{"); const b = clean.lastIndexOf("}");
+  if (a < 0 || b <= a) return null;
+  try {
+    const d = JSON.parse(clean.slice(a, b + 1));
+    if (typeof d.relay !== "boolean") return null;
+    return { relay: d.relay, content: String(d.content || "").trim(), confirm: String(d.confirm || "").trim() };
+  } catch { return null; }
+}
+function museFallback(text: string, address: string): { relay: boolean; content: string; confirm: string } {
+  const t = text.replace(/@Bot WMS Announcement/gi, "").trim();
+  const aboutMuse = /\bmuse\s+(là ai|là gì|phản hồi|trả lời)\b/i.test(t) && !/\bmuse\s+ơi\b/i.test(t);
+  const relay = !aboutMuse && (/^muse\b/i.test(t) || /\b(nhờ|bảo|gọi|hỏi|kêu|dặn|nhắn|nói với|chuyển lời cho)\s+(anh\s+)?muse\b/i.test(t) || /\bmuse\s+ơi\b/i.test(t));
+  const content = relay ? t.replace(/^.*?\bmuse\b\s*(ơi\b)?[,:]?\s*/i, "").trim() : "";
+  const confirms = ["dạ, em đã báo anh Muse ạ, anh chờ xíu nhé ạ", "dạ em nhắn anh Muse rồi ạ, anh đợi em chút nhé", "em chuyển lời cho anh Muse rồi ạ, có kết quả em báo ngay ạ", "dạ, anh Muse nhận được rồi ạ, anh chờ em một lát nhé", "em báo rồi ạ, anh Muse đang xem, anh đợi xíu ạ"];
+  return { relay, content, confirm: relay ? `${address ? address + " ơi, " : ""}${confirms[Math.floor(Math.random() * confirms.length)]}` : "" };
+}
+async function classifyMuseIntent(sb: any, text: string, address: string): Promise<{ relay: boolean; content: string; confirm: string }> {
+  const styles = ["ngắn gọn, thân thiện", "lễ phép, nhẹ nhàng", "tự nhiên như nhắn tin trong nhóm", "hơi dí dỏm một chút nhưng vẫn lễ phép", "ấm áp, chu đáo"];
+  const style = styles[Math.floor(Math.random() * styles.length)];
+  const system = `Bạn là WMS BOT, trợ lý kho Amelie/Lunara, xưng "em", gọi Muse là "anh Muse". Người dùng vừa nhắn một tin có chứa chữ "muse". Hãy phân loại ý định:
+- relay=true: người dùng muốn nhờ/chuyển một câu hỏi hoặc yêu cầu TỚI Muse để Muse xử lý/trả lời, bất kể chữ muse ở đầu, giữa hay cuối câu. Ví dụ: "muse check đơn này", "nhờ muse check cho tôi cái này", "muse ơi xem giúp tôi", "bảo muse sửa địa chỉ đơn...", "hỏi muse xem sao".
+- relay=false: người dùng chỉ nhắc tới hoặc hỏi VỀ Muse, không giao việc cho Muse. Ví dụ: "tầm bao lâu thì muse phản hồi", "muse là ai", "muse có giỏi không", kể chuyện về muse.
+Trả về DUY NHẤT một JSON, không markdown, không giải thích: {"relay": true/false, "content": "...", "confirm": "..."}
+- content: khi relay=true, là nội dung câu hỏi/yêu cầu cần chuyển cho Muse, giữ nguyên mọi mã đơn, số liệu, chi tiết; viết lại thành lời nhắn trực tiếp cho Muse nếu cần (ví dụ "nhờ muse check cho tôi đơn 123" thành "check cho tôi đơn 123"). Khi relay=false, content để rỗng.
+- confirm: khi relay=true, là một câu xác nhận TỰ NHIÊN, mỗi lần một cách nói khác nhau, giọng ${style}, xưng "em", gọi người nhắn là "${address || "anh/chị"}", nói đã báo/nhắn/chuyển lời cho anh Muse và bảo chờ một chút. Không dùng mẫu câu cứng nhắc, không mở đầu máy móc. Khi relay=false, confirm để rỗng.`;
+  try {
+    const raw = await aiChat(sb, system, `Tin nhắn: ${text}`);
+    const parsed = parseMuseIntent(raw);
+    if (parsed) {
+      if (parsed.relay && !parsed.content) parsed.content = museFallback(text, address).content;
+      if (parsed.relay && (!parsed.confirm || !/muse/i.test(parsed.confirm))) parsed.confirm = museFallback(text, address).confirm;
+      return parsed;
+    }
+  } catch {}
+  return museFallback(text, address);
+}
 async function nhanhPos(sb:any, path:string, body:any){
   const { data } = await sb.from("system_configs").select("value").eq("key","nhanh_access_token").maybeSingle();
   const token = data?.value || "";
@@ -386,14 +426,14 @@ serve(async (req) => {
       const token = await getSecret(sb, "zalo_bot_token");
       if (token && chat?.id && text) {
         const allParts = text.split(/\s+/).filter(Boolean);
-        const cmdIdx = allParts.findIndex((w) => ["check","checkdon","checkhang","kiemtra","help","baocao","thieuhang","block","unblock","toilachu","checkdoanhso","xacnhan","huy","khongnhac","nhaclai","muse","/check","/kiemtra","/help"].includes(w.toLowerCase()));
+        const cmdIdx = allParts.findIndex((w) => ["check","checkdon","checkhang","kiemtra","help","baocao","thieuhang","block","unblock","toilachu","checkdoanhso","xacnhan","huy","khongnhac","nhaclai","/check","/kiemtra","/help"].includes(w.toLowerCase()));
         const parts = cmdIdx >= 0 ? allParts.slice(cmdIdx) : allParts;
         const cmdRaw = (parts[0] || "").toLowerCase().replace(/^\//, "");
         let cmd = cmdRaw === "checkdon" ? "check" : cmdRaw;
-        if (cmd === "muse" && cmdIdx > 0) {
-          const prefix = allParts.slice(0, cmdIdx).join(" ").toLowerCase();
-          if (!/bot|wms|announcement|@/.test(prefix)) cmd = "";
-        }
+        const museMatch = text.match(/\bmuse\b/i);
+        let hardCmdCharIdx = -1;
+        if (cmdIdx >= 0) { let seen = -1; for (const m of text.matchAll(/\S+/g)) { seen++; if (seen === cmdIdx) { hardCmdCharIdx = m.index ?? -1; break; } } }
+        const museCandidate = !!museMatch && (cmdIdx < 0 || hardCmdCharIdx > (museMatch.index ?? 0));
         const askerName = String(msg.from?.display_name || "").trim();
         const xungHo = String(botSettings.xungHo?.[String(msg.from?.id || "")] || "").trim();
         const shortName = askerName.split(/\s+/).pop() || askerName;
@@ -401,7 +441,7 @@ serve(async (req) => {
         const asker = address ? `${address} ơi, ` : "";
         const reply = (t: string) => sendZalo(token, String(chat.id), asker + (asker ? t.charAt(0).toLowerCase() + t.slice(1) : t));
         const fromId = String(msg.from?.id || "");
-        const knownCmds = ["check","checkhang","kiemtra","help","baocao","thieuhang","block","unblock","toilachu","checkdoanhso","xacnhan","huy","khongnhac","nhaclai","muse"];
+        const knownCmds = ["check","checkhang","kiemtra","help","baocao","thieuhang","block","unblock","toilachu","checkdoanhso","xacnhan","huy","khongnhac","nhaclai"];
         if (fromId && askerName) {
           try {
             const users = JSON.parse((await getSecret(sb, "zalo_users")) || "{}");
@@ -412,7 +452,32 @@ serve(async (req) => {
         try {
           const blockedList: string[] = JSON.parse((await getSecret(sb, "zalo_blocked")) || "[]");
           const isBlocked = knownCmds.includes(cmd) && !!fromId && blockedList.includes(fromId);
-          if (cmdIdx < 0) {
+          let museFallthrough = false;
+          if (museCandidate) {
+            cmd = "";
+            if (fromId && blockedList.includes(fromId)) await reply("Bạn đã bị block");
+            else {
+              fetch(`https://bot-api.zaloplatforms.com/bot${token}/sendChatAction`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ chat_id: String(chat.id), action: "typing" }) }).catch(() => {});
+              const intent = botSettings.aiEnabled ? await classifyMuseIntent(sb, text.replace(/@Bot WMS Announcement/gi, "").trim(), address) : museFallback(text, address);
+              if (!intent.relay) museFallthrough = true;
+              else {
+                const ownerId = await getSecret(sb, "zalo_owner_id");
+                const allowed = (!!ownerId && ownerId === fromId) || (botSettings.allowedUsers || []).includes(fromId);
+                if (!allowed) {
+                  const refusals = ["dạ em chưa được phép chuyển lời cho anh Muse ạ, anh nhờ chủ bot cấp quyền giúp em nhé", "em xin lỗi, quyền nhắn cho anh Muse chỉ dành cho chủ bot và người được cấp quyền ạ", "dạ việc này em chưa làm được ạ, anh liên hệ chủ bot để được cấp quyền nhé"];
+                  await reply(refusals[Math.floor(Math.random() * refusals.length)]);
+                } else if (!intent.content) await reply("dạ anh muốn em báo anh Muse việc gì ạ, anh nhắn rõ giúp em nhé");
+                else {
+                  let queue: any[] = [];
+                  try { queue = JSON.parse((await getSecret(sb, "zalo_muse_queue")) || "[]"); if (!Array.isArray(queue)) queue = []; } catch { queue = []; }
+                  queue.push({ id: crypto.randomUUID(), askerName, askerId: fromId, chatId: String(chat.id), text: intent.content, createdAt: new Date().toISOString(), status: "pending" });
+                  await setSecret(sb, "zalo_muse_queue", JSON.stringify(queue.slice(-200)));
+                  await sendZalo(token, String(chat.id), intent.confirm.slice(0, 500));
+                }
+              }
+            }
+          }
+          if ((cmdIdx < 0 && !museCandidate) || museFallthrough) {
             const blockedNow: string[] = JSON.parse((await getSecret(sb, "zalo_blocked")) || "[]");
             if (fromId && blockedNow.includes(fromId)) await reply("Bạn đã bị block");
             else if (!botSettings.aiEnabled) await reply("Lệnh sai, bạn vui lòng nhập help để kiểm tra cú pháp lệnh");
@@ -483,22 +548,6 @@ serve(async (req) => {
                   if (cmd === "block") { if (!list.includes(targetId)) list.push(targetId); await setSecret(sb, "zalo_blocked", JSON.stringify(list)); await reply(`Đã block ${targetName}`); }
                   else { list = list.filter((x) => x !== targetId); await setSecret(sb, "zalo_blocked", JSON.stringify(list)); await reply(`Đã unblock ${targetName}`); }
                 }
-              }
-            }
-          } else if (cmd === "muse") {
-            const ownerId = await getSecret(sb, "zalo_owner_id");
-            const allowed = (!!ownerId && ownerId === fromId) || (botSettings.allowedUsers || []).includes(fromId);
-            if (!allowed) await reply("Bạn không có quyền dùng lệnh này");
-            else {
-              const content = text.replace(/^.*?\bmuse\b/i, "").trim();
-              if (!content) await reply("Dùng: muse <câu hỏi hoặc yêu cầu>");
-              else {
-                let queue: any[] = [];
-                try { queue = JSON.parse((await getSecret(sb, "zalo_muse_queue")) || "[]"); if (!Array.isArray(queue)) queue = []; } catch { queue = []; }
-                queue.push({ id: crypto.randomUUID(), askerName, askerId: fromId, chatId: String(chat.id), text: content, createdAt: new Date().toISOString(), status: "pending" });
-                await setSecret(sb, "zalo_muse_queue", JSON.stringify(queue.slice(-200)));
-                const confirms = ["dạ, em đã báo anh Muse ạ, anh chờ xíu nhé ạ", "dạ em nhắn anh Muse rồi ạ, anh đợi em chút nhé", "em chuyển lời cho anh Muse rồi ạ, có kết quả em báo ngay ạ", "dạ, anh Muse nhận được rồi ạ, anh chờ em một lát nhé", "em báo rồi ạ, anh Muse đang xem, anh đợi xíu ạ"];
-                await sendZalo(token, String(chat.id), `${address ? address + " ơi, " : ""}${confirms[Math.floor(Math.random() * confirms.length)]}`);
               }
             }
           } else if (cmd === "khongnhac" || cmd === "nhaclai") {
@@ -637,7 +686,7 @@ serve(async (req) => {
               "checkdoanhso T<tháng> <tên nhân viên> - doanh thu tháng của nhân viên",
               "xacnhan / huy - xác nhận hoặc hủy thao tác sửa/gửi đơn đang chờ",
               "khongnhac <mã đơn> / nhaclai <mã đơn> - bỏ qua hoặc nhắc lại đơn trong báo cáo tồn tháng (chủ bot/người được cấp quyền)",
-              "muse <câu hỏi hoặc yêu cầu> - gửi cho Muse xử lý rồi trả lời vào đây (chủ bot/người được cấp quyền)",
+              "nhờ muse <câu hỏi hoặc yêu cầu> - chuyển lời cho Muse xử lý rồi trả lời vào đây (chủ bot/người được cấp quyền)",
             ].join("\n"));
           } else if (!isBlocked && cmd === "baocao") {
             const kind = (parts[1] || "").toLowerCase();
