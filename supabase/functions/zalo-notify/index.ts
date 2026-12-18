@@ -99,8 +99,11 @@ async function report(sb: any, type: string, chatOverride = "", asker = "") {
     return { type, count: list.length, messages: n };
   }
   if (type === "summary") {
-    const printed = await fetchAll(sb, "orders", "id,status,packed_at,printed_at", (q:any)=>q.gte("printed_at",dayStart).lte("printed_at",dayEnd));
-    const packedRows = await fetchAll(sb, "orders", "id", (q:any)=>q.gte("packed_at",dayStart).lte("packed_at",dayEnd));
+    const printed = await fetchAll(sb, "orders", "id,status,sale_channel,packed_at,printed_at", (q:any)=>q.gte("printed_at",dayStart).lte("printed_at",dayEnd));
+    // Don Admin packed_at = thoi gian in (sai), tinh theo in hom nay + trang thai da qua dong goi; don san theo packed_at.
+    const packedNonAdmin = await fetchAll(sb, "orders", "id", (q:any)=>q.gte("packed_at",dayStart).lte("packed_at",dayEnd).neq("sale_channel",1));
+    const packedAdmin = printed.filter((o:any)=>Number(o.sale_channel)===1 && [40,43,59,60,61,71,72,74].includes(Number(o.status))).length;
+    const packedRows = { length: packedNonAdmin.length + packedAdmin };
     const cancelled = printed.filter((o:any)=>[58,63,64].includes(Number(o.status))).length;
     const notPacked = printed.filter((o:any)=>![40,43,59,60,61,71,72,74,58,63,64].includes(Number(o.status))).length;
     await sendZalo(token, chatId, `${asker}${asker ? "t" : "T"}ổng kết đơn ${today} lúc ${hhmm}\n- Đã đóng gói hôm nay: ${packedRows.length}\n- Chưa đóng gói, kho cần trả về: ${notPacked}\n- Bị hủy hôm nay: ${cancelled}\n- Đã in hôm nay: ${printed.length}`);
@@ -214,8 +217,9 @@ async function aiTool(sb: any, tool: string, arg: string): Promise<string> {
   }
   if (tool === "summary") {
     const nowVn = vnNow(); const today = vnDateStr(nowVn);
-    const printed = await fetchAll(sb,"orders","id,status",(q:any)=>q.gte("printed_at",`${today}T00:00:00+07:00`).lte("printed_at",`${today}T23:59:59+07:00`));
-    const packed = await fetchAll(sb,"orders","id",(q:any)=>q.gte("packed_at",`${today}T00:00:00+07:00`).lte("packed_at",`${today}T23:59:59+07:00`));
+    const printed = await fetchAll(sb,"orders","id,status,sale_channel",(q:any)=>q.gte("printed_at",`${today}T00:00:00+07:00`).lte("printed_at",`${today}T23:59:59+07:00`));
+    const packedNonAdmin = await fetchAll(sb,"orders","id",(q:any)=>q.gte("packed_at",`${today}T00:00:00+07:00`).lte("packed_at",`${today}T23:59:59+07:00`).neq("sale_channel",1));
+    const packed = { length: packedNonAdmin.length + printed.filter((o:any)=>Number(o.sale_channel)===1 && [40,43,59,60,61,71,72,74].includes(Number(o.status))).length };
     const cancelled = printed.filter((o:any)=>[58,63,64].includes(Number(o.status))).length;
     const notPacked = printed.filter((o:any)=>![40,43,59,60,61,71,72,74,58,63,64].includes(Number(o.status))).length;
     return `Hôm nay ${today}: đã đóng gói ${packed.length}, chưa đóng gói cần trả về ${notPacked}, bị hủy ${cancelled}, đã in ${printed.length}`;
@@ -454,9 +458,47 @@ serve(async (req) => {
       const token = await getSecret(sb, "zalo_bot_token");
       if (token && chat?.id && text) {
         const allParts = text.split(/\s+/).filter(Boolean);
-        const cmdIdx = allParts.findIndex((w) => ["check","checkdon","checkhang","kiemtra","help","baocao","thieuhang","block","unblock","toilachu","checkdoanhso","xacnhan","huy","khongnhac","nhaclai","/check","/kiemtra","/help"].includes(w.toLowerCase()));
-        const parts = cmdIdx >= 0 ? allParts.slice(cmdIdx) : allParts;
-        const cmdRaw = (parts[0] || "").toLowerCase().replace(/^\//, "");
+        // Lệnh cứng chỉ khi khớp ĐÚNG cấu trúc lệnh (sau tag bot nếu có).
+        // Không đúng cấu trúc (vd "check cho anh xem doanh số") thì
+        // chuyển qua AI xử lý, không áp lệnh cứng, không báo lệnh sai
+        // (trừ khi AI tắt).
+        let mentionLen = 0;
+        const head = allParts.slice(0, 3).join(" ").toLowerCase().replace(/^@/, "");
+        if (head === "bot wms announcement") mentionLen = 3;
+        const candidate = allParts.slice(mentionLen);
+        const isHardCommand = (ps: string[]): boolean => {
+          const c = (ps[0] || "").toLowerCase().replace(/^\//, "");
+          const args = ps.slice(1);
+          const codeOk = (t: string) => /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(t || "");
+          const nameOk = (ts: string[]) => ts.length >= 1 && ts.length <= 5 && ts.every((t) => /^[\p{L}]+$/u.test(t));
+          const dateOk = (t: string) => { const m = (t || "").match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/); if (!m) return false; const d = new Date(Date.UTC(+m[3], +m[2] - 1, +m[1])); return d.getUTCDate() === +m[1] && d.getUTCMonth() === +m[2] - 1; };
+          const carriers = ["spx","ghn","jt","j&t","ghtk","vtp","best","ninja","spx express","jt express","best express","giaohangnhanh","giaohangtietkiem","viettel"];
+          switch (c) {
+            case "check": case "checkdon": case "checkhang": case "khongnhac": case "nhaclai":
+              return args.length === 1 && codeOk(args[0]);
+            case "help": case "thieuhang": case "toilachu": case "xacnhan": case "huy":
+              return args.length === 0;
+            case "baocao":
+              return args.length === 1 && ["quahan","duhang","tongket","tonthang"].includes(args[0].toLowerCase());
+            case "block": case "unblock":
+              return nameOk(args);
+            case "checkdoanhso": {
+              const m = (args[0] || "").match(/^T(\d{1,2})$/i);
+              return !!m && +m[1] >= 1 && +m[1] <= 12 && nameOk(args.slice(1));
+            }
+            case "kiemtra": {
+              if (args.length === 0) return true;
+              if (args.length === 1) return dateOk(args[0]) || carriers.includes(args[0].toLowerCase());
+              if (args.length === 2) return (carriers.includes(args[0].toLowerCase()) && dateOk(args[1])) || (carriers.includes(args.join(" ").toLowerCase()));
+              if (args.length === 3) return carriers.includes(args.slice(0, 2).join(" ").toLowerCase()) && dateOk(args[2]);
+              return false;
+            }
+            default: return false;
+          }
+        };
+        const cmdIdx = isHardCommand(candidate) ? mentionLen : -1;
+        const parts = candidate;
+        const cmdRaw = cmdIdx >= 0 ? (parts[0] || "").toLowerCase().replace(/^\//, "") : "";
         let cmd = cmdRaw === "checkdon" ? "check" : cmdRaw;
         const museMatch = text.match(/\bmuse\b/i);
         let hardCmdCharIdx = -1;

@@ -146,13 +146,14 @@ async function callTool(sb: any, name: string, args: any): Promise<string> {
   }
   if (name === "summary_today") {
     const cnt = (build:(q:any)=>any) => build(sb.from("orders").select("id",{count:"exact",head:true})).then((r:any)=>r.count||0);
-    const [printedN, packedN, cancelled, notPacked] = await Promise.all([
+    const [printedN, packedNonAdmin, packedAdmin, cancelled, notPacked] = await Promise.all([
       cnt((q:any)=>q.gte("printed_at",dayStart).lte("printed_at",dayEnd)),
-      cnt((q:any)=>q.gte("packed_at",dayStart).lte("packed_at",dayEnd)),
+      cnt((q:any)=>q.gte("packed_at",dayStart).lte("packed_at",dayEnd).neq("sale_channel",1)),
+      cnt((q:any)=>q.gte("printed_at",dayStart).lte("printed_at",dayEnd).eq("sale_channel",1).in("status",[40,43,59,60,61,71,72,74])),
       cnt((q:any)=>q.gte("printed_at",dayStart).lte("printed_at",dayEnd).in("status",[58,63,64])),
       cnt((q:any)=>q.gte("printed_at",dayStart).lte("printed_at",dayEnd).not("status","in","(40,43,59,60,61,71,72,74,58,63,64)")),
     ]);
-    return `Hôm nay ${today}: đã đóng gói ${packedN}, chưa đóng gói cần trả về ${notPacked}, bị hủy ${cancelled}, đã in ${printedN}`;
+    return `Hôm nay ${today}: đã đóng gói ${packedNonAdmin + packedAdmin}, chưa đóng gói cần trả về ${notPacked}, bị hủy ${cancelled}, đã in ${printedN}`;
   }
   if (name === "thieu_hang") {
     const alloc = await allocation(sb);
