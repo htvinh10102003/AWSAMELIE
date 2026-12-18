@@ -1014,7 +1014,7 @@ export default function Mobile() {
     const visibleList = currentList.slice(0, visibleCount);
     // Danh sách đơn cần trả, lọc chỉ viền đỏ khi bật nút lọc.
     const reconFilteredHandover = reconOnlyWarning
-        ? reconTotals.needReturn.filter(isHandoverWarningAny)
+        ? reconTotals.needReturn.filter(o => isHandoverWarningAny(o))
         : reconTotals.needReturn;
     const reconVisibleList = reconFilteredHandover.slice(0, reconVisible);
     // Nhãn ngày hôm nay (giờ VN) cho tiêu đề tab Đối soát.
@@ -1291,7 +1291,7 @@ export default function Mobile() {
                         >
                             <span>Hiển thị những đơn cần đi tránh quá hạn</span>
                             <span className={`shrink-0 px-2 py-0.5 rounded-full text-xs font-bold ${reconOnlyWarning ? 'bg-white/20 text-white' : 'bg-red-50 text-red-700'}`}>
-                                {reconTotals.needReturn.filter(isHandoverWarningAny).length} đơn
+                                {reconTotals.needReturn.filter(o => isHandoverWarningAny(o)).length} đơn
                             </span>
                         </button>
                         <div className="font-bold text-slate-900 text-base border-b border-slate-200 pb-2">
@@ -1492,7 +1492,7 @@ export default function Mobile() {
                 <div className="mx-auto max-w-[480px] flex items-stretch gap-1 px-2 py-2">
                     {visibleTabs.map(({ id, label, icon: Icon }) => {
                         const active = activeTab === id;
-                        const badge = id === 'reconcile' ? reconTotals.needReturn.filter(isHandoverWarningAny).length
+                        const badge = id === 'reconcile' ? reconTotals.needReturn.filter(o => isHandoverWarningAny(o)).length
                             : 0;
                         return (
                             <button
