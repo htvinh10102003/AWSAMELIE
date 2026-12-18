@@ -565,7 +565,7 @@ export default function Mobile() {
                 if (!rows || rows.length < 1000) break;
             }
             // Lọc thêm phía client cho chắc: bỏ vị trí chỉ toàn khoảng trắng.
-            setNoLocItems(all.filter(p => !String(p.location_code || '').trim()));
+            setNoLocItems(all.filter(p => !String(p.location_code || '').trim() && !/lunara/i.test(String(p.product_name || ''))));
             setNoLocLoaded(true);
         } catch (err) { setNoLocItems([]); }
         finally { setNoLocLoading(false); }
