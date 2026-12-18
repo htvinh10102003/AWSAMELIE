@@ -493,7 +493,7 @@ serve(async (req) => {
                 try { queue = JSON.parse((await getSecret(sb, "zalo_muse_queue")) || "[]"); if (!Array.isArray(queue)) queue = []; } catch { queue = []; }
                 queue.push({ id: crypto.randomUUID(), askerName, askerId: fromId, chatId: String(chat.id), text: content, createdAt: new Date().toISOString(), status: "pending" });
                 await setSecret(sb, "zalo_muse_queue", JSON.stringify(queue.slice(-200)));
-                await reply("Đã gửi cho Muse, chờ chút nhé");
+                await sendZalo(token, String(chat.id), `${address ? address + " ơi, " : ""}dạ, em đã báo anh Muse ạ, anh chờ xíu nhé ạ`);
               }
             }
           } else if (cmd === "khongnhac" || cmd === "nhaclai") {
