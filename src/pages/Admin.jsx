@@ -16,6 +16,7 @@ import { LockedButton } from '../components/ui';
 import { TET_DEFAULTS } from '../lib/tetConfig';
 import { CHRISTMAS_MUSIC_KEY, CHRISTMAS_MUSIC_EVENT, CHRISTMAS_MUSIC_CREDIT } from '../lib/christmasConfig';
 import PrintSettings from '../components/PrintSettings';
+import ReportSettings from '../components/ReportSettings';
 import ProfileAvatarSection from '../components/ProfileAvatarSection';
 import UserAvatar from '../components/UserAvatar';
 import AvatarUploader from '../components/AvatarUploader';
@@ -2672,6 +2673,7 @@ export default function Admin() {
                   </div>
                 </div>
 </div>)}
+          <ReportSettings />
           <div className="bg-white p-6 sm:p-8 rounded-2xl shadow-sm border-2 border-slate-200 mt-6">
             <div className="text-sm font-bold text-slate-900 mb-1">Bot Telegram</div>
             <p className="text-xs text-slate-500 mb-4 max-w-3xl leading-relaxed">Bot in đơn sàn từ xa. Cài đặt chi tiết (email máy in, lọc đơn) dùng lệnh /setting ngay trong Telegram. Tắt bot ở đây thì bot không xử lý tin nhắn nữa.</p>

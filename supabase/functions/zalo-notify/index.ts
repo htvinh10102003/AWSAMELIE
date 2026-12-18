@@ -433,6 +433,213 @@ ${schema}
   const answerSystem = `${identity} Bạn là trợ lý kho Amelie/Lunara đang nhắn trong nhóm Zalo. Trả lời tiếng Việt tự nhiên như người thật trong nhóm chat: ngắn gọn, đi thẳng vào ý, không mở đầu kiểu "Tên ơi, dạ", không "dạ" đầu câu, không văn mẫu. Chỉ dựa trên dữ liệu được cung cấp, không bịa số liệu, định dạng tiền có dấu chấm phân cách, không nhắc tới AI hay SQL hay công cụ. Với câu hỏi xếp hạng, người đứng đầu là dòng đầu tiên trong dữ liệu. NHẤT QUÁN NGỮ CẢNH: câu hỏi nối tiếp vẫn nói về đúng mã/sản phẩm/đơn đã nhắc trong ngữ cảnh, không tự chuyển sang mã gần giống (831 khác 813). Nếu ngữ cảnh hoặc dữ liệu đã từng tìm thấy mã đó thì tuyệt đối không nói không thấy mã. Nếu dữ liệu thiếu một cột người hỏi cần (vd ngày dự kiến về) thì nói rõ sheet không có cột đó, đồng thời vẫn nêu thông tin đã biết của đúng mã đó (lệnh đặt hàng PO, ngày đặt, số lượng) từ dữ liệu/ngữ cảnh.${addressNote}`;
   return await aiChat(sb, answerSystem, `${context ? `Ngữ cảnh hội thoại trước (câu hỏi và câu trả lời gần nhất, tin được trích dẫn nếu có):\n${context}\n\n` : ""}Câu hỏi hiện tại: ${question}\nDữ liệu tra cứu:\n${data}`);
 }
+
+// --- Cai dat bao cao tuy chinh (Vinh duyet 18/12/2026) ---
+// Chi so co truong source: "current" = Supabase hien tai. Sau nay them
+// Supabase khac chi can dang ky nguon moi trong REPORT_SOURCES + ham tinh,
+// khong sua cau truc bao cao/UI/dispatcher.
+const REPORT_SOURCES: Record<string,{label:string}> = { current:{label:"Supabase hiện tại"} };
+const METRIC_CATALOG: Record<string,{label:string,vars:string[],threshold?:boolean,list?:boolean}> = {
+  packed_today:{label:"Đã đóng gói hôm nay",vars:["da_dong_goi"]},
+  not_packed:{label:"Chưa đóng gói, kho cần trả về",vars:["chua_dong"]},
+  cancelled_today:{label:"Bị hủy hôm nay",vars:["da_huy"]},
+  printed_today:{label:"Đã in hôm nay",vars:["da_in"]},
+  revenue_today:{label:"Doanh số hôm nay (Admin, sau giảm giá)",vars:["doanh_so_hom_nay"]},
+  printable:{label:"Đủ hàng để in (Shopee/TikTok/tổng)",vars:["du_hang_shopee","du_hang_tiktok","du_hang_tong"]},
+  overdue:{label:"Danh sách đơn quá hạn",vars:["so_qua_han","danh_sach_qua_han"],list:true},
+  stale:{label:"Đơn có mã vận đơn, đủ hàng quá X ngày",vars:["so_du_hang_qua_han","danh_sach_du_hang"],threshold:true,list:true},
+  tonthang:{label:"Đơn đủ hàng tạo quá X ngày chưa đi (tồn-tháng)",vars:["so_ton_thang","danh_sach_ton_thang"],threshold:true,list:true},
+  thieu_hang:{label:"Thiếu hàng quá X ngày (20 mục nhiều nhất)",vars:["so_thieu_hang","danh_sach_thieu_hang"],threshold:true,list:true},
+  packed_waiting_pickup:{label:"Đơn Shopee/TikTok đã đóng gói chờ ship lấy (chỉ gửi khi trên 20)",vars:["so_cho_lay","cho_lay_shopee","cho_lay_tiktok","danh_sach_cho_lay"],list:true},
+  size_break:{label:"Cảnh báo gãy size / sắp hết hàng bán chạy 7 ngày",vars:["so_gay_size","danh_sach_gay_size"],list:true},
+  slow_sellers:{label:"20 mã bán ít nhất 7 ngày, gợi ý xả kho",vars:["danh_sach_ban_cham"],list:true},
+  muse_pending:{label:"Việc chuyển Muse treo quá 4 giờ",vars:["so_viec_treo","danh_sach_viec_treo"],list:true},
+};
+const seedReports = () => ([
+  {id:"tonthang",name:"Đơn đủ hàng tạo quá 1 tháng chưa đi",enabled:true,times:["10:00"],days:[1,2,3,4,5,6,7],groupChatId:"",groupName:"",metrics:[{key:"tonthang",source:"current",thresholdDays:30}],template:"{ten_bao_cao} {gio} {ngay}\n{danh_sach_ton_thang}",silentWhenEmpty:true,lastRunAt:"",lastRunStatus:""},
+  {id:"duhang",name:"Đơn có mã vận đơn, đủ hàng quá 1 ngày",enabled:true,times:["10:30","15:30"],days:[1,2,3,4,5,6,7],groupChatId:"",groupName:"",metrics:[{key:"stale",source:"current",thresholdDays:1}],template:"{ten_bao_cao} {gio} {ngay}\n{danh_sach_du_hang}",silentWhenEmpty:false,lastRunAt:"",lastRunStatus:""},
+  {id:"quahan",name:"Đơn quá hạn cần đi gấp",enabled:true,times:["11:00","16:00"],days:[1,2,3,4,5,6,7],groupChatId:"",groupName:"",metrics:[{key:"overdue",source:"current"}],template:"{ten_bao_cao} {gio} {ngay}\n{danh_sach_qua_han}",silentWhenEmpty:false,lastRunAt:"",lastRunStatus:""},
+  {id:"tongket",name:"Tổng kết đơn",enabled:true,times:["17:00"],days:[1,2,3,4,5,6,7],groupChatId:"",groupName:"",metrics:[{key:"packed_today",source:"current"},{key:"not_packed",source:"current"},{key:"cancelled_today",source:"current"},{key:"printed_today",source:"current"}],template:"{ten_bao_cao} {ngay} lúc {gio}\n- Đã đóng gói hôm nay: {da_dong_goi}\n- Chưa đóng gói, kho cần trả về: {chua_dong}\n- Bị hủy hôm nay: {da_huy}\n- Đã in hôm nay: {da_in}",silentWhenEmpty:false,lastRunAt:"",lastRunStatus:""},
+  {id:"cho_lay_1800",name:"Đơn sàn đã đóng gói chờ ship lấy",enabled:true,times:["18:00"],days:[1,2,3,4,5,6,7],groupChatId:"",groupName:"",metrics:[{key:"packed_waiting_pickup",source:"current"}],template:"{ten_bao_cao} {gio} {ngay}: {so_cho_lay} đơn (Shopee {cho_lay_shopee}, TikTok {cho_lay_tiktok}), ship chưa lấy, kho xử lý giúp\n{danh_sach_cho_lay}",silentWhenEmpty:true,lastRunAt:"",lastRunStatus:""},
+  {id:"gay_size_1400",name:"Cảnh báo gãy size, sắp hết hàng bán chạy",enabled:true,times:["14:00"],days:[1,2,3,4,5,6,7],groupChatId:"",groupName:"",metrics:[{key:"size_break",source:"current"}],template:"{ten_bao_cao} {gio} {ngay}\n{danh_sach_gay_size}",silentWhenEmpty:true,lastRunAt:"",lastRunStatus:""},
+  {id:"xa_kho_t7",name:"20 mã bán ít nhất tuần qua, gợi ý sale xả kho",enabled:true,times:["09:00"],days:[6],groupChatId:"",groupName:"",metrics:[{key:"slow_sellers",source:"current"}],template:"{ten_bao_cao} {ngay}\n{danh_sach_ban_cham}\nGợi ý: cân nhắc sale/combo xả kho các mã trên.",silentWhenEmpty:true,lastRunAt:"",lastRunStatus:""},
+  {id:"muse_treo",name:"Việc chuyển Muse treo quá 4 giờ",enabled:true,times:["17:00"],days:[1,2,3,4,5,6,7],groupChatId:"",groupName:"",metrics:[{key:"muse_pending",source:"current"}],template:"{ten_bao_cao} {gio} {ngay}\n{danh_sach_viec_treo}",silentWhenEmpty:true,lastRunAt:"",lastRunStatus:""},
+]);
+async function getReportStore(sb:any){
+  let store:any=null;
+  try{ const raw=await getSecret(sb,"zalo_report_settings"); if(raw) store=JSON.parse(raw); }catch{}
+  if(!store || !Array.isArray(store.reports)){ store={reports:seedReports(),sent:{},pendingAssign:null}; await setSecret(sb,"zalo_report_settings",JSON.stringify(store)); }
+  store.sent=store.sent||{};
+  // Bo sung bao cao mau moi (18/12) vao store da co, khong ghi de cai dat cu.
+  const have=new Set(store.reports.map((r:any)=>String(r.id)));
+  const missing=seedReports().filter((r:any)=>!have.has(r.id));
+  if(missing.length){ store.reports.push(...missing); await saveReportStore(sb,store); }
+  return store;
+}
+async function saveReportStore(sb:any,store:any){ await setSecret(sb,"zalo_report_settings",JSON.stringify(store)); }
+function validateReports(reports:any): string {
+  if(!Array.isArray(reports)) return "Danh sách báo cáo không hợp lệ";
+  if(reports.length>20) return "Tối đa 20 báo cáo";
+  const ids=new Set<string>();
+  for(const r of reports){
+    if(!r.id || ids.has(String(r.id))) return "Báo cáo thiếu mã hoặc trùng mã";
+    ids.add(String(r.id));
+    if(!String(r.name||"").trim()) return "Báo cáo chưa có tên";
+    if(!Array.isArray(r.times)||!r.times.length||r.times.length>10) return `Báo cáo "${r.name}": cần 1-10 mốc giờ`;
+    if(new Set(r.times).size!==r.times.length) return `Báo cáo "${r.name}": trùng mốc giờ`;
+    for(const t of r.times) if(!/^([01]\d|2[0-3]):[0-5]\d$/.test(t)) return `Báo cáo "${r.name}": giờ "${t}" không hợp lệ`;
+    if(!Array.isArray(r.days)||!r.days.length||r.days.some((d:any)=>![1,2,3,4,5,6,7].includes(Number(d)))) return `Báo cáo "${r.name}": chọn ít nhất một ngày trong tuần`;
+    if(!Array.isArray(r.metrics)||!r.metrics.length) return `Báo cáo "${r.name}": chọn ít nhất một chỉ số`;
+    const allowedVars=new Set(["ten_bao_cao","ngay","gio"]);
+    for(const m of r.metrics){
+      if(!METRIC_CATALOG[m.key]) return `Báo cáo "${r.name}": chỉ số "${m.key}" không có trong danh mục`;
+      if(!REPORT_SOURCES[m.source||"current"]) return `Báo cáo "${r.name}": nguồn dữ liệu "${m.source}" chưa được đăng ký`;
+      if(METRIC_CATALOG[m.key].threshold && !(Number(m.thresholdDays)>0 && Number(m.thresholdDays)<=365)) return `Báo cáo "${r.name}": ngưỡng ngày của chỉ số ${METRIC_CATALOG[m.key].label} phải từ 1 đến 365`;
+      METRIC_CATALOG[m.key].vars.forEach(v=>allowedVars.add(v));
+    }
+    if(!String(r.template||"").trim()||String(r.template).length>4000) return `Báo cáo "${r.name}": form báo cáo trống hoặc quá dài`;
+    for(const m of String(r.template).matchAll(/\{([a-z0-9_]+)\}/g)) if(!allowedVars.has(m[1])) return `Báo cáo "${r.name}": biến {${m[1]}} không thuộc chỉ số đã chọn`;
+  }
+  return "";
+}
+async function computeMetrics(sb:any, metrics:any[]){
+  const nowVn=vnNow(); const today=vnDateStr(nowVn);
+  const dayStart=`${today}T00:00:00+07:00`; const dayEnd=`${today}T23:59:59+07:00`;
+  const vars:Record<string,string>={}; let allEmpty=true;
+  const cap=(lines:string[])=>{ const out=lines.slice(0,100); if(lines.length>100) out.push(`... và ${lines.length-100} đơn nữa`); return out.length?out.join("\n"):"Không có đơn nào."; };
+  let printedCache:any[]|null=null;
+  const printed=async()=>{ if(!printedCache) printedCache=await fetchAll(sb,"orders","id,status,sale_channel,order_value,created_by_name,private_description",(q:any)=>q.gte("printed_at",dayStart).lte("printed_at",dayEnd)); return printedCache; };
+  for(const m of metrics){
+    const th=Number(m.thresholdDays)||1;
+    if(m.key==="packed_today"){ const p=await printed(); const nonAdmin=await fetchAll(sb,"orders","id",(q:any)=>q.gte("packed_at",dayStart).lte("packed_at",dayEnd).neq("sale_channel",1)); const n=nonAdmin.length+p.filter((o:any)=>Number(o.sale_channel)===1&&[40,43,59,60,61,71,72,74].includes(Number(o.status))).length; vars.da_dong_goi=String(n); if(n)allEmpty=false; }
+    else if(m.key==="not_packed"){ const p=await printed(); const n=p.filter((o:any)=>![40,43,59,60,61,71,72,74,58,63,64].includes(Number(o.status))).length; vars.chua_dong=String(n); if(n)allEmpty=false; }
+    else if(m.key==="cancelled_today"){ const p=await printed(); const n=p.filter((o:any)=>[58,63,64].includes(Number(o.status))).length; vars.da_huy=String(n); if(n)allEmpty=false; }
+    else if(m.key==="printed_today"){ const p=await printed(); vars.da_in=String(p.length); if(p.length)allEmpty=false; }
+    else if(m.key==="revenue_today"){ const rows=await fetchAll(sb,"orders","id,status,sale_channel,order_value,private_description",(q:any)=>q.gte("created_at",dayStart).lte("created_at",dayEnd).eq("sale_channel",1)); const mine=rows.filter((o:any)=>![58,63,64].includes(Number(o.status))&&!/copy tu don/i.test(normText(String(o.private_description||"")))); const total=mine.reduce((s:number,o:any)=>s+(Number(o.order_value)||0),0); vars.doanh_so_hom_nay=total.toLocaleString("vi-VN")+" đ"; if(total)allEmpty=false; }
+    else if(m.key==="printable"){ let c:any={}; try{ const r=await fetch(`${Deno.env.get("SUPABASE_URL")}/functions/v1/nhanh-order-actions`,{method:"POST",headers:{apikey:Deno.env.get("SUPABASE_ANON_KEY")||"",Authorization:`Bearer ${Deno.env.get("SUPABASE_ANON_KEY")||""}`,"Content-Type":"application/json"},body:JSON.stringify({action:"previewPrintRequest",secret:Deno.env.get("PRINT_REQUEST_SECRET")||"",channel:"both",limit:null,carrier:null,untilDate:null})}); const p=await r.json().catch(()=>null); if(p?.success)c=p.counts||{}; }catch{} vars.du_hang_shopee=String(Number(c.shopee)||0); vars.du_hang_tiktok=String(Number(c.tiktok)||0); vars.du_hang_tong=String(Number(c.total)||0); if(Number(c.total))allEmpty=false; }
+    else if(m.key==="overdue"){
+      const orders=await fetchAll(sb,"orders","id,created_at,carrier_code,status,sale_channel,ecom_order_id,printed_at",(q:any)=>q.gte("printed_at",dayStart).lte("printed_at",dayEnd));
+      const confMap:Record<string,string>={}; const ids=orders.map((o:any)=>o.id);
+      for(let i=0;i<ids.length;i+=200){ const {data:hist}=await sb.from("order_histories").select("order_id,created_at").in("order_id",ids.slice(i,i+200)).in("status_new",[56,57]).order("created_at",{ascending:true}); (hist||[]).forEach((h:any)=>{ if(!confMap[String(h.order_id)])confMap[String(h.order_id)]=h.created_at; }); }
+      orders.forEach((o:any)=>{ if(confMap[String(o.id)])o.confirmed_at=confMap[String(o.id)]; });
+      const red=orders.filter((o:any)=>![40,43,59,60,61,71,72,74,58,63,64].includes(Number(o.status))&&isWarning(o,nowVn));
+      vars.so_qua_han=String(red.length); vars.danh_sach_qua_han=cap(red.map((o:any)=>`- ${displayId(o)}${o.carrier_code?` | ${o.carrier_code}`:""}`)); if(red.length)allEmpty=false;
+    }
+    else if(m.key==="stale"){
+      const cutoff=new Date(Date.now()-th*24*3600*1000).toISOString();
+      const dates=await fetchAll(sb,"orders_printabledate","order_id,printable_date",(q:any)=>q.lt("printable_date",cutoff));
+      const ids=dates.map((d:any)=>String(d.order_id)); const orders:any[]=[];
+      for(let i=0;i<ids.length;i+=200){ const {data,error}=await sb.from("orders").select("id,carrier_code,status,sale_channel,ecom_order_id").in("id",ids.slice(i,i+200)); if(error)throw error; orders.push(...(data||[])); }
+      const stale=orders.filter((o:any)=>o.carrier_code&&[54,55,56,57,42].includes(Number(o.status)));
+      vars.so_du_hang_qua_han=String(stale.length); vars.danh_sach_du_hang=cap(stale.map((o:any)=>`- ${displayId(o)} | ${o.carrier_code}`)); if(stale.length)allEmpty=false;
+    }
+    else if(m.key==="tonthang"){
+      const cutoffMs=Date.now()-th*24*3600*1000;
+      const dates=await fetchAll(sb,"orders_printabledate","order_id,printable_date",(q:any)=>q);
+      const ids=dates.map((d:any)=>String(d.order_id)); const orders:any[]=[];
+      for(let i=0;i<ids.length;i+=200){ const {data,error}=await sb.from("orders").select("id,created_at,carrier_code,status,sale_channel,ecom_order_id,description,private_description").in("id",ids.slice(i,i+200)).lt("created_at",new Date(cutoffMs).toISOString()); if(error)throw error; orders.push(...(data||[])); }
+      let muted:string[]=[]; try{ muted=JSON.parse((await getSecret(sb,"zalo_tonthang_muted"))||"[]").map(String); }catch{}
+      const excluded=[40,43,57,58,59,60,61,63,64,68,71,72,73,74];
+      const list=orders.filter((o:any)=>{ if(muted.includes(String(o.id)))return false; if(excluded.includes(Number(o.status)))return false; const note=`${o.private_description||""} ${o.description||""}`; if(/đổi/i.test(note)||/\bdoi\b/i.test(note))return false; if(/SPX[A-Za-z0-9]+/i.test(note))return false; return true; }).sort((a:any,b:any)=>new Date(a.created_at).getTime()-new Date(b.created_at).getTime());
+      vars.so_ton_thang=String(list.length); vars.danh_sach_ton_thang=cap(list.map((o:any)=>`- ${displayId(o)} | ${Math.floor((Date.now()-new Date(o.created_at).getTime())/86400000)} ngày${o.carrier_code?` | ${o.carrier_code}`:""}`)); if(list.length)allEmpty=false;
+    }
+    else if(m.key==="thieu_hang"){
+      const ar=await fetch(`${Deno.env.get("SUPABASE_URL")}/functions/v1/wms-allocation`,{method:"POST",headers:{Authorization:`Bearer ${Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")}`,"Content-Type":"application/json"},body:"{}"});
+      const alloc=await ar.json().catch(()=>null); const cutoff=Date.now()-th*24*3600*1000; const agg=new Map<string,{missing:number,orders:number}>();
+      for(const o of [...(alloc?.holding||[]),...(alloc?.outOfStock||[])]){ if(new Date(o.created_at).getTime()>cutoff)continue; for(const i of (o.debug_shortItems||[])){ const c=agg.get(i.name)||{missing:0,orders:0}; c.missing+=Number(i.missing)||0; c.orders++; agg.set(i.name,c); } }
+      const sorted=[...agg.entries()].sort((a,b)=>b[1].missing-a[1].missing).slice(0,20);
+      vars.so_thieu_hang=String(sorted.length); vars.danh_sach_thieu_hang=sorted.length?sorted.map(([n,v])=>`- ${n}: thiếu ${v.missing}, ${v.orders} đơn chờ`).join("\n"):"Không có đơn nào còn thiếu hàng."; if(sorted.length)allEmpty=false;
+    }
+    else if(m.key==="packed_waiting_pickup"){
+      const rows=await fetchAll(sb,"orders","id,sale_channel,ecom_order_id,carrier_code,packed_at,created_at",(q:any)=>q.eq("status",40).in("sale_channel",[42,48]));
+      rows.sort((a:any,b:any)=>new Date(a.packed_at||a.created_at).getTime()-new Date(b.packed_at||b.created_at).getTime());
+      const sh=rows.filter((o:any)=>Number(o.sale_channel)===42).length; const tt=rows.length-sh;
+      vars.so_cho_lay=String(rows.length); vars.cho_lay_shopee=String(sh); vars.cho_lay_tiktok=String(tt);
+      vars.danh_sach_cho_lay=rows.length?rows.slice(0,30).map((o:any)=>`- ${displayId(o)} | ${Number(o.sale_channel)===42?"Shopee":"TikTok"}${o.carrier_code?` | ${o.carrier_code}`:""}`).join("\n")+(rows.length>30?`\n... và ${rows.length-30} đơn nữa`:""):"Không có đơn nào chờ lấy.";
+      if(rows.length>20)allEmpty=false; // chi gui khi tren 20
+    }
+    else if(m.key==="size_break"||m.key==="slow_sellers"){
+      const since=new Date(Date.now()-7*86400000).toISOString();
+      const ords=await fetchAll(sb,"orders","id,status",(q:any)=>q.gte("created_at",since));
+      const valid=new Set(ords.filter((o:any)=>![58,63,64].includes(Number(o.status))).map((o:any)=>String(o.id)));
+      const sold=new Map<string,number>(); const soldName=new Map<string,string>();
+      const ids=[...valid];
+      for(let i=0;i<ids.length;i+=200){ const {data}=await sb.from("order_products").select("product_name,quantity").in("order_id",ids.slice(i,i+200)); for(const pr of (data||[])){ const n=String(pr.product_name||"").trim(); if(!n)continue; sold.set(n,(sold.get(n)||0)+(Number(pr.quantity)||0)); } }
+      const inv=await fetchAll(sb,"product_inventories","product_name,on_hand,brand",(q:any)=>q);
+      const invMap=new Map<string,number>(); inv.forEach((r:any)=>invMap.set(String(r.product_name||"").trim(),Number(r.on_hand)||0));
+      if(m.key==="size_break"){
+        // Ban chay 7 ngay (>=7) ma ton thap (<=5 hoac duoi 3 ngay ban) theo tung size.
+        const alerts=[...sold.entries()].filter(([n,q])=>q>=7).map(([n,q])=>({n,q,stock:invMap.get(n)??0})).filter(x=>x.stock<=5||x.stock< x.q/7*3).sort((a,b)=>a.stock-b.stock||b.q-a.q).slice(0,30);
+        vars.so_gay_size=String(alerts.length);
+        vars.danh_sach_gay_size=alerts.length?alerts.map(x=>`- ${x.n}: bán ${x.q}/7 ngày, tồn ${x.stock}`).join("\n"):"Không có size nào sắp gãy.";
+        if(alerts.length)allEmpty=false;
+      } else {
+        // Gom theo ma goc (bo mau/size cuoi), ban it nhat ma con ton.
+        const baseOf=(n:string)=>{ const parts=n.split(" - "); return parts.length>=2?parts.slice(0,-1).join(" - ").trim():n; };
+        const agg=new Map<string,{sold:number,stock:number}>();
+        inv.forEach((r:any)=>{ const n=String(r.product_name||"").trim(); if(!n||/lunara/i.test(String(r.brand||"")))return; const b=baseOf(n); const c=agg.get(b)||{sold:0,stock:0}; c.stock+=Number(r.on_hand)||0; agg.set(b,c); });
+        sold.forEach((q,n)=>{ const b=baseOf(n); const c=agg.get(b); if(c)c.sold+=q; });
+        const slow=[...agg.entries()].filter(([,v])=>v.stock>0).sort((a,b)=>a[1].sold-b[1].sold||b[1].stock-a[1].stock).slice(0,20);
+        vars.danh_sach_ban_cham=slow.length?slow.map(([n,v],i)=>`${i+1}. ${n}: bán ${v.sold}/7 ngày, tồn ${v.stock}`).join("\n"):"Không có dữ liệu.";
+        if(slow.length)allEmpty=false;
+      }
+    }
+    else if(m.key==="muse_pending"){
+      let queue:any[]=[]; try{ queue=JSON.parse((await getSecret(sb,"zalo_muse_queue"))||"[]"); }catch{}
+      const stale=queue.filter((q:any)=>(q.status==="pending"||q.status==="confirmed"||q.status==="awaiting_confirm")&&Date.now()-new Date(q.createdAt).getTime()>4*3600000);
+      vars.so_viec_treo=String(stale.length);
+      vars.danh_sach_viec_treo=stale.length?stale.map((q:any)=>`- ${q.code||q.id}: ${String(q.text||"").slice(0,120)} (${q.askerName||""}, ${Math.floor((Date.now()-new Date(q.createdAt).getTime())/3600000)} giờ)`).join("\n"):"Không có việc nào treo.";
+      if(stale.length)allEmpty=false;
+    }
+  }
+  return {vars,allEmpty};
+}
+async function renderReport(sb:any, r:any){
+  const nowVn=vnNow();
+  const {vars,allEmpty}=await computeMetrics(sb,r.metrics||[]);
+  vars.ten_bao_cao=String(r.name||""); vars.ngay=vnDateStr(nowVn); vars.gio=`${String(nowVn.getUTCHours()).padStart(2,"0")}:${String(nowVn.getUTCMinutes()).padStart(2,"0")}`;
+  const text=String(r.template||"").replace(/\{([a-z0-9_]+)\}/g,(_:string,k:string)=>vars[k]??"");
+  return {text,allEmpty,vars};
+}
+async function sendChunked(token:string,chatId:string,text:string){
+  const chunks:string[]=[]; let cur="";
+  for(const line of text.split("\n")){ if(cur.length+line.length+1>1900&&cur){chunks.push(cur);cur="";} cur+= (cur?"\n":"")+line; }
+  if(cur)chunks.push(cur);
+  for(const c of chunks) await sendZalo(token,chatId,c);
+  return chunks.length;
+}
+async function dispatchReports(sb:any){
+  const store=await getReportStore(sb);
+  const token=await getSecret(sb,"zalo_bot_token"); const defaultGroup=await getSecret(sb,"zalo_group_chat_id");
+  const nowVn=vnNow(); const today=vnDateStr(nowVn);
+  const dow=nowVn.getUTCDay()===0?7:nowVn.getUTCDay();
+  const nowMin=nowVn.getUTCHours()*60+nowVn.getUTCMinutes();
+  const results:any[]=[];
+  // Don dep dau chong trung cu hon 3 ngay
+  for(const k of Object.keys(store.sent)) if(k.split("|")[1]<vnDateStr(new Date(nowVn.getTime()-3*86400000))) delete store.sent[k];
+  for(const r of store.reports){
+    if(!r.enabled||!(r.days||[]).map(Number).includes(dow)) continue;
+    for(const t of r.times||[]){
+      const [h,mi]=t.split(":").map(Number); const diff=nowMin-(h*60+mi);
+      const key=`${r.id}|${today}|${t}`;
+      if(diff<0||store.sent[key]) continue;
+      if(diff>15){ if(diff<=60&&r.lastRunStatus!==`Lỡ mốc ${t} ${today}`){ r.lastRunStatus=`Lỡ mốc ${t} ${today}`; r.lastRunAt=new Date().toISOString(); } continue; }
+      store.sent[key]=new Date().toISOString(); await saveReportStore(sb,store); // ghi dau truoc khi gui, chong trung
+      try{
+        if(!token) throw new Error("Chưa cài mã bot Zalo");
+        const chatId=r.groupChatId||defaultGroup;
+        if(!chatId) throw new Error("Chưa gán nhóm và chưa có nhóm mặc định");
+        const {text,allEmpty}=await renderReport(sb,r);
+        if(r.silentWhenEmpty&&allEmpty){ r.lastRunStatus=`Đã bỏ qua ${t} ${today} (không có dữ liệu)`; results.push({id:r.id,time:t,skipped:true}); }
+        else { const n=await sendChunked(token,chatId,text); r.lastRunStatus=`Đã gửi ${t} ${today} (${n} tin)`; results.push({id:r.id,time:t,messages:n}); }
+      }catch(e){ r.lastRunStatus=`Lỗi ${t} ${today}: ${String((e as Error).message||e)}`; results.push({id:r.id,time:t,error:String((e as Error).message||e)}); }
+      r.lastRunAt=new Date().toISOString();
+      await saveReportStore(sb,store);
+    }
+  }
+  await saveReportStore(sb,store);
+  return results;
+}
 serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
   const sb = admin();
@@ -447,10 +654,39 @@ serve(async (req) => {
       if (chat?.id && chat.chat_type === "GROUP") {
         const existingGroup = await getSecret(sb, "zalo_group_chat_id");
         const pending = await getSecret(sb, "zalo_group_pending");
-        if (!existingGroup || pending === "1") {
+        let canSetGroup = !existingGroup;
+        if (pending === "1") { const st0 = await getBotSettings(sb); const ow0 = await getSecret(sb, "zalo_owner_id"); const f0 = String(msg.from?.id || ""); canSetGroup = (!!ow0 && ow0 === f0) || (st0.allowedUsers || []).includes(f0); }
+        if (canSetGroup) {
           await setSecret(sb, "zalo_group_chat_id", String(chat.id));
           if (pending === "1") await setSecret(sb, "zalo_group_pending", "0");
         }
+      }
+      // Gan nhom cho bao cao: tick nhieu bao cao, tag bot 1 lan gan tat ca.
+      // Chi chu bot/nguoi duoc cap quyen, han 10 phut, bot thong bao trong nhom.
+      if (chat?.id && chat.chat_type === "GROUP") {
+        try {
+          const store = await getReportStore(sb);
+          const pend = store.pendingAssign;
+          if (pend && Array.isArray(pend.reportIds) && pend.reportIds.length) {
+            if (Date.now() > Number(pend.expiresAt || 0)) { store.pendingAssign = null; await saveReportStore(sb, store); }
+            else {
+              const settings0 = await getBotSettings(sb);
+              const owner0 = await getSecret(sb, "zalo_owner_id");
+              const from0 = String(msg.from?.id || "");
+              const allowed0 = (!!owner0 && owner0 === from0) || (settings0.allowedUsers || []).includes(from0);
+              if (allowed0) {
+                const groupName = String(chat.title || chat.name || "nhóm này");
+                const assigned: string[] = [];
+                for (const r of store.reports) if (pend.reportIds.includes(String(r.id))) { r.groupChatId = String(chat.id); r.groupName = groupName; assigned.push(r.name); }
+                store.pendingAssign = null;
+                await saveReportStore(sb, store);
+                const token0 = await getSecret(sb, "zalo_bot_token");
+                if (token0 && assigned.length) await sendZalo(token0, String(chat.id), `Đã gán nhóm này nhận các báo cáo sau:\n${assigned.map((n) => "- " + n).join("\n")}`);
+                return json({ ok: true, assigned });
+              }
+            }
+          }
+        } catch {}
       }
       const text = String(msg.text || "").trim();
       const botSettings = await getBotSettings(sb);
@@ -474,7 +710,7 @@ serve(async (req) => {
           const dateOk = (t: string) => { const m = (t || "").match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/); if (!m) return false; const d = new Date(Date.UTC(+m[3], +m[2] - 1, +m[1])); return d.getUTCDate() === +m[1] && d.getUTCMonth() === +m[2] - 1; };
           const carriers = ["spx","ghn","jt","j&t","ghtk","vtp","best","ninja","spx express","jt express","best express","giaohangnhanh","giaohangtietkiem","viettel"];
           switch (c) {
-            case "check": case "checkdon": case "checkhang": case "khongnhac": case "nhaclai":
+            case "check": case "checkdon": case "checkhang": case "khongnhac": case "nhaclai": case "t":
               return args.length === 1 && codeOk(args[0]);
             case "help": case "thieuhang": case "toilachu": case "xacnhan": case "huy":
               return args.length === 0;
@@ -511,7 +747,7 @@ serve(async (req) => {
         const asker = address ? `${address} ơi, ` : "";
         const reply = (t: string) => sendZalo(token, String(chat.id), asker + (asker ? t.charAt(0).toLowerCase() + t.slice(1) : t));
         const fromId = String(msg.from?.id || "");
-        const knownCmds = ["check","checkhang","kiemtra","help","baocao","thieuhang","block","unblock","toilachu","checkdoanhso","xacnhan","huy","khongnhac","nhaclai"];
+        const knownCmds = ["check","checkhang","kiemtra","help","baocao","thieuhang","block","unblock","toilachu","checkdoanhso","xacnhan","huy","khongnhac","nhaclai","t"];
         if (fromId && askerName) {
           try {
             const users = JSON.parse((await getSecret(sb, "zalo_users")) || "{}");
@@ -540,9 +776,12 @@ serve(async (req) => {
                 else {
                   let queue: any[] = [];
                   try { queue = JSON.parse((await getSecret(sb, "zalo_muse_queue")) || "[]"); if (!Array.isArray(queue)) queue = []; } catch { queue = []; }
-                  queue.push({ id: crypto.randomUUID(), askerName, askerId: fromId, chatId: String(chat.id), text: intent.content, createdAt: new Date().toISOString(), status: "pending" });
+                  const seq = Number(await getSecret(sb, "zalo_muse_seq") || "100") + 1;
+                  await setSecret(sb, "zalo_muse_seq", String(seq));
+                  const code = "S" + seq;
+                  queue.push({ id: crypto.randomUUID(), code, askerName, askerId: fromId, chatId: String(chat.id), text: intent.content, createdAt: new Date().toISOString(), status: "pending" });
                   await setSecret(sb, "zalo_muse_queue", JSON.stringify(queue.slice(-200)));
-                  await sendZalo(token, String(chat.id), intent.confirm.slice(0, 500));
+                  await sendZalo(token, String(chat.id), (intent.confirm.slice(0, 450) + ` (mã việc ${code})`).slice(0, 500));
                 }
               }
             }
@@ -596,13 +835,13 @@ serve(async (req) => {
               else if (cmd === "huy") {
                 await setSecret(sb, "zalo_muse_queue", JSON.stringify(queue.filter((q:any) => String(q.id) !== String(awaiting.id))));
                 const cancels = ["dạ em hủy yêu cầu đó rồi ạ, không thực hiện nữa đâu ạ", "dạ vâng, em bỏ yêu cầu đang chờ xác nhận rồi ạ", "em đã hủy rồi ạ, anh yên tâm nhé"];
-                await reply(cancels[Math.floor(Math.random() * cancels.length)]);
+                await reply(cancels[Math.floor(Math.random() * cancels.length)] + (awaiting.code ? ` (mã việc ${awaiting.code})` : ""));
               } else {
                 awaiting.status = "confirmed";
                 awaiting.confirmedAt = new Date().toISOString();
                 await setSecret(sb, "zalo_muse_queue", JSON.stringify(queue));
                 const confirms = ["dạ em ghi nhận xác nhận rồi ạ, em báo anh Muse tiến hành ngay ạ", "dạ vâng ạ, anh Muse sẽ làm luôn, xong em báo lại ạ", "em nhận xác nhận rồi ạ, anh chờ em xíu nhé"];
-                await reply(confirms[Math.floor(Math.random() * confirms.length)]);
+                await reply(confirms[Math.floor(Math.random() * confirms.length)] + (awaiting.code ? ` (mã việc ${awaiting.code})` : ""));
               }
             }
             else if (cmd === "huy") { await setSecret(sb, "zalo_pending_action", "null"); await reply("Đã hủy thao tác"); }
@@ -672,7 +911,7 @@ serve(async (req) => {
             }
           } else if (false) {
           }
-          if (!isBlocked && ["check","checkhang","kiemtra","baocao","thieuhang","checkdoanhso"].includes(cmd)) {
+          if (!isBlocked && ["check","checkhang","kiemtra","baocao","thieuhang","checkdoanhso","t"].includes(cmd)) {
             const pingTyping = () => { fetch(`https://bot-api.zaloplatforms.com/bot${token}/sendChatAction`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ chat_id: String(chat.id), action: "typing" }) }).catch(() => {}); };
             pingTyping();
             typingTimer = setInterval(pingTyping, 4000);
@@ -705,6 +944,31 @@ serve(async (req) => {
                 }).map((pr: any) => `${pr.product_name} x${pr.quantity}`);
                 await reply(`Đơn ${displayId(o)} đã có:\n${lines.length ? lines.join("\n") : "Chưa có sản phẩm nào đủ hàng"}`);
               }
+            }
+          } else if (!isBlocked && cmd === "t") {
+            const code = parts[1] || "";
+            const inv = await fetchAll(sb, "product_inventories", "product_name,on_hand,location_code", (q:any)=>q.ilike("product_name", `%${code}%`));
+            const rows = inv.filter((r:any)=>String(r.product_name||"").split(/\s+/).includes(code));
+            if (!rows.length) await reply(`Không tìm thấy sản phẩm mã ${code} trong tồn kho`);
+            else {
+              // Ten dang "MAU ... - Mau - Size" hoac "TEN 831 - Mau - S"
+              const byColor = new Map<string, Map<string, number>>();
+              const sizes = new Set<string>(); let base = "";
+              for (const r of rows) {
+                const name = String(r.product_name||"").trim();
+                const seg = name.split(" - ").map((x:string)=>x.trim());
+                const size = seg.length>=2 && /^[SMLX]{1,3}$/i.test(seg[seg.length-1]) ? seg[seg.length-1].toUpperCase() : "-";
+                const color = seg.length>=3 ? seg[seg.length-2] : (seg.length===2 ? seg[0] : name);
+                if (!base) base = seg.length>=3 ? seg.slice(0,-2).join(" - ") : seg[0];
+                sizes.add(size);
+                if (!byColor.has(color)) byColor.set(color, new Map());
+                byColor.get(color)!.set(size, (byColor.get(color)!.get(size)||0) + (Number(r.on_hand)||0));
+              }
+              const sizeOrder = ["XS","S","M","L","XL","XXL","-"];
+              const cols = [...sizes].sort((a,b)=>sizeOrder.indexOf(a)-sizeOrder.indexOf(b));
+              const lines = [`Tồn ${base} (màu x size):`, `Màu | ${cols.join(" | ")}`];
+              for (const [color, m] of byColor) lines.push(`${color} | ${cols.map(c=>String(m.get(c)??0)).join(" | ")}`);
+              await reply(lines.join("\n"));
             }
           } else if (!isBlocked && cmd === "checkhang") {
             const code = parts[1] || "";
@@ -773,6 +1037,7 @@ serve(async (req) => {
               "Các lệnh của bot (nhắc tên bot rồi gõ lệnh):",
               "check <mã đơn> - sản phẩm đủ hàng của đơn",
               "checkhang <mã hàng> - hàng đặt/đã về/chưa về từ sheet, vd checkhang 685",
+              "t <mã sản phẩm> - bảng tồn màu x size, vd t 831",
               "kiemtra [ĐVVC] [ngày] - đếm đơn đủ hàng để in",
               "baocao quahan|duhang|tongket|tonthang - gọi báo cáo ngay",
               "thieuhang - sản phẩm của đơn quá 15 ngày vẫn thiếu hàng",
@@ -828,6 +1093,12 @@ serve(async (req) => {
         finally { if (typingTimer !== undefined) clearInterval(typingTimer); }
       }
       return json({ ok: true });
+    }
+    if (action === "report_dispatch") {
+      const st = await getBotSettings(sb);
+      if (!st.enabled) return json({ success: true, skipped: true });
+      if (!Deno.env.get("CRON_SECRET") || req.headers.get("x-cron-secret") !== Deno.env.get("CRON_SECRET")) return json({ success: false, message: "Không có quyền" }, 401);
+      return json({ success: true, results: await dispatchReports(sb) });
     }
     if (action === "report") {
       const st = await getBotSettings(sb);
@@ -904,11 +1175,55 @@ serve(async (req) => {
       if (replyText) {
         const token = await getSecret(sb, "zalo_bot_token");
         if (!token) return json({ success: false, message: "Chưa cài mã bot" }, 400);
-        await sendZalo(token, String(item.chatId), replyText);
+        await sendZalo(token, String(item.chatId), item.code && !replyText.includes(item.code) ? `[${item.code}] ${replyText}` : replyText);
       }
       await setSecret(sb, "zalo_muse_queue", JSON.stringify(queue.filter((q:any) => String(q.id) !== String(item.id))));
       return json({ success: true, item });
     }
+    if (action === "reports_get") {
+      const store = await getReportStore(sb);
+      return json({ success: true, reports: store.reports, pendingAssign: store.pendingAssign, catalog: METRIC_CATALOG, sources: REPORT_SOURCES });
+    }
+    if (action === "reports_save") {
+      const err = validateReports(body.reports);
+      if (err) return json({ success: false, message: err }, 400);
+      if ((body.reports || []).some((r:any) => (r.metrics||[]).some((m:any)=>m.key==="revenue_today")) && userData.user.email !== OWNER) return json({ success:false, message:"Chỉ số doanh số hôm nay chỉ Owner bật được" }, 403);
+      const store = await getReportStore(sb);
+      const oldById: Record<string,any> = {}; store.reports.forEach((r:any)=>oldById[String(r.id)]=r);
+      store.reports = body.reports.map((r:any)=>({ ...r, groupChatId: oldById[String(r.id)]?.groupChatId ?? r.groupChatId ?? "", groupName: oldById[String(r.id)]?.groupName ?? r.groupName ?? "", lastRunAt: oldById[String(r.id)]?.lastRunAt || "", lastRunStatus: oldById[String(r.id)]?.lastRunStatus || "" }));
+      await saveReportStore(sb, store);
+      return json({ success: true, reports: store.reports });
+    }
+    if (action === "reports_preview") {
+      const err = validateReports([body.report]);
+      if (err) return json({ success: false, message: err }, 400);
+      const { text, allEmpty } = await renderReport(sb, body.report);
+      return json({ success: true, text, allEmpty });
+    }
+    if (action === "reports_send_test") {
+      const store = await getReportStore(sb);
+      const r = store.reports.find((x:any)=>String(x.id)===String(body.id||"")) || body.report;
+      if (!r) return json({ success:false, message:"Không tìm thấy báo cáo" },404);
+      const err = validateReports([r]); if (err) return json({ success:false, message:err },400);
+      const token = await getSecret(sb,"zalo_bot_token"); const chatId = r.groupChatId || await getSecret(sb,"zalo_group_chat_id");
+      if (!token) return json({ success:false, message:"Chưa cài mã bot" },400);
+      if (!chatId) return json({ success:false, message:"Báo cáo chưa gán nhóm và chưa có nhóm mặc định" },400);
+      const { text } = await renderReport(sb, r);
+      await sendChunked(token, chatId, "[Tin thử] " + text);
+      return json({ success:true, message:"Đã gửi tin thử vào nhóm của báo cáo" });
+    }
+    if (action === "reports_assign_start") {
+      const ids = (body.ids||[]).map(String).filter(Boolean);
+      if (!ids.length) return json({ success:false, message:"Tick chọn ít nhất một báo cáo trước" },400);
+      const store = await getReportStore(sb);
+      const names = store.reports.filter((r:any)=>ids.includes(String(r.id))).map((r:any)=>r.name);
+      if (!names.length) return json({ success:false, message:"Không tìm thấy báo cáo đã chọn" },404);
+      store.pendingAssign = { reportIds: ids, expiresAt: Date.now()+10*60*1000, by: userData.user.email };
+      await saveReportStore(sb, store);
+      return json({ success:true, message:`Đang chờ gán nhóm cho ${names.length} báo cáo: ${names.join(", ")}. Nhắc tên bot trong nhóm đích trong vòng 10 phút (chỉ chủ bot/người được cấp quyền tag mới nhận).`, pendingAssign: store.pendingAssign });
+    }
+    if (action === "reports_assign_cancel") { const store=await getReportStore(sb); store.pendingAssign=null; await saveReportStore(sb,store); return json({ success:true, message:"Đã hủy chờ gán nhóm" }); }
+    if (action === "reports_unassign") { const store=await getReportStore(sb); const r=store.reports.find((x:any)=>String(x.id)===String(body.id||"")); if(!r) return json({success:false,message:"Không tìm thấy báo cáo"},404); r.groupChatId=""; r.groupName=""; await saveReportStore(sb,store); return json({ success:true, reports: store.reports, message:"Đã gỡ gán, báo cáo quay về nhóm mặc định" }); }
     if (action === "send_report") return json({ success:true, ...(await report(sb, body.type)) });
     return json({ success:false, message:"Hành động không hợp lệ" },400);
   } catch (e) { return json({ success:false, message: String((e as Error).message || e) }, 500); }
