@@ -389,7 +389,11 @@ serve(async (req) => {
         const cmdIdx = allParts.findIndex((w) => ["check","checkdon","checkhang","kiemtra","help","baocao","thieuhang","block","unblock","toilachu","checkdoanhso","xacnhan","huy","khongnhac","nhaclai","muse","/check","/kiemtra","/help"].includes(w.toLowerCase()));
         const parts = cmdIdx >= 0 ? allParts.slice(cmdIdx) : allParts;
         const cmdRaw = (parts[0] || "").toLowerCase().replace(/^\//, "");
-        const cmd = cmdRaw === "checkdon" ? "check" : cmdRaw;
+        let cmd = cmdRaw === "checkdon" ? "check" : cmdRaw;
+        if (cmd === "muse" && cmdIdx > 0) {
+          const prefix = allParts.slice(0, cmdIdx).join(" ").toLowerCase();
+          if (!/bot|wms|announcement|@/.test(prefix)) cmd = "";
+        }
         const askerName = String(msg.from?.display_name || "").trim();
         const xungHo = String(botSettings.xungHo?.[String(msg.from?.id || "")] || "").trim();
         const shortName = askerName.split(/\s+/).pop() || askerName;
@@ -493,7 +497,8 @@ serve(async (req) => {
                 try { queue = JSON.parse((await getSecret(sb, "zalo_muse_queue")) || "[]"); if (!Array.isArray(queue)) queue = []; } catch { queue = []; }
                 queue.push({ id: crypto.randomUUID(), askerName, askerId: fromId, chatId: String(chat.id), text: content, createdAt: new Date().toISOString(), status: "pending" });
                 await setSecret(sb, "zalo_muse_queue", JSON.stringify(queue.slice(-200)));
-                await sendZalo(token, String(chat.id), `${address ? address + " ơi, " : ""}dạ, em đã báo anh Muse ạ, anh chờ xíu nhé ạ`);
+                const confirms = ["dạ, em đã báo anh Muse ạ, anh chờ xíu nhé ạ", "dạ em nhắn anh Muse rồi ạ, anh đợi em chút nhé", "em chuyển lời cho anh Muse rồi ạ, có kết quả em báo ngay ạ", "dạ, anh Muse nhận được rồi ạ, anh chờ em một lát nhé", "em báo rồi ạ, anh Muse đang xem, anh đợi xíu ạ"];
+                await sendZalo(token, String(chat.id), `${address ? address + " ơi, " : ""}${confirms[Math.floor(Math.random() * confirms.length)]}`);
               }
             }
           } else if (cmd === "khongnhac" || cmd === "nhaclai") {
