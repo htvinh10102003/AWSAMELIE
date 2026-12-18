@@ -17,6 +17,15 @@
 // code noi bo.
 // ============================================================================
 
+// Gia tri don sau giam gia (khong ship) = tong totalAmount san pham, ca 2 shape raw.
+function computeOrderValue(raw: any): number {
+  const products = (Array.isArray(raw?.products) && raw.products.length ? raw.products : raw?.data?.products) || [];
+  let total = 0;
+  for (const pr of products) total += Number(pr.totalAmount ?? ((Number(pr.price)||0)*(Number(pr.quantity)||0) - (Number(pr.discount)||0))) || 0;
+  return total;
+}
+
+
 export const SUPER_OWNER_EMAIL = 'contact.hotavinh@gmail.com';
 
 export const ROLE_OWNER = 'owner';
@@ -511,6 +520,7 @@ function buildOrderPayload(order: any) {
     sale_channel: channel.saleChannel || null,
     created_by_name: info.createdBy?.name || info.createdByName || '',
     raw_data: order,
+    order_value: computeOrderValue(order),
     ...(Array.isArray(info.handoverIds) && info.handoverIds.length ? { handover_ids: info.handoverIds.map(String) } : {}),
     ecom_order_id: channel.ecomOrderId || channel.appOrderId || null,
     depot_id: info.depotId || null,

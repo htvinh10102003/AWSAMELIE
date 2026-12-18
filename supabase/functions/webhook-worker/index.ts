@@ -1,6 +1,15 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts"
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
 
+// Gia tri don sau giam gia (khong ship) = tong totalAmount san pham, ca 2 shape raw.
+function computeOrderValue(raw: any): number {
+  const products = (Array.isArray(raw?.products) && raw.products.length ? raw.products : raw?.data?.products) || [];
+  let total = 0;
+  for (const pr of products) total += Number(pr.totalAmount ?? ((Number(pr.price)||0)*(Number(pr.quantity)||0) - (Number(pr.discount)||0))) || 0;
+  return total;
+}
+
+
 // Worker xử lý hộp thư webhook_events (13/12/2026): webhook đơn hàng +
 // sản phẩm được nhanh-webhook lưu nguyên payload vào bảng, worker này
 // lấy dần theo thứ tự nhận và ghi vào orders/order_products/
@@ -71,6 +80,7 @@ async function processOrderEvent(supabase: any, payload: any) {
     is_declared_fee: carrier.declaredFee ? 1 : 0,
     ecom_order_id: ecomOrderId,
     raw_data: payload,
+    order_value: computeOrderValue(payload),
     ...(Array.isArray(info.handoverIds) && info.handoverIds.length ? { handover_ids: info.handoverIds.map(String) } : {}),
   };
 

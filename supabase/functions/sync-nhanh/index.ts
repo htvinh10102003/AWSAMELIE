@@ -1,6 +1,15 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 
+// Gia tri don sau giam gia (khong ship) = tong totalAmount san pham, ca 2 shape raw.
+function computeOrderValue(raw: any): number {
+  const products = (Array.isArray(raw?.products) && raw.products.length ? raw.products : raw?.data?.products) || [];
+  let total = 0;
+  for (const pr of products) total += Number(pr.totalAmount ?? ((Number(pr.price)||0)*(Number(pr.quantity)||0) - (Number(pr.discount)||0))) || 0;
+  return total;
+}
+
+
 // === BEGIN SHARED AUTH (copied from supabase/functions/_shared/auth.ts + permissions.ts — keep in sync, do not hand-edit) ===
 // ============================================================================
 // PHAN QUYEN AWSAMELIE — BAN MIRROR TS CHO EDGE FUNCTIONS.
@@ -567,6 +576,7 @@ serve(async (req) => {
               sale_channel: channel.saleChannel || null,
               created_by_name: info.createdBy?.name || info.createdByName || '',
               raw_data: order,
+              order_value: computeOrderValue(order),
               ...(Array.isArray(info.handoverIds) && info.handoverIds.length ? { handover_ids: info.handoverIds.map(String) } : {}),
               ecom_order_id: channel.ecomOrderId || channel.appOrderId || null,
               depot_id: info.depotId || null,

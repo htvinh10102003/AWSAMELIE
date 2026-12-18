@@ -110,7 +110,7 @@ async function callTool(sb: any, name: string, args: any): Promise<string> {
     const start = `${year}-${String(month).padStart(2,"0")}-01T00:00:00+07:00`;
     const endDate = new Date(Date.UTC(year, month, 1));
     const end = `${endDate.getUTCFullYear()}-${String(endDate.getUTCMonth()+1).padStart(2,"0")}-01T00:00:00+07:00`;
-    const rows = await fetchAll(sb, "orders", "id,status,sale_channel,created_by_name,private_description,products:raw_data->products,products2:raw_data->data->products", (q:any)=>q.gte("created_at",start).lt("created_at",end).eq("sale_channel",1).not("status","in","(58,63,64)"));
+    const rows = await fetchAll(sb, "orders", "id,status,sale_channel,created_by_name,private_description,order_value,products:raw_data->products,products2:raw_data->data->products", (q:any)=>q.gte("created_at",start).lt("created_at",end).eq("sale_channel",1).not("status","in","(58,63,64)"));
     const names = [...new Set(rows.map((r:any)=>String(r.created_by_name||"").trim()).filter(Boolean))];
     const matched = names.filter((n)=>norm(n) === norm(nameArg));
     const partial = matched.length ? matched : names.filter((n)=>norm(n).includes(norm(nameArg)));
@@ -119,7 +119,7 @@ async function callTool(sb: any, name: string, args: any): Promise<string> {
     const emp = partial[0];
     const mine = rows.filter((r:any)=>String(r.created_by_name||"").trim() === emp && Number(r.sale_channel) === 1 && ![58,63,64].includes(Number(r.status)) && !norm(String(r.private_description||"")).includes("copy tu don"));
     let total = 0;
-    for (const r of mine) for (const pr of ((Array.isArray(r.products) && r.products.length ? r.products : r.products2) || [])) total += Number(pr.totalAmount ?? ((Number(pr.price)||0)*(Number(pr.quantity)||0) - (Number(pr.discount)||0))) || 0;
+    for (const r of mine) { if (r.order_value !== null && r.order_value !== undefined) { total += Number(r.order_value) || 0; continue; } for (const pr of ((Array.isArray(r.products) && r.products.length ? r.products : r.products2) || [])) total += Number(pr.totalAmount ?? ((Number(pr.price)||0)*(Number(pr.quantity)||0) - (Number(pr.discount)||0))) || 0; }
     return `Doanh thu T${month}/${year} của ${emp} là ${total.toLocaleString("vi-VN")} đ từ ${mine.length} đơn`;
   }
   if (name === "overdue_orders") {
