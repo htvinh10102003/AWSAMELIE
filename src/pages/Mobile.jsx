@@ -555,7 +555,7 @@ export default function Mobile() {
             for (let from = 0; ; from += 1000) {
                 const { data: rows, error: noLocErr } = await supabase
                     .from('product_inventories')
-                    .select('product_id, product_name, product_code, location_code, on_hand')
+                    .select('product_id, product_name, product_code, location_code, on_hand, brand')
                     .gt('on_hand', 0)
                     .or('location_code.is.null,location_code.eq.')
                     .order('on_hand', { ascending: false })
@@ -565,7 +565,7 @@ export default function Mobile() {
                 if (!rows || rows.length < 1000) break;
             }
             // Lọc thêm phía client cho chắc: bỏ vị trí chỉ toàn khoảng trắng.
-            setNoLocItems(all.filter(p => !String(p.location_code || '').trim() && !/lunara/i.test(String(p.product_name || '')) && !/-\s*[ML]$/i.test(String(p.product_name || '').trim())));
+            setNoLocItems(all.filter(p => !String(p.location_code || '').trim() && !/lunara/i.test(String(p.brand || '')) && !/lunara/i.test(String(p.product_name || '')) && !/-\s*[ML]$/i.test(String(p.product_name || '').trim())));
             setNoLocLoaded(true);
         } catch (err) { setNoLocItems([]); }
         finally { setNoLocLoading(false); }

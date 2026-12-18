@@ -443,6 +443,22 @@ serve(async (req) => {
     const appId = configMap['nhanh_app_id'];
     const bizId = configMap['nhanh_business_id'] || '';
     
+    // Brand map tu Nhanh: /product/list chi co brandId (1 Amelie,
+    // 2 Lunara, 3 Mera), ten brand lay o /product/brand.
+    const brandMap: Record<string, string> = {};
+    if (mode !== 'inventory') {
+      try {
+        const br = await fetch(`https://pos.open.nhanh.vn/v3.0/product/brand?appId=${appId}&businessId=${bizId}`, {
+          method: 'POST',
+          headers: { 'Authorization': accessToken, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ paginator: { limit: 100 } })
+        });
+        const bd = await br.json().catch(() => null);
+        const brands = Array.isArray(bd?.data) ? bd.data : [];
+        brands.forEach((b: any) => { if (b?.id != null) brandMap[String(b.id)] = String(b.name || ''); });
+      } catch (_e) { /* khong lay duoc brand thi de trong, khong hong sync */ }
+    }
+
     let totalSynced = 0;
     let page = 1;
     let nextCursor: any = null; // ⚡️ Dùng để hứng cái Object Next đỏng đảnh của API Inventory
@@ -531,6 +547,7 @@ serve(async (req) => {
               shipping: shippingQty,
               available: Number(prod.inventory?.available || 0),
               on_hand: remainQty - shippingQty,
+              brand: brandMap[String(prod.brandId ?? '')] || null,
               last_synced: new Date().toISOString()
             };
           }).filter(p => p.product_id); 
