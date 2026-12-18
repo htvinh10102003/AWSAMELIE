@@ -52,7 +52,7 @@ async function mcpSecret(sb: any) {
 let sheetCache: { at: number; csv: string } | null = null;
 
 const TOOLS = [
-  { name: "check_order", description: "Tra cứu một đơn theo ID Nhanh, mã đơn sàn hoặc mã vận đơn: trạng thái, hãng, sản phẩm, đủ/thiếu hàng theo phân bổ tồn kho", inputSchema: { type: "object", properties: { code: { type: "string", description: "Mã đơn" } }, required: ["code"] } },
+  { name: "check_order", description: "Tra cứu một đơn theo ID Nhanh, mã đơn sàn hoặc mã vận đơn: trạng thái, hãng, sản phẩm, đủ/thiếu hàng, khách hàng, SĐT, địa chỉ và toàn bộ raw data (info, products, gifts, payment, shippingAddress, carrier, channel)", inputSchema: { type: "object", properties: { code: { type: "string", description: "Mã đơn" } }, required: ["code"] } },
   { name: "check_stock_sheet", description: "Tra sheet theo dõi hàng: số lượng đặt/đã về/chưa về của một mã sản phẩm", inputSchema: { type: "object", properties: { code: { type: "string", description: "Mã số sản phẩm, vd 685" } }, required: ["code"] } },
   { name: "doanh_so", description: "Doanh số tháng của một nhân viên (kênh Admin, loại đơn hủy và đơn copy, giá trị sau giảm giá không gồm phí ship)", inputSchema: { type: "object", properties: { month: { type: "string", description: "Tháng, vd T11 hoặc 11/2026" }, name: { type: "string", description: "Tên nhân viên tạo đơn" } }, required: ["month", "name"] } },
   { name: "overdue_orders", description: "Danh sách đơn quá hạn cần đi gấp hôm nay (tính từ giờ xác nhận)", inputSchema: { type: "object", properties: {} } },
@@ -68,7 +68,7 @@ async function callTool(sb: any, name: string, args: any): Promise<string> {
   const dayStart = `${today}T00:00:00+07:00`; const dayEnd = `${today}T23:59:59+07:00`;
   if (name === "check_order") {
     const code = String(args?.code || "").trim().replace(/[,()"]/g, "");
-    const { data: rows } = await sb.from("orders").select("id,sale_channel,ecom_order_id,carrier_code,carrier_name,status,packed_at,printed_at,created_by_name,order_products(product_name,quantity)").or(`id.eq.${/^\d+$/.test(code)?code:-1},ecom_order_id.eq.${code},carrier_code.eq.${code}`).limit(1);
+    const { data: rows } = await sb.from("orders").select("id,sale_channel,ecom_order_id,carrier_code,carrier_name,status,packed_at,printed_at,created_by_name,description,private_description,raw_data,order_products(product_name,quantity)").or(`id.eq.${/^\d+$/.test(code)?code:-1},ecom_order_id.eq.${code},carrier_code.eq.${code}`).limit(1);
     const o = rows?.[0];
     if (!o) return `Không tìm thấy đơn ${code}`;
     let shortNames: string[] = [];
@@ -78,7 +78,18 @@ async function callTool(sb: any, name: string, args: any): Promise<string> {
       if (found) shortNames = (found.debug_shortItems||[]).map((i:any)=>`${i.name} thiếu ${i.missing}`);
     } catch {}
     const products = (o.order_products||[]).map((p:any)=>`${p.product_name} x${p.quantity}`).join("; ");
-    return `Đơn ${displayId(o)} (ID Nhanh ${o.id}), trạng thái ${STATUS_NAMES[Number(o.status)]||o.status}, hãng ${o.carrier_name||"chưa có"}, mã vận đơn ${o.carrier_code||"chưa có"}, nhân viên tạo ${o.created_by_name||"không rõ"}, sản phẩm: ${products}. ${shortNames.length?`Đang thiếu: ${shortNames.join("; ")}`:"Đủ hàng theo phân bổ tồn kho"}`;
+    const rawRoot = o.raw_data?.data && typeof o.raw_data.data === "object" ? o.raw_data.data : (o.raw_data || {});
+    const addr = rawRoot.shippingAddress || {};
+    const customer = [addr.name ? `Khách: ${addr.name}` : "", addr.mobile ? `SĐT: ${addr.mobile}` : "", addr.address ? `Địa chỉ: ${addr.address}` : ""].filter(Boolean).join(", ");
+    const sections: Record<string, unknown> = {};
+    for (const k of ["info","products","gifts","payment","shippingAddress","carrier","channel"]) {
+      if (rawRoot[k] !== undefined && rawRoot[k] !== null && !(Array.isArray(rawRoot[k]) && !rawRoot[k].length)) sections[k] = rawRoot[k];
+    }
+    let rawText = "";
+    try { rawText = JSON.stringify(sections); } catch { rawText = ""; }
+    if (rawText.length > 6000) rawText = rawText.slice(0, 6000) + "…(raw_data đã cắt bớt)";
+    const notes = [o.description ? `Ghi chú: ${o.description}` : "", o.private_description ? `Ghi chú nội bộ: ${o.private_description}` : ""].filter(Boolean).join(". ");
+    return `Đơn ${displayId(o)} (ID Nhanh ${o.id}), trạng thái ${STATUS_NAMES[Number(o.status)]||o.status}, hãng ${o.carrier_name||"chưa có"}, mã vận đơn ${o.carrier_code||"chưa có"}, nhân viên tạo ${o.created_by_name||"không rõ"}, sản phẩm: ${products}. ${shortNames.length?`Đang thiếu: ${shortNames.join("; ")}`:"Đủ hàng theo phân bổ tồn kho"}${customer?`. ${customer}`:""}${notes?`. ${notes}`:""}${rawText && rawText !== "{}" ? `\nRaw data đầy đủ của đơn (info, products, gifts, payment, shippingAddress, carrier, channel): ${rawText}` : ""}`;
   }
   if (name === "check_stock_sheet") {
     const code = String(args?.code || "").trim();
