@@ -1208,7 +1208,7 @@ export default function Mobile() {
                         ) : (
                             <div className="flex gap-2">
                                 <div className="relative flex-1">
-                                    <input type="text" value={noLocQuery} onChange={(e) => { setNoLocQuery(e.target.value); setNoLocVisible(50); }} placeholder="Lọc theo tên hoặc mã..." className="w-full pl-10 pr-3 py-3 text-base border border-slate-300 rounded-xl outline-none focus:border-slate-700 bg-white" />
+                                    <input type="text" value={noLocQuery} onChange={(e) => { setNoLocQuery(e.target.value); setNoLocVisible(50); }} placeholder="Lọc theo tên sản phẩm..." className="w-full pl-10 pr-3 py-3 text-base border border-slate-300 rounded-xl outline-none focus:border-slate-700 bg-white" />
                                     <Package className="absolute left-3 top-3.5 text-slate-400" size={18} />
                                 </div>
                                 <button onClick={fetchNoLoc} disabled={noLocLoading} className="px-4 py-3 bg-white border border-slate-300 text-slate-700 rounded-xl text-sm font-bold disabled:opacity-50 flex items-center gap-1.5"><RefreshCw size={16} /> Làm mới</button>
@@ -1266,7 +1266,7 @@ export default function Mobile() {
 
                 {activeTab === 'location' && locMode === 'noloc' && (() => {
                     const q = noLocQuery.trim().toLowerCase();
-                    const filtered = q ? noLocItems.filter(p => String(p.product_name || '').toLowerCase().includes(q) || String(p.product_code || '').toLowerCase().includes(q)) : noLocItems;
+                    const filtered = q ? noLocItems.filter(p => String(p.product_name || '').toLowerCase().includes(q)) : noLocItems;
                     return (
                     <div className="space-y-3">
                         <div className="text-sm font-bold text-slate-700">Có tồn chưa vị trí: {filtered.length} sản phẩm{q ? ` (tổng ${noLocItems.length})` : ''}</div>
