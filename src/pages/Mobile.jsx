@@ -22,6 +22,7 @@ import ChristmasMusic from '../components/ChristmasMusic';
 import { TET_IMG_LANTERN, TET_IMG_SILK, TET_IMG_FRAME } from '../themes/tet-2027/tetImages';
 import { TET_DEFAULTS } from '../lib/tetConfig';
 import PackingOrders from './PackingOrders';
+import { isHandoverWarning, isHandoverWarningBlink, isHandoverWarningAny } from '../lib/overdue';
 
 // Giao diện điện thoại riêng, chỉ xem nhanh và thao tác gọn trên điện thoại.
 // - Đơn in: thẻ đơn chỉ ID, sản phẩm, trạng thái (kèm mã vận đơn nhỏ nếu có
@@ -43,8 +44,8 @@ import PackingOrders from './PackingOrders';
 //   đúng logic máy tính (OrderReconciliation expectedCorrect: đơn in trong
 //   ngày, loại trạng thái đã bàn giao/xong 40/43/59/60/61/71/72/74 và loại
 //   đơn hủy 58/63/64). Nút lọc "chỉ đơn cần đi tránh quá hạn" hiện riêng
-//   đơn viền đỏ (Shopee/TikTok, sáng: tạo hôm qua, chiều: tạo hôm nay trước
-//   14h). Không còn mục Biên bản đối soát (từ PC) — đã bỏ theo yêu cầu, chỉ
+//   đơn viền đỏ (Shopee/TikTok theo thời điểm xác nhận, luật dùng chung
+//   src/lib/overdue.js). Không còn mục Biên bản đối soát (từ PC) — đã bỏ theo yêu cầu, chỉ
 //   hiện ngày hôm nay.
 // - Cài đặt: tài khoản (xem thông tin, đổi mật khẩu, đăng xuất) cho mọi người;
 //   quét Google Sheet cho admin/owner;
@@ -99,53 +100,7 @@ const fmtVnCreated = (iso) => {
     return `${pad2(d.getUTCDate())}/${pad2(d.getUTCMonth() + 1)} ${pad2(d.getUTCHours())}:${pad2(d.getUTCMinutes())}`;
 };
 
-// Cảnh báo viền đỏ cho đơn cần bàn giao lại, theo giờ VN hiện tại:
-// - Buổi sáng (giờ hiện tại < 12h): đơn tạo ngày hôm qua (giờ VN).
-// - Buổi chiều (giờ hiện tại >= 12h, kể cả đúng 12h): đơn tạo hôm nay trước 14h (giờ VN).
-// - Chỉ kênh Shopee (42) và TikTok (48); Admin và các kênh khác bỏ qua.
-// - Chủ nhật không tính: cả ngày chủ nhật không tô đỏ đơn nào; đơn tạo
-//   chủ nhật (sáng lẫn chiều) sẽ đỏ vào sáng thứ 2 liền kề (luật sáng
-//   "tạo hôm qua" vốn không giới hạn giờ nên đã bao hết đơn chủ nhật).
-// Không áp cho danh sách hay ngày khác.
-const isHandoverWarning = (order) => {
-    const ch = String(order?.sale_channel);
-    if (ch !== '42' && ch !== '48') return false;
-    const created = order?.created_at ? toVnDate(order.created_at) : null;
-    if (!created) return false;
-    const nowVn = toVnDate(new Date().toISOString());
-    if (!nowVn) return false;
-    if (nowVn.getUTCDay() === 0) return false;
-    const sameVnDate = (a, b) => a.getUTCFullYear() === b.getUTCFullYear() && a.getUTCMonth() === b.getUTCMonth() && a.getUTCDate() === b.getUTCDate();
-    if (nowVn.getUTCHours() < 12) {
-        const yest = new Date(Date.UTC(nowVn.getUTCFullYear(), nowVn.getUTCMonth(), nowVn.getUTCDate()));
-        yest.setUTCDate(yest.getUTCDate() - 1);
-        return sameVnDate(created, yest);
-    }
-    return sameVnDate(created, nowVn) && created.getUTCHours() < 14;
-};
-// Buổi chiều (>= 12h): đơn từng tô đỏ buổi sáng (tạo ngày hôm qua, giờ
-// VN) vẫn hiện nhưng NHẤP NHÁY đỏ, để phân biệt với đơn tô đỏ buổi
-// chiều (tạo hôm nay trước 14h, viền đỏ đứng yên). Buổi sáng hàm này
-// luôn false — đơn hôm qua lúc đó đang là viền đỏ đứng yên. Chỉ kênh
-// Shopee (42) và TikTok (48); Admin và các kênh khác bỏ qua. Chủ nhật
-// không tính: cả ngày chủ nhật hàm này luôn false.
-const isHandoverWarningBlink = (order) => {
-    const ch = String(order?.sale_channel);
-    if (ch !== '42' && ch !== '48') return false;
-    const created = order?.created_at ? toVnDate(order.created_at) : null;
-    if (!created) return false;
-    const nowVn = toVnDate(new Date().toISOString());
-    if (!nowVn || nowVn.getUTCHours() < 12) return false;
-    if (nowVn.getUTCDay() === 0) return false;
-    const sameVnDate = (a, b) => a.getUTCFullYear() === b.getUTCFullYear() && a.getUTCMonth() === b.getUTCMonth() && a.getUTCDate() === b.getUTCDate();
-    const yest = new Date(Date.UTC(nowVn.getUTCFullYear(), nowVn.getUTCMonth(), nowVn.getUTCDate()));
-    yest.setUTCDate(yest.getUTCDate() - 1);
-    return sameVnDate(created, yest);
-};
-// Viền đỏ cần đi gấp: đỏ đứng yên HOẶC đỏ nhấp nháy (buổi chiều).
-// Dùng cho nút lọc + số đếm — đơn hôm qua chưa bàn giao buổi chiều
-// vẫn là đơn cần đi gấp, không được rớt khỏi bộ lọc.
-const isHandoverWarningAny = (order) => isHandoverWarning(order) || isHandoverWarningBlink(order);
+// Cảnh báo viền đỏ quá hạn: dùng chung src/lib/overdue.js (luật máy tính).
 // Đơn tồn lâu trong tab Đơn in (điện thoại): đơn tạo cách hôm nay trên 2
 // ngày (tính theo ngày dương lịch giờ VN, tức tạo từ 3 hôm trước trở về
 // trước), mọi kênh. Hàm thuần (module-level) để test Node trích xuất được.
@@ -276,7 +231,7 @@ export default function Mobile() {
     const [reconError, setReconError] = useState('');
     const [reconVisible, setReconVisible] = useState(30);
     // Chỉ hiện đơn viền đỏ (cần đi gấp tránh quá hạn): Shopee/TikTok tạo
-    // hôm qua (sáng) hoặc hôm nay trước 14h (chiều) — theo isHandoverWarning.
+    // theo thời điểm xác nhận — luật dùng chung src/lib/overdue.js.
     const [reconOnlyWarning, setReconOnlyWarning] = useState(false);
     // Tab Đơn in: 2 nút lọc tick — đơn tồn > 2 ngày và đơn quá hạn.
     const [printOnlyStale, setPrintOnlyStale] = useState(false);
@@ -778,6 +733,27 @@ export default function Mobile() {
                     mergedRecon = mergedRecon.map(o => (Object.prototype.hasOwnProperty.call(rawMap, String(o.id)) ? { ...o, raw_data: rawMap[String(o.id)] } : o));
                 }
             } catch (e) { console.error('Không kéo được raw_data cho đối soát:', e.message); }
+            // Thời điểm xác nhận từ lịch sử chuyển trạng thái (56/57 lần
+            // đầu), làm mốc tính quá hạn thay ngày tạo — giống bản máy
+            // tính, chia đợt 200 ID. Lỗi ở bước này không làm hỏng danh sách.
+            try {
+                const reconIds = mergedRecon.map(o => o.id);
+                if (reconIds.length > 0) {
+                    const confMap = {};
+                    for (let i = 0; i < reconIds.length; i += 200) {
+                        const chunk = reconIds.slice(i, i + 200);
+                        const { data: histRows, error: histErr } = await supabase
+                            .from('order_histories')
+                            .select('order_id, created_at')
+                            .in('order_id', chunk)
+                            .in('status_new', [56, 57])
+                            .order('created_at', { ascending: true });
+                        if (histErr) throw histErr;
+                        (histRows || []).forEach(h => { if (!confMap[String(h.order_id)]) confMap[String(h.order_id)] = h.created_at; });
+                    }
+                    mergedRecon = mergedRecon.map(o => (confMap[String(o.id)] ? { ...o, confirmed_at: confMap[String(o.id)] } : o));
+                }
+            } catch (e) { console.error('Không kéo được thời điểm xác nhận:', e.message); }
             setReconData(mergedRecon);
         } catch (err) { setReconError(err.message || 'Không tải được đối soát.'); }
         finally { setReconLoading(false); }

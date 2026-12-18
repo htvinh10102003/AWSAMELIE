@@ -9,6 +9,7 @@ import {
   Store, Eye
 } from 'lucide-react';
 import { Html5Qrcode } from 'html5-qrcode';
+import { isHandoverWarning, isHandoverWarningBlink, isHandoverWarningAny } from '../lib/overdue';
 
 const STATUS_MAP = {
   40: 'Đã đóng gói', 42: 'Đang đóng gói', 43: 'Chờ thu gom',
@@ -101,53 +102,7 @@ const buildHistCheckDetail = (order, products) => {
   };
 };
 
-// Cảnh báo viền đỏ cho đơn cần bàn giao lại, theo giờ VN hiện tại:
-// - Buổi sáng (giờ hiện tại < 12h): đơn tạo ngày hôm qua (giờ VN).
-// - Buổi chiều (giờ hiện tại >= 12h, kể cả đúng 12h): đơn tạo hôm nay trước 14h (giờ VN).
-// - Chỉ kênh Shopee (42) và TikTok (48); Admin và các kênh khác bỏ qua.
-// - Chủ nhật không tính: cả ngày chủ nhật không tô đỏ đơn nào; đơn tạo
-//   chủ nhật (sáng lẫn chiều) sẽ đỏ vào sáng thứ 2 liền kề (luật sáng
-//   "tạo hôm qua" vốn không giới hạn giờ nên đã bao hết đơn chủ nhật).
-// Không áp cho danh sách hay ngày khác.
-const isHandoverWarning = (order) => {
-  const ch = String(order?.sale_channel);
-  if (ch !== '42' && ch !== '48') return false;
-  const created = (order?.confirmed_at || order?.created_at) ? toVnDate(order.confirmed_at || order.created_at) : null;
-  if (!created) return false;
-  const nowVn = toVnDate(new Date().toISOString());
-  if (!nowVn) return false;
-  if (nowVn.getUTCDay() === 0) return false;
-  const sameVnDate = (a, b) => a.getUTCFullYear() === b.getUTCFullYear() && a.getUTCMonth() === b.getUTCMonth() && a.getUTCDate() === b.getUTCDate();
-  if (nowVn.getUTCHours() < 12) {
-    const yest = new Date(Date.UTC(nowVn.getUTCFullYear(), nowVn.getUTCMonth(), nowVn.getUTCDate()));
-    yest.setUTCDate(yest.getUTCDate() - 1);
-    return created < new Date(Date.UTC(nowVn.getUTCFullYear(), nowVn.getUTCMonth(), nowVn.getUTCDate()));
-  }
-  return sameVnDate(created, nowVn) && created.getUTCHours() < 18;
-};
-
-// Buổi chiều (>= 12h): đơn từng tô đỏ buổi sáng (tạo ngày hôm qua, giờ
-// VN) vẫn hiện nhưng NHẤP NHÁY đỏ, để phân biệt với đơn tô đỏ buổi
-// chiều (tạo hôm nay trước 14h, viền đỏ đứng yên). Buổi sáng hàm này
-// luôn false — đơn hôm qua lúc đó đang là viền đỏ đứng yên. Chỉ kênh
-// Shopee (42) và TikTok (48); Admin và các kênh khác bỏ qua. Chủ nhật
-// không tính: cả ngày chủ nhật hàm này luôn false.
-const isHandoverWarningBlink = (order) => {
-  const ch = String(order?.sale_channel);
-  if (ch !== '42' && ch !== '48') return false;
-  const created = (order?.confirmed_at || order?.created_at) ? toVnDate(order.confirmed_at || order.created_at) : null;
-  if (!created) return false;
-  const nowVn = toVnDate(new Date().toISOString());
-  if (!nowVn || nowVn.getUTCHours() < 12) return false;
-  if (nowVn.getUTCDay() === 0) return false;
-  const sameVnDate = (a, b) => a.getUTCFullYear() === b.getUTCFullYear() && a.getUTCMonth() === b.getUTCMonth() && a.getUTCDate() === b.getUTCDate();
-  return created < new Date(Date.UTC(nowVn.getUTCFullYear(), nowVn.getUTCMonth(), nowVn.getUTCDate()));
-};
-
-// Viền đỏ cần đi gấp: đỏ đứng yên HOẶC đỏ nhấp nháy (buổi chiều).
-// Dùng cho nút lọc + số đếm — đơn hôm qua chưa bàn giao buổi chiều
-// vẫn là đơn cần đi gấp, không được rớt khỏi bộ lọc.
-const isHandoverWarningAny = (order) => isHandoverWarning(order) || isHandoverWarningBlink(order);
+// Cảnh báo viền đỏ quá hạn: dùng chung src/lib/overdue.js (luật máy tính).
 
 // Hàm chuẩn hóa để tương thích cả dữ liệu mới (lưu chuỗi ID) và dữ liệu cũ (lưu object)
 const extractOrderId = (item) => (typeof item === 'object' && item !== null ? item.id : item);
@@ -605,8 +560,7 @@ export default function OrderReconciliation() {
 
   // Danh sách Đơn tồn hiển thị: khi bật nút lọc chỉ viền đỏ thì chỉ hiện
   // đơn chưa quét mà isHandoverWarningAny (Shopee/TikTok cần đi gấp tránh
-  // quá hạn — sáng: tạo hôm qua, chiều: tạo hôm nay trước 14h; đơn tạo
-  // hôm qua sang chiều vẫn tính, nhưng nhấp nháy đỏ).
+  // quá hạn theo thời điểm xác nhận — luật dùng chung src/lib/overdue.js).
   const visibleCorrect = showOnlyWarning
     ? expectedCorrect.filter(o => !isScanned(o) && isHandoverWarningAny(o))
     : expectedCorrect;

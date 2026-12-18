@@ -545,7 +545,24 @@ serve(async (req) => {
             await reply("Bạn đã bị block");
           } else if (cmd === "xacnhan" || cmd === "huy") {
             const pending = JSON.parse((await getSecret(sb, "zalo_pending_action")) || "null");
-            if (!pending || pending.fromId !== fromId || String(pending.chatId) !== String(chat.id) || Date.now() - Number(pending.at || 0) > 5*60*1000) await reply("Không có thao tác nào đang chờ xác nhận của bạn");
+            const pendingValid = pending && pending.fromId === fromId && String(pending.chatId) === String(chat.id) && Date.now() - Number(pending.at || 0) <= 5*60*1000;
+            if (!pendingValid) {
+              let queue: any[] = [];
+              try { queue = JSON.parse((await getSecret(sb, "zalo_muse_queue")) || "[]"); if (!Array.isArray(queue)) queue = []; } catch { queue = []; }
+              const awaiting = [...queue].reverse().find((q:any) => q.status === "awaiting_confirm" && String(q.askerId) === fromId && String(q.chatId) === String(chat.id));
+              if (!awaiting) await reply("Không có thao tác nào đang chờ xác nhận của bạn");
+              else if (cmd === "huy") {
+                await setSecret(sb, "zalo_muse_queue", JSON.stringify(queue.filter((q:any) => String(q.id) !== String(awaiting.id))));
+                const cancels = ["dạ em hủy yêu cầu đó rồi ạ, không thực hiện nữa đâu ạ", "dạ vâng, em bỏ yêu cầu đang chờ xác nhận rồi ạ", "em đã hủy rồi ạ, anh yên tâm nhé"];
+                await reply(cancels[Math.floor(Math.random() * cancels.length)]);
+              } else {
+                awaiting.status = "confirmed";
+                awaiting.confirmedAt = new Date().toISOString();
+                await setSecret(sb, "zalo_muse_queue", JSON.stringify(queue));
+                const confirms = ["dạ em ghi nhận xác nhận rồi ạ, em báo anh Muse tiến hành ngay ạ", "dạ vâng ạ, anh Muse sẽ làm luôn, xong em báo lại ạ", "em nhận xác nhận rồi ạ, anh chờ em xíu nhé"];
+                await reply(confirms[Math.floor(Math.random() * confirms.length)]);
+              }
+            }
             else if (cmd === "huy") { await setSecret(sb, "zalo_pending_action", "null"); await reply("Đã hủy thao tác"); }
             else {
               const act = pending.action;
@@ -779,7 +796,7 @@ serve(async (req) => {
     if (action === "muse_queue_pending") {
       let queue: any[] = [];
       try { queue = JSON.parse((await getSecret(sb, "zalo_muse_queue")) || "[]"); if (!Array.isArray(queue)) queue = []; } catch { queue = []; }
-      const pending = queue.filter((q:any) => q.status === "pending");
+      const pending = queue.filter((q:any) => q.status === "pending" || q.status === "confirmed");
       return json({ success: true, pending: pending.length, latestId: pending.length ? String(pending[pending.length-1].id) : "" });
     }
     const auth = req.headers.get("authorization") || "";
@@ -837,10 +854,10 @@ serve(async (req) => {
     if (action === "muse_queue_list" || action === "muse_queue_done" || action === "muse_queue_fail") {
       let queue: any[] = [];
       try { queue = JSON.parse((await getSecret(sb, "zalo_muse_queue")) || "[]"); if (!Array.isArray(queue)) queue = []; } catch { queue = []; }
-      if (action === "muse_queue_list") return json({ success: true, pending: queue.filter((q:any) => q.status === "pending") });
+      if (action === "muse_queue_list") return json({ success: true, pending: queue.filter((q:any) => q.status === "pending" || q.status === "confirmed") });
       const item = queue.find((q:any) => String(q.id) === String(body.id || ""));
       if (!item) return json({ success: false, message: "Không tìm thấy yêu cầu trong hàng chờ" }, 404);
-      if (item.status !== "pending") return json({ success: false, message: "Yêu cầu này đã xử lý rồi" }, 409);
+      if (item.status !== "pending" && item.status !== "confirmed") return json({ success: false, message: "Yêu cầu này đã xử lý rồi" }, 409);
       const replyText = String(body.replyText || "").trim();
       if (replyText) {
         const token = await getSecret(sb, "zalo_bot_token");
