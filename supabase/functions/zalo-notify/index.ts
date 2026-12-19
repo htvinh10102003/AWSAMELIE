@@ -11,8 +11,8 @@ const json = (b: unknown, s = 200) => new Response(JSON.stringify(b), { status: 
 const admin = () => createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
 async function getSecret(sb: any, key: string) { const { data } = await sb.from("system_secrets").select("value").eq("key", key).maybeSingle(); return data?.value || ""; }
 async function setSecret(sb: any, key: string, value: string) { const { error } = await sb.from("system_secrets").upsert({ key, value, updated_at: new Date().toISOString() }); if (error) throw error; }
-const BOT_DEFAULTS = { enabled:true, aiEnabled:true, modelOrder:["gemini","groq"], aiName:"WMS BOT", aiBirth:"16/12/2026", aiOwner:"VinhStudio by Hồ Tá Vinh", aiFunction:"Trợ lý tra cứu kho Amelie/Lunara", aiModelDisplay:"", permReadDb:true, permNhanhEdit:false, permSendOrder:false, allowedUsers:[] as string[], xungHo:{} as Record<string,string>, fixedNames:{} as Record<string,string>, sheets:[{ name:"Data theo dõi hàng", url:"https://docs.google.com/spreadsheets/d/1qbCQQHRuxOCMYCH1mDbyfCTo9WmJpkeSpyIaMNFZBD0/edit#gid=0", description:"Theo dõi hàng đặt/đã về/chưa về theo mã sản phẩm, tra cứu khi hỏi mã hàng về bao nhiêu, còn thiếu bao nhiêu" }] };
-async function getBotSettings(sb:any){ try{ const raw=await getSecret(sb,"zalo_bot_settings"); const st={...BOT_DEFAULTS, ...(raw?JSON.parse(raw):{})}; const mo=(Array.isArray(st.modelOrder)?st.modelOrder:[]).filter((m:string)=>["gemini","groq"].includes(m)); st.modelOrder=mo.length?[...new Set(mo)]:[...BOT_DEFAULTS.modelOrder]; if(!st.fixedNames||typeof st.fixedNames!=="object")st.fixedNames={}; return st; }catch{ return {...BOT_DEFAULTS}; } }
+const BOT_DEFAULTS = { enabled:true, aiEnabled:true, modelOrder:["gemini","groq"], aiName:"WMS BOT", aiBirth:"16/12/2026", aiOwner:"VinhStudio by Hồ Tá Vinh", aiFunction:"Trợ lý tra cứu kho Amelie/Lunara", aiModelDisplay:"", permReadDb:true, permNhanhEdit:false, permSendOrder:false, allowedUsers:[] as string[], reminderUsers:[] as string[], xungHo:{} as Record<string,string>, fixedNames:{} as Record<string,string>, sheets:[{ name:"Data theo dõi hàng", url:"https://docs.google.com/spreadsheets/d/1qbCQQHRuxOCMYCH1mDbyfCTo9WmJpkeSpyIaMNFZBD0/edit#gid=0", description:"Theo dõi hàng đặt/đã về/chưa về theo mã sản phẩm, tra cứu khi hỏi mã hàng về bao nhiêu, còn thiếu bao nhiêu" }] };
+async function getBotSettings(sb:any){ try{ const raw=await getSecret(sb,"zalo_bot_settings"); const st={...BOT_DEFAULTS, ...(raw?JSON.parse(raw):{})}; const mo=(Array.isArray(st.modelOrder)?st.modelOrder:[]).filter((m:string)=>["gemini","groq"].includes(m)); st.modelOrder=mo.length?[...new Set(mo)]:[...BOT_DEFAULTS.modelOrder]; if(!st.fixedNames||typeof st.fixedNames!=="object")st.fixedNames={}; if(!Array.isArray(st.reminderUsers))st.reminderUsers=[]; st.reminderUsers=st.reminderUsers.map(String); return st; }catch{ return {...BOT_DEFAULTS}; } }
 
 // mention-guard:start
 // Zalo's documented webhook message has no mentions/reply fields (only
@@ -839,6 +839,60 @@ async function sendChunked(token:string,chatId:string,text:string){
   for(const c of chunks) await sendZalo(token,chatId,c);
   return chunks.length;
 }
+
+// --- Nhac viec rieng (19/12/2026) ---
+function vnWallToUtc(y:number,mo:number,d:number,h:number,mi:number){ return new Date(Date.UTC(y,mo-1,d,h,mi)-7*3600000); }
+function fmtVn(dt:Date){ const v=new Date(dt.getTime()+7*3600000); return `${String(v.getUTCDate()).padStart(2,"0")}/${String(v.getUTCMonth()+1).padStart(2,"0")}/${v.getUTCFullYear()} ${String(v.getUTCHours()).padStart(2,"0")}:${String(v.getUTCMinutes()).padStart(2,"0")}`; }
+function next0845(now=new Date()){ const v=new Date(now.getTime()+7*3600000); let t=vnWallToUtc(v.getUTCFullYear(),v.getUTCMonth()+1,v.getUTCDate(),8,45); if(t.getTime()<=now.getTime()) t=new Date(t.getTime()+86400000); return t; }
+function parseReminderTime(text:string, now=new Date()){
+  const t=" "+normText(text).replace(/\s+/g," ")+" ";
+  let m=t.match(/(\d+)\s*(phut|gio)\s*(nua|sau)/); if(m) return new Date(now.getTime()+Number(m[1])*(m[2]==="gio"?3600000:60000));
+  const v=new Date(now.getTime()+7*3600000);
+  const timeM=t.match(/(?:luc\s*)?(\d{1,2})(?:[:h](\d{1,2})?)?\s*(?:gio)?\s*(sang|trua|chieu|toi|dem)?(?=[\s,.]|$)/);
+  // Chi nhan gio khi co dau hieu ro: "9h", "9:30", "9 gio", "luc 9", kem sang/chieu...
+  const explicit=/\d{1,2}\s*[:h]\s*\d{0,2}|\d{1,2}\s*gio|luc\s*\d{1,2}/.test(t);
+  let h=-1,mi=0;
+  if(explicit&&timeM){ h=Number(timeM[1]); mi=Number(timeM[2]||0); const ap=timeM[3]||""; if((ap==="chieu"||ap==="toi")&&h<12)h+=12; if(ap==="trua"&&h<11)h+=12; if(h>23||mi>59)h=-1; }
+  const dateM=t.match(/(\d{1,2})\/(\d{1,2})(?:\/(\d{4}))?/);
+  if(dateM){ const d=Number(dateM[1]),mo=Number(dateM[2]),y=Number(dateM[3]||v.getUTCFullYear()); let dt=vnWallToUtc(y,mo,d,h>=0?h:8,h>=0?mi:45); if(!dateM[3]&&dt.getTime()<=now.getTime()) dt=vnWallToUtc(y+1,mo,d,h>=0?h:8,h>=0?mi:45); return dt; }
+  const tomorrow=/\b(ngay mai|mai)\b/.test(t);
+  if(h>=0){ let dt=vnWallToUtc(v.getUTCFullYear(),v.getUTCMonth()+1,v.getUTCDate(),h,mi); if(tomorrow||dt.getTime()<=now.getTime()) dt=new Date(dt.getTime()+86400000); return dt; }
+  if(tomorrow){ const base=next0845(now); const bv=new Date(base.getTime()+7*3600000); const today845=vnWallToUtc(v.getUTCFullYear(),v.getUTCMonth()+1,v.getUTCDate(),8,45); return today845.getTime()>now.getTime()?new Date(today845.getTime()+86400000):base; }
+  return next0845(now);
+}
+function structuredOtherMentions(msg:any,body:any,botId:string){
+  const out:any[]=[];
+  for(const src of [msg,body]) for(const k of ["mentions","mention","entities","tags","tagged_users","mentioned_users"]){
+    const val=src?.[k]; const arr=Array.isArray(val)?val:(val&&typeof val==="object"?[val]:[]);
+    for(const mm of arr){ if(typeof mm==="string"||typeof mm==="number"){ const id=String(mm); if(id&&id!==botId)out.push({id,name:""}); continue; }
+      const type=String(mm?.type||"").toLowerCase(); if(type&&!type.includes("mention")&&!type.includes("tag"))continue;
+      const id=String(mm?.id??mm?.user_id??mm?.userId??mm?.from?.id??mm?.user?.id??"");
+      const name=String(mm?.name??mm?.display_name??mm?.displayName??mm?.from?.display_name??mm?.user?.display_name??"").trim();
+      if((id&&id!==botId&&mm?.is_bot!==true)||(name&&!/^bot wms announcement$/i.test(name))) out.push({id,name}); }
+  }
+  return out;
+}
+async function dispatchReminders(sb:any){
+  const token=await getSecret(sb,"zalo_bot_token"); if(!token) return [];
+  const {data:due,error}=await sb.from("zalo_reminders").select("*").eq("status","pending").lte("next_remind_at",new Date().toISOString()).order("next_remind_at").limit(50);
+  if(error||!due?.length) return error?[{reminderError:String(error.message||error)}]:[];
+  const results:any[]=[];
+  for(const r of due){
+    // Claim truoc: day lich tiep theo 08:45 ngay mai, chong gui trung 2 luot cron.
+    const tomorrow=new Date(Date.now()+86400000); const tv=new Date(tomorrow.getTime()+7*3600000);
+    const next=vnWallToUtc(tv.getUTCFullYear(),tv.getUTCMonth()+1,tv.getUTCDate(),8,45);
+    const {data:claimed}=await sb.from("zalo_reminders").update({next_remind_at:next.toISOString()}).eq("id",r.id).eq("status","pending").eq("next_remind_at",r.next_remind_at).select("id");
+    if(!claimed?.length) continue;
+    const text=`Nhắc việc [${r.code}]${r.assigner_name?` từ ${r.assigner_name}`:""}:\n${r.task}${r.link?`\n${r.link}`:""}\nXong việc này thì nhắn lại bot: xong ${r.code}\nChưa xong bot sẽ nhắc lại 08:45 sáng mai.`;
+    try{ await sendZalo(token,String(r.assignee_id),text);
+      await sb.from("zalo_reminders").update({sent_count:(Number(r.sent_count)||0)+1,last_sent_at:new Date().toISOString(),last_error:null}).eq("id",r.id);
+      results.push({reminder:r.code,sent:true});
+    }catch(e){ await sb.from("zalo_reminders").update({next_remind_at:new Date(Date.now()+15*60000).toISOString(),last_error:String((e as Error).message||e)}).eq("id",r.id);
+      results.push({reminder:r.code,error:String((e as Error).message||e)}); }
+  }
+  return results;
+}
+
 async function dispatchReports(sb:any){
   const store=await getReportStore(sb);
   const token=await getSecret(sb,"zalo_bot_token"); const defaultGroup=await getSecret(sb,"zalo_group_chat_id");
@@ -943,7 +997,9 @@ serve(async (req) => {
         const afterBotParts = afterBotTag.split(/\s+/).filter(Boolean);
         const hardAfterBotTag = !!afterBotTag && isHardCommand(afterBotParts);
         if (hardAfterBotTag && cmdIdx < 0) { candidate = afterBotParts; cmdIdx = Math.max(0, allParts.length - candidate.length); }
-        if (chat.chat_type === "GROUP" && shouldSkipOtherMention(msg, body, text, token.split(":")[0], hardAfterBotTag)) {
+        const botTagged = /@Bot WMS Announcement/i.test(text);
+        const reminderCandidate = chat.chat_type === "GROUP" && botTagged && !hardAfterBotTag && cmdIdx < 0;
+        if (chat.chat_type === "GROUP" && !reminderCandidate && shouldSkipOtherMention(msg, body, text, token.split(":")[0], hardAfterBotTag)) {
           return json({ ok: true, skipped: "other_mention" });
         }
         const parts = candidate;
@@ -971,7 +1027,60 @@ serve(async (req) => {
         let typingTimer: number | undefined;
         try {
           const blockedList: string[] = JSON.parse((await getSecret(sb, "zalo_blocked")) || "[]");
+
           const isBlocked = knownCmds.includes(cmd) && !!fromId && blockedList.includes(fromId);
+          // --- Nhac viec rieng ---
+          let reminderHandled=false;
+          if(chat.chat_type!=="GROUP" && cmdIdx<0){
+            const doneM=text.match(/\b(?:xong|done|hoan thanh|hoàn thành)\s*(NV\d+)?/i) || text.match(/^\s*(NV\d+)\s*$/i);
+            if(doneM){
+              const {data:pend}=await sb.from("zalo_reminders").select("*").eq("assignee_id",fromId).eq("status","pending").order("created_at");
+              const list=pend||[]; const code=String(doneM[1]||"").toUpperCase();
+              if(list.length||code){
+                reminderHandled=true;
+                if(fromId&&blockedList.includes(fromId)) await reply("Bạn đã bị block");
+                else if(code){ const item=list.find((x:any)=>String(x.code).toUpperCase()===code);
+                  if(!item) await reply(`Không thấy việc ${code} đang chờ của bạn`);
+                  else { await sb.from("zalo_reminders").update({status:"done",done_at:new Date().toISOString()}).eq("id",item.id); await reply(`Đã ghi nhận xong việc ${code}, bot không nhắc nữa`); } }
+                else if(list.length===1){ await sb.from("zalo_reminders").update({status:"done",done_at:new Date().toISOString()}).eq("id",list[0].id); await reply(`Đã ghi nhận xong việc ${list[0].code}, bot không nhắc nữa`); }
+                else await reply(`Bạn đang có ${list.length} việc chờ, nhắn xong kèm mã từng việc nhé:\n`+list.map((x:any)=>`- ${x.code}: ${String(x.task).slice(0,100)}`).join("\n"));
+              }
+            }
+          }
+          if(reminderCandidate){
+            const usersMap:Record<string,string>=JSON.parse((await getSecret(sb,"zalo_users"))||"{}");
+            const structured=structuredOtherMentions(msg,body,token.split(":")[0]);
+            let targetId="",targetName="";
+            for(const mm of structured){ if(mm.id&&usersMap[mm.id]){targetId=mm.id;targetName=usersMap[mm.id];break;} if(mm.id){targetId=mm.id;targetName=mm.name||"";break;} }
+            if(!targetId){
+              // Khop @Ten day du / ten cung / ten cuoi duy nhat trong danh ba bot.
+              const entries=Object.entries(usersMap).sort((a,b)=>String(b[1]).length-String(a[1]).length);
+              for(const [id,name] of entries){ if(name&&text.includes("@"+name)){targetId=id;targetName=String(name);break;} }
+              if(!targetId) for(const [id,name] of entries){ const fx=String(botSettings.fixedNames?.[id]||"").trim(); if(fx&&new RegExp("@"+fx.replace(/[.*+?^${}()|[\]\\]/g,"\\$&")+"(?=\\s|$|[,.:])","u").test(text)){targetId=id;targetName=String(name);break;} }
+              if(!targetId){ const lastMatches=entries.filter(([id,name])=>{const last=String(name).trim().split(/\s+/).pop()||""; return last&&new RegExp("@"+last.replace(/[.*+?^${}()|[\]\\]/g,"\\$&")+"(?=\\s|$|[,.:])","u").test(text);});
+                if(lastMatches.length===1){targetId=lastMatches[0][0];targetName=String(lastMatches[0][1]);} }
+            }
+            const otherTagText=(text.match(/@([\p{Lu}][^\s@,;:!?()[\]{}<>]*(?:\s+[^\s@,;:!?()[\]{}<>]+){0,1})/gu)||[]).some((x:string)=>!/^@bot\s+wms/i.test(x)&&!/^@muse\b/i.test(x));
+            if(targetId||structured.length||otherTagText){
+              reminderHandled=true;
+              if(fromId&&blockedList.includes(fromId)) await reply("Bạn đã bị block");
+              else if(!targetId||!(botSettings.reminderUsers||[]).map(String).includes(String(targetId))){
+                await reply(`${targetName?targetName+" ":"Người này "}không được thêm vào danh sách nhắc việc, nên bot không lên lịch nhắc riêng được. Thêm người này trong Admin > Cài đặt Bot > Người được nhắc riêng nhé`);
+              } else {
+                const link=(text.match(/https?:\/\/[^\s]+/)||[""])[0];
+                let task=text.replace(/@Bot WMS Announcement/gi,"").replace(targetName?"@"+targetName:"","").replace(/\s+/g," ").trim();
+                if(link) task=task.replace(link,"").replace(/\s+/g," ").trim();
+                if(!task) task=link||"Việc được giao trong nhóm";
+                const when=parseReminderTime(text);
+                const seq=Number(await getSecret(sb,"zalo_reminder_seq")||"100")+1; await setSecret(sb,"zalo_reminder_seq",String(seq));
+                const code="NV"+seq;
+                const {error:insErr}=await sb.from("zalo_reminders").insert({code,assignee_id:String(targetId),assignee_name:targetName||usersMap[targetId]||"",assigner_id:fromId,assigner_name:askerName,group_chat_id:String(chat.id),task,link:link||null,remind_at:when.toISOString(),next_remind_at:when.toISOString()});
+                if(insErr) await reply("Không lên lịch nhắc được: "+String(insErr.message||insErr));
+                else await reply(`Đã lên lịch nhắc riêng ${targetName||"người được tag"} lúc ${fmtVn(when)} (mã việc ${code}). Chưa phản hồi xong thì bot nhắc lại 08:45 mỗi sáng`);
+              }
+            }
+          }
+
           let museFallthrough = false;
           if (museCandidate) {
             cmd = "";
@@ -1030,7 +1139,9 @@ serve(async (req) => {
               } else if (pend) { delete pendAll[pendKey]; await setSecret(sb, "zalo_setting_pending", JSON.stringify(pendAll)); }
             } catch {}
           }
-          if (settingHandled) {
+          if (reminderHandled) {
+            // Da xu ly nhac viec rieng.
+          } else if (settingHandled) {
             // Da xu ly chon so, khong qua AI / lenh cung nua.
           } else if ((cmdIdx < 0 && !museCandidate) || museFallthrough) {
             const blockedNow: string[] = JSON.parse((await getSecret(sb, "zalo_blocked")) || "[]");
@@ -1350,6 +1461,7 @@ serve(async (req) => {
               "kiemtra [ĐVVC] [ngày] - đếm đơn đủ hàng để in",
               "inshopee/intiktok [giới hạn] [ĐVVC] [ngày] [email] - xem trước rồi xacnhan để in (chủ bot/người được cấp quyền)",
               "lichsu - 20 lệnh in gần nhất (chủ bot/người được cấp quyền)",
+              "Tag bot + tag người được nhắc riêng kèm nội dung việc - bot lên lịch nhắn riêng nhắc việc; xong việc nhắn riêng bot: xong <mã việc>",
               "setting - liệt kê email máy in, gõ số để chọn; setting <email> - đặt email mới (chủ bot/người được cấp quyền)",
               "bbbg <mã biên bản> - tra đơn thuộc biên bản bàn giao, vd bbbg 6809",
               "huy <mã đơn> - chuẩn bị hủy đơn rồi xacnhan (chủ bot/người được cấp quyền)",
@@ -1535,7 +1647,7 @@ serve(async (req) => {
       const st = await getBotSettings(sb);
       if (!st.enabled) return json({ success: true, skipped: true });
       if (!Deno.env.get("CRON_SECRET") || req.headers.get("x-cron-secret") !== Deno.env.get("CRON_SECRET")) return json({ success: false, message: "Không có quyền" }, 401);
-      return json({ success: true, results: await dispatchReports(sb) });
+      const results=await dispatchReports(sb); try{ results.push(...await dispatchReminders(sb)); }catch(e){ results.push({reminderError:String((e as Error).message||e)}); } return json({ success: true, results });
     }
     if (action === "report") {
       const st = await getBotSettings(sb);
@@ -1568,7 +1680,7 @@ serve(async (req) => {
       const next = { ...cur, ...(body.settings || {}) };
       next.modelOrder = (Array.isArray(next.modelOrder)?next.modelOrder:[]).filter((m:string)=>["gemini","groq"].includes(m));
       if(!next.modelOrder.length) next.modelOrder=[...BOT_DEFAULTS.modelOrder];
-      if(!next.fixedNames||typeof next.fixedNames!=="object") next.fixedNames={};
+      if(!next.fixedNames||typeof next.fixedNames!=="object") next.fixedNames={}; if(!Array.isArray(next.reminderUsers)) next.reminderUsers=[]; next.reminderUsers=[...new Set(next.reminderUsers.map(String).filter(Boolean))];
       await setSecret(sb, "zalo_bot_settings", JSON.stringify(next));
       return json({ success: true, settings: next });
     }

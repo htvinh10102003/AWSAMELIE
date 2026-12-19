@@ -2672,6 +2672,22 @@ export default function Admin() {
                   </div>
                 </div>
 </div>)}
+          <div className="bg-white p-6 sm:p-8 rounded-2xl shadow-sm border-2 border-slate-200 mt-6">
+                  <div>
+                    <div className="text-sm font-bold text-slate-700 mb-2">Người được nhắc riêng:</div>
+                    <p className="text-xs text-slate-500 mb-2">Tick người được nhận nhắc việc riêng. Trong nhóm, tag bot kèm tag người này và nội dung việc, bot sẽ lên lịch nhắn riêng (giờ ghi trong tin, không ghi thì 08:45 sáng), nhắc lại mỗi sáng đến khi người đó nhắn bot xong kèm mã việc. Người chưa tick sẽ được bot báo rõ là chưa được thêm vào danh sách nhắc việc.</p>
+                    {(zaloStatus?.users || []).length === 0 ? <p className="text-xs text-slate-500">Chưa có ai tương tác với bot.</p> : (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                        {(zaloStatus.users).map((u) => (
+                          <label key={'remind-' + u.id} className="flex items-center gap-2 text-sm font-medium text-slate-700 bg-white border border-slate-200 rounded-lg px-3 py-2 cursor-pointer">
+                            <input type="checkbox" className="accent-emerald-600" checked={(botCfg?.reminderUsers || []).includes(u.id)} onChange={(e) => { const cur = botCfg?.reminderUsers || []; saveBotCfg({ reminderUsers: e.target.checked ? [...cur, u.id] : cur.filter((x) => x !== u.id) }); }} />
+                            <span className="flex-1">{u.name || '(chưa có tên)'} <span className="text-xs text-slate-400">ID {u.id}</span></span>
+                          </label>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+          </div>
           <ReportSettings />
           <div className="bg-white p-6 sm:p-8 rounded-2xl shadow-sm border-2 border-slate-200 mt-6">
             <div className="text-sm font-bold text-slate-900 mb-1">Bot Telegram</div>
