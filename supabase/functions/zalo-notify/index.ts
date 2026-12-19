@@ -981,10 +981,10 @@ async function resolveZaloImage(token:string,ref:{url:string,fileId:string}){
   }
   return null;
 }
-async function geminiVision(sb:any,prompt:string,images:{mime:string,data:string}[]):Promise<string>{
+async function geminiVision(sb:any,prompt:string,images:{mime:string,data:string}[],model="gemini-flash-lite-latest"):Promise<string>{
   const key=await getSecret(sb,"gemini_api_key"); if(!key) throw new Error("AI_UNAVAILABLE");
   const parts:any[]=[{text:prompt}]; images.forEach(im=>parts.push({inlineData:{mimeType:im.mime,data:im.data}}));
-  const r=await fetch("https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-lite-latest:generateContent",{method:"POST",headers:{"Content-Type":"application/json","x-goog-api-key":key},body:JSON.stringify({contents:[{role:"user",parts}],generationConfig:{temperature:0.1,maxOutputTokens:1200}})});
+  const r=await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,{method:"POST",headers:{"Content-Type":"application/json","x-goog-api-key":key},body:JSON.stringify({contents:[{role:"user",parts}],generationConfig:{temperature:0.1,maxOutputTokens:1200}})});
   const d=await r.json().catch(()=>null);
   const t=d?.candidates?.[0]?.content?.parts?.map((x:any)=>x.text||"").join("")||"";
   if(!r.ok||!t) throw new Error("AI_UNAVAILABLE");
@@ -1090,6 +1090,45 @@ function cosineTop(query:number[],rows:any[],top=12){
     let dot=0; for(let i=0;i<query.length;i++) dot+=query[i]*Number(v[i]||0);
     return {...c,sim:dot};}).filter(Boolean).sort((a:any,b:any)=>b.sim-a.sim).slice(0,top);
 }
+
+// --- So anh tung cap + trung thuc: khong in % AI tu khai, khong neu size
+// (anh khong biet size), luon tra top 3 kem "chua khang dinh chac".
+function stripSizeName(name:string):string{
+  return String(name||"").replace(/\s*[-–]\s*(xs|s|m|l|xl|xxl)\s*$/i,"").replace(/\s+\((xs|s|m|l|xl|xxl)\)\s*$/i,"").trim();
+}
+async function pairwiseCompare(sb:any,img:any,candRows:any[],candImgs:any[]){
+  const prompt=`Ảnh ĐẦU TIÊN là ảnh chụp váy cần tìm, ảnh THỨ HAI là ảnh mẫu ứng viên. Chỉ so chiếc váy, bỏ qua mẫu, khuôn mặt, cảnh, góc chụp, ánh sáng.
+Bắt buộc xét lần lượt checklist và liệt kê điểm KHÁC trước: 1 màu vải, 2 kiểu cổ/cúp ngực, 3 dây vai/tay áo, 4 nơ hoặc chi tiết giữa ngực, 5 kiểu ren/viền ren, 6 thêu hoa/đục lỗ/họa tiết vải, 7 đai eo/dây thắt eo, 8 dáng chân váy và gấu váy.
+Điểm khác cứng (vd một bên có nơ một bên không, một bên có đai eo một bên không, thêu đục lỗ khác hẳn ren đắp, cổ khác hẳn) thì same=false và score tối đa 4. Chỉ same=true khi mọi chi tiết nhìn thấy đều khớp.
+Trả DUY NHẤT JSON {"same":true/false,"score":0-10,"diffs":["điểm khác ngắn"],"matches":["điểm khớp ngắn"]}. Không nêu size. Không tự khai phần trăm.`;
+  const results=await Promise.all(candRows.map(async(c:any,i:number)=>{
+    try{
+      let raw:string;
+      try{ raw=await geminiVision(sb,prompt,[img,candImgs[i]],"gemini-flash-latest"); }
+      catch{ raw=await geminiVision(sb,prompt,[img,candImgs[i]]); }
+      const j=parseJsonLoose(raw)||{};
+      let score=Math.max(0,Math.min(10,Number(j.score)||0));
+      const diffs=(Array.isArray(j.diffs)?j.diffs:[]).map((x:any)=>String(x)).filter(Boolean).slice(0,3);
+      const matches=(Array.isArray(j.matches)?j.matches:[]).map((x:any)=>String(x)).filter(Boolean).slice(0,3);
+      if(j.same!==true) score=Math.min(score,4);
+      if(diffs.length>=2) score=Math.min(score,5);
+      return {c,score,same:j.same===true,diffs,matches};
+    }catch{ return {c,score:-1,same:false,diffs:[],matches:[]}; }
+  }));
+  return results.filter((r:any)=>r.score>=0).sort((a:any,b:any)=>b.score-a.score||(Number(b.c.sim)||0)-(Number(a.c.sim)||0));
+}
+function formatImageMatches(ranked:any[]):string{
+  const top=ranked.slice(0,3);
+  const lines=top.map((r:any,i:number)=>{
+    const c=r.c; const note=r.matches.length?r.matches.join(", "):(r.diffs.length?`khác: ${r.diffs.join(", ")}`:"");
+    return `${i+1}. ${stripSizeName(c.product_name)} (mã ${c.product_code||c.product_id})${note?` — ${note}`:""}`;
+  });
+  const best=top[0];
+  const head=best&&best.same&&best.score>=8
+    ? "Mã khả năng cao nhất là mã đầu, nhưng em chưa khẳng định chắc. Anh/chị đối chiếu thêm giúp em nhé:"
+    : "Em chưa tìm thấy mã khớp hẳn, đây là các mã gần nhất, em chưa khẳng định chắc. Anh/chị đối chiếu thêm giúp em nhé:";
+  return `${head}\n${lines.join("\n")}`;
+}
 async function recognizeProductImage(sb:any,token:string,ref:{url:string,fileId:string},question:string):Promise<string>{
   const img=await resolveZaloImage(token,ref);
   if(!img) return "Em chưa tải được ảnh này ạ. Anh/chị gửi lại ảnh kèm nhắc tên bot và hỏi mã sản phẩm giúp em nhé.";
@@ -1102,19 +1141,14 @@ async function recognizeProductImage(sb:any,token:string,ref:{url:string,fileId:
       if(embRows.length>=20){
         const ranked=cosineTop(qvec,embRows,30);
         const seenV=new Set<string>(); const candV:any[]=[];
-        for(const c of ranked){ const base=normText(String(c.product_name||"")).replace(/\b(xs|s|m|l|xl|xxl)\b/g,"").trim(); if(seenV.has(base))continue; seenV.add(base); candV.push(c); if(candV.length>=6)break; }
+        for(const c of ranked){ const base=normText(String(c.product_name||"")).replace(/\b(xs|s|m|l|xl|xxl)\b/g,"").trim(); if(seenV.has(base))continue; seenV.add(base); candV.push(c); if(candV.length>=10)break; }
         const candImgs:any[]=[]; const candRows:any[]=[];
         for(const c of candV){ const d=await downloadImage(c.image_url); if(d){candImgs.push(d);candRows.push(c);} }
         if(candRows.length>=2){
-          const list=candRows.map((c:any,i:number)=>`${i+1}. ${c.product_name} (mã ${c.product_code||c.product_id})`).join("\n");
-          const cmpRaw=await geminiVision(sb,`Ảnh ĐẦU TIÊN là ảnh chụp váy cần tìm. ${candRows.length} ảnh tiếp theo là ảnh mẫu ứng viên theo thứ tự:\n${list}\nSo sánh chiếc váy (dáng, màu, cổ, tay, họa tiết, chi tiết), bỏ qua mẫu, cảnh, góc chụp, ánh sáng. Trả DUY NHẤT JSON {"matches":[{"index":1,"confidence":0-100,"reason":"ngắn"}]} xếp giảm dần, tối đa 3. Không chắc thì confidence thấp, không khẳng định bừa.`,[img,...candImgs]);
-          const cmp=parseJsonLoose(cmpRaw); const matches=Array.isArray(cmp?.matches)?cmp.matches:[];
-          if(matches.length){
-            const lines=matches.slice(0,3).map((m:any)=>{const c=candRows[Number(m.index)-1];return c?`- ${c.product_name} (mã ${c.product_code||c.product_id}) — giống khoảng ${Math.max(0,Math.min(100,Number(m.confidence)||0))}%${m.reason?`: ${m.reason}`:""}`:"";}).filter(Boolean);
-            return `Mã gần nhất (tìm theo vector):\n${lines.join("\n")}`;
-          }
+          const ranked=await pairwiseCompare(sb,img,candRows,candImgs);
+          if(ranked.length) return formatImageMatches(ranked);
         }
-        if(candV.length) return `Mã gần nhất theo vector:\n${candV.slice(0,3).map((c:any)=>`- ${c.product_name} (mã ${c.product_code||c.product_id}) — độ giống vector ${Math.round(c.sim*100)}%`).join("\n")}\nAnh/chị đối chiếu thêm giúp em nhé, em chưa khẳng định chắc.`;
+        if(candV.length) return `Em chưa so trực tiếp được ảnh mẫu, các mã gần nhất theo vector là:\n${candV.slice(0,3).map((c:any,i:number)=>`${i+1}. ${stripSizeName(c.product_name)} (mã ${c.product_code||c.product_id})`).join("\n")}\nAnh/chị đối chiếu thêm giúp em nhé, em chưa khẳng định chắc.`;
       }
     }catch{ /* roi xuong mo ta + loc tu khoa */ }
   }
@@ -1141,19 +1175,14 @@ async function recognizeProductImage(sb:any,token:string,ref:{url:string,fileId:
   const withImg=candidates.filter((c:any)=>c.image_url);
   if(withImg.length>=2){
     const candImgs:any[]=[]; const candRows:any[]=[];
-    for(const c of withImg.slice(0,6)){ const d=await downloadImage(c.image_url); if(d){candImgs.push(d);candRows.push(c);} }
+    for(const c of withImg.slice(0,8)){ const d=await downloadImage(c.image_url); if(d){candImgs.push(d);candRows.push(c);} }
     if(candRows.length>=2){
-      const list=candRows.map((c:any,i:number)=>`${i+1}. ${c.product_name} (mã ${c.product_code||c.product_id})`).join("\n");
-      const cmpRaw=await geminiVision(sb,`Ảnh ĐẦU TIÊN là váy cần tìm. ${candRows.length} ảnh tiếp theo là ứng viên theo thứ tự:\n${list}\nSo sánh váy (dáng, màu, cổ, tay, họa tiết, chi tiết), bỏ qua mẫu/cảnh. Trả DUY NHẤT JSON {"matches":[{"index":1,"confidence":0-100,"reason":"ngắn"}]} xếp giảm dần, tối đa 3. Không chắc thì confidence thấp, không khẳng định bừa.`,[img,...candImgs]);
-      const cmp=parseJsonLoose(cmpRaw); const matches=Array.isArray(cmp?.matches)?cmp.matches:[];
-      if(matches.length){
-        const lines=matches.slice(0,3).map((m:any)=>{const c=candRows[Number(m.index)-1];return c?`- ${c.product_name} (mã ${c.product_code||c.product_id}) — giống khoảng ${Math.max(0,Math.min(100,Number(m.confidence)||0))}%${m.reason?`: ${m.reason}`:""}`:"";}).filter(Boolean);
-        return `${featLine}\nMã gần nhất:\n${lines.join("\n")}`;
-      }
+      const ranked=await pairwiseCompare(sb,img,candRows,candImgs);
+      if(ranked.length) return `${featLine}\n${formatImageMatches(ranked)}`;
     }
   }
   const top=candidates.slice(0,3);
-  return `${featLine}\n${cfg.configured?"Em chưa so trực tiếp được ảnh mẫu, ":"Kho ảnh riêng chưa nối nên em mới lọc theo tên/đặc điểm, chưa so trực tiếp ảnh mẫu. "}Mã gần nhất:\n${top.map((c:any)=>`- ${c.product_name} (mã ${c.product_code||c.product_id})`).join("\n")}\nAnh/chị đối chiếu thêm giúp em nhé, em chưa khẳng định chắc.`;
+  return `${featLine}\n${cfg.configured?"Em chưa so trực tiếp được ảnh mẫu, ":"Kho ảnh riêng chưa nối nên em mới lọc theo tên/đặc điểm, chưa so trực tiếp ảnh mẫu. "}Mã gần nhất:\n${top.map((c:any,i:number)=>`${i+1}. ${stripSizeName(c.product_name)} (mã ${c.product_code||c.product_id})`).join("\n")}\nAnh/chị đối chiếu thêm giúp em nhé, em chưa khẳng định chắc.`;
 }
 
 async function aiAnswer(sb: any, question: string, context = "", isOwner = false, askerId = "", chatId = "", askerAddress = ""): Promise<string> {
