@@ -649,7 +649,6 @@ const seedReports = () => ([
   {id:"cho_lay_1800",name:"Đơn sàn đã đóng gói chờ ship lấy",enabled:true,times:["18:00"],days:[1,2,3,4,5,6,7],groupChatId:"",groupName:"",metrics:[{key:"packed_waiting_pickup",source:"current"}],template:"{ten_bao_cao} {gio} {ngay}: {so_cho_lay} đơn (Shopee {cho_lay_shopee}, TikTok {cho_lay_tiktok}), ship chưa lấy, kho xử lý giúp\n{danh_sach_cho_lay}",silentWhenEmpty:true,lastRunAt:"",lastRunStatus:""},
   {id:"gay_size_1400",name:"Cảnh báo gãy size, sắp hết hàng bán chạy",enabled:true,times:["14:00"],days:[1,2,3,4,5,6,7],groupChatId:"",groupName:"",metrics:[{key:"size_break",source:"current"}],template:"{ten_bao_cao} {gio} {ngay}\n{danh_sach_gay_size}",silentWhenEmpty:true,lastRunAt:"",lastRunStatus:""},
   {id:"xa_kho_t7",name:"30 mã bán ít nhất 30 ngày qua, gợi ý sale xả kho",enabled:true,times:["09:00"],days:[6],groupChatId:"",groupName:"",metrics:[{key:"slow_sellers",source:"current"}],template:"{ten_bao_cao} {ngay}\n{danh_sach_ban_cham}\nGợi ý: cân nhắc sale/combo xả kho các mã trên.",silentWhenEmpty:true,lastRunAt:"",lastRunStatus:""},
-  {id:"tien_do_dong_goi",name:"Tiến độ đóng gói trước giờ chốt lấy hàng",enabled:true,times:["16:30"],days:[1,2,3,4,5,6,7],groupChatId:"",groupName:"",metrics:[{key:"packing_progress",source:"current"}],template:"{ten_bao_cao} {gio} {ngay}\n- Chờ in: {cho_in} đơn\n- Đang đóng gói: {dang_dong_goi} đơn\n- Đã đóng gói, chờ đi: {da_dong_cho_di} đơn",silentWhenEmpty:false,lastRunAt:"",lastRunStatus:""},
 ]);
 async function getReportStore(sb:any){
   let store:any=null;
@@ -658,9 +657,13 @@ async function getReportStore(sb:any){
   store.sent=store.sent||{};
   // Bo sung bao cao mau moi (18/12) vao store da co, khong ghi de cai dat cu.
   store.reports.forEach((r:any)=>{ if(r.id==="muse_treo") r.enabled=false; });
+  // Vinh bo bao cao tien do dong goi (19/12): xoa khoi store da luu.
+  const beforeReports=store.reports.length;
+  store.reports=store.reports.filter((r:any)=>r.id!=="tien_do_dong_goi");
+  const removedPacking=store.reports.length!==beforeReports;
   const have=new Set(store.reports.map((r:any)=>String(r.id)));
   const missing=seedReports().filter((r:any)=>!have.has(r.id));
-  let dirty=missing.length>0;
+  let dirty=missing.length>0||removedPacking;
   if(missing.length) store.reports.push(...missing);
   for(const r of store.reports){ if(r.id==="xa_kho_t7" && /20 mã|tuần qua/.test(String(r.name||""))){ r.name="30 mã bán ít nhất 30 ngày qua, gợi ý sale xả kho"; dirty=true; } }
   if(dirty) await saveReportStore(sb,store);
