@@ -139,6 +139,7 @@ export default function Layout() {
   const [printQueue, setPrintQueue] = useState([]);
   const printRequest = printQueue.length > 0 ? printQueue[0] : null;
   const [isPrintClosing, setIsPrintClosing] = useState(false);
+  const [isPrintMerging, setIsPrintMerging] = useState(false);
   // Business ID Nhanh.vn (system_configs key 'nhanh_business_id') —
   // để mở trang in Nhanh khổ K80 / A4/A5 cho đơn sàn trong popup in.
   const [printBusinessId, setPrintBusinessId] = useState('');
@@ -512,19 +513,31 @@ export default function Layout() {
   // hạn). Không có nút "Để sau": load lại trang mà chưa in thì popup
   // hiện lại file cũ nhất còn chờ. In xong 1 file thì popup chuyển
   // sang file tiếp theo trong hàng đợi; hết file thì popup mới tắt.
+  const markPrintRequestsDone = async (ids) => {
+    const doneIds = [...new Set((ids || []).map(String).filter(Boolean))];
+    if (!doneIds.length) return;
+    // localStorage là dự phòng để load lại trang không hiện lại các
+    // file này nếu cập nhật DB lỗi.
+    doneIds.forEach((id) => markPrintRequestDoneLocal(id));
+    // Đánh dấu 'printed' trên DB để các file rời khỏi hàng đợi
+    // (best-effort: lỗi thì localStorage vẫn ẩn các file này).
+    try {
+      await supabase.from('print_requests').update({ status: 'printed' }).in('id', doneIds);
+    } catch { /* bỏ qua, đã có localStorage */ }
+    // Chi bo dung cac yeu cau da in trong luot nay: yeu cau moi den
+    // trong luc dang in/gop van o lai hang doi cho luot sau.
+    setPrintQueue((prev) => prev.filter((r) => !doneIds.includes(String(r.id))));
+  };
+
   const markPrintRequestDone = async () => {
     if (!printRequest) return;
-    const doneId = String(printRequest.id);
-    // localStorage là dự phòng để load lại trang không hiện lại file
-    // này nếu cập nhật DB lỗi.
-    markPrintRequestDoneLocal(doneId);
-    // Đánh dấu 'printed' trên DB để file rời khỏi hàng đợi
-    // (best-effort: lỗi thì localStorage vẫn ẩn file này).
-    try {
-      await supabase.from('print_requests').update({ status: 'printed' }).eq('id', doneId);
-    } catch { /* bỏ qua, đã có localStorage */ }
-    setPrintQueue((prev) => prev.filter((r) => String(r.id) !== doneId));
+    await markPrintRequestsDone([printRequest.id]);
   };
+
+  const printUrlsOf = (r) => (Array.isArray(r?.printUrls) && r.printUrls.length > 0
+    ? r.printUrls
+    : (r?.printUrl ? [r.printUrl] : []));
+  const isPdfUrl = (u) => /\.pdf(\?|#|$)/i.test(String(u || ''));
 
   const handleClosePrintRequest = () => {
     // Chỉ dùng cho trạng thái link hết hạn (không in được nữa).
@@ -535,15 +548,67 @@ export default function Layout() {
     }, 300);
   };
 
-  const handlePrintNow = () => {
-    if (!printRequest) return;
-    const urls = Array.isArray(printRequest.printUrls) && printRequest.printUrls.length > 0
-      ? printRequest.printUrls
-      : (printRequest.printUrl ? [printRequest.printUrl] : []);
-    urls.forEach((u) => window.open(u, '_blank'));
+  // Bam In ngay: gop TAT CA file PDF dang cho cua tai khoan in nay
+  // (chot danh sach tai thoi diem bam) thanh 1 file duy nhat roi mo
+  // in 1 luot. Yeu cau moi den trong luc gop/in khong bi gom theo,
+  // cho luot sau. Gop loi (tai file loi, PDF hong...) thi mo tung
+  // file nhu cu, khong mat yeu cau nao. Yeu cau khong phai PDF
+  // (vd link trang in Nhanh don admin) khong gom vao file gop, van
+  // o lai hang doi.
+  const handlePrintNow = async () => {
+    if (!printRequest || isPrintMerging) return;
+    const snapshot = printQueue.filter((r) => !r.expired);
+    const pdfRequests = snapshot.filter((r) => printUrlsOf(r).some(isPdfUrl));
+    const pdfUrls = pdfRequests.flatMap((r) => printUrlsOf(r).filter(isPdfUrl));
+    if (pdfUrls.length === 0) {
+      // Khong co PDF (vd don admin): giu cach cu, chi file dang hien.
+      printUrlsOf(printRequest).forEach((u) => window.open(u, '_blank'));
+      setIsPrintClosing(true);
+      setTimeout(async () => {
+        await markPrintRequestDone();
+        setIsPrintClosing(false);
+      }, 300);
+      return;
+    }
+    if (pdfUrls.length === 1) {
+      window.open(pdfUrls[0], '_blank');
+      setIsPrintClosing(true);
+      setTimeout(async () => {
+        await markPrintRequestsDone(pdfRequests.map((r) => r.id));
+        setIsPrintClosing(false);
+      }, 300);
+      return;
+    }
+    // Mo san tab trong ngay trong cu bam de trinh duyet khong chan
+    // popup; gop xong thi dua file gop vao tab do.
+    const printWindow = window.open('', '_blank');
+    setIsPrintMerging(true);
+    try {
+      const { PDFDocument } = await import('pdf-lib');
+      const merged = await PDFDocument.create();
+      for (const url of pdfUrls) {
+        const res = await fetch(url);
+        if (!res.ok) throw new Error(`Tai file in loi ${res.status}`);
+        const src = await PDFDocument.load(await res.arrayBuffer(), { ignoreEncryption: true });
+        const pages = await merged.copyPages(src, src.getPageIndices());
+        pages.forEach((page) => merged.addPage(page));
+      }
+      const bytes = await merged.save();
+      const blobUrl = URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' }));
+      if (printWindow) printWindow.location.href = blobUrl;
+      else window.open(blobUrl, '_blank');
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 10 * 60 * 1000);
+    } catch (e) {
+      // Gop loi: mo tung file nhu cu (file dau vao tab da mo san).
+      if (printWindow) printWindow.location.href = pdfUrls[0];
+      else window.open(pdfUrls[0], '_blank');
+      pdfUrls.slice(1).forEach((u) => window.open(u, '_blank'));
+    } finally {
+      setIsPrintMerging(false);
+    }
     setIsPrintClosing(true);
     setTimeout(async () => {
-      await markPrintRequestDone();
+      await markPrintRequestsDone(pdfRequests.map((r) => r.id));
       setIsPrintClosing(false);
     }, 300);
   };
@@ -553,8 +618,13 @@ export default function Layout() {
   // dấu file đã in như nút In ngay (file nhãn PDF gộp sẵn vẫn mở
   // bằng In ngay, không đổi). Đơn admin không dùng nút này.
   const handlePrintViaNhanh = (printSize) => {
-    if (!printRequest) return;
-    const url = buildNhanhPrintUrl(printBusinessId, printRequest.orderIds, printSize);
+    if (!printRequest || isPrintMerging) return;
+    // In qua Nhanh cung gom cac yeu cau don san dang cho (chot tai
+    // thoi diem bam) thanh 1 luot in; yeu cau moi den cho luot sau.
+    const snapshot = printQueue.filter((r) => !r.expired && r.channel !== 'admin');
+    const targets = snapshot.length ? snapshot : [printRequest];
+    const orderIds = [...new Set(targets.flatMap((r) => r.orderIds || []))];
+    const url = buildNhanhPrintUrl(printBusinessId, orderIds, printSize);
     if (!url) {
       if (!printBusinessId) alert('Chưa cấu hình Business ID Nhanh.vn!');
       else alert('Không có mã đơn trong file in này.');
@@ -563,7 +633,7 @@ export default function Layout() {
     window.open(url, '_blank');
     setIsPrintClosing(true);
     setTimeout(async () => {
-      await markPrintRequestDone();
+      await markPrintRequestsDone(targets.map((r) => r.id));
       setIsPrintClosing(false);
     }, 300);
   };
@@ -1319,7 +1389,7 @@ export default function Layout() {
                     <div className="text-slate-600 text-[15px] font-medium leading-relaxed mb-6">
                       {printRequest.channel === 'admin'
                         ? `Có ${printRequest.count} đơn admin — bấm In ngay để mở trang in Nhanh.vn khổ K80 và in.`
-                        : `Có ${printRequest.count} đơn sàn đã gửi xong, nhãn đã gộp sẵn thành file PDF — bấm In ngay để mở file và in, hoặc in qua trang Nhanh.vn khổ K80 / A4/A5.`}
+                        : `Có ${printQueue.filter((r) => !r.expired && r.channel !== 'admin').reduce((sum, r) => sum + (Number(r.count) || 0), 0)} đơn sàn đã gửi xong${printQueue.filter((r) => !r.expired && r.channel !== 'admin').length > 1 ? ` trong ${printQueue.filter((r) => !r.expired && r.channel !== 'admin').length} file chờ in — bấm In ngay để gộp tất cả thành 1 file và in 1 lượt` : ' — bấm In ngay để mở file và in'}, hoặc in qua trang Nhanh.vn khổ K80 / A4/A5.`}
                     </div>
 
                     {printRequest.channel === 'admin' ? (
@@ -1344,17 +1414,17 @@ export default function Layout() {
                       <div className="flex gap-3 mb-8">
                         <div className="flex-1 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3">
                           <div className="text-xs font-bold uppercase tracking-wider text-slate-400">Shopee</div>
-                          <div className="text-2xl font-bold text-slate-800">{printRequest.shopeeCount ?? 0} đơn</div>
+                          <div className="text-2xl font-bold text-slate-800">{printQueue.filter((r) => !r.expired && r.channel !== 'admin').reduce((sum, r) => sum + (Number(r.shopeeCount) || 0), 0)} đơn</div>
                         </div>
                         <div className="flex-1 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3">
                           <div className="text-xs font-bold uppercase tracking-wider text-slate-400">TikTok</div>
-                          <div className="text-2xl font-bold text-slate-800">{printRequest.tiktokCount ?? 0} đơn</div>
+                          <div className="text-2xl font-bold text-slate-800">{printQueue.filter((r) => !r.expired && r.channel !== 'admin').reduce((sum, r) => sum + (Number(r.tiktokCount) || 0), 0)} đơn</div>
                         </div>
                       </div>
                     )}
-                    {remainingQueueCount(printQueue) > 0 && (
+                    {remainingQueueCount(printQueue) > 0 && printRequest.channel !== 'admin' && (
                       <div className="text-xs text-slate-400 font-medium -mt-4 mb-6">
-                        Còn {remainingQueueCount(printQueue)} file chờ in
+                        {printQueue.length} file chờ in sẽ được gộp in 1 lượt
                       </div>
                     )}
                   </>
@@ -1373,12 +1443,14 @@ export default function Layout() {
                       {printRequest.channel !== 'admin' && (
                         <>
                           <button
+                            disabled={isPrintMerging}
                             onClick={() => handlePrintViaNhanh('K80')}
                             className="w-full sm:w-auto px-6 py-3.5 bg-white border border-slate-300 text-slate-700 font-bold rounded-2xl shadow-sm transition-all hover:bg-slate-50 active:scale-95 flex items-center justify-center gap-2"
                           >
                             <Printer size={18} /> In qua Nhanh K80
                           </button>
                           <button
+                            disabled={isPrintMerging}
                             onClick={() => handlePrintViaNhanh('A4')}
                             className="w-full sm:w-auto px-6 py-3.5 bg-white border border-slate-300 text-slate-700 font-bold rounded-2xl shadow-sm transition-all hover:bg-slate-50 active:scale-95 flex items-center justify-center gap-2"
                           >
@@ -1387,10 +1459,11 @@ export default function Layout() {
                         </>
                       )}
                       <button
+                        disabled={isPrintMerging}
                         onClick={handlePrintNow}
                         className="w-full sm:w-auto px-8 py-3.5 text-white font-bold rounded-2xl shadow-lg transition-all duration-300 hover:shadow-xl active:scale-95 bg-gradient-to-r from-slate-700 to-slate-800 hover:from-slate-800 hover:to-slate-900"
                       >
-                        In ngay
+                        {isPrintMerging ? 'Đang gộp file...' : 'In ngay'}
                       </button>
                     </>
                   )}

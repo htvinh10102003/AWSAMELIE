@@ -141,6 +141,8 @@ function isHardCommandZalo(ps) {
       return args.length === 0;
     case "inshopee": case "intiktok":
       return args.length <= 4 && !parsePrintArgsZalo(args).error;
+    case "setting":
+      return args.length === 0 || (args.length === 1 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(args[0].toLowerCase()));
     case "baocao":
       return args.length === 1 && ["quahan","duhang","tongket","tonthang"].includes(args[0].toLowerCase());
     case "block": case "unblock":
@@ -361,6 +363,27 @@ async function callPrintActionZalo(action:string, body:any){
 }
 async function getDefaultPrinterEmailZalo(sb:any){
   try{ const {data}=await sb.from("system_configs").select("value").eq("key","telegram_bot_default_printer_email").maybeSingle(); return String(data?.value||"").trim()||null; }catch{ return null; }
+}
+async function setDefaultPrinterEmailZalo(sb:any,email:string){
+  try{ const {error}=await sb.from("system_configs").upsert({key:"telegram_bot_default_printer_email",value:email,description:"Email máy in mặc định cho bot in đơn (đặt qua lệnh setting)"},{onConflict:"key"}); return !error; }catch{ return false; }
+}
+// Danh sach email may in de chon bang so (lenh setting): uu tien user
+// Auth qua Admin API (service role), du phong email da tung nhan file in.
+async function listPrinterEmailsZalo(sb:any): Promise<string[]> {
+  const valid=(e:string)=>/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e);
+  try{
+    const {data,error}=await sb.auth.admin.listUsers({perPage:50});
+    if(!error && Array.isArray(data?.users)){
+      const emails=[...new Set(data.users.map((u:any)=>String(u?.email||"").trim().toLowerCase()).filter(valid))].sort();
+      if(emails.length) return emails;
+    }
+  }catch{}
+  try{
+    const {data}=await sb.from("print_requests").select("target_email,created_at").order("created_at",{ascending:false}).limit(50);
+    const seen=new Set<string>(); const emails:string[]=[];
+    for(const r of data||[]){ const e=String(r?.target_email||"").trim().toLowerCase(); if(valid(e)&&!seen.has(e)){seen.add(e);emails.push(e);} }
+    return emails;
+  }catch{ return []; }
 }
 async function insertBotLog(sb:any,row:any){
   try{ const {data}=await sb.from("bot_command_log").insert(row).select("id").single(); return data?.id?String(data.id):null; }catch{ return null; }
@@ -936,7 +959,7 @@ serve(async (req) => {
         const asker = address ? `${address} ơi, ` : "";
         const reply = (t: string) => sendZalo(token, String(chat.id), asker + (asker ? t.charAt(0).toLowerCase() + t.slice(1) : t));
         const fromId = String(msg.from?.id || "");
-        const knownCmds = ["check","checkhang","kiemtra","help","baocao","thieuhang","block","unblock","toilachu","checkdoanhso","xacnhan","huy","khongnhac","nhaclai","t","bbbg","inshopee","intiktok","lichsu"];
+        const knownCmds = ["check","checkhang","kiemtra","help","baocao","thieuhang","block","unblock","toilachu","checkdoanhso","xacnhan","huy","khongnhac","nhaclai","t","bbbg","inshopee","intiktok","lichsu","setting"];
         if (fromId && askerName) {
           try {
             const users = JSON.parse((await getSecret(sb, "zalo_users")) || "{}");
@@ -975,7 +998,39 @@ serve(async (req) => {
               }
             }
           }
-          if ((cmdIdx < 0 && !museCandidate) || museFallthrough) {
+          // Chon email may in bang so sau lenh setting: chi khi nguoi nay
+          // dang co danh sach cho chon trong dung nhom nay (han 5 phut),
+          // con lai so don le van la cau hoi thuong qua AI.
+          let settingHandled = false;
+          if (cmdIdx < 0 && parts.length === 1 && /^\d{1,2}$/.test(parts[0])) {
+            try {
+              const pendAll = JSON.parse((await getSecret(sb, "zalo_setting_pending")) || "{}");
+              const pendKey = `${chat.id}:${fromId}`;
+              const pend = pendAll[pendKey];
+              if (pend && Date.now() - Number(pend.at || 0) <= 5*60*1000 && Array.isArray(pend.emails)) {
+                settingHandled = true;
+                const ownerIdS = await getSecret(sb, "zalo_owner_id");
+                const allowedS = (!!ownerIdS && ownerIdS === fromId) || (botSettings.allowedUsers || []).includes(fromId);
+                const blockedS: string[] = JSON.parse((await getSecret(sb, "zalo_blocked")) || "[]");
+                if (fromId && blockedS.includes(fromId)) await reply("Bạn đã bị block");
+                else if (!allowedS) await reply("Bạn không có quyền đổi email máy in, chỉ chủ bot và người được cấp quyền mới dùng được");
+                else {
+                  const idx = Number(parts[0]) - 1;
+                  const email = pend.emails[idx];
+                  if (!email) await reply(`Số ${parts[0]} không có trong danh sách (1-${pend.emails.length}), gõ setting để xem lại danh sách nhé`);
+                  else {
+                    const ok = await setDefaultPrinterEmailZalo(sb, email);
+                    if (ok) { delete pendAll[pendKey]; await setSecret(sb, "zalo_setting_pending", JSON.stringify(pendAll)); }
+                    await insertBotLog(sb, { username: askerName || null, command: "setting", target_email: email, result: ok ? "ok" : "failed" });
+                    await reply(ok ? `Đã đặt email máy in mặc định: ${email}. Các lệnh inshopee/intiktok sau sẽ gửi file in về email này` : "Không lưu được email, thử lại sau");
+                  }
+                }
+              } else if (pend) { delete pendAll[pendKey]; await setSecret(sb, "zalo_setting_pending", JSON.stringify(pendAll)); }
+            } catch {}
+          }
+          if (settingHandled) {
+            // Da xu ly chon so, khong qua AI / lenh cung nua.
+          } else if ((cmdIdx < 0 && !museCandidate) || museFallthrough) {
             const blockedNow: string[] = JSON.parse((await getSecret(sb, "zalo_blocked")) || "[]");
             if (fromId && blockedNow.includes(fromId)) await reply("Bạn đã bị block");
             else if (!botSettings.aiEnabled) await reply("Lệnh sai, bạn vui lòng nhập help để kiểm tra cú pháp lệnh");
@@ -1167,7 +1222,7 @@ serve(async (req) => {
             }
           } else if (false) {
           }
-          if (!isBlocked && ["check","checkhang","kiemtra","baocao","thieuhang","checkdoanhso","t","bbbg","inshopee","intiktok","lichsu","huy"].includes(cmd)) {
+          if (!isBlocked && ["check","checkhang","kiemtra","baocao","thieuhang","checkdoanhso","t","bbbg","inshopee","intiktok","lichsu","huy","setting"].includes(cmd)) {
             const pingTyping = () => { fetch(`https://bot-api.zaloplatforms.com/bot${token}/sendChatAction`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ chat_id: String(chat.id), action: "typing" }) }).catch(() => {}); };
             pingTyping();
             typingTimer = setInterval(pingTyping, 4000);
@@ -1297,6 +1352,7 @@ serve(async (req) => {
               "kiemtra [ĐVVC] [ngày] - đếm đơn đủ hàng để in",
               "inshopee/intiktok [giới hạn] [ĐVVC] [ngày] [email] - xem trước rồi xacnhan để in (chủ bot/người được cấp quyền)",
               "lichsu - 20 lệnh in gần nhất (chủ bot/người được cấp quyền)",
+              "setting - liệt kê email máy in, gõ số để chọn; setting <email> - đặt email mới (chủ bot/người được cấp quyền)",
               "bbbg <mã biên bản> - tra đơn thuộc biên bản bàn giao, vd bbbg 6809",
               "huy <mã đơn> - chuẩn bị hủy đơn rồi xacnhan (chủ bot/người được cấp quyền)",
               "baocao quahan|duhang|tongket|tonthang - gọi báo cáo ngay",
@@ -1377,7 +1433,7 @@ serve(async (req) => {
                 if (parsedArgs.error) await reply(parsedArgs.error);
                 else {
                   const targetEmail = parsedArgs.email || (await getDefaultPrinterEmailZalo(sb)) || "";
-                  if (!targetEmail) await reply("Chưa thêm email máy in mặc định. Thêm email sau lệnh, ví dụ inshopee 50 abc@gmail.com, hoặc đặt email mặc định qua bot Telegram /setting");
+                  if (!targetEmail) await reply("Chưa thêm email máy in mặc định. Thêm email sau lệnh, ví dụ inshopee 50 abc@gmail.com, hoặc gõ setting để chọn email máy in mặc định");
                   else if (parsedArgs.orderId) {
                     const preview = await callPrintActionZalo("previewSingleOrder", { orderId: parsedArgs.orderId, channel });
                     if (!preview?.success || !preview.order) {
@@ -1441,6 +1497,34 @@ serve(async (req) => {
                   lines.push(`${formatVnTimeZalo(r.created_at)} | ${who} | ${r.command}${counts} | ${r.result}`);
                 }
                 await reply(lines.join("\n"));
+              }
+            }
+          } else if (!isBlocked && cmd === "setting") {
+            const ownerId = await getSecret(sb, "zalo_owner_id");
+            const allowed = (!!ownerId && ownerId === fromId) || (botSettings.allowedUsers || []).includes(fromId);
+            if (!allowed) await reply("Bạn không có quyền đổi email máy in, chỉ chủ bot và người được cấp quyền mới dùng được");
+            else if (parts.length > 1) {
+              const email = String(parts[1] || "").trim().toLowerCase();
+              if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) await reply("Email không đúng định dạng. Dùng: setting abc@gmail.com, hoặc gõ setting để chọn từ danh sách");
+              else {
+                const ok = await setDefaultPrinterEmailZalo(sb, email);
+                await insertBotLog(sb, { username: askerName || null, command: "setting", target_email: email, result: ok ? "ok" : "failed" });
+                await reply(ok ? `Đã đặt email máy in mặc định: ${email}. Các lệnh inshopee/intiktok sau sẽ gửi file in về email này` : "Không lưu được email, thử lại sau");
+              }
+            } else {
+              const current = await getDefaultPrinterEmailZalo(sb);
+              const emails = await listPrinterEmailsZalo(sb);
+              if (!emails.length) await reply("Chưa có email tài khoản nào trong hệ thống để chọn. Gõ setting <email> để đặt trực tiếp nhé");
+              else {
+                const pendAll = JSON.parse((await getSecret(sb, "zalo_setting_pending")) || "{}");
+                pendAll[`${chat.id}:${fromId}`] = { emails, at: Date.now() };
+                await setSecret(sb, "zalo_setting_pending", JSON.stringify(pendAll));
+                await reply([
+                  current ? `Email máy in mặc định hiện tại: ${current}` : "Chưa cài email máy in mặc định",
+                  "Chọn email máy in bằng cách nhắc tên bot rồi gõ số (hết hạn sau 5 phút):",
+                  ...emails.map((e, i) => `${i + 1}. ${e}${current && e === current.toLowerCase() ? " (đang dùng)" : ""}`),
+                  "Hoặc gõ setting <email> để đặt email khác",
+                ].join("\n"));
               }
             }
           }
