@@ -278,6 +278,7 @@ export default function Admin() {
   const [zaloStatus, setZaloStatus] = useState(null);
   const [zaloMsg, setZaloMsg] = useState('');
   const [zaloBusy, setZaloBusy] = useState(false);
+  const [dbSizeMb, setDbSizeMb] = useState(null);
   const [sheetTabsState, setSheetTabsState] = useState(null); // {row, tabs, loading, error}
   const [totpSecret, setTotpSecret] = useState('');
   const [totpQr, setTotpQr] = useState('');
@@ -1522,7 +1523,7 @@ export default function Admin() {
   // som thi render dau (dang tai) khong chay, render sau chay them ->
   // React error #310 "Rendered more hooks than during the previous
   // render", trang Admin trang toan bo (loi that gap 2026-12-02).
-  useEffect(() => { if (isOwner) { loadTotpStatus(); loadZaloStatus(); } }, [isOwner]);
+  useEffect(() => { if (isOwner) { loadTotpStatus(); loadZaloStatus(); supabase.rpc('db_size_bytes').then(({ data }) => { if (data) setDbSizeMb(Math.round(Number(data) / 1048576)); }); } }, [isOwner]);
   useEffect(() => { if (isOwner) loadSecretStatus(); }, [isOwner]);
 
   if (isAuthLoading) {
@@ -2540,6 +2541,7 @@ export default function Admin() {
                 <p className="text-xs text-slate-500 mb-4 max-w-3xl leading-relaxed">
                   Dán mã bot Zalo vào đây rồi bấm lưu. Sau đó mời bot vào nhóm kho bằng đường dẫn trong ứng dụng tạo bot, trưởng nhóm xác nhận, rồi nhắc tên bot trong nhóm một lần để hệ thống ghi mã nhóm. Lịch gửi: 10h30 và 15h30 đơn có mã vận đơn đủ hàng quá 1 ngày, 11h và 16h đơn quá hạn, 17h tổng kết ngày.
                 </p>
+                {dbSizeMb !== null && <div className={`p-4 mb-4 rounded-xl font-bold text-sm border ${dbSizeMb > 350 ? 'bg-red-50 border-red-200 text-red-700' : 'bg-slate-50 border-slate-200 text-slate-700'}`}>Dung lượng database: {dbSizeMb}MB/500MB{dbSizeMb > 350 ? ' - vượt ngưỡng cảnh báo 350MB, cần xử lý dung lượng.' : ''}</div>}
                 {zaloMsg && <div className="p-4 mb-4 rounded-xl font-bold text-sm bg-slate-50 border border-slate-200 text-slate-700">{zaloMsg}</div>}
                 <div className="flex flex-wrap items-center gap-3 mb-3">
                   <span className={`px-3 py-1.5 rounded-lg text-xs font-bold uppercase tracking-wider ${zaloStatus?.tokenConfigured ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-amber-50 text-amber-700 border border-amber-200'}`}>{zaloStatus === null ? 'Đang kiểm tra...' : zaloStatus.tokenConfigured ? 'Đã cài mã bot' : 'Chưa cài mã bot'}</span>

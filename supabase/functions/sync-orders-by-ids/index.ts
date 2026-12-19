@@ -25,6 +25,21 @@ function computeOrderValue(raw: any): number {
   return total;
 }
 
+// Cot gon khach/tien giu lai sau khi raw_data bi xoa (>3 thang).
+function slimOrderFields(raw: any): any {
+  const d = raw?.data && !raw?.shippingAddress ? raw.data : raw;
+  const ship = d?.shippingAddress || {};
+  const total = computeOrderValue(raw) + (Number(d?.carrier?.customerShipFee) || 0);
+  const prepaid = (Number(d?.payment?.transfer?.amount) || 0) + (Number(d?.payment?.deposit?.amount) || 0);
+  return {
+    customer_name: ship.name || null,
+    customer_phone: ship.mobile || null,
+    customer_address: ship.address || null,
+    order_total: total,
+    cod_amount: Math.max(total - prepaid, 0),
+  };
+}
+
 
 export const SUPER_OWNER_EMAIL = 'contact.hotavinh@gmail.com';
 
@@ -521,6 +536,7 @@ function buildOrderPayload(order: any) {
     created_by_name: info.createdBy?.name || info.createdByName || '',
     raw_data: order,
     order_value: computeOrderValue(order),
+    ...slimOrderFields(order),
     ...(Array.isArray(info.handoverIds) && info.handoverIds.length ? { handover_ids: info.handoverIds.map(String) } : {}),
     ecom_order_id: channel.ecomOrderId || channel.appOrderId || null,
     depot_id: info.depotId || null,

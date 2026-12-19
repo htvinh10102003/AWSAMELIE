@@ -9,6 +9,21 @@ function computeOrderValue(raw: any): number {
   return total;
 }
 
+// Cot gon khach/tien giu lai sau khi raw_data bi xoa (>3 thang).
+function slimOrderFields(raw: any): any {
+  const d = raw?.data && !raw?.shippingAddress ? raw.data : raw;
+  const ship = d?.shippingAddress || {};
+  const total = computeOrderValue(raw) + (Number(d?.carrier?.customerShipFee) || 0);
+  const prepaid = (Number(d?.payment?.transfer?.amount) || 0) + (Number(d?.payment?.deposit?.amount) || 0);
+  return {
+    customer_name: ship.name || null,
+    customer_phone: ship.mobile || null,
+    customer_address: ship.address || null,
+    order_total: total,
+    cod_amount: Math.max(total - prepaid, 0),
+  };
+}
+
 
 // Worker xử lý hộp thư webhook_events (13/12/2026): webhook đơn hàng +
 // sản phẩm được nhanh-webhook lưu nguyên payload vào bảng, worker này
@@ -81,6 +96,7 @@ async function processOrderEvent(supabase: any, payload: any) {
     ecom_order_id: ecomOrderId,
     raw_data: payload,
     order_value: computeOrderValue(payload),
+    ...slimOrderFields(payload),
     ...(Array.isArray(info.handoverIds) && info.handoverIds.length ? { handover_ids: info.handoverIds.map(String) } : {}),
   };
 

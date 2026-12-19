@@ -68,7 +68,7 @@ async function callTool(sb: any, name: string, args: any): Promise<string> {
   const dayStart = `${today}T00:00:00+07:00`; const dayEnd = `${today}T23:59:59+07:00`;
   if (name === "check_order") {
     const code = String(args?.code || "").trim().replace(/[,()"]/g, "");
-    const { data: rows } = await sb.from("orders").select("id,sale_channel,ecom_order_id,carrier_code,carrier_name,status,packed_at,printed_at,created_by_name,description,private_description,raw_data,order_products(product_name,quantity)").or(`id.eq.${/^\d+$/.test(code)?code:-1},ecom_order_id.eq.${code},carrier_code.eq.${code}`).limit(1);
+    const { data: rows } = await sb.from("orders").select("id,sale_channel,ecom_order_id,carrier_code,carrier_name,status,packed_at,printed_at,created_by_name,description,private_description,raw_data,customer_name,customer_phone,customer_address,cod_amount,order_total,order_value,order_products(product_name,quantity)").or(`id.eq.${/^\d+$/.test(code)?code:-1},ecom_order_id.eq.${code},carrier_code.eq.${code}`).limit(1);
     const o = rows?.[0];
     if (!o) return `Không tìm thấy đơn ${code}`;
     let shortNames: string[] = [];
@@ -80,7 +80,8 @@ async function callTool(sb: any, name: string, args: any): Promise<string> {
     const products = (o.order_products||[]).map((p:any)=>`${p.product_name} x${p.quantity}`).join("; ");
     const rawRoot = o.raw_data?.data && typeof o.raw_data.data === "object" ? o.raw_data.data : (o.raw_data || {});
     const addr = rawRoot.shippingAddress || {};
-    const customer = [addr.name ? `Khách: ${addr.name}` : "", addr.mobile ? `SĐT: ${addr.mobile}` : "", addr.address ? `Địa chỉ: ${addr.address}` : ""].filter(Boolean).join(", ");
+    const cName = addr.name || o.customer_name, cPhone = addr.mobile || o.customer_phone, cAddr = addr.address || o.customer_address;
+    const customer = [cName ? `Khách: ${cName}` : "", cPhone ? `SĐT: ${cPhone}` : "", cAddr ? `Địa chỉ: ${cAddr}` : "", o.order_total!=null ? `Tổng tiền: ${Number(o.order_total).toLocaleString("vi-VN")}đ` : "", o.cod_amount!=null ? `COD: ${Number(o.cod_amount).toLocaleString("vi-VN")}đ` : ""].filter(Boolean).join(", ");
     const sections: Record<string, unknown> = {};
     for (const k of ["info","products","gifts","payment","shippingAddress","carrier","channel"]) {
       if (rawRoot[k] !== undefined && rawRoot[k] !== null && !(Array.isArray(rawRoot[k]) && !rawRoot[k].length)) sections[k] = rawRoot[k];
