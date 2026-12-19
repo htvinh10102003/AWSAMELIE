@@ -225,10 +225,12 @@ export default function Mobile() {
     const [voiceOn, setVoiceOn] = useState(false);
     const [voiceNote, setVoiceNote] = useState('');
     const [voiceCache, setVoiceCache] = useState('');
+    const [voiceStatus, setVoiceStatus] = useState('');
     useEffect(() => {
         const sync = () => { try { setVoiceOn(!!window.WmsVoice?.isRunning?.());
             const info = window.WmsVoice?.getCacheInfo?.();
             if (info) { const [n, t] = String(info).split('|'); setVoiceCache(Number(n) > 0 ? `Đã tải ${Number(n).toLocaleString('vi-VN')} sản phẩm lúc ${new Date(Number(t)).toLocaleTimeString('vi-VN')}, tự làm mới mỗi 5 phút` : 'Đang tải dữ liệu vị trí...'); }
+            const st = window.WmsVoice?.getStatus?.(); if (st) setVoiceStatus(String(st));
         } catch { /* browser */ } };
         sync(); const t = setInterval(sync, 2000); return () => clearInterval(t);
     }, []);
@@ -1138,7 +1140,7 @@ export default function Mobile() {
             <div className="sticky top-0 z-40">
                 <header
                     className="bg-slate-900 text-white px-4 pb-3 flex items-center justify-between"
-                    style={{ paddingTop: 'calc(14px + env(safe-area-inset-top))', ...(christmasEnabled ? { backgroundImage: 'linear-gradient(rgba(11,61,46,0.92), rgba(11,61,46,0.95))' } : tetEnabled ? { backgroundImage: `linear-gradient(rgba(82,13,23,0.82), rgba(82,13,23,0.88)), url(${TET_IMG_LANTERN})` } : {})}}
+                    style={{ paddingTop: 'calc(8px + env(safe-area-inset-top))', ...(christmasEnabled ? { backgroundImage: 'linear-gradient(rgba(11,61,46,0.92), rgba(11,61,46,0.95))' } : tetEnabled ? { backgroundImage: `linear-gradient(rgba(82,13,23,0.82), rgba(82,13,23,0.88)), url(${TET_IMG_LANTERN})` } : {})}}
                 >
                     <div className="relative flex items-center gap-2">
                         <img src="/wms-logo.png" alt="WMS by Vinhstudio" className="w-10 h-10 rounded-xl object-cover" />
@@ -1230,6 +1232,7 @@ export default function Mobile() {
                                     <div>Nói: <b>“WMS, tồn kho mã 831”</b> để nghe tồn kho.</div>
                                     <div>Chỉ phản hồi đúng hai lệnh trên, tắt màn hình vẫn nghe được trong app WMS Android.</div>
                                     {voiceCache && <div className="text-xs text-slate-500">{voiceCache}</div>}
+                                    {voiceStatus && <div className="text-xs font-medium text-slate-700 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-2">{voiceStatus}</div>}
                                 </div>
                                 {window.WmsVoice?.requestBattery && <button onClick={() => window.WmsVoice.requestBattery()} className="w-full py-2.5 bg-white border border-slate-300 text-slate-700 rounded-xl text-sm font-bold">Cho phép chạy nền (tắt tối ưu pin)</button>}
                                 <div className="text-xs text-slate-500 border-t border-slate-100 pt-2 space-y-0.5">
