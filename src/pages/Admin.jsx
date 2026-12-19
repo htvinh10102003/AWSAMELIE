@@ -277,6 +277,12 @@ export default function Admin() {
   const [zaloToken, setZaloToken] = useState('');
   const [geminiKey, setGeminiKey] = useState('');
   const [groqKey, setGroqKey] = useState('');
+  // Nhận diện ảnh sản phẩm: URL project Supabase riêng lưu trong botCfg,
+  // service_role key chỉ giữ tạm ở state này rồi gửi lên server lưu bí mật,
+  // không bao giờ lưu vào botCfg/trình duyệt.
+  const [imageDbKey, setImageDbKey] = useState('');
+  const [imageDbBusy, setImageDbBusy] = useState(false);
+  const [imageDbStatus, setImageDbStatus] = useState('');
   const [botCfg, setBotCfg] = useState(null);
   const [zaloStatus, setZaloStatus] = useState(null);
   const [zaloMsg, setZaloMsg] = useState('');
@@ -1207,6 +1213,37 @@ export default function Admin() {
     } catch { setZaloStatus({ tokenConfigured: false, groupConfigured: false }); }
   };
   const saveBotCfg = async (patch, msg) => { const next = { ...(botCfg || {}), ...patch }; setBotCfg(next); setZaloBusy(true); try { const { data, error } = await supabase.functions.invoke('zalo-notify', { body: { action: 'save_bot_settings', settings: next } }); if (error) throw error; if (data?.settings) setBotCfg(data.settings); setZaloMsg(msg || 'Đã lưu cài đặt bot.'); } catch (err) { setZaloMsg('Lỗi: ' + (err.message || err)); } finally { setZaloBusy(false); } };
+  const handleSaveImageDb = async () => {
+    const imageDbUrl = String(botCfg?.imageDbUrl || '').trim().replace(/\/+$/, '');
+    if (!imageDbUrl) { setImageDbStatus('Dán URL project Supabase ảnh sản phẩm vào ô trước đã.'); return; }
+    setImageDbBusy(true); setImageDbStatus('Đang lưu cấu hình...');
+    try {
+      await saveBotCfg({ imageDbUrl }, 'Đã lưu URL database ảnh sản phẩm.');
+      if (imageDbKey.trim()) {
+        const { data, error } = await supabase.functions.invoke('zalo-notify', { body: { action: 'save_image_db_key', imageDbKey: imageDbKey.trim(), key: imageDbKey.trim() } });
+        if (error) throw error;
+        if (data?.success === false) throw new Error(data?.message || 'Lưu khóa không thành công');
+        setImageDbKey('');
+        setImageDbStatus(data?.message || 'Đã lưu cấu hình và khóa database ảnh sản phẩm.');
+        loadZaloStatus();
+      } else {
+        setImageDbStatus('Đã lưu URL. Chưa nhập khóa mới nên giữ nguyên khóa đã cài trước đó (nếu có).');
+      }
+    } catch (err) { setImageDbStatus('Lỗi: ' + (err.message || err)); }
+    finally { setImageDbBusy(false); }
+  };
+  const handleSyncProductImages = async () => {
+    setImageDbBusy(true); setImageDbStatus('Đang đồng bộ ảnh sản phẩm từ Nhanh, chờ một lúc...');
+    try {
+      const { data, error } = await supabase.functions.invoke('zalo-notify', { body: { action: 'sync_product_images' } });
+      if (error) throw error;
+      if (data?.success === false) throw new Error(data?.message || 'Đồng bộ không thành công');
+      const count = data?.synced ?? data?.count ?? data?.total;
+      setImageDbStatus(data?.message || (count != null ? `Đã đồng bộ ${count} sản phẩm từ Nhanh.` : 'Đã đồng bộ ảnh sản phẩm từ Nhanh.'));
+      loadZaloStatus();
+    } catch (err) { setImageDbStatus('Lỗi: ' + (err.message || err)); }
+    finally { setImageDbBusy(false); }
+  };
   const suggestSheetDesc = (sheetName, tabName) => {
     const base = String(sheetName || '').replace(/^báo cáo\s+/i, '').trim() || 'sheet';
     const tab = String(tabName || '').trim();
@@ -2628,7 +2665,7 @@ export default function Admin() {
                     </div>
                     <p className="text-xs text-slate-500 mt-2">Sửa/gửi đơn luôn hỏi xác nhận trong nhóm trước khi thực hiện, chỉ chủ bot và người được chọn dưới đây ra lệnh được.</p>
                   </div>
-                  <div>
+                  <div id="bot-data" className="scroll-mt-40">
                     <div className="text-sm font-bold text-slate-700 mb-2">Google Sheet liên kết (AI tự chọn sheet theo mô tả để tra cứu):</div>
                     <div className="space-y-2">
                       {(botCfg?.sheets || []).map((sh, i) => (
@@ -2668,6 +2705,23 @@ export default function Admin() {
                       <button disabled={zaloBusy || !botCfg} onClick={() => saveBotCfg({}, 'Đã lưu danh sách sheet.')} className="px-4 py-2.5 bg-slate-900 text-white text-sm font-bold rounded-xl disabled:opacity-50">Lưu sheet</button>
                     </div>
                     <p className="text-xs text-slate-500 mt-2">Sheet cần chia sẻ "Bất kỳ ai có đường dẫn đều xem được" để bot đọc được.</p>
+                  </div>
+                  <div>
+                    <div className="text-sm font-bold text-slate-700 mb-1">Nhận diện ảnh sản phẩm:</div>
+                    <p className="text-xs text-slate-500 mb-2">Database ảnh nằm ở project Supabase riêng (chạy file <span className="font-medium">supabase/product_image_db_schema.sql</span> trong project đó trước). Dán Project URL và khóa service_role của project riêng vào đây, lưu xong bấm đồng bộ để kéo ảnh sản phẩm từ Nhanh về. Khóa chỉ lưu ở server, không hiện lại.</p>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <label className="text-xs font-bold text-slate-500">URL project Supabase ảnh
+                        <input value={botCfg?.imageDbUrl || ''} onChange={(e) => setBotCfg({ ...botCfg, imageDbUrl: e.target.value })} placeholder="https://xxxx.supabase.co" className="mt-1 w-full px-3 py-2.5 border border-slate-300 rounded-xl outline-none focus:border-slate-900 bg-white text-slate-900 text-sm font-medium" />
+                      </label>
+                      <label className="text-xs font-bold text-slate-500">Khóa service_role
+                        <input type="password" value={imageDbKey} onChange={(e) => setImageDbKey(e.target.value)} placeholder={(zaloStatus?.imageDbKeyConfigured || zaloStatus?.imageDbConfigured) ? 'Đã cài khóa, dán để thay' : 'Dán khóa service_role vào đây'} className="mt-1 w-full px-3 py-2.5 border border-slate-300 rounded-xl outline-none focus:border-slate-900 bg-white text-slate-900 text-sm font-medium" />
+                      </label>
+                    </div>
+                    <div className="flex flex-wrap gap-2 mt-2">
+                      <button disabled={imageDbBusy || zaloBusy || !botCfg} onClick={handleSaveImageDb} className="px-4 py-2.5 bg-slate-900 text-white text-sm font-bold rounded-xl disabled:opacity-50">{imageDbBusy ? 'Đang xử lý...' : 'Lưu cấu hình ảnh'}</button>
+                      <button disabled={imageDbBusy || zaloBusy || !botCfg} onClick={handleSyncProductImages} className="px-4 py-2.5 bg-emerald-600 text-white text-sm font-bold rounded-xl hover:bg-emerald-700 disabled:opacity-50">{imageDbBusy ? 'Đang xử lý...' : 'Đồng bộ ảnh từ Nhanh'}</button>
+                    </div>
+                    <p className="text-xs text-slate-500 mt-2">{imageDbStatus || (botCfg?.imageDbUrl ? 'Đã có URL database ảnh. Lưu cấu hình trước khi đồng bộ nếu vừa sửa URL/khóa.' : 'Chưa cấu hình database ảnh sản phẩm.')}</p>
                   </div>
                   <div>
                     <div className="text-sm font-bold text-slate-700 mb-2">Người được ra lệnh sửa/gửi đơn (ngoài chủ bot):</div>
