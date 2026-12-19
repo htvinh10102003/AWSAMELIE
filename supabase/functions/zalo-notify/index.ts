@@ -90,6 +90,90 @@ function shouldSkipOtherMention(msg: any, body: any, text: string, botId: string
 }
 // mention-guard:end
 
+// pure-logic:start
+function parseVnDateZalo(raw) {
+  const m = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(String(raw || "").trim());
+  if (!m) return null;
+  const d = Number(m[1]), mo = Number(m[2]), y = Number(m[3]);
+  const dt = new Date(Date.UTC(y, mo - 1, d));
+  if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== mo - 1 || dt.getUTCDate() !== d) return null;
+  return `${y}-${String(mo).padStart(2,"0")}-${String(d).padStart(2,"0")}`;
+}
+function parsePrintArgsZalo(args) {
+  let limit = null, email = null, carrier = null, untilDate = null, orderId = null;
+  const err = (error) => ({ limit, email, carrier, untilDate, orderId, error });
+  for (const raw of args || []) {
+    const arg = String(raw || "").trim(); if (!arg) continue;
+    if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(arg.toLowerCase())) {
+      if (email) return err("Chỉ nhập 1 email. Ví dụ: inshopee 50 abc@gmail.com");
+      email = arg.toLowerCase(); continue;
+    }
+    const iso = parseVnDateZalo(arg);
+    if (iso) { if (untilDate) return err("Chỉ nhập 1 ngày. Ví dụ: inshopee 05/12/2026"); untilDate = iso; continue; }
+    if (/^\d+$/.test(arg)) {
+      if (arg.length >= 6) { if (orderId) return err("Chỉ nhập 1 mã đơn. Ví dụ: inshopee 898312368"); orderId = arg; continue; }
+      const n = Number(arg);
+      if (n <= 0) return err("Giới hạn phải là số nguyên dương. Ví dụ: inshopee 50");
+      if (limit !== null) return err("Chỉ nhập 1 giới hạn. Ví dụ: inshopee 50");
+      limit = n; continue;
+    }
+    if (/^[A-Za-z0-9&+.\-]{1,30}$/.test(arg) && /[A-Za-z]/.test(arg)) {
+      if (carrier) return err("Chỉ nhập 1 ĐVVC. Ví dụ: inshopee GHN");
+      carrier = arg.toUpperCase(); continue;
+    }
+    return err(`Không hiểu "${arg}". Dùng: inshopee [giới hạn] [ĐVVC] [ngày dd/mm/yyyy] [email]`);
+  }
+  if (orderId && (limit !== null || carrier || untilDate)) return err("In 1 đơn thì chỉ nhập mã đơn (+ email nếu cần).");
+  return { limit, email, carrier, untilDate, orderId, error: null };
+}
+function isHardCommandZalo(ps) {
+  const c = String(ps?.[0] || "").toLowerCase().replace(/^\//, "");
+  const args = (ps || []).slice(1);
+  const codeOk = (t) => /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(t || "");
+  const nameOk = (ts) => ts.length >= 1 && ts.length <= 5 && ts.every((t) => /^[\p{L}]+$/u.test(t));
+  const carriers = ["spx","ghn","jt","j&t","ghtk","vtp","best","ninja","spx express","jt express","best express","giaohangnhanh","giaohangtietkiem","viettel"];
+  switch (c) {
+    case "check": case "checkdon": case "checkhang": case "khongnhac": case "nhaclai": case "t": case "bbbg":
+      return args.length === 1 && codeOk(args[0]);
+    case "huy":
+      return args.length === 0 || (args.length === 1 && codeOk(args[0]));
+    case "help": case "thieuhang": case "toilachu": case "xacnhan": case "lichsu":
+      return args.length === 0;
+    case "inshopee": case "intiktok":
+      return args.length <= 4 && !parsePrintArgsZalo(args).error;
+    case "baocao":
+      return args.length === 1 && ["quahan","duhang","tongket","tonthang"].includes(args[0].toLowerCase());
+    case "block": case "unblock":
+      return nameOk(args);
+    case "checkdoanhso": {
+      const m = String(args[0] || "").match(/^T(\d{1,2})$/i);
+      return !!m && +m[1] >= 1 && +m[1] <= 12 && nameOk(args.slice(1));
+    }
+    case "kiemtra": {
+      if (args.length === 0) return true;
+      if (args.length === 1) return !!parseVnDateZalo(args[0]) || carriers.includes(args[0].toLowerCase());
+      if (args.length === 2) return (carriers.includes(args[0].toLowerCase()) && !!parseVnDateZalo(args[1])) || carriers.includes(args.join(" ").toLowerCase());
+      if (args.length === 3) return carriers.includes(args.slice(0, 2).join(" ").toLowerCase()) && !!parseVnDateZalo(args[2]);
+      return false;
+    }
+    default: return false;
+  }
+}
+function cancelBlockReason(status) {
+  const st = Number(status);
+  if ([58,63,64].includes(st)) return "đơn đã bị hủy rồi";
+  if (st === 60) return "đơn đã giao thành công, không hủy được";
+  if ([61,71,72,74].includes(st)) return "đơn đang/đã hoàn, không hủy theo lệnh này được";
+  return "";
+}
+function cancelMethodFor(carrierCode) { return String(carrierCode || "").trim() ? "carrier" : "status"; }
+function packingProgressVars(waitingPrint, packing, packedWaiting) {
+  const a = Number(waitingPrint)||0, b = Number(packing)||0, c = Number(packedWaiting)||0;
+  return { cho_in:String(a), dang_dong_goi:String(b), da_dong_cho_di:String(c), tong_tien_do:String(a+b+c) };
+}
+// pure-logic:end
+
+
 const vnNow = () => new Date(Date.now() + 7 * 3600 * 1000);
 const vnDateStr = (d: Date) => `${d.getUTCFullYear()}-${String(d.getUTCMonth()+1).padStart(2,"0")}-${String(d.getUTCDate()).padStart(2,"0")}`;
 function displayId(o: any) { const ch = Number(o.sale_channel); return (ch===42||ch===48) && o.ecom_order_id ? String(o.ecom_order_id) : String(o.id); }
@@ -268,6 +352,33 @@ async function nhanhPos(sb:any, path:string, body:any){
   return d;
 }
 const STATUS_NAMES: Record<number,string> = {40:"Đã đóng gói",42:"Đang đóng gói",43:"Chờ thu gom",54:"Đơn mới",55:"Đang xác nhận",56:"Đã xác nhận",57:"Chờ khách xác nhận",58:"Hãng vận chuyển hủy",59:"Đang chuyển",60:"Thành công",61:"Thất bại",63:"Khách hủy",64:"Hệ thống hủy",68:"Hết hàng",71:"Đang chuyển hoàn",72:"Đã chuyển hoàn",73:"Đổi kho",74:"Xác nhận hoàn"};
+
+async function callPrintActionZalo(action:string, body:any){
+  try{
+    const r=await fetch(`${Deno.env.get("SUPABASE_URL")}/functions/v1/nhanh-order-actions`,{method:"POST",headers:{apikey:Deno.env.get("SUPABASE_ANON_KEY")||"",Authorization:`Bearer ${Deno.env.get("SUPABASE_ANON_KEY")||""}`,"Content-Type":"application/json"},body:JSON.stringify({action,secret:Deno.env.get("PRINT_REQUEST_SECRET")||"",...body})});
+    return await r.json().catch(()=>null);
+  }catch{ return null; }
+}
+async function getDefaultPrinterEmailZalo(sb:any){
+  try{ const {data}=await sb.from("system_configs").select("value").eq("key","telegram_bot_default_printer_email").maybeSingle(); return String(data?.value||"").trim()||null; }catch{ return null; }
+}
+async function insertBotLog(sb:any,row:any){
+  try{ const {data}=await sb.from("bot_command_log").insert(row).select("id").single(); return data?.id?String(data.id):null; }catch{ return null; }
+}
+async function updateBotLog(sb:any,id:any,patch:any){ if(!id)return; try{ await sb.from("bot_command_log").update(patch).eq("id",id); }catch{} }
+async function logZaloOrderAction(sb:any,row:any){
+  try{ await sb.from("admin_action_logs").insert({user_id:null,user_email:null,action:row.action,target_type:"order",target_id:String(row.targetId||""),details:{...(row.details||{}),source:"zalo-bot",actorId:row.actorId||"",actorName:row.actorName||"",chatId:row.chatId||"",at:new Date().toISOString()},result:row.result}); }catch{}
+}
+async function resolveOrderByCode(sb:any,code:string){
+  const found=new Map<string,any>();
+  for(const col of ["id","ecom_order_id","carrier_code"]){
+    const {data:rows}=await sb.from("orders").select("id,ecom_order_id,carrier_code,carrier_name,status,sale_channel,printed_at").eq(col,code).limit(10);
+    for(const r of rows||[]) found.set(String(r.id),r);
+  }
+  return [...found.values()];
+}
+const formatVnTimeZalo=(iso:string)=>{ const d=new Date(new Date(iso).getTime()+7*3600*1000); const p=(n:number)=>String(n).padStart(2,"0"); return `${p(d.getUTCHours())}:${p(d.getUTCMinutes())} ${p(d.getUTCDate())}/${p(d.getUTCMonth()+1)}`; };
+const channelNameZalo=(ch:any)=>Number(ch)===42?"Shopee":Number(ch)===48?"TikTok":Number(ch)===41?"Lazada":Number(ch)===1?"Admin":`Kênh ${ch}`;
 async function aiTool(sb: any, tool: string, arg: string): Promise<string> {
   if (tool === "order") {
     const code = arg.trim();
@@ -528,6 +639,7 @@ const METRIC_CATALOG: Record<string,{label:string,vars:string[],threshold?:boole
   packed_waiting_pickup:{label:"Đơn Shopee/TikTok đã đóng gói chờ ship lấy (chỉ gửi khi trên 20)",vars:["so_cho_lay","cho_lay_shopee","cho_lay_tiktok","danh_sach_cho_lay"],list:true},
   size_break:{label:"Cảnh báo gãy size / sắp hết hàng bán chạy 7 ngày",vars:["so_gay_size","danh_sach_gay_size"],list:true},
   slow_sellers:{label:"30 mã bán ít nhất 30 ngày, gợi ý xả kho",vars:["danh_sach_ban_cham"],list:true},
+  packing_progress:{label:"Tiến độ đóng gói (chờ in/đang đóng gói/đã đóng chờ đi)",vars:["cho_in","dang_dong_goi","da_dong_cho_di","tong_tien_do"]},
 };
 const seedReports = () => ([
   {id:"tonthang",name:"Đơn đủ hàng tạo quá 1 tháng chưa đi",enabled:true,times:["10:00"],days:[1,2,3,4,5,6,7],groupChatId:"",groupName:"",metrics:[{key:"tonthang",source:"current",thresholdDays:30}],template:"{ten_bao_cao} {gio} {ngay}\n{danh_sach_ton_thang}",silentWhenEmpty:true,lastRunAt:"",lastRunStatus:""},
@@ -537,6 +649,7 @@ const seedReports = () => ([
   {id:"cho_lay_1800",name:"Đơn sàn đã đóng gói chờ ship lấy",enabled:true,times:["18:00"],days:[1,2,3,4,5,6,7],groupChatId:"",groupName:"",metrics:[{key:"packed_waiting_pickup",source:"current"}],template:"{ten_bao_cao} {gio} {ngay}: {so_cho_lay} đơn (Shopee {cho_lay_shopee}, TikTok {cho_lay_tiktok}), ship chưa lấy, kho xử lý giúp\n{danh_sach_cho_lay}",silentWhenEmpty:true,lastRunAt:"",lastRunStatus:""},
   {id:"gay_size_1400",name:"Cảnh báo gãy size, sắp hết hàng bán chạy",enabled:true,times:["14:00"],days:[1,2,3,4,5,6,7],groupChatId:"",groupName:"",metrics:[{key:"size_break",source:"current"}],template:"{ten_bao_cao} {gio} {ngay}\n{danh_sach_gay_size}",silentWhenEmpty:true,lastRunAt:"",lastRunStatus:""},
   {id:"xa_kho_t7",name:"30 mã bán ít nhất 30 ngày qua, gợi ý sale xả kho",enabled:true,times:["09:00"],days:[6],groupChatId:"",groupName:"",metrics:[{key:"slow_sellers",source:"current"}],template:"{ten_bao_cao} {ngay}\n{danh_sach_ban_cham}\nGợi ý: cân nhắc sale/combo xả kho các mã trên.",silentWhenEmpty:true,lastRunAt:"",lastRunStatus:""},
+  {id:"tien_do_dong_goi",name:"Tiến độ đóng gói trước giờ chốt lấy hàng",enabled:true,times:["16:30"],days:[1,2,3,4,5,6,7],groupChatId:"",groupName:"",metrics:[{key:"packing_progress",source:"current"}],template:"{ten_bao_cao} {gio} {ngay}\n- Chờ in: {cho_in} đơn\n- Đang đóng gói: {dang_dong_goi} đơn\n- Đã đóng gói, chờ đi: {da_dong_cho_di} đơn",silentWhenEmpty:false,lastRunAt:"",lastRunStatus:""},
 ]);
 async function getReportStore(sb:any){
   let store:any=null;
@@ -664,6 +777,16 @@ async function computeMetrics(sb:any, metrics:any[]){
         if(slow.length)allEmpty=false;
       }
     }
+    else if(m.key==="packing_progress"){
+      const countQ=async(build:any)=>{ const {count,error}=await build(sb.from("orders").select("id",{count:"exact",head:true})); if(error)throw error; return Number(count)||0; };
+      const [waiting,packing,packedWaiting]=await Promise.all([
+        countQ((q:any)=>q.in("status",[54,55,56,57]).is("printed_at",null)),
+        countQ((q:any)=>q.eq("status",42)),
+        countQ((q:any)=>q.eq("status",40)),
+      ]);
+      Object.assign(vars,packingProgressVars(waiting,packing,packedWaiting));
+      if(waiting+packing+packedWaiting)allEmpty=false;
+    }
     else if(m.key==="muse_pending"){
       let queue:any[]=[]; try{ queue=JSON.parse((await getSecret(sb,"zalo_muse_queue"))||"[]"); }catch{}
       const stale=queue.filter((q:any)=>(q.status==="pending"||q.status==="confirmed"||q.status==="awaiting_confirm")&&Date.now()-new Date(q.createdAt).getTime()>4*3600000);
@@ -782,36 +905,7 @@ serve(async (req) => {
         const head = allParts.slice(0, 3).join(" ").toLowerCase().replace(/^@/, "");
         if (head === "bot wms announcement") mentionLen = 3;
         let candidate = allParts.slice(mentionLen);
-        const isHardCommand = (ps: string[]): boolean => {
-          const c = (ps[0] || "").toLowerCase().replace(/^\//, "");
-          const args = ps.slice(1);
-          const codeOk = (t: string) => /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(t || "");
-          const nameOk = (ts: string[]) => ts.length >= 1 && ts.length <= 5 && ts.every((t) => /^[\p{L}]+$/u.test(t));
-          const dateOk = (t: string) => { const m = (t || "").match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/); if (!m) return false; const d = new Date(Date.UTC(+m[3], +m[2] - 1, +m[1])); return d.getUTCDate() === +m[1] && d.getUTCMonth() === +m[2] - 1; };
-          const carriers = ["spx","ghn","jt","j&t","ghtk","vtp","best","ninja","spx express","jt express","best express","giaohangnhanh","giaohangtietkiem","viettel"];
-          switch (c) {
-            case "check": case "checkdon": case "checkhang": case "khongnhac": case "nhaclai": case "t":
-              return args.length === 1 && codeOk(args[0]);
-            case "help": case "thieuhang": case "toilachu": case "xacnhan": case "huy":
-              return args.length === 0;
-            case "baocao":
-              return args.length === 1 && ["quahan","duhang","tongket","tonthang"].includes(args[0].toLowerCase());
-            case "block": case "unblock":
-              return nameOk(args);
-            case "checkdoanhso": {
-              const m = (args[0] || "").match(/^T(\d{1,2})$/i);
-              return !!m && +m[1] >= 1 && +m[1] <= 12 && nameOk(args.slice(1));
-            }
-            case "kiemtra": {
-              if (args.length === 0) return true;
-              if (args.length === 1) return dateOk(args[0]) || carriers.includes(args[0].toLowerCase());
-              if (args.length === 2) return (carriers.includes(args[0].toLowerCase()) && dateOk(args[1])) || (carriers.includes(args.join(" ").toLowerCase()));
-              if (args.length === 3) return carriers.includes(args.slice(0, 2).join(" ").toLowerCase()) && dateOk(args[2]);
-              return false;
-            }
-            default: return false;
-          }
-        };
+        const isHardCommand = isHardCommandZalo;
         let cmdIdx = isHardCommand(candidate) ? mentionLen : -1;
         // Replying while tagging another person, or tagging another person
         // in a non-command, is a conversation with that person: stay
@@ -839,7 +933,7 @@ serve(async (req) => {
         const asker = address ? `${address} ơi, ` : "";
         const reply = (t: string) => sendZalo(token, String(chat.id), asker + (asker ? t.charAt(0).toLowerCase() + t.slice(1) : t));
         const fromId = String(msg.from?.id || "");
-        const knownCmds = ["check","checkhang","kiemtra","help","baocao","thieuhang","block","unblock","toilachu","checkdoanhso","xacnhan","huy","khongnhac","nhaclai","t"];
+        const knownCmds = ["check","checkhang","kiemtra","help","baocao","thieuhang","block","unblock","toilachu","checkdoanhso","xacnhan","huy","khongnhac","nhaclai","t","bbbg","inshopee","intiktok","lichsu"];
         if (fromId && askerName) {
           try {
             const users = JSON.parse((await getSecret(sb, "zalo_users")) || "{}");
@@ -916,6 +1010,34 @@ serve(async (req) => {
             }
           } else if (isBlocked) {
             await reply("Bạn đã bị block");
+          } else if (cmd === "huy" && parts.length > 1) {
+            // huy <ma don>: yeu cau huy don, cho xacnhan. Huy tran (khong ma)
+            // van la huy thao tac dang cho o nhanh duoi. Dang co thao tac cho
+            // thi xu ly thao tac cho truoc, khong ghi de.
+            const ownerId = await getSecret(sb, "zalo_owner_id");
+            const allowed = (!!ownerId && ownerId === fromId) || (botSettings.allowedUsers || []).includes(fromId);
+            if (!allowed) await reply("Bạn không có quyền hủy đơn, chỉ chủ bot và người được cấp quyền mới dùng được");
+            else {
+              const pending0 = JSON.parse((await getSecret(sb, "zalo_pending_action")) || "null");
+              const pendingAlive = pending0 && String(pending0.chatId) === String(chat.id) && Date.now() - Number(pending0.at || 0) <= 5*60*1000;
+              if (pendingAlive) await reply(pending0.fromId === fromId ? "Bạn đang có một thao tác chờ xác nhận, gõ xacnhan để thực hiện hoặc huy để bỏ trước nhé" : "Đang có thao tác của người khác chờ xác nhận trong nhóm, chờ họ xacnhan hoặc huy trước nhé");
+              else {
+                const code = parts[1] || "";
+                const matches = await resolveOrderByCode(sb, code);
+                if (!matches.length) await reply(`Không tìm thấy đơn ${code} trong hệ thống, kiểm tra lại mã nhé`);
+                else if (matches.length > 1) await reply(`Mã ${code} trùng ${matches.length} đơn (ID Nhanh: ${matches.map((m:any)=>m.id).join(", ")}), bạn cho tôi đúng ID Nhanh của đơn cần hủy nhé`);
+                else {
+                  const ord = matches[0];
+                  const blockReason = cancelBlockReason(ord.status);
+                  if (blockReason) await reply(`Không hủy được đơn ${displayId(ord)}: ${blockReason} (trạng thái ${STATUS_NAMES[Number(ord.status)] || ord.status})`);
+                  else {
+                    const method = cancelMethodFor(ord.carrier_code);
+                    await setSecret(sb, "zalo_pending_action", JSON.stringify({ chatId: String(chat.id), fromId, actorName: askerName, action: { type: "cancel_order", orderId: String(ord.id) }, at: Date.now() }));
+                    await reply(`Chuẩn bị hủy đơn ${displayId(ord)} (ID Nhanh ${ord.id}, kênh ${channelNameZalo(ord.sale_channel)}, trạng thái ${STATUS_NAMES[Number(ord.status)] || ord.status}, mã vận đơn ${ord.carrier_code || "chưa có"}). ${method === "carrier" ? "Đơn đã có mã vận đơn nên sẽ báo hủy qua hãng vận chuyển trên Nhanh" : "Đơn chưa có mã vận đơn nên sẽ đổi trạng thái sang Hệ thống hủy trên Nhanh"}. Nhắc tên bot rồi gõ xacnhan để thực hiện, gõ huy để bỏ (hết hạn sau 5 phút)`);
+                  }
+                }
+              }
+            }
           } else if (cmd === "xacnhan" || cmd === "huy") {
             const pending = JSON.parse((await getSecret(sb, "zalo_pending_action")) || "null");
             const pendingValid = pending && pending.fromId === fromId && String(pending.chatId) === String(chat.id) && Date.now() - Number(pending.at || 0) <= 5*60*1000;
@@ -936,7 +1058,7 @@ serve(async (req) => {
                 await reply(confirms[Math.floor(Math.random() * confirms.length)] + (awaiting.code ? ` (mã việc ${awaiting.code})` : ""));
               }
             }
-            else if (cmd === "huy") { await setSecret(sb, "zalo_pending_action", "null"); await reply("Đã hủy thao tác"); }
+            else if (cmd === "huy") { await setSecret(sb, "zalo_pending_action", "null"); if (pending.action?.logId) await updateBotLog(sb, pending.action.logId, { result: "cancelled" }); await reply("Đã hủy thao tác"); }
             else {
               const act = pending.action;
               await setSecret(sb, "zalo_pending_action", "null");
@@ -944,9 +1066,48 @@ serve(async (req) => {
               const ownerNow = await getSecret(sb, "zalo_owner_id");
               const stillAllowed = (!!ownerNow && ownerNow === fromId) || (stNow.allowedUsers || []).includes(fromId);
               const permNow = act.type === "send_order" ? stNow.permSendOrder : stNow.permNhanhEdit;
-              if (!permNow || !stillAllowed) await reply("Quyền đã bị tắt nên thao tác bị hủy, không thực hiện nữa");
-              else
-              if (act.type === "edit_note") { await nhanhPos(sb, "/order/edit", { info: { id: Number(act.orderId), privateDescription: String(act.value || "") } }); await reply(`Đã sửa ghi chú nội bộ đơn ${act.orderId}`); }
+              const botWrite = act.type === "cancel_order" || act.type === "print_request";
+              if (!stillAllowed || (!botWrite && !permNow)) { if (act.logId) await updateBotLog(sb, act.logId, { result: "denied" }); await reply("Quyền đã bị tắt nên thao tác bị hủy, không thực hiện nữa"); }
+              else if (act.type === "cancel_order") {
+                const { data: ordNow } = await sb.from("orders").select("id,ecom_order_id,carrier_code,carrier_name,status,sale_channel").eq("id", act.orderId).maybeSingle();
+                if (!ordNow) { await logZaloOrderAction(sb,{action:"cancel",targetId:act.orderId,actorId:fromId,actorName:askerName,chatId:String(chat.id),details:{error:"order_not_found_at_confirm"},result:"failed"}); await reply(`Không tìm thấy đơn ${act.orderId} nữa, không hủy`); }
+                else {
+                  const blockReason = cancelBlockReason(ordNow.status);
+                  if (blockReason) { await logZaloOrderAction(sb,{action:"cancel",targetId:ordNow.id,actorId:fromId,actorName:askerName,chatId:String(chat.id),details:{statusBefore:ordNow.status,error:blockReason},result:"failed"}); await reply(`Không hủy được đơn ${displayId(ordNow)}: ${blockReason} (trạng thái ${STATUS_NAMES[Number(ordNow.status)] || ordNow.status})`); }
+                  else {
+                    const method = cancelMethodFor(ordNow.carrier_code);
+                    try {
+                      const d = method === "carrier"
+                        ? await nhanhPos(sb, "/order/cancelcarrier", { orderId: Number(ordNow.id) })
+                        : await nhanhPos(sb, "/order/edit", { info: { id: Number(ordNow.id), status: 64 } });
+                      const statusAfter = Number(d.data?.status) || (method === "status" ? 64 : null);
+                      if (statusAfter) { try { await sb.from("orders").update({ status: statusAfter, updated_at: new Date().toISOString() }).eq("id", ordNow.id); } catch {} }
+                      await logZaloOrderAction(sb,{action:"cancel",targetId:ordNow.id,actorId:fromId,actorName:askerName,chatId:String(chat.id),details:{method,carrierCode:ordNow.carrier_code||null,statusBefore:ordNow.status,statusAfter},result:"ok"});
+                      await reply(method === "carrier"
+                        ? `Đã báo hủy qua hãng vận chuyển cho đơn ${displayId(ordNow)} (ID Nhanh ${ordNow.id}, mã vận đơn ${ordNow.carrier_code})${d.data?.statusName ? `, Nhanh trả trạng thái ${d.data.statusName}` : ""}`
+                        : `Đã hủy đơn ${displayId(ordNow)} (ID Nhanh ${ordNow.id}), trạng thái Hệ thống hủy`);
+                    } catch (e) {
+                      const msg = String((e as Error).message || e);
+                      await logZaloOrderAction(sb,{action:"cancel",targetId:ordNow.id,actorId:fromId,actorName:askerName,chatId:String(chat.id),details:{method,carrierCode:ordNow.carrier_code||null,statusBefore:ordNow.status,error:msg},result:"failed"});
+                      await reply(`Hủy đơn ${displayId(ordNow)} không thành công: ${msg}. Đơn chưa bị hủy, kiểm tra lại trên Nhanh/hãng giúp tôi`);
+                    }
+                  }
+                }
+              }
+              else if (act.type === "print_request") {
+                const createdBy = `zalo:${askerName || fromId}`;
+                const result = act.orderId
+                  ? await callPrintActionZalo("createSinglePrintRequest", { targetEmail: act.targetEmail, createdBy, orderPickupType: 1, orderId: act.orderId, sendToCarrier: null })
+                  : await callPrintActionZalo("createPrintRequest", { targetEmail: act.targetEmail, createdBy, orderPickupType: 1, channel: act.channel, limit: act.limit ?? null, carrier: act.carrier || null, untilDate: act.untilDate || null });
+                await updateBotLog(sb, act.logId, { result: result?.success ? "created" : "failed", request_id: result?.requestId || null, shopee_count: result?.shopeeCount ?? null, tiktok_count: result?.tiktokCount ?? null });
+                if (!result?.success) await reply(`Không tạo được yêu cầu in: ${result?.message || "lỗi không rõ"}`);
+                else if (act.orderId) await reply(`Đã tạo yêu cầu in đơn ${result.orderId || act.orderId}${result.carrierCode ? `, mã vận đơn ${result.carrierCode}` : ""}. Mã yêu cầu: ${result.requestId || "không rõ"}. Máy in: ${act.targetEmail}. Mở web kho bằng tài khoản này để thấy popup rồi bấm In`);
+                else {
+                  const failed = Array.isArray(result.failed) ? result.failed : [];
+                  await reply([`Đã tạo yêu cầu in ${act.channel === "shopee" ? "Shopee" : "TikTok"}: ${result.count ?? 0} đơn (Shopee ${result.shopeeCount ?? 0}, TikTok ${result.tiktokCount ?? 0})`, `Kiểu gửi: hãng đến lấy. Mã yêu cầu: ${result.requestId || "không rõ"}`, `Máy in: ${act.targetEmail}. Mở web kho bằng tài khoản này để thấy popup rồi bấm In. Link in có hạn 3 ngày`, ...(failed.length ? [`Đơn gửi lỗi (${failed.length} đơn): ${failed.slice(0,10).map((f:any)=>f.orderId).join(", ")}${failed.length>10?` và ${failed.length-10} đơn khác`:""}`] : [])].join("\n"));
+                }
+              }
+              else if (act.type === "edit_note") { await nhanhPos(sb, "/order/edit", { info: { id: Number(act.orderId), privateDescription: String(act.value || "") } }); await reply(`Đã sửa ghi chú nội bộ đơn ${act.orderId}`); }
               else if (act.type === "edit_status") { await nhanhPos(sb, "/order/edit", { info: { id: Number(act.orderId), status: Number(act.value) } }); await reply(`Đã đổi trạng thái đơn ${act.orderId} sang ${STATUS_NAMES[Number(act.value)] || act.value}`); }
               else if (act.type === "send_order") { const d = await nhanhPos(sb, "/order/sendcarrier", { orderId: Number(act.orderId) }); await reply(`Đã gửi đơn ${act.orderId} sang hãng${d.data?.carrierCode ? ", mã vận đơn " + d.data.carrierCode : ""}`); }
               else await reply("Thao tác không hợp lệ");
@@ -1003,7 +1164,7 @@ serve(async (req) => {
             }
           } else if (false) {
           }
-          if (!isBlocked && ["check","checkhang","kiemtra","baocao","thieuhang","checkdoanhso","t"].includes(cmd)) {
+          if (!isBlocked && ["check","checkhang","kiemtra","baocao","thieuhang","checkdoanhso","t","bbbg","inshopee","intiktok","lichsu","huy"].includes(cmd)) {
             const pingTyping = () => { fetch(`https://bot-api.zaloplatforms.com/bot${token}/sendChatAction`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ chat_id: String(chat.id), action: "typing" }) }).catch(() => {}); };
             pingTyping();
             typingTimer = setInterval(pingTyping, 4000);
@@ -1131,6 +1292,10 @@ serve(async (req) => {
               "checkhang <mã hàng> - hàng đặt/đã về/chưa về từ sheet, vd checkhang 685",
               "t <mã sản phẩm> - bảng tồn màu x size, vd t 831",
               "kiemtra [ĐVVC] [ngày] - đếm đơn đủ hàng để in",
+              "inshopee/intiktok [giới hạn] [ĐVVC] [ngày] [email] - xem trước rồi xacnhan để in (chủ bot/người được cấp quyền)",
+              "lichsu - 20 lệnh in gần nhất (chủ bot/người được cấp quyền)",
+              "bbbg <mã biên bản> - tra đơn thuộc biên bản bàn giao, vd bbbg 6809",
+              "huy <mã đơn> - chuẩn bị hủy đơn rồi xacnhan (chủ bot/người được cấp quyền)",
               "baocao quahan|duhang|tongket|tonthang - gọi báo cáo ngay",
               "thieuhang - sản phẩm của đơn quá 15 ngày vẫn thiếu hàng",
               "help - danh sách lệnh này",
@@ -1178,6 +1343,102 @@ serve(async (req) => {
               if (untilDate) lines.push(`Đến hết ngày ${untilDate.split("-").reverse().join("/")}`);
               (preview.warnings || []).forEach((w: string) => lines.push(`Lưu ý: ${w}`));
               await reply(lines.join("\n"));
+            }
+          } else if (!isBlocked && cmd === "bbbg") {
+            const code = parts[1] || "";
+            const rows = await fetchAll(sb, "orders", "id,ecom_order_id,carrier_code,status,sale_channel", (q:any)=>q.contains("handover_ids", [code]));
+            if (!rows.length) await reply(`Không tìm thấy đơn nào thuộc biên bản bàn giao ${code}`);
+            else {
+              const byStatus = new Map<string,number>(); const byChannel = new Map<string,number>();
+              for (const o of rows) {
+                const st = STATUS_NAMES[Number(o.status)] || `Trạng thái ${o.status}`;
+                byStatus.set(st,(byStatus.get(st)||0)+1);
+                const ch = channelNameZalo(o.sale_channel);
+                byChannel.set(ch,(byChannel.get(ch)||0)+1);
+              }
+              const fmt = (m:Map<string,number>) => [...m.entries()].sort((a,b)=>b[1]-a[1]).map(([k,v])=>`${k}: ${v}`).join(", ");
+              const ids = rows.slice(0,50).map((o:any)=>displayId(o));
+              await reply([`Biên bản bàn giao ${code}: ${rows.length} đơn`, `Theo trạng thái: ${fmt(byStatus)}`, `Theo kênh: ${fmt(byChannel)}`, `Mã đơn${rows.length>50?" (50 đơn đầu)":""}: ${ids.join(", ")}${rows.length>50?` ... và ${rows.length-50} đơn nữa`:""}`].join("\n"));
+            }
+          } else if (!isBlocked && (cmd === "inshopee" || cmd === "intiktok")) {
+            const ownerId = await getSecret(sb, "zalo_owner_id");
+            const allowed = (!!ownerId && ownerId === fromId) || (botSettings.allowedUsers || []).includes(fromId);
+            if (!allowed) await reply("Bạn không có quyền ra lệnh in, chỉ chủ bot và người được cấp quyền mới dùng được");
+            else {
+              const pending0 = JSON.parse((await getSecret(sb, "zalo_pending_action")) || "null");
+              const pendingAlive = pending0 && String(pending0.chatId) === String(chat.id) && Date.now() - Number(pending0.at || 0) <= 5*60*1000;
+              if (pendingAlive) await reply(pending0.fromId === fromId ? "Bạn đang có một thao tác chờ xác nhận, gõ xacnhan để thực hiện hoặc huy để bỏ trước nhé" : "Đang có thao tác của người khác chờ xác nhận trong nhóm, chờ họ xacnhan hoặc huy trước nhé");
+              else {
+                const channel = cmd === "inshopee" ? "shopee" : "tiktok";
+                const parsedArgs = parsePrintArgsZalo(parts.slice(1));
+                if (parsedArgs.error) await reply(parsedArgs.error);
+                else {
+                  const targetEmail = parsedArgs.email || (await getDefaultPrinterEmailZalo(sb)) || "";
+                  if (!targetEmail) await reply("Chưa thêm email máy in mặc định. Thêm email sau lệnh, ví dụ inshopee 50 abc@gmail.com, hoặc đặt email mặc định qua bot Telegram /setting");
+                  else if (parsedArgs.orderId) {
+                    const preview = await callPrintActionZalo("previewSingleOrder", { orderId: parsedArgs.orderId, channel });
+                    if (!preview?.success || !preview.order) {
+                      await insertBotLog(sb,{username:askerName||null,command:cmd,channel,order_id:parsedArgs.orderId,target_email:targetEmail,result:"preview-failed"});
+                      await reply(preview?.message || "Không tra được đơn này");
+                    } else {
+                      const o = preview.order;
+                      const logId = await insertBotLog(sb,{username:askerName||null,command:cmd,channel,order_id:parsedArgs.orderId,target_email:targetEmail,result:"preview"});
+                      await setSecret(sb, "zalo_pending_action", JSON.stringify({ chatId: String(chat.id), fromId, actorName: askerName, action: { type: "print_request", command: cmd, channel, orderId: parsedArgs.orderId, targetEmail, logId }, at: Date.now() }));
+                      await reply([`Chuẩn bị in đơn ${o.id} (${channelNameZalo(o.channel)}, trạng thái ${STATUS_NAMES[Number(o.status)] || o.status}, ĐVVC ${o.carrierName || "chưa có"}${o.carrierCode ? `, mã vận đơn ${o.carrierCode}` : ""})`, `Kiểu gửi: hãng đến lấy. Máy in: ${targetEmail}`, "Nhắc tên bot rồi gõ xacnhan để gửi đơn sang sàn và tạo yêu cầu in, gõ huy để bỏ (hết hạn sau 5 phút)"].join("\n"));
+                    }
+                  } else {
+                    const preview = await callPrintActionZalo("previewPrintRequest", { channel, limit: parsedArgs.limit, carrier: parsedArgs.carrier, untilDate: parsedArgs.untilDate });
+                    if (!preview?.success) {
+                      await insertBotLog(sb,{username:askerName||null,command:cmd,channel,limit_count:parsedArgs.limit,carrier:parsedArgs.carrier,until_date:parsedArgs.untilDate,target_email:targetEmail,result:"preview-failed"});
+                      await reply(`Không xem được đơn đủ hàng: ${preview?.message || "lỗi không rõ"}`);
+                    } else {
+                      const counts = { shopee:Number(preview.counts?.shopee)||0, tiktok:Number(preview.counts?.tiktok)||0, total:Number(preview.counts?.total)||0 };
+                      const eligible = { shopee:Number(preview.eligibleCounts?.shopee ?? preview.counts?.shopee)||0, tiktok:Number(preview.eligibleCounts?.tiktok ?? preview.counts?.tiktok)||0, total:Number(preview.eligibleCounts?.total ?? preview.counts?.total)||0 };
+                      const warnings = (preview.warnings||[]).filter((w:any)=>typeof w==="string");
+                      if (!counts.total) {
+                        const lines = [`Không có đơn ${channel === "shopee" ? "Shopee" : "TikTok"} đủ hàng để in lúc này`];
+                        const carriersAvail = (preview.availableCarriers||[]).filter((c:any)=>c?.name);
+                        if (parsedArgs.carrier && carriersAvail.length) lines.push(`Không có đơn ${parsedArgs.carrier} nào. Các ĐVVC đang có: ${carriersAvail.map((c:any)=>`${c.name} (${c.count})`).join(", ")}`);
+                        if (preview.filterOn && Number(preview.filteredOutCount)) lines.push(`Đã lọc bỏ ${preview.filteredOutCount} đơn đã có mã vận đơn`);
+                        warnings.forEach((w:string)=>lines.push(`Lưu ý: ${w}`));
+                        await insertBotLog(sb,{username:askerName||null,command:cmd,channel,limit_count:parsedArgs.limit,carrier:parsedArgs.carrier,until_date:parsedArgs.untilDate,shopee_count:0,tiktok_count:0,target_email:targetEmail,result:"preview-empty"});
+                        await reply(lines.join("\n"));
+                      } else {
+                        const logId = await insertBotLog(sb,{username:askerName||null,command:cmd,channel,limit_count:parsedArgs.limit,carrier:parsedArgs.carrier,until_date:parsedArgs.untilDate,shopee_count:counts.shopee,tiktok_count:counts.tiktok,target_email:targetEmail,result:"preview"});
+                        await setSecret(sb, "zalo_pending_action", JSON.stringify({ chatId: String(chat.id), fromId, actorName: askerName, action: { type: "print_request", command: cmd, channel, limit: parsedArgs.limit, carrier: parsedArgs.carrier, untilDate: parsedArgs.untilDate, targetEmail, logId }, at: Date.now() }));
+                        const sel = channel === "shopee" ? counts.shopee : counts.tiktok;
+                        const eli = channel === "shopee" ? eligible.shopee : eligible.tiktok;
+                        const lines = [`Đơn ${channel === "shopee" ? "Shopee Đã xác nhận" : "TikTok Chờ khách xác nhận"} đủ hàng để in: ${sel < eli ? `${sel}/${eli}` : sel} đơn`];
+                        if (parsedArgs.carrier) lines.push(`ĐVVC: ${parsedArgs.carrier}`);
+                        if (parsedArgs.untilDate) lines.push(`Đến hết ngày ${parsedArgs.untilDate.split("-").reverse().join("/")}`);
+                        if (preview.filterOn && Number(preview.filteredOutCount)) lines.push(`Đã lọc bỏ ${preview.filteredOutCount} đơn đã có mã vận đơn`);
+                        lines.push("Kiểu gửi: hãng đến lấy", `Máy in: ${targetEmail}`);
+                        warnings.forEach((w:string)=>lines.push(`Lưu ý: ${w}`));
+                        lines.push("Nhắc tên bot rồi gõ xacnhan để gửi đơn sang sàn và tạo yêu cầu in, gõ huy để bỏ (hết hạn sau 5 phút)");
+                        await reply(lines.join("\n"));
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          } else if (!isBlocked && cmd === "lichsu") {
+            const ownerId = await getSecret(sb, "zalo_owner_id");
+            const allowed = (!!ownerId && ownerId === fromId) || (botSettings.allowedUsers || []).includes(fromId);
+            if (!allowed) await reply("Bạn không có quyền xem lịch sử lệnh, chỉ chủ bot và người được cấp quyền mới dùng được");
+            else {
+              const { data, error } = await sb.from("bot_command_log").select("telegram_id,username,command,shopee_count,tiktok_count,target_email,result,created_at").order("created_at",{ascending:false}).limit(20);
+              if (error) await reply("Không đọc được lịch sử, thử lại sau");
+              else if (!data?.length) await reply("Chưa có lệnh nào được ghi");
+              else {
+                const lines = ["20 lệnh in gần nhất:"];
+                for (const r of data) {
+                  const who = r.username ? `@${r.username}` : String(r.telegram_id || "không rõ");
+                  const counts = (r.shopee_count !== null || r.tiktok_count !== null) ? ` — Shopee ${r.shopee_count ?? 0}, TikTok ${r.tiktok_count ?? 0}` : "";
+                  lines.push(`${formatVnTimeZalo(r.created_at)} | ${who} | ${r.command}${counts} | ${r.result}`);
+                }
+                await reply(lines.join("\n"));
+              }
             }
           }
         } catch (e) { try { if (String((e as Error).message || e) === "AI_UNAVAILABLE") await sendZalo(token, String(chat.id), "Server đang quá nhiều lượt truy cập, vui lòng thử lại sau"); else await reply("Lỗi xử lý lệnh: " + String((e as Error).message || e)); } catch {} }
