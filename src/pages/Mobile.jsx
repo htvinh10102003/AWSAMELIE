@@ -226,11 +226,13 @@ export default function Mobile() {
     const [voiceNote, setVoiceNote] = useState('');
     const [voiceCache, setVoiceCache] = useState('');
     const [voiceStatus, setVoiceStatus] = useState('');
+    const [viMissing, setViMissing] = useState(false);
     useEffect(() => {
         const sync = () => { try { setVoiceOn(!!window.WmsVoice?.isRunning?.());
             const info = window.WmsVoice?.getCacheInfo?.();
             if (info) { const [n, t] = String(info).split('|'); setVoiceCache(Number(n) > 0 ? `Đã tải ${Number(n).toLocaleString('vi-VN')} sản phẩm lúc ${new Date(Number(t)).toLocaleTimeString('vi-VN')}, tự làm mới mỗi 5 phút` : 'Đang tải dữ liệu vị trí...'); }
             const st = window.WmsVoice?.getStatus?.(); if (st) setVoiceStatus(String(st));
+            try { setViMissing(!!window.WmsVoice?.isViVoiceMissing?.()); } catch {}
         } catch { /* browser */ } };
         sync(); const t = setInterval(sync, 2000); return () => clearInterval(t);
     }, []);
@@ -1228,15 +1230,17 @@ export default function Mobile() {
                                     <button onClick={toggleVoice} className={`px-5 py-3 rounded-xl text-sm font-bold text-white ${voiceOn ? 'bg-red-600' : 'bg-emerald-600'}`}>{voiceOn ? 'Tắt nghe' : 'Bật nghe'}</button>
                                 </div>
                                 <div className="text-sm text-slate-600 space-y-1">
-                                    <div>Nói: <b>“WMS, vị trí mã 831”</b> để nghe vị trí sản phẩm.</div>
-                                    <div>Nói: <b>“WMS, tồn kho mã 831”</b> để nghe tồn kho.</div>
+                                    <div>Nói: <b>“Vị trí mã 831”</b> để nghe vị trí sản phẩm.</div>
+                                    <div>Nói: <b>“Tồn kho mã 831”</b> để nghe tồn kho.</div>
                                     <div>Chỉ phản hồi đúng hai lệnh trên, tắt màn hình vẫn nghe được trong app WMS Android.</div>
                                     {voiceCache && <div className="text-xs text-slate-500">{voiceCache}</div>}
                                     {voiceStatus && <div className="text-xs font-medium text-slate-700 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-2">{voiceStatus}</div>}
                                 </div>
+                                {window.WmsVoice?.speakTest && <button onClick={() => window.WmsVoice.speakTest()} className="w-full py-2.5 bg-white border border-slate-300 text-slate-700 rounded-xl text-sm font-bold">Nghe thử</button>}
+                                {viMissing && <div className="text-sm text-amber-800 bg-amber-50 border border-amber-200 rounded-xl p-3 space-y-2"><div>Máy chưa có giọng đọc tiếng Việt nên tiếng đọc sẽ không rõ. Cài dữ liệu giọng tiếng Việt cho Google TTS: mở cài đặt, chọn công cụ Google, tải giọng tiếng Việt, xong quay lại bật nghe.</div>{window.WmsVoice?.openTtsSettings && <button onClick={() => window.WmsVoice.openTtsSettings()} className="w-full py-2.5 bg-amber-600 text-white rounded-xl text-sm font-bold">Mở cài đặt giọng đọc, cài tiếng Việt</button>}</div>}
                                 {window.WmsVoice?.requestBattery && <button onClick={() => window.WmsVoice.requestBattery()} className="w-full py-2.5 bg-white border border-slate-300 text-slate-700 rounded-xl text-sm font-bold">Cho phép chạy nền (tắt tối ưu pin)</button>}
                                 <div className="text-xs text-slate-500 border-t border-slate-100 pt-2 space-y-0.5">
-                                    <div>* Ví dụ: “WMS, vị trí mã 831”, “WMS, tồn kho mã 831”.</div>
+                                    <div>* Ví dụ: “Vị trí mã 831”, “Tồn kho mã 831”.</div>
                                     <div>* Tắt màn hình vẫn nghe được trong app WMS Android.</div>
                                     <div>* Dữ liệu vị trí/tồn tự tải lại mỗi 5 phút khi đang bật nghe.</div>
                                     <div>* Nhớ cho phép chạy nền (tắt tối ưu pin) để không bị máy tắt giữa chừng.</div>
