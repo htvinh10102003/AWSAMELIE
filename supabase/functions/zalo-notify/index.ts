@@ -1544,6 +1544,47 @@ async function dispatchReminders(sb:any){
   return results;
 }
 
+
+// --- Hang doi gui tin tu do (19/12/2026) ---
+// Lich Muse ghi vao zalo_send_queue (dedupe_key UNIQUE chong trung),
+// dispatcher moi phut claim nguyen tu pending->sending roi gui.
+// Kenh scandal: nhom phot rieng, chua gan thi cho, KHONG roi ve nhom
+// mac dinh. Kenh warehouse: nhom thong bao kho. Het han thi expired,
+// loi gui thu lai toi da 5 lan cach nhau tang dan.
+async function dispatchSendQueue(sb:any){
+  const token=await getSecret(sb,"zalo_bot_token"); if(!token) return [];
+  const nowIso=new Date().toISOString();
+  // Claim treo qua 10 phut (crash giua chung) thi tra ve pending.
+  try{ await sb.from("zalo_send_queue").update({status:"pending",claimed_at:null}).eq("status","sending").lt("claimed_at",new Date(Date.now()-10*60000).toISOString()); }catch{}
+  try{ await sb.from("zalo_send_queue").update({status:"expired",last_error:"qua han cho gui"}).eq("status","pending").lt("expires_at",nowIso); }catch{}
+  const {data:due,error}=await sb.from("zalo_send_queue").select("*").eq("status","pending").lte("next_attempt_at",nowIso).gt("expires_at",nowIso).order("created_at").limit(20);
+  if(error||!due?.length) return error?[{queueError:String(error.message||error)}]:[];
+  const results:any[]=[];
+  for(const r of due){
+    let chatId="";
+    if(r.channel==="scandal") chatId=await getSecret(sb,"zalo_scandal_group_chat_id");
+    else if(r.channel==="warehouse") chatId=await getSecret(sb,"zalo_group_chat_id");
+    else chatId=String(r.target_chat_id||"");
+    if(!chatId){
+      // Chua gan nhom: cho tiep, khong tinh lan thu, khong gui nham nhom.
+      await sb.from("zalo_send_queue").update({next_attempt_at:new Date(Date.now()+30*60000).toISOString(),last_error:r.channel==="scandal"?"chua gan nhom phot":"chua co nhom dich"}).eq("id",r.id).eq("status","pending");
+      results.push({queue:r.dedupe_key,waitingGroup:true}); continue;
+    }
+    const {data:claimed}=await sb.from("zalo_send_queue").update({status:"sending",claimed_at:new Date().toISOString(),attempts:(Number(r.attempts)||0)+1}).eq("id",r.id).eq("status","pending").select("id");
+    if(!claimed?.length) continue;
+    try{
+      const n=await sendChunked(token,chatId,String(r.text||""));
+      await sb.from("zalo_send_queue").update({status:"sent",sent_at:new Date().toISOString(),last_error:null}).eq("id",r.id).eq("status","sending");
+      results.push({queue:r.dedupe_key,sent:true,messages:n});
+    }catch(e){
+      const attempts=(Number(r.attempts)||0)+1; const errMsg=String((e as Error).message||e);
+      if(attempts>=5){ await sb.from("zalo_send_queue").update({status:"failed",last_error:errMsg}).eq("id",r.id).eq("status","sending"); results.push({queue:r.dedupe_key,failed:true,error:errMsg}); }
+      else { await sb.from("zalo_send_queue").update({status:"pending",claimed_at:null,next_attempt_at:new Date(Date.now()+Math.pow(2,attempts)*60000).toISOString(),last_error:errMsg}).eq("id",r.id).eq("status","sending"); results.push({queue:r.dedupe_key,error:errMsg,attempts}); }
+    }
+  }
+  return results;
+}
+
 async function dispatchReports(sb:any){
   const store=await getReportStore(sb);
   const token=await getSecret(sb,"zalo_bot_token"); const defaultGroup=await getSecret(sb,"zalo_group_chat_id");
@@ -1596,6 +1637,28 @@ serve(async (req) => {
           await setSecret(sb, "zalo_group_chat_id", String(chat.id));
           if (pending === "1") await setSecret(sb, "zalo_group_pending", "0");
         }
+      }
+      // Gan nhom phot rieng: Admin bam gan, chu bot/nguoi duoc cap quyen
+      // nhac bot trong nhom dich trong 10 phut. Tach khoi nhom bao cao.
+      if (chat?.id && chat.chat_type === "GROUP") {
+        try {
+          const pendRaw = await getSecret(sb, "zalo_scandal_pending");
+          const pend = pendRaw ? JSON.parse(pendRaw) : null;
+          if (pend && Date.now() <= Number(pend.expiresAt || 0)) {
+            const settings0 = await getBotSettings(sb);
+            const owner0 = await getSecret(sb, "zalo_owner_id");
+            const from0 = String(msg.from?.id || "");
+            if ((!!owner0 && owner0 === from0) || (settings0.allowedUsers || []).includes(from0)) {
+              const groupName = String(chat.title || chat.name || "nhóm này");
+              await setSecret(sb, "zalo_scandal_group_chat_id", String(chat.id));
+              await setSecret(sb, "zalo_scandal_group_name", groupName);
+              await setSecret(sb, "zalo_scandal_pending", "");
+              const token0 = await getSecret(sb, "zalo_bot_token");
+              if (token0) await sendZalo(token0, String(chat.id), "Đã gán nhóm này nhận cảnh báo phốt Threads AMELIE/LUNARA.");
+              return json({ ok: true, scandalAssigned: groupName });
+            }
+          } else if (pend) await setSecret(sb, "zalo_scandal_pending", "");
+        } catch {}
       }
       // Gan nhom cho bao cao: tick nhieu bao cao, tag bot 1 lan gan tat ca.
       // Chi chu bot/nguoi duoc cap quyen, han 10 phut, bot thong bao trong nhom.
@@ -2370,7 +2433,7 @@ serve(async (req) => {
       const st = await getBotSettings(sb);
       if (!st.enabled) return json({ success: true, skipped: true });
       if (!Deno.env.get("CRON_SECRET") || req.headers.get("x-cron-secret") !== Deno.env.get("CRON_SECRET")) return json({ success: false, message: "Không có quyền" }, 401);
-      const results=await dispatchReports(sb); try{ results.push(...await dispatchReminders(sb)); }catch(e){ results.push({reminderError:String((e as Error).message||e)}); }
+      const results=await dispatchReports(sb); try{ results.push(...await dispatchReminders(sb)); }catch(e){ results.push({reminderError:String((e as Error).message||e)}); } try{ results.push(...await dispatchSendQueue(sb)); }catch(e){ results.push({queueError:String((e as Error).message||e)}); }
       // Backfill vector anh tu dong theo lo nho moi phut, ton trong quota
       try{
         const cool=Number(await getSecret(sb,"embed_cooldown_until"))||0;
@@ -2407,7 +2470,7 @@ serve(async (req) => {
     const needView = () => (canViewBot ? null : json({ success: false, message: "Chỉ Owner hoặc tài khoản được cấp quyền xem bot (admin.zalo_bot / bot.*)" }, 403));
     if (action === "status") { const g = needView(); if (g) return g;
       const users = JSON.parse((await getSecret(sb,"zalo_users")) || "{}");
-      return json({ success: true, tokenConfigured: !!(await getSecret(sb,"zalo_bot_token")), groupConfigured: !!(await getSecret(sb,"zalo_group_chat_id")), geminiConfigured: !!(await getSecret(sb,"gemini_api_key")), groqConfigured: !!(await getSecret(sb,"groq_api_key")), swearing: (await getSecret(sb,"zalo_ai_swearing")) || "off", offTopic: (await getSecret(sb,"zalo_ai_offtopic")) || "off", settings: await getBotSettings(sb), users: Object.entries(users).map(([id,name])=>({id,name})), telegramEnabled: (await getSecret(sb,"telegram_bot_enabled")) !== "off", imageDbConfigured: (await imageDbConfig(sb)).configured, embedMissing: await (async()=>{ try{ const cfg=await imageDbConfig(sb); if(!cfg.configured) return null; const r=await imageDbFetch(cfg,`product_images?select=product_id&image_url=not.is.null&features->>embedding=is.null`,{headers:{Prefer:"count=exact",Range:"0-0"}}); return Number((r.headers.get("content-range")||"").split("/")[1])||0; }catch{ return null; } })() });
+      return json({ success: true, tokenConfigured: !!(await getSecret(sb,"zalo_bot_token")), groupConfigured: !!(await getSecret(sb,"zalo_group_chat_id")), scandalGroupConfigured: !!(await getSecret(sb,"zalo_scandal_group_chat_id")), scandalGroupName: (await getSecret(sb,"zalo_scandal_group_name")) || "", queuePending: await (async()=>{ try{ const {count}=await sb.from("zalo_send_queue").select("id",{count:"exact",head:true}).in("status",["pending","sending"]); return count||0; }catch{ return null; } })(), queueFailed: await (async()=>{ try{ const {count}=await sb.from("zalo_send_queue").select("id",{count:"exact",head:true}).eq("status","failed"); return count||0; }catch{ return null; } })(), geminiConfigured: !!(await getSecret(sb,"gemini_api_key")), groqConfigured: !!(await getSecret(sb,"groq_api_key")), swearing: (await getSecret(sb,"zalo_ai_swearing")) || "off", offTopic: (await getSecret(sb,"zalo_ai_offtopic")) || "off", settings: await getBotSettings(sb), users: Object.entries(users).map(([id,name])=>({id,name})), telegramEnabled: (await getSecret(sb,"telegram_bot_enabled")) !== "off", imageDbConfigured: (await imageDbConfig(sb)).configured, embedMissing: await (async()=>{ try{ const cfg=await imageDbConfig(sb); if(!cfg.configured) return null; const r=await imageDbFetch(cfg,`product_images?select=product_id&image_url=not.is.null&features->>embedding=is.null`,{headers:{Prefer:"count=exact",Range:"0-0"}}); return Number((r.headers.get("content-range")||"").split("/")[1])||0; }catch{ return null; } })() });
     }
     if (action === "list_sheet_tabs") { const g = needPerm("bot.data_sources"); if (g) return g;
       try {
@@ -2471,6 +2534,9 @@ serve(async (req) => {
     if (action === "save_swearing") { const g = needPerm("bot.ai_config"); if (g) return g; await setSecret(sb, "zalo_ai_swearing", ["off","vui","matday"].includes(body.mode) ? body.mode : "off"); return json({ success: true }); }
     if (action === "save_offtopic") { const g = needPerm("bot.ai_config"); if (g) return g; await setSecret(sb, "zalo_ai_offtopic", body.mode === "on" ? "on" : "off"); return json({ success: true }); }
     if (action === "reset_group") { const g = needPerm("bot.connect"); if (g) return g; await setSecret(sb, "zalo_group_pending", "1"); return json({ success: true }); }
+    if (action === "scandal_assign_start") { const g = needPerm("bot.connect"); if (g) return g; await setSecret(sb, "zalo_scandal_pending", JSON.stringify({ expiresAt: Date.now()+10*60*1000, by: userData.user.email })); return json({ success: true, message: "Đang chờ gán nhóm phốt: nhắc tên bot trong nhóm đích trong vòng 10 phút (chỉ chủ bot/người được cấp quyền)." }); }
+    if (action === "scandal_assign_cancel") { const g = needPerm("bot.connect"); if (g) return g; await setSecret(sb, "zalo_scandal_pending", ""); return json({ success: true, message: "Đã hủy chờ gán nhóm phốt" }); }
+    if (action === "scandal_unassign") { const g = needPerm("bot.connect"); if (g) return g; await setSecret(sb, "zalo_scandal_group_chat_id", ""); await setSecret(sb, "zalo_scandal_group_name", ""); return json({ success: true, message: "Đã gỡ nhóm phốt, cảnh báo sẽ chờ gán nhóm mới, không gửi vào nhóm mặc định" }); }
     if (action === "reset_owner") { const g = needPerm("bot.reset_owner"); if (g) return g; await setSecret(sb, "zalo_owner_id", ""); return json({ success: true }); }
     if (action === "save_token") { const g = needPerm("bot.connect"); if (g) return g;
       const token = String(body.token || "").trim();
