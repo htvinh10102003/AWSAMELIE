@@ -1155,14 +1155,14 @@ serve(async (req) => {
               else if (act.type === "print_request") {
                 const createdBy = `zalo:${askerName || fromId}`;
                 const result = act.orderId
-                  ? await callPrintActionZalo("createSinglePrintRequest", { targetEmail: act.targetEmail, createdBy, orderPickupType: 1, orderId: act.orderId, sendToCarrier: null })
-                  : await callPrintActionZalo("createPrintRequest", { targetEmail: act.targetEmail, createdBy, orderPickupType: 1, channel: act.channel, limit: act.limit ?? null, carrier: act.carrier || null, untilDate: act.untilDate || null });
+                  ? await callPrintActionZalo("createSinglePrintRequest", { targetEmail: act.targetEmail, createdBy, orderPickupType: 2, orderId: act.orderId, sendToCarrier: null })
+                  : await callPrintActionZalo("createPrintRequest", { targetEmail: act.targetEmail, createdBy, orderPickupType: 2, channel: act.channel, limit: act.limit ?? null, carrier: act.carrier || null, untilDate: act.untilDate || null });
                 await updateBotLog(sb, act.logId, { result: result?.success ? "created" : "failed", request_id: result?.requestId || null, shopee_count: result?.shopeeCount ?? null, tiktok_count: result?.tiktokCount ?? null });
                 if (!result?.success) await reply(`Không tạo được yêu cầu in: ${result?.message || "lỗi không rõ"}`);
                 else if (act.orderId) await reply(`Đã tạo yêu cầu in đơn ${result.orderId || act.orderId}${result.carrierCode ? `, mã vận đơn ${result.carrierCode}` : ""}. Mã yêu cầu: ${result.requestId || "không rõ"}. Máy in: ${act.targetEmail}. Mở web kho bằng tài khoản này để thấy popup rồi bấm In`);
                 else {
                   const failed = Array.isArray(result.failed) ? result.failed : [];
-                  await reply([`Đã tạo yêu cầu in ${act.channel === "shopee" ? "Shopee" : "TikTok"}: ${result.count ?? 0} đơn (Shopee ${result.shopeeCount ?? 0}, TikTok ${result.tiktokCount ?? 0})`, `Kiểu gửi: hãng đến lấy. Mã yêu cầu: ${result.requestId || "không rõ"}`, `Máy in: ${act.targetEmail}. Mở web kho bằng tài khoản này để thấy popup rồi bấm In. Link in có hạn 3 ngày`, ...(failed.length ? [`Đơn gửi lỗi (${failed.length} đơn): ${failed.slice(0,10).map((f:any)=>f.orderId).join(", ")}${failed.length>10?` và ${failed.length-10} đơn khác`:""}`] : [])].join("\n"));
+                  await reply([`Đã tạo yêu cầu in ${act.channel === "shopee" ? "Shopee" : "TikTok"}: ${result.count ?? 0} đơn (Shopee ${result.shopeeCount ?? 0}, TikTok ${result.tiktokCount ?? 0})`, `Kiểu gửi: gửi hàng tại bưu cục. Mã yêu cầu: ${result.requestId || "không rõ"}`, `Máy in: ${act.targetEmail}. Mở web kho bằng tài khoản này để thấy popup rồi bấm In. Link in có hạn 3 ngày`, ...(failed.length ? [`Đơn gửi lỗi (${failed.length} đơn): ${failed.slice(0,10).map((f:any)=>f.orderId).join(", ")}${failed.length>10?` và ${failed.length-10} đơn khác`:""}`] : [])].join("\n"));
                 }
               }
               else if (act.type === "edit_note") { await nhanhPos(sb, "/order/edit", { info: { id: Number(act.orderId), privateDescription: String(act.value || "") } }); await reply(`Đã sửa ghi chú nội bộ đơn ${act.orderId}`); }
@@ -1443,7 +1443,7 @@ serve(async (req) => {
                       const o = preview.order;
                       const logId = await insertBotLog(sb,{username:askerName||null,command:cmd,channel,order_id:parsedArgs.orderId,target_email:targetEmail,result:"preview"});
                       await setSecret(sb, "zalo_pending_action", JSON.stringify({ chatId: String(chat.id), fromId, actorName: askerName, action: { type: "print_request", command: cmd, channel, orderId: parsedArgs.orderId, targetEmail, logId }, at: Date.now() }));
-                      await reply([`Chuẩn bị in đơn ${o.id} (${channelNameZalo(o.channel)}, trạng thái ${STATUS_NAMES[Number(o.status)] || o.status}, ĐVVC ${o.carrierName || "chưa có"}${o.carrierCode ? `, mã vận đơn ${o.carrierCode}` : ""})`, `Kiểu gửi: hãng đến lấy. Máy in: ${targetEmail}`, "Nhắc tên bot rồi gõ xacnhan để gửi đơn sang sàn và tạo yêu cầu in, gõ huy để bỏ (hết hạn sau 5 phút)"].join("\n"));
+                      await reply([`Chuẩn bị in đơn ${o.id} (${channelNameZalo(o.channel)}, trạng thái ${STATUS_NAMES[Number(o.status)] || o.status}, ĐVVC ${o.carrierName || "chưa có"}${o.carrierCode ? `, mã vận đơn ${o.carrierCode}` : ""})`, `Kiểu gửi: gửi hàng tại bưu cục. Máy in: ${targetEmail}`, "Nhắc tên bot rồi gõ xacnhan để gửi đơn sang sàn và tạo yêu cầu in, gõ huy để bỏ (hết hạn sau 5 phút)"].join("\n"));
                     }
                   } else {
                     const preview = await callPrintActionZalo("previewPrintRequest", { channel, limit: parsedArgs.limit, carrier: parsedArgs.carrier, untilDate: parsedArgs.untilDate });
@@ -1471,7 +1471,7 @@ serve(async (req) => {
                         if (parsedArgs.carrier) lines.push(`ĐVVC: ${parsedArgs.carrier}`);
                         if (parsedArgs.untilDate) lines.push(`Đến hết ngày ${parsedArgs.untilDate.split("-").reverse().join("/")}`);
                         if (preview.filterOn && Number(preview.filteredOutCount)) lines.push(`Đã lọc bỏ ${preview.filteredOutCount} đơn đã có mã vận đơn`);
-                        lines.push("Kiểu gửi: hãng đến lấy", `Máy in: ${targetEmail}`);
+                        lines.push("Kiểu gửi: gửi hàng tại bưu cục", `Máy in: ${targetEmail}`);
                         warnings.forEach((w:string)=>lines.push(`Lưu ý: ${w}`));
                         lines.push("Nhắc tên bot rồi gõ xacnhan để gửi đơn sang sàn và tạo yêu cầu in, gõ huy để bỏ (hết hạn sau 5 phút)");
                         await reply(lines.join("\n"));
