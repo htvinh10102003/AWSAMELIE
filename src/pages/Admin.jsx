@@ -2598,6 +2598,28 @@ export default function Admin() {
                     <button disabled={zaloBusy || !botCfg} onClick={() => saveBotCfg({}, 'Đã lưu cấu hình AI.')} className="mt-2 px-4 py-2.5 bg-slate-900 text-white text-sm font-bold rounded-xl disabled:opacity-50">Lưu cấu hình AI</button>
                   </div>
                   <div>
+                    <div className="text-sm font-bold text-slate-700 mb-1">Bộ nhớ case dùng chung:</div>
+                    <p className="text-xs text-slate-500 mb-2">Đúc kết tình huống hay gặp, viết càng ngắn càng tốt. Bot chỉ đọc tối đa 3 case khớp từ khóa (khoảng 175 token), không nạp toàn bộ. Không ghi thông tin khách hay bí mật.</p>
+                    <div className="space-y-2">
+                      {(botCfg?.caseMemory || []).map((c, i) => (
+                        <div key={c.id || i} className="border border-slate-200 rounded-xl p-3 bg-slate-50 space-y-2">
+                          <div className="flex items-center gap-2">
+                            <input type="checkbox" className="accent-emerald-600" checked={c.on !== false} onChange={(e) => { const arr=[...(botCfg.caseMemory||[])]; arr[i]={...arr[i],on:e.target.checked}; setBotCfg({...botCfg,caseMemory:arr}); }} />
+                            <span className="text-xs font-bold text-slate-600 flex-1">{c.on !== false ? 'Đang dùng' : 'Đã tắt'} · ~{Math.ceil(((c.q||'').length+(c.a||'').length)/4)} token khi khớp</span>
+                            <button disabled={zaloBusy} onClick={() => saveBotCfg({ caseMemory: (botCfg.caseMemory||[]).filter((_,j)=>j!==i) }, 'Đã xóa case.')} className="px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white text-xs font-bold text-slate-600 disabled:opacity-50">Xóa</button>
+                          </div>
+                          <input value={c.k || ''} maxLength={120} placeholder="Từ khóa cách nhau dấu phẩy, vd đóng gói, đã chuyển" onChange={(e)=>{const arr=[...(botCfg.caseMemory||[])];arr[i]={...arr[i],k:e.target.value};setBotCfg({...botCfg,caseMemory:arr});}} className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white text-slate-900 text-sm" />
+                          <input value={c.q || ''} maxLength={160} placeholder="Tình huống mẫu, viết ngắn" onChange={(e)=>{const arr=[...(botCfg.caseMemory||[])];arr[i]={...arr[i],q:e.target.value};setBotCfg({...botCfg,caseMemory:arr});}} className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white text-slate-900 text-sm" />
+                          <textarea value={c.a || ''} maxLength={240} rows={2} placeholder="Cách hiểu/tra/trả lời đúng, viết ngắn nhất" onChange={(e)=>{const arr=[...(botCfg.caseMemory||[])];arr[i]={...arr[i],a:e.target.value};setBotCfg({...botCfg,caseMemory:arr});}} className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white text-slate-900 text-sm" />
+                        </div>
+                      ))}
+                    </div>
+                    <div className="flex gap-2 mt-2">
+                      <button disabled={zaloBusy || !botCfg} onClick={() => setBotCfg({ ...botCfg, caseMemory: [...(botCfg?.caseMemory || []), { id: 'case-' + Date.now(), k: '', q: '', a: '', on: true }] })} className="px-4 py-2.5 bg-white border border-slate-300 text-slate-700 text-sm font-bold rounded-xl disabled:opacity-50">Thêm case</button>
+                      <button disabled={zaloBusy || !botCfg} onClick={() => saveBotCfg({}, 'Đã lưu bộ nhớ case.')} className="px-4 py-2.5 bg-slate-900 text-white text-sm font-bold rounded-xl disabled:opacity-50">Lưu bộ nhớ case</button>
+                    </div>
+                  </div>
+                  <div>
                     <div className="text-sm font-bold text-slate-700 mb-2">Quyền của bot:</div>
                     <div className="flex flex-wrap gap-2">
                       {[['permReadDb','Đọc toàn bộ database'],['permNhanhEdit','Sửa đơn Nhanh (ghi chú/trạng thái)'],['permSendOrder','Gửi đơn sang hãng']].map(([k,label]) => (
