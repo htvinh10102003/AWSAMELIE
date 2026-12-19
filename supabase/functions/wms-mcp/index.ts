@@ -54,7 +54,7 @@ let sheetCache: { at: number; csv: string } | null = null;
 const TOOLS = [
   { name: "check_order", description: "Tra cứu một đơn theo ID Nhanh, mã đơn sàn hoặc mã vận đơn: trạng thái, hãng, sản phẩm, đủ/thiếu hàng, khách hàng, SĐT, địa chỉ và toàn bộ raw data (info, products, gifts, payment, shippingAddress, carrier, channel)", inputSchema: { type: "object", properties: { code: { type: "string", description: "Mã đơn" } }, required: ["code"] } },
   { name: "check_stock_sheet", description: "Tra sheet theo dõi hàng: số lượng đặt/đã về/chưa về của một mã sản phẩm", inputSchema: { type: "object", properties: { code: { type: "string", description: "Mã số sản phẩm, vd 685" } }, required: ["code"] } },
-  { name: "doanh_so", description: "Doanh số tháng của một nhân viên (kênh Admin, loại đơn hủy và đơn copy, giá trị sau giảm giá không gồm phí ship)", inputSchema: { type: "object", properties: { month: { type: "string", description: "Tháng, vd T11 hoặc 11/2026" }, name: { type: "string", description: "Tên nhân viên tạo đơn" } }, required: ["month", "name"] } },
+  { name: "doanh_so", description: "Doanh số nhân viên kênh Admin theo kỳ tương đối: hôm nay, hôm qua, tuần này, tuần trước, tháng này, tháng trước, năm nay, năm trước, X ngày qua; hoặc tháng/ngày cụ thể. Truyền period nguyên văn cụm thời gian người dùng nói", inputSchema: { type: "object", properties: { period: { type: "string", description: "Kỳ: hôm nay/hôm qua/tuần này/tuần trước/tháng này/tháng trước/năm nay/năm trước/7 ngày qua" }, month: { type: "string", description: "Tháng, vd T11 hoặc 11/2026; bỏ trống nếu dùng date" }, date: { type: "string", description: "Ngày cụ thể: 'today'/'hôm nay' hoặc dd/mm/yyyy" }, name: { type: "string", description: "Tên nhân viên tạo đơn" } }, required: ["name"] } },
   { name: "overdue_orders", description: "Danh sách đơn quá hạn cần đi gấp hôm nay (tính từ giờ xác nhận)", inputSchema: { type: "object", properties: {} } },
   { name: "stale_orders", description: "Danh sách đơn có mã vận đơn, đủ hàng quá 1 ngày chưa đóng gói", inputSchema: { type: "object", properties: {} } },
   { name: "summary_today", description: "Tổng kết hôm nay: đã đóng gói, chưa đóng gói cần trả về, bị hủy, đã in", inputSchema: { type: "object", properties: {} } },
@@ -99,28 +99,42 @@ async function callTool(sb: any, name: string, args: any): Promise<string> {
     return lines.length ? `Sheet theo dõi hàng, cột Mã,Số lượng đơn,Đã giao,Còn lại:\n${lines.join("\n")}` : `Không tìm thấy mã ${code} trong sheet theo dõi hàng`;
   }
   if (name === "doanh_so") {
-    const monthArg = String(args?.month || "").toUpperCase().trim();
     const nameArg = String(args?.name || "").trim();
-    let month = 0; let year = vnNow().getUTCFullYear();
-    const m1 = monthArg.match(/^T?(\d{1,2})$/); const m2 = monthArg.match(/^(\d{1,2})\/(\d{4})$/);
-    if (m2) { month = Number(m2[1]); year = Number(m2[2]); }
-    else if (m1) { month = Number(m1[1]); if (month > vnNow().getUTCMonth() + 1) year -= 1; }
-    if (!month || month < 1 || month > 12 || !nameArg) return "Thiếu tháng hoặc tên nhân viên";
+    if (!nameArg) return "Thiếu tên nhân viên";
     const norm = (t: string) => t.normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/đ/g, "d").replace(/Đ/g, "D").toLowerCase().trim();
-    const start = `${year}-${String(month).padStart(2,"0")}-01T00:00:00+07:00`;
-    const endDate = new Date(Date.UTC(year, month, 1));
-    const end = `${endDate.getUTCFullYear()}-${String(endDate.getUTCMonth()+1).padStart(2,"0")}-01T00:00:00+07:00`;
-    const rows = await fetchAll(sb, "orders", "id,status,sale_channel,created_by_name,private_description,order_value,products:raw_data->products,products2:raw_data->data->products", (q:any)=>q.gte("created_at",start).lt("created_at",end).eq("sale_channel",1).not("status","in","(58,63,64)"));
+    const rawPeriod = String(args?.period || args?.date || args?.month || "").trim();
+    const per = norm(rawPeriod);
+    const now = vnNow(); const Y=now.getUTCFullYear(), M=now.getUTCMonth(), D=now.getUTCDate();
+    const fmt=(d:Date)=>`${d.getUTCFullYear()}-${String(d.getUTCMonth()+1).padStart(2,"0")}-${String(d.getUTCDate()).padStart(2,"0")}`;
+    const day=(y:number,m:number,d:number)=>new Date(Date.UTC(y,m,d));
+    let startD:Date, endD:Date, label="";
+    const dm = rawPeriod.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+    const mm = rawPeriod.toUpperCase().match(/^T?(\d{1,2})(?:\/(\d{4}))?$/);
+    const xdays = per.match(/^(\d+)\s*ngay\s*(qua|gan day|vua qua)?$/);
+    if (["hom nay","today","ngay hom nay"].includes(per)) { startD=day(Y,M,D); endD=day(Y,M,D+1); label=`hôm nay ${fmt(startD)}`; }
+    else if (["hom qua","yesterday","ngay hom qua"].includes(per)) { startD=day(Y,M,D-1); endD=day(Y,M,D); label=`hôm qua ${fmt(startD)}`; }
+    else if (["tuan nay","this week"].includes(per) || ["tuan truoc","last week"].includes(per)) { const dow=(now.getUTCDay()+6)%7; const mon=day(Y,M,D-dow-(per.includes("truoc")||per.includes("last")?7:0)); startD=mon; endD=day(mon.getUTCFullYear(),mon.getUTCMonth(),mon.getUTCDate()+7); label=`${per.includes("truoc")?"tuần trước":"tuần này"} ${fmt(startD)} đến ${fmt(day(endD.getUTCFullYear(),endD.getUTCMonth(),endD.getUTCDate()-1))}`; }
+    else if (["thang nay","this month"].includes(per)) { startD=day(Y,M,1); endD=day(Y,M+1,1); label=`tháng này T${M+1}/${Y}`; }
+    else if (["thang truoc","last month"].includes(per)) { startD=day(Y,M-1,1); endD=day(Y,M,1); label=`tháng trước T${startD.getUTCMonth()+1}/${startD.getUTCFullYear()}`; }
+    else if (["nam nay","this year"].includes(per)) { startD=day(Y,0,1); endD=day(Y+1,0,1); label=`năm nay ${Y}`; }
+    else if (["nam truoc","last year"].includes(per)) { startD=day(Y-1,0,1); endD=day(Y,0,1); label=`năm trước ${Y-1}`; }
+    else if (xdays) { const n=Math.min(366,Math.max(1,Number(xdays[1]))); startD=day(Y,M,D-n+1); endD=day(Y,M,D+1); label=`${n} ngày qua ${fmt(startD)} đến ${fmt(day(Y,M,D))}`; }
+    else if (dm) { startD=day(Number(dm[3]),Number(dm[2])-1,Number(dm[1])); endD=day(startD.getUTCFullYear(),startD.getUTCMonth(),startD.getUTCDate()+1); label=`ngày ${fmt(startD)}`; }
+    else if (/^\d{4}-\d{2}-\d{2}$/.test(rawPeriod)) { const [y,m,d]=rawPeriod.split("-").map(Number); startD=day(y,m-1,d); endD=day(y,m-1,d+1); label=`ngày ${rawPeriod}`; }
+    else if (mm) { let month=Number(mm[1]); let year=mm[2]?Number(mm[2]):Y; if(!mm[2]&&month>M+1)year-=1; if(month<1||month>12)return "Tháng không hợp lệ"; startD=day(year,month-1,1); endD=day(year,month,1); label=`T${month}/${year}`; }
+    else return "Kỳ không hợp lệ, dùng hôm nay/hôm qua/tuần này/tuần trước/tháng này/tháng trước/năm nay/năm trước/X ngày qua";
+    const rows = await fetchAll(sb, "orders", "id,status,sale_channel,created_by_name,private_description,order_value", (q:any)=>q.gte("created_at",`${fmt(startD)}T00:00:00+07:00`).lt("created_at",`${fmt(endD)}T00:00:00+07:00`).eq("sale_channel",1).not("status","in","(58,63,64)"));
     const names = [...new Set(rows.map((r:any)=>String(r.created_by_name||"").trim()).filter(Boolean))];
     const matched = names.filter((n)=>norm(n) === norm(nameArg));
     const partial = matched.length ? matched : names.filter((n)=>norm(n).includes(norm(nameArg)));
-    if (!partial.length) return `Không thấy nhân viên ${nameArg} tạo đơn trong T${month}/${year}`;
+    if (!partial.length) return `Doanh số ${label} của ${nameArg} là 0 đ từ 0 đơn`;
     if (partial.length > 1) return `Tên ${nameArg} khớp nhiều người: ${partial.join(", ")}`;
     const emp = partial[0];
-    const mine = rows.filter((r:any)=>String(r.created_by_name||"").trim() === emp && Number(r.sale_channel) === 1 && ![58,63,64].includes(Number(r.status)) && !norm(String(r.private_description||"")).includes("copy tu don"));
-    let total = 0;
-    for (const r of mine) { if (r.order_value !== null && r.order_value !== undefined) { total += Number(r.order_value) || 0; continue; } for (const pr of ((Array.isArray(r.products) && r.products.length ? r.products : r.products2) || [])) total += Number(pr.totalAmount ?? ((Number(pr.price)||0)*(Number(pr.quantity)||0) - (Number(pr.discount)||0))) || 0; }
-    return `Doanh thu T${month}/${year} của ${emp} là ${total.toLocaleString("vi-VN")} đ từ ${mine.length} đơn`;
+    const mine = rows.filter((r:any)=>String(r.created_by_name||"").trim() === emp && ![58,63,64].includes(Number(r.status)) && !norm(String(r.private_description||"")).includes("copy tu don"));
+    let total = mine.reduce((sum:number,r:any)=>sum+(Number(r.order_value)||0),0);
+    const missing = mine.filter((r:any)=>r.order_value===null||r.order_value===undefined);
+    if (missing.length) { const ids=missing.map((r:any)=>r.id); for(let i=0;i<ids.length;i+=200){ const {data} = await sb.from("orders").select("id,products:raw_data->products,products2:raw_data->data->products").in("id",ids.slice(i,i+200)); for(const r of (data||[])) for(const pr of ((Array.isArray(r.products)&&r.products.length?r.products:r.products2)||[])) total += Number(pr.totalAmount ?? ((Number(pr.price)||0)*(Number(pr.quantity)||0)-(Number(pr.discount)||0)))||0; } }
+    return `Doanh số ${label} của ${emp} là ${total.toLocaleString("vi-VN")} đ từ ${mine.length} đơn`;
   }
   if (name === "overdue_orders") {
     const orders = await fetchAll(sb, "orders", "id,created_at,carrier_code,status,sale_channel,ecom_order_id,printed_at", (q:any)=>q.gte("printed_at",dayStart).lte("printed_at",dayEnd).in("sale_channel",[42,48]).not("status","in","(40,43,59,60,61,71,72,74,58,63,64)"));
