@@ -1137,8 +1137,8 @@ export default function Mobile() {
             {christmasEnabled ? (<><ChristmasSnow /><ChristmasCountdown /><ChristmasMusic /></>) : tetEnabled && (<><TetPetals /><TetCountdown tetDate={tetConfig.date} tetCanChi={tetConfig.canChi} /></>)}
             <div className="sticky top-0 z-40">
                 <header
-                    className="bg-slate-900 text-white px-4 py-3 flex items-center justify-between"
-                    style={christmasEnabled ? { backgroundImage: 'linear-gradient(rgba(11,61,46,0.92), rgba(11,61,46,0.95))' } : tetEnabled ? { backgroundImage: `linear-gradient(rgba(82,13,23,0.82), rgba(82,13,23,0.88)), url(${TET_IMG_LANTERN})` } : undefined}
+                    className="bg-slate-900 text-white px-4 pb-3 flex items-center justify-between"
+                    style={{ paddingTop: 'calc(14px + env(safe-area-inset-top))', ...(christmasEnabled ? { backgroundImage: 'linear-gradient(rgba(11,61,46,0.92), rgba(11,61,46,0.95))' } : tetEnabled ? { backgroundImage: `linear-gradient(rgba(82,13,23,0.82), rgba(82,13,23,0.88)), url(${TET_IMG_LANTERN})` } : {})}}
                 >
                     <div className="relative flex items-center gap-2">
                         <img src="/wms-logo.png" alt="WMS by Vinhstudio" className="w-10 h-10 rounded-xl object-cover" />
