@@ -858,17 +858,72 @@ async function dispatchReports(sb:any){
   await saveReportStore(sb,store);
   return results;
 }
+function addressVariants(address: string) {
+  const out: string[] = [];
+  const add = (v: string) => { v = v.replace(/\s+/g, " ").replace(/^[,\s]+|[,\s]+$/g, "").trim(); if (v && !out.includes(v)) out.push(v); };
+  add(address);
+  if (!/hà nội|ha noi|hồ chí minh|ho chi minh|sài gòn|đà nẵng/i.test(address)) add(address + ", Hà Nội");
+  // Bo so nha dau, bo "Ngo <so>", giu ten duong/pho
+  let v = address.replace(/^\s*\d+[a-zA-Z]?\s*[,/\-]?\s*/, "");
+  add(v);
+  v = v.replace(/\b(ngõ|ngo|hẻm|hem)\s*\d+[a-zA-Z]?\s*/i, "");
+  add(v);
+  v = v.replace(/^\s*\d+[a-zA-Z]?\s+/, "");
+  add(v);
+  // Tu Liem cu -> Nam Tu Liem (Me Tri Ha thuoc Nam Tu Liem)
+  for (const x of [...out]) { if (/từ liêm/i.test(x) && !/nam từ liêm|bắc từ liêm/i.test(x)) add(x.replace(/từ liêm/i, "Nam Từ Liêm")); }
+  // Cat dan doan dau truoc dau phay: "Me Tri Ha, Tu Liem, Ha Noi"
+  const parts = address.split(",").map((x) => x.trim()).filter(Boolean);
+  for (let i = 1; i < parts.length; i++) add(parts.slice(i).join(", "));
+  // Ten pho/dia danh trong doan dau sau khi bo so nha + ngo
+  if (parts.length) {
+    let first = parts[0].replace(/^\s*\d+[a-zA-Z]?\s*/, "").replace(/\b(ngõ|ngo|hẻm|hem)\s*\d+[a-zA-Z]?\s*/i, "").replace(/^\s*\d+[a-zA-Z]?\s+/, "").trim();
+    if (first) { add([first, ...parts.slice(1)].join(", ")); add(first + ", Hà Nội"); }
+  }
+  return out.slice(0, 8);
+}
+function nearHanoi(lat: number, lon: number) { return Math.abs(lat - 21.0285) < 0.45 && Math.abs(lon - 105.8542) < 0.45; }
+async function geocodePhoton(q: string) {
+  try {
+    const ctrl = new AbortController(); const t = setTimeout(() => ctrl.abort(), 8000);
+    const r = await fetch("https://photon.komoot.io/api/?limit=5&lat=21.0285&lon=105.8542&q=" + encodeURIComponent(q), { headers: { "User-Agent": "AWSAMELIE-WMS/1.0 (warehouse bot)" }, signal: ctrl.signal });
+    clearTimeout(t);
+    const d = await r.json().catch(() => null);
+    for (const f of (d?.features || [])) {
+      const c = f?.geometry?.coordinates; const pr = f?.properties || {};
+      if (!Array.isArray(c)) continue;
+      const lon = Number(c[0]), lat = Number(c[1]);
+      if (!lat || !lon) continue;
+      if (pr.countrycode && String(pr.countrycode).toUpperCase() !== "VN") continue;
+      if (/hà nội|ha noi/i.test(q) && !nearHanoi(lat, lon)) continue;
+      const display = [pr.name, pr.street, pr.district, pr.city, pr.state].filter(Boolean).join(", ") || q;
+      return { lat, lon, display };
+    }
+  } catch {}
+  return null;
+}
+async function geocodeNominatim(q: string) {
+  try {
+    const ctrl = new AbortController(); const t = setTimeout(() => ctrl.abort(), 8000);
+    const r = await fetch("https://nominatim.openstreetmap.org/search?format=jsonv2&limit=3&countrycodes=vn&q=" + encodeURIComponent(q), { headers: { "User-Agent": "AWSAMELIE-WMS/1.0 (warehouse bot)" }, signal: ctrl.signal });
+    clearTimeout(t);
+    const d = await r.json().catch(() => []);
+    for (const hit of (Array.isArray(d) ? d : [])) {
+      const lat = Number(hit?.lat), lon = Number(hit?.lon);
+      if (!lat || !lon) continue;
+      if (/hà nội|ha noi/i.test(q) && !nearHanoi(lat, lon)) continue;
+      return { lat, lon, display: String(hit.display_name || q) };
+    }
+  } catch {}
+  return null;
+}
 async function geocodeVn(address: string) {
-  const variants = [address];
-  if (!/hà nội|ha noi|hồ chí minh|ho chi minh|sài gòn|đà nẵng/i.test(address)) variants.push(address + ", Hà Nội");
+  const variants = addressVariants(address);
+  // Photon mo hon voi dia chi Viet (ngo/so nha), thu truoc; Nominatim du phong
+  for (const q of variants) { const hit = await geocodePhoton(q); if (hit) return hit; }
   for (const q of variants) {
-    try {
-      const ctrl = new AbortController(); const t = setTimeout(() => ctrl.abort(), 8000);
-      const r = await fetch("https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&countrycodes=vn&q=" + encodeURIComponent(q), { headers: { "User-Agent": "AWSAMELIE-WMS/1.0 (warehouse bot)" }, signal: ctrl.signal });
-      clearTimeout(t);
-      const d = await r.json().catch(() => []);
-      if (Array.isArray(d) && d[0]?.lat && d[0]?.lon) return { lat: Number(d[0].lat), lon: Number(d[0].lon), display: String(d[0].display_name || q) };
-    } catch {}
+    const hit = await geocodeNominatim(q);
+    if (hit) return hit;
     await new Promise((res) => setTimeout(res, 1100)); // Nominatim: toi da 1 req/giay
   }
   return null;
@@ -1335,7 +1390,9 @@ serve(async (req) => {
             if (!dest) await reply("Dùng: checkxanhsm <địa chỉ giao>, vd checkxanhsm Hồ Gươm, Hoàn Kiếm, Hà Nội");
             else if (!pickup) await reply("Chưa cài địa chỉ lấy hàng. Vào Admin > Cài đặt Bot, nhập địa chỉ lấy hàng rồi lưu trước nhé");
             else {
-              const from = await geocodeVn(pickup);
+              let from: any = null;
+              try { const cached = JSON.parse((await getSecret(sb, "zalo_pickup_geocode")) || "null"); if (cached && cached.address === pickup && cached.lat && cached.lon) from = cached; } catch {}
+              if (!from) { from = await geocodeVn(pickup); if (from) { try { await setSecret(sb, "zalo_pickup_geocode", JSON.stringify({ address: pickup, lat: from.lat, lon: from.lon, display: from.display })); } catch {} } }
               const to = from ? await geocodeVn(dest) : null;
               if (!from) await reply(`Không tìm thấy địa chỉ lấy hàng "${pickup}" trên bản đồ, kiểm tra lại trong Admin > Cài đặt Bot nhé`);
               else if (!to) await reply(`Không tìm thấy địa chỉ giao "${dest}" trên bản đồ, bạn ghi rõ hơn (số nhà, đường, phường/quận) nhé`);
