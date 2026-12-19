@@ -1263,22 +1263,18 @@ serve(async (req) => {
             if (!rows.length) await reply(`Không tìm thấy sản phẩm mã ${code} trong tồn kho`);
             else {
               // Ten dang "MAU ... - Mau - Size" hoac "TEN 831 - Mau - S"
-              const byColor = new Map<string, Map<string, number>>();
-              const sizes = new Set<string>(); let base = "";
+              const bySize = new Map<string, number>(); let base = "";
               for (const r of rows) {
                 const name = String(r.product_name||"").trim();
                 const seg = name.split(" - ").map((x:string)=>x.trim());
                 const size = seg.length>=2 && /^[SMLX]{1,3}$/i.test(seg[seg.length-1]) ? seg[seg.length-1].toUpperCase() : "-";
-                const color = seg.length>=3 ? seg[seg.length-2] : (seg.length===2 ? seg[0] : name);
                 if (!base) base = seg.length>=3 ? seg.slice(0,-2).join(" - ") : seg[0];
-                sizes.add(size);
-                if (!byColor.has(color)) byColor.set(color, new Map());
-                byColor.get(color)!.set(size, (byColor.get(color)!.get(size)||0) + (Number(r.on_hand)||0));
+                bySize.set(size, (bySize.get(size)||0) + (Number(r.on_hand)||0));
               }
               const sizeOrder = ["XS","S","M","L","XL","XXL","-"];
-              const cols = [...sizes].sort((a,b)=>sizeOrder.indexOf(a)-sizeOrder.indexOf(b));
-              const lines = [`Tồn ${base} (màu x size):`, `Màu | ${cols.join(" | ")}`];
-              for (const [color, m] of byColor) lines.push(`${color} | ${cols.map(c=>String(m.get(c)??0)).join(" | ")}`);
+              const cols = [...bySize.keys()].sort((a,b)=>sizeOrder.indexOf(a)-sizeOrder.indexOf(b));
+              const total = cols.reduce((a,c)=>a+(bySize.get(c)||0),0);
+              const lines = [`Tồn ${base} theo size:`, ...cols.map(c=>`Size ${c}: ${bySize.get(c)||0}`), `Tổng: ${total}`];
               await reply(lines.join("\n"));
             }
           } else if (!isBlocked && cmd === "checkhang") {
@@ -1348,7 +1344,7 @@ serve(async (req) => {
               "Các lệnh của bot (nhắc tên bot rồi gõ lệnh):",
               "check <mã đơn> - sản phẩm đủ hàng của đơn",
               "checkhang <mã hàng> - hàng đặt/đã về/chưa về từ sheet, vd checkhang 685",
-              "t <mã sản phẩm> - bảng tồn màu x size, vd t 831",
+              "t <mã sản phẩm> - tồn theo size, vd t 831",
               "kiemtra [ĐVVC] [ngày] - đếm đơn đủ hàng để in",
               "inshopee/intiktok [giới hạn] [ĐVVC] [ngày] [email] - xem trước rồi xacnhan để in (chủ bot/người được cấp quyền)",
               "lichsu - 20 lệnh in gần nhất (chủ bot/người được cấp quyền)",
