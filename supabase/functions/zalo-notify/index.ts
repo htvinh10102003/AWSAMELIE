@@ -975,13 +975,96 @@ async function syncProductImages(sb:any){
   }
   return {total:valid.length,withImage,withoutImage:valid.length-withImage,imageFields:[...fields],configured:cfg.configured,stored,storeError};
 }
+
+// --- Vector anh san pham: gemini-embedding-2 (multimodal), luu trong
+// features.embedding cua kho anh rieng (jsonb), cosine trong edge + cache
+// isolate. Khong can pgvector/DDL o project rieng.
+const EMBED_DIM=256;
+let embedCache:{at:number,rows:any[]}|null=null;
+function normalizeVec(v:number[]):number[]{ const n=Math.sqrt(v.reduce((a,x)=>a+x*x,0))||1; return v.map(x=>Math.round((x/n)*1e6)/1e6); }
+async function geminiEmbed(sb:any,img:{mime:string,data:string},title=""):Promise<number[]>{
+  const key=await getSecret(sb,"gemini_api_key"); if(!key) throw new Error("AI_UNAVAILABLE");
+  const parts:any[]=[]; if(title) parts.push({text:`title: ${title} | text: váy sản phẩm Amelie Lunara`});
+  parts.push({inlineData:{mimeType:img.mime,data:img.data}});
+  const r=await fetch("https://generativelanguage.googleapis.com/v1beta/models/gemini-embedding-2:embedContent",{method:"POST",headers:{"Content-Type":"application/json","x-goog-api-key":key},body:JSON.stringify({content:{parts},outputDimensionality:EMBED_DIM})});
+  const d=await r.json().catch(()=>null);
+  const vals=d?.embedding?.values||d?.embeddings?.[0]?.values;
+  if(!r.ok||!Array.isArray(vals)||!vals.length) throw new Error(r.status===429?"EMBED_QUOTA":"EMBED_FAIL_"+r.status);
+  return normalizeVec(vals.map(Number));
+}
+async function imageDbFetch(cfg:any,path:string,init:any={}){ return fetch(`${cfg.url}/rest/v1/${path}`,{...init,headers:{apikey:cfg.key,Authorization:`Bearer ${cfg.key}`,"Content-Type":"application/json",...(init.headers||{})}}); }
+async function backfillEmbeddings(sb:any,limit=16){
+  const cfg=await imageDbConfig(sb); if(!cfg.configured) return {configured:false,done:0,remaining:0,failed:0,message:"Chưa nối kho ảnh riêng"};
+  const countRes=await imageDbFetch(cfg,`product_images?select=product_id&image_url=not.is.null&features->>embedding=is.null`,{headers:{Prefer:"count=exact",Range:"0-0"}});
+  const totalMissing=Number((countRes.headers.get("content-range")||"").split("/")[1])||0;
+  const r=await imageDbFetch(cfg,`product_images?select=product_id,product_code,product_name,brand,image_url&image_url=not.is.null&features->>embedding=is.null&limit=${Math.min(64,Math.max(1,limit))}`);
+  if(!r.ok) return {configured:true,done:0,remaining:totalMissing,failed:0,message:`Kho ảnh lỗi ${r.status}`};
+  const rows=await r.json().catch(()=>[]);
+  // Gom theo image_url: anh trung nhau chi embed 1 lan
+  const byUrl=new Map<string,any[]>(); rows.forEach((x:any)=>{const a=byUrl.get(x.image_url)||[];a.push(x);byUrl.set(x.image_url,a);});
+  let done=0,failed=0,quota=false; const urls=[...byUrl.keys()];
+  for(let i=0;i<urls.length&&!quota;i+=8){
+    await Promise.all(urls.slice(i,i+8).map(async(url)=>{
+      const group=byUrl.get(url)!;
+      try{
+        const img=await downloadImage(url); if(!img) throw new Error("IMG_FAIL");
+        const vec=await geminiEmbed(sb,img,String(group[0].product_name||""));
+        for(const row of group){
+          const u=await imageDbFetch(cfg,`product_images?product_id=eq.${encodeURIComponent(row.product_id)}`,{method:"PATCH",headers:{Prefer:"return=minimal"},body:JSON.stringify({features:{embedding:vec,embedModel:"gemini-embedding-2",embedDim:EMBED_DIM},updated_at:new Date().toISOString()})});
+          if(u.ok) done++; else failed++;
+        }
+      }catch(e:any){ if(String(e?.message)==="EMBED_QUOTA") quota=true; failed+=group.length; }
+    }));
+  }
+  embedCache=null;
+  const remaining=Math.max(0,totalMissing-done);
+  return {configured:true,done,failed,remaining,quota,message:quota?`Hết hạn mức embedding tạm thời, còn ${remaining} ảnh chưa có vector. Chờ ít phút rồi bấm tiếp.`:`Đã tạo vector ${done} ảnh, còn ${remaining} ảnh chưa có vector${failed?`, lỗi ${failed}`:""}`};
+}
+async function loadEmbeddings(cfg:any){
+  if(embedCache&&Date.now()-embedCache.at<10*60*1000) return embedCache.rows;
+  const rows:any[]=[];
+  for(let off=0;off<4000;off+=1000){
+    const r=await imageDbFetch(cfg,`product_images?select=product_id,product_code,product_name,brand,image_url,features&image_url=not.is.null&features->>embedding=not.is.null&limit=1000&offset=${off}`);
+    if(!r.ok) break; const batch=await r.json().catch(()=>[]); rows.push(...batch); if(batch.length<1000) break;
+  }
+  embedCache={at:Date.now(),rows}; return rows;
+}
+function cosineTop(query:number[],rows:any[],top=12){
+  return rows.map((c:any)=>{const v=c.features?.embedding; if(!Array.isArray(v)||v.length!==query.length) return null;
+    let dot=0; for(let i=0;i<query.length;i++) dot+=query[i]*Number(v[i]||0);
+    return {...c,sim:dot};}).filter(Boolean).sort((a:any,b:any)=>b.sim-a.sim).slice(0,top);
+}
 async function recognizeProductImage(sb:any,token:string,ref:{url:string,fileId:string},question:string):Promise<string>{
   const img=await resolveZaloImage(token,ref);
   if(!img) return "Em chưa tải được ảnh này ạ. Anh/chị gửi lại ảnh kèm nhắc tên bot và hỏi mã sản phẩm giúp em nhé.";
+  const cfg=await imageDbConfig(sb);
+  // Di thang vector search, khong qua phan loai AI / mo ta anh (tiet kiem token)
+  if(cfg.configured){
+    try{
+      const qvec=await geminiEmbed(sb,img);
+      const embRows=await loadEmbeddings(cfg);
+      if(embRows.length>=20){
+        const ranked=cosineTop(qvec,embRows,30);
+        const seenV=new Set<string>(); const candV:any[]=[];
+        for(const c of ranked){ const base=normText(String(c.product_name||"")).replace(/\b(xs|s|m|l|xl|xxl)\b/g,"").trim(); if(seenV.has(base))continue; seenV.add(base); candV.push(c); if(candV.length>=6)break; }
+        const candImgs:any[]=[]; const candRows:any[]=[];
+        for(const c of candV){ const d=await downloadImage(c.image_url); if(d){candImgs.push(d);candRows.push(c);} }
+        if(candRows.length>=2){
+          const list=candRows.map((c:any,i:number)=>`${i+1}. ${c.product_name} (mã ${c.product_code||c.product_id})`).join("\n");
+          const cmpRaw=await geminiVision(sb,`Ảnh ĐẦU TIÊN là ảnh chụp váy cần tìm. ${candRows.length} ảnh tiếp theo là ảnh mẫu ứng viên theo thứ tự:\n${list}\nSo sánh chiếc váy (dáng, màu, cổ, tay, họa tiết, chi tiết), bỏ qua mẫu, cảnh, góc chụp, ánh sáng. Trả DUY NHẤT JSON {"matches":[{"index":1,"confidence":0-100,"reason":"ngắn"}]} xếp giảm dần, tối đa 3. Không chắc thì confidence thấp, không khẳng định bừa.`,[img,...candImgs]);
+          const cmp=parseJsonLoose(cmpRaw); const matches=Array.isArray(cmp?.matches)?cmp.matches:[];
+          if(matches.length){
+            const lines=matches.slice(0,3).map((m:any)=>{const c=candRows[Number(m.index)-1];return c?`- ${c.product_name} (mã ${c.product_code||c.product_id}) — giống khoảng ${Math.max(0,Math.min(100,Number(m.confidence)||0))}%${m.reason?`: ${m.reason}`:""}`:"";}).filter(Boolean);
+            return `Mã gần nhất (tìm theo vector):\n${lines.join("\n")}`;
+          }
+        }
+        if(candV.length) return `Mã gần nhất theo vector:\n${candV.slice(0,3).map((c:any)=>`- ${c.product_name} (mã ${c.product_code||c.product_id}) — độ giống vector ${Math.round(c.sim*100)}%`).join("\n")}\nAnh/chị đối chiếu thêm giúp em nhé, em chưa khẳng định chắc.`;
+      }
+    }catch{ /* roi xuong mo ta + loc tu khoa */ }
+  }
   const descRaw=await geminiVision(sb,`Mô tả CHIẾC VÁY trong ảnh để đối chiếu catalog, bỏ qua mẫu, khuôn mặt, cảnh, phụ kiện. Trả DUY NHẤT JSON: {"color":"màu chính tiếng Việt","style":"dáng váy","neckline":"cổ","sleeves":"tay","pattern":"họa tiết/chất liệu nhìn thấy","details":"chi tiết riêng như nơ, xếp ly, đính đá","keywords":["5-10 từ khóa tiếng Việt ngắn"]}. Câu hỏi kèm theo: ${question||"đây là mã sản phẩm nào"}`,[img]);
   const f=parseJsonLoose(descRaw)||{};
   const featureText=[f.color,f.style,f.neckline,f.sleeves,f.pattern,f.details,...(Array.isArray(f.keywords)?f.keywords:[])].filter(Boolean).join(" ");
-  const cfg=await imageDbConfig(sb);
   let catalog:any[]=[];
   if(cfg.configured){
     const r=await fetch(`${cfg.url}/rest/v1/product_images?select=product_id,product_code,product_name,brand,image_url,feature_text&image_url=not.is.null&limit=3000`,{headers:{apikey:cfg.key,Authorization:`Bearer ${cfg.key}`}});
@@ -2207,7 +2290,13 @@ serve(async (req) => {
       const st = await getBotSettings(sb);
       if (!st.enabled) return json({ success: true, skipped: true });
       if (!Deno.env.get("CRON_SECRET") || req.headers.get("x-cron-secret") !== Deno.env.get("CRON_SECRET")) return json({ success: false, message: "Không có quyền" }, 401);
-      const results=await dispatchReports(sb); try{ results.push(...await dispatchReminders(sb)); }catch(e){ results.push({reminderError:String((e as Error).message||e)}); } return json({ success: true, results });
+      const results=await dispatchReports(sb); try{ results.push(...await dispatchReminders(sb)); }catch(e){ results.push({reminderError:String((e as Error).message||e)}); }
+      // Backfill vector anh tu dong theo lo nho moi phut, ton trong quota
+      try{
+        const cool=Number(await getSecret(sb,"embed_cooldown_until"))||0;
+        if(Date.now()>=cool){ const er=await backfillEmbeddings(sb,48); if(er.quota) await setSecret(sb,"embed_cooldown_until",String(Date.now()+15*60*1000)); results.push({embed:er}); await setSecret(sb,"last_embed_result",JSON.stringify({...er,at:new Date().toISOString()})); }
+      }catch(e){ results.push({embedError:String((e as Error).message||e)}); }
+      return json({ success: true, results });
     }
     if (action === "report") {
       const st = await getBotSettings(sb);
@@ -2238,7 +2327,7 @@ serve(async (req) => {
     const needView = () => (canViewBot ? null : json({ success: false, message: "Chỉ Owner hoặc tài khoản được cấp quyền xem bot (admin.zalo_bot / bot.*)" }, 403));
     if (action === "status") { const g = needView(); if (g) return g;
       const users = JSON.parse((await getSecret(sb,"zalo_users")) || "{}");
-      return json({ success: true, tokenConfigured: !!(await getSecret(sb,"zalo_bot_token")), groupConfigured: !!(await getSecret(sb,"zalo_group_chat_id")), geminiConfigured: !!(await getSecret(sb,"gemini_api_key")), groqConfigured: !!(await getSecret(sb,"groq_api_key")), swearing: (await getSecret(sb,"zalo_ai_swearing")) || "off", offTopic: (await getSecret(sb,"zalo_ai_offtopic")) || "off", settings: await getBotSettings(sb), users: Object.entries(users).map(([id,name])=>({id,name})), telegramEnabled: (await getSecret(sb,"telegram_bot_enabled")) !== "off", imageDbConfigured: (await imageDbConfig(sb)).configured });
+      return json({ success: true, tokenConfigured: !!(await getSecret(sb,"zalo_bot_token")), groupConfigured: !!(await getSecret(sb,"zalo_group_chat_id")), geminiConfigured: !!(await getSecret(sb,"gemini_api_key")), groqConfigured: !!(await getSecret(sb,"groq_api_key")), swearing: (await getSecret(sb,"zalo_ai_swearing")) || "off", offTopic: (await getSecret(sb,"zalo_ai_offtopic")) || "off", settings: await getBotSettings(sb), users: Object.entries(users).map(([id,name])=>({id,name})), telegramEnabled: (await getSecret(sb,"telegram_bot_enabled")) !== "off", imageDbConfigured: (await imageDbConfig(sb)).configured, embedMissing: await (async()=>{ try{ const cfg=await imageDbConfig(sb); if(!cfg.configured) return null; const r=await imageDbFetch(cfg,`product_images?select=product_id&image_url=not.is.null&features->>embedding=is.null`,{headers:{Prefer:"count=exact",Range:"0-0"}}); return Number((r.headers.get("content-range")||"").split("/")[1])||0; }catch{ return null; } })() });
     }
     if (action === "list_sheet_tabs") { const g = needPerm("bot.data_sources"); if (g) return g;
       try {
@@ -2288,6 +2377,10 @@ serve(async (req) => {
     if (action === "sync_product_images") { const g = needPerm("bot.data_sources"); if (g) return g;
       const r = await syncProductImages(sb);
       return json({ success: !r.storeError, ...r, message: r.storeError || (r.configured ? `Đã đồng bộ ${r.stored} sản phẩm (${r.withImage} có ảnh) sang kho ảnh riêng` : `Cào được ${r.total} sản phẩm, ${r.withImage} có link ảnh. Chưa nối kho ảnh riêng nên chưa lưu`) });
+    }
+    if (action === "embed_product_images") { const g = needPerm("bot.data_sources"); if (g) return g;
+      const r = await backfillEmbeddings(sb, Number(body.limit)||16);
+      return json({ success: !r.quota, ...r });
     }
     if (action === "save_telegram_enabled") { const g = needPerm("bot.telegram"); if (g) return g; await setSecret(sb, "telegram_bot_enabled", body.enabled ? "on" : "off"); return json({ success: true }); }
     if (action === "save_ai_keys") { const g = needPerm("bot.ai_keys"); if (g) return g;

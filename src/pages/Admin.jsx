@@ -1244,6 +1244,22 @@ export default function Admin() {
     } catch (err) { setImageDbStatus('Lỗi: ' + (err.message || err)); }
     finally { setImageDbBusy(false); }
   };
+
+  const handleEmbedProductImages = async () => {
+    setImageDbBusy(true);
+    try {
+      let total = 0;
+      for (let round = 0; round < 400; round++) {
+        const { data, error } = await supabase.functions.invoke('zalo-notify', { body: { action: 'embed_product_images', limit: 16 } });
+        if (error) throw error;
+        total += Number(data?.done || 0);
+        setImageDbStatus(data?.message || `Đã tạo vector ${total} ảnh...`);
+        if (data?.quota || !data?.remaining) break;
+        if (!data?.done && data?.failed) break;
+      }
+    } catch (err) { setImageDbStatus('Lỗi: ' + (err.message || err)); }
+    finally { setImageDbBusy(false); }
+  };
   const suggestSheetDesc = (sheetName, tabName) => {
     const base = String(sheetName || '').replace(/^báo cáo\s+/i, '').trim() || 'sheet';
     const tab = String(tabName || '').trim();
@@ -2720,6 +2736,7 @@ export default function Admin() {
                     <div className="flex flex-wrap gap-2 mt-2">
                       <button disabled={imageDbBusy || zaloBusy || !botCfg} onClick={handleSaveImageDb} className="px-4 py-2.5 bg-slate-900 text-white text-sm font-bold rounded-xl disabled:opacity-50">{imageDbBusy ? 'Đang xử lý...' : 'Lưu cấu hình ảnh'}</button>
                       <button disabled={imageDbBusy || zaloBusy || !botCfg} onClick={handleSyncProductImages} className="px-4 py-2.5 bg-emerald-600 text-white text-sm font-bold rounded-xl hover:bg-emerald-700 disabled:opacity-50">{imageDbBusy ? 'Đang xử lý...' : 'Đồng bộ ảnh từ Nhanh'}</button>
+                      <button disabled={imageDbBusy || zaloBusy || !botCfg} onClick={handleEmbedProductImages} className="px-4 py-2.5 bg-violet-600 text-white text-sm font-bold rounded-xl hover:bg-violet-700 disabled:opacity-50">{imageDbBusy ? 'Đang xử lý...' : 'Tạo vector ảnh'}</button>
                     </div>
                     <p className="text-xs text-slate-500 mt-2">{imageDbStatus || (botCfg?.imageDbUrl ? 'Đã có URL database ảnh. Lưu cấu hình trước khi đồng bộ nếu vừa sửa URL/khóa.' : 'Chưa cấu hình database ảnh sản phẩm.')}</p>
                   </div>

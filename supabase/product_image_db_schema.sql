@@ -48,3 +48,8 @@ grant all on table public.product_images to service_role;
 insert into storage.buckets (id, name, public)
 values ('product-images', 'product-images', true)
 on conflict (id) do nothing;
+
+-- Vector anh: bot luu embedding (gemini-embedding-2, 256 chieu) vao
+-- features.embedding (jsonb) va tinh cosine trong edge function, khong
+-- can pgvector. Neu sau nay muon pgvector: create extension vector;
+-- alter table public.product_images add column embedding vector(256);
