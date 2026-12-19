@@ -1586,6 +1586,91 @@ async function dispatchSendQueue(sb:any){
   return results;
 }
 
+
+// --- Lich lenh dat truoc (20/12/2026) ---
+// Admin dat ngay gio + lenh co san trong WMS. Dispatcher moi phut claim
+// nguyen tu pending->running (chong chay trung), chay dung 1 lan, ghi ket
+// qua vao zalo_send_queue kenh warehouse de bot bao len nhom. Tre hon 30
+// phut thi khong chay nua (tranh in trung voi in tay) ma bao lo moc.
+// Ban ghi xong bi don dinh ky: qua 7 ngay xoa, chi giu 50 ban ghi gan nhat.
+const SCHEDULED_COMMANDS: Record<string,string> = {
+  print_all:"In tất cả (Shopee + TikTok)", print_shopee:"In Shopee", print_tiktok:"In TikTok",
+  check_printable:"Kiểm tra đơn đủ hàng để in", report_overdue:"Báo cáo đơn quá hạn",
+  report_stale:"Báo cáo đơn đủ hàng quá 1 ngày", report_summary:"Báo cáo tổng kết hôm nay",
+  report_tonthang:"Báo cáo đơn đủ hàng quá 1 tháng",
+};
+async function queueWarehouseReport(sb:any, dedupeKey:string, text:string){
+  try{ await sb.from("zalo_send_queue").insert({channel:"warehouse",dedupe_key:dedupeKey,text,source:"scheduled-command",expires_at:new Date(Date.now()+24*3600*1000).toISOString()}); }catch{}
+}
+async function runScheduledCommand(sb:any, row:any): Promise<string>{
+  const cmd=String(row.command||"");
+  const vnTime=new Date(new Date(row.run_at).getTime()+7*3600*1000);
+  const hhmm=`${String(vnTime.getUTCHours()).padStart(2,"0")}:${String(vnTime.getUTCMinutes()).padStart(2,"0")}`;
+  if(cmd.startsWith("print_")||cmd==="check_printable"){
+    const channel=cmd==="print_shopee"?"shopee":cmd==="print_tiktok"?"tiktok":"both";
+    const preview=await callPrintActionZalo("previewPrintRequest",{channel,limit:null,carrier:null,untilDate:null});
+    if(!preview?.success) throw new Error(preview?.message||"Không kiểm tra được đơn đủ hàng (khóa in hoặc máy chủ lỗi)");
+    const c=preview.counts||{};
+    if(cmd==="check_printable") return `Lệnh đặt trước ${hhmm}: đơn đủ hàng để in — Shopee ${Number(c.shopee)||0}, TikTok ${Number(c.tiktok)||0}, tổng ${Number(c.total)||0} đơn.`;
+    if(!(Number(c.total)>0)) return `Lệnh in đặt trước ${hhmm} (${SCHEDULED_COMMANDS[cmd]}): không có đơn đủ hàng, không tạo lệnh in.`;
+    const targetEmail=await getDefaultPrinterEmailZalo(sb);
+    if(!targetEmail) throw new Error("Chưa cài email máy in mặc định (gõ setting trong nhóm để chọn)");
+    const created=await callPrintActionZalo("createPrintRequest",{channel,limit:null,carrier:null,untilDate:null,targetEmail,orderPickupType:2,createdBy:`scheduled-command:${row.id}`});
+    if(!created?.success) throw new Error(created?.message||"Không tạo được lệnh in");
+    const failed=Array.isArray(created.failed)?created.failed.length:0;
+    return `Đã đẩy lệnh in đặt trước ${hhmm} (${SCHEDULED_COMMANDS[cmd]}): Shopee ${Number(created.shopeeCount)||0} đơn, TikTok ${Number(created.tiktokCount)||0} đơn, tổng ${Number(created.count)||0} đơn${failed?`, lỗi ${failed} đơn`:""}. Kiểu gửi: gửi hàng tại bưu cục. File in gửi về máy in mặc định, mọi người bấm In ngay để in gộp một lần nhé.`;
+  }
+  if(cmd.startsWith("report_")){
+    const type=cmd.replace("report_","");
+    const r=await report(sb,type);
+    return `Lệnh đặt trước ${hhmm} (${SCHEDULED_COMMANDS[cmd]}) đã chạy xong${r?.count!==undefined?`: ${r.count} đơn`:""}. Nội dung báo cáo bot đã gửi ở tin trên.`;
+  }
+  throw new Error("Lệnh không nằm trong danh sách có sẵn");
+}
+async function cleanupScheduledCommands(sb:any){
+  try{
+    await sb.from("scheduled_commands").delete().in("status",["done","failed","cancelled"]).lt("finished_at",new Date(Date.now()-7*86400000).toISOString());
+    const {data:old}=await sb.from("scheduled_commands").select("id").in("status",["done","failed","cancelled"]).order("finished_at",{ascending:false}).range(50,549);
+    if(old?.length) await sb.from("scheduled_commands").delete().in("id",old.map((x:any)=>x.id));
+  }catch{}
+}
+async function dispatchScheduledCommands(sb:any){
+  const results:any[]=[];
+  await cleanupScheduledCommands(sb);
+  // Claim treo qua 30 phut: khong chay lai (tranh in trung), danh dau loi + bao nhom.
+  try{
+    const {data:stuck}=await sb.from("scheduled_commands").select("*").eq("status","running").lt("claimed_at",new Date(Date.now()-30*60000).toISOString()).limit(10);
+    for(const row of stuck||[]){
+      const {data:claimed}=await sb.from("scheduled_commands").update({status:"failed",last_error:"Chạy quá 30 phút không xong, không chạy lại để tránh trùng",finished_at:new Date().toISOString()}).eq("id",row.id).eq("status","running").select("id");
+      if(claimed?.length){ await queueWarehouseReport(sb,`scheduled-command-${row.id}`,`Lệnh đặt trước (${SCHEDULED_COMMANDS[row.command]||row.command}) chạy quá lâu không xong, bot không chạy lại để tránh trùng. Mọi người kiểm tra lại giúp em nhé.`); results.push({scheduled:row.id,stuck:true}); }
+    }
+  }catch{}
+  const {data:due,error}=await sb.from("scheduled_commands").select("*").eq("status","pending").lte("run_at",new Date().toISOString()).order("run_at").limit(5);
+  if(error) return [{scheduledError:String(error.message||error)}];
+  for(const row of due||[]){
+    const lateMs=Date.now()-new Date(row.run_at).getTime();
+    if(lateMs>30*60000){
+      const {data:claimed}=await sb.from("scheduled_commands").update({status:"failed",last_error:"Lỡ mốc quá 30 phút, không chạy để tránh trùng",finished_at:new Date().toISOString()}).eq("id",row.id).eq("status","pending").select("id");
+      if(claimed?.length){ await queueWarehouseReport(sb,`scheduled-command-${row.id}`,`Lệnh đặt trước (${SCHEDULED_COMMANDS[row.command]||row.command}) đã lỡ mốc quá 30 phút nên bot không chạy để tránh trùng với thao tác tay. Cần thì đặt lịch mới giúp em nhé.`); results.push({scheduled:row.id,missed:true}); }
+      continue;
+    }
+    const {data:claimed}=await sb.from("scheduled_commands").update({status:"running",claimed_at:new Date().toISOString()}).eq("id",row.id).eq("status","pending").select("id");
+    if(!claimed?.length) continue; // dispatcher khac da claim
+    try{
+      const text=await runScheduledCommand(sb,row);
+      await sb.from("scheduled_commands").update({status:"done",result:text,last_error:null,finished_at:new Date().toISOString()}).eq("id",row.id).eq("status","running");
+      await queueWarehouseReport(sb,`scheduled-command-${row.id}`,text);
+      results.push({scheduled:row.id,done:true});
+    }catch(e){
+      const errMsg=String((e as Error).message||e);
+      await sb.from("scheduled_commands").update({status:"failed",last_error:errMsg,finished_at:new Date().toISOString()}).eq("id",row.id).eq("status","running");
+      await queueWarehouseReport(sb,`scheduled-command-${row.id}`,`Lệnh đặt trước (${SCHEDULED_COMMANDS[row.command]||row.command}) chạy lỗi: ${errMsg}. Bot không tự chạy lại để tránh trùng.`);
+      results.push({scheduled:row.id,error:errMsg});
+    }
+  }
+  return results;
+}
+
 async function dispatchReports(sb:any){
   const store=await getReportStore(sb);
   const token=await getSecret(sb,"zalo_bot_token"); const defaultGroup=await getSecret(sb,"zalo_group_chat_id");
@@ -2434,7 +2519,7 @@ serve(async (req) => {
       const st = await getBotSettings(sb);
       if (!st.enabled) return json({ success: true, skipped: true });
       if (!Deno.env.get("CRON_SECRET") || req.headers.get("x-cron-secret") !== Deno.env.get("CRON_SECRET")) return json({ success: false, message: "Không có quyền" }, 401);
-      const results=await dispatchReports(sb); try{ results.push(...await dispatchReminders(sb)); }catch(e){ results.push({reminderError:String((e as Error).message||e)}); } try{ results.push(...await dispatchSendQueue(sb)); }catch(e){ results.push({queueError:String((e as Error).message||e)}); }
+      const results=await dispatchReports(sb); try{ results.push(...await dispatchScheduledCommands(sb)); }catch(e){ results.push({scheduledError:String((e as Error).message||e)}); } try{ results.push(...await dispatchReminders(sb)); }catch(e){ results.push({reminderError:String((e as Error).message||e)}); } try{ results.push(...await dispatchSendQueue(sb)); }catch(e){ results.push({queueError:String((e as Error).message||e)}); }
       // Backfill vector anh tu dong theo lo nho moi phut, ton trong quota
       try{
         const cool=Number(await getSecret(sb,"embed_cooldown_until"))||0;
@@ -2621,6 +2706,26 @@ serve(async (req) => {
     }
     if (action === "reports_assign_cancel") { const g = needPerm("bot.reports"); if (g) return g; const store=await getReportStore(sb); store.pendingAssign=null; await saveReportStore(sb,store); return json({ success:true, message:"Đã hủy chờ gán nhóm" }); }
     if (action === "reports_unassign") { const g = needPerm("bot.reports"); if (g) return g; const store=await getReportStore(sb); const r=store.reports.find((x:any)=>String(x.id)===String(body.id||"")); if(!r) return json({success:false,message:"Không tìm thấy báo cáo"},404); r.groupChatId=""; r.groupName=""; await saveReportStore(sb,store); return json({ success:true, reports: store.reports, message:"Đã gỡ gán, báo cáo quay về nhóm mặc định" }); }
+    if (action === "scheduled_commands_list") { const g = needView(); if (g) return g;
+      const { data, error } = await sb.from("scheduled_commands").select("id,command,run_at,status,result,last_error,created_by,finished_at,created_at").order("run_at",{ascending:false}).limit(100);
+      if (error) return json({ success:false, message:"Chưa có bảng lịch lệnh, chạy migration 20261220_scheduled_commands.sql trước" },500);
+      return json({ success:true, commands: SCHEDULED_COMMANDS, items: data||[] });
+    }
+    if (action === "scheduled_commands_create") { const g = needPerm("bot.reports"); if (g) return g;
+      const command=String(body.command||""); const runAt=new Date(String(body.runAt||""));
+      if(!SCHEDULED_COMMANDS[command]) return json({success:false,message:"Lệnh không nằm trong danh sách có sẵn"},400);
+      if(isNaN(runAt.getTime())) return json({success:false,message:"Ngày giờ chạy không hợp lệ"},400);
+      if(runAt.getTime()<Date.now()-60000) return json({success:false,message:"Giờ chạy đã qua, chọn giờ trong tương lai"},400);
+      const { data, error } = await sb.from("scheduled_commands").insert({command,run_at:runAt.toISOString(),created_by:userData.user.email||null}).select("id,command,run_at,status,created_by,created_at").single();
+      if(error) return json({success:false,message:error.message},500);
+      return json({success:true,item:data,message:`Đã đặt lịch ${SCHEDULED_COMMANDS[command]}`});
+    }
+    if (action === "scheduled_commands_cancel") { const g = needPerm("bot.reports"); if (g) return g;
+      const { data, error } = await sb.from("scheduled_commands").update({status:"cancelled",finished_at:new Date().toISOString()}).eq("id",String(body.id||"")).eq("status","pending").select("id");
+      if(error) return json({success:false,message:error.message},500);
+      if(!data?.length) return json({success:false,message:"Lịch không còn ở trạng thái chờ, không hủy được"},400);
+      return json({success:true,message:"Đã hủy lịch lệnh"});
+    }
     if (action === "send_report") { const g = needPerm("bot.reports"); if (g) return g; return json({ success:true, ...(await report(sb, body.type)) }); }
     { const g = needView(); if (g) return g; }
     return json({ success:false, message:"Hành động không hợp lệ" },400);
