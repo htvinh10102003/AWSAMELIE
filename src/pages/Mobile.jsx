@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Navigate, useNavigate } from 'react-router-dom';
-import { Printer, AlertTriangle, MapPin, Search, ScanLine, Settings, ClipboardList, RefreshCw, Package, PackageCheck, Pencil, X, LogOut, Lock, Bell, FileSpreadsheet, User, Clock, Check, Palette, ShieldCheck, ScrollText, Wifi, LayoutGrid, Link2, Bot, Users, Database, Send, Sparkles, CalendarClock, ChevronRight } from 'lucide-react';
+import { Printer, AlertTriangle, MapPin, Search, ScanLine, Settings, ClipboardList, RefreshCw, Package, PackageCheck, Pencil, X, LogOut, Lock, Bell, FileSpreadsheet, User, Clock, Check, Palette, ShieldCheck, ScrollText, Wifi, LayoutGrid, Link2, Bot, Users, Database, Send, Sparkles, CalendarClock, ChevronRight, ArrowLeft } from 'lucide-react';
 import { readBarcodesFromImageData, setZXingModuleOverrides } from 'zxing-wasm/reader';
 import zxingReaderWasmUrl from 'zxing-wasm/reader/zxing_reader.wasm?url';
 import { supabase, SUPABASE_URL, SUPABASE_ANON_KEY } from '../lib/supabase';
@@ -1538,15 +1538,16 @@ export default function Mobile() {
 
                 {activeTab === 'settings' && (
                     <div className="space-y-3">
-                        {/* 7 nhom giong Admin desktop; nhom khong co quyen an han */}
-                        <div className="grid grid-cols-2 gap-2">
-                            {settingsGroups.map(({ id, label, desc, icon: GIcon }) => (
-                                <button key={id} onClick={() => setSettingsGroup(id)} className={`text-left px-3 py-2.5 rounded-2xl border transition-all ${activeSettingsGroup === id ? 'bg-slate-900 text-white border-slate-900 shadow' : 'bg-white text-slate-700 border-slate-200 active:border-slate-400'}`}>
-                                    <span className="flex items-center gap-1.5 text-[13px] font-bold leading-tight"><GIcon size={15} className="shrink-0" />{label}</span>
-                                    <span className="block text-[11px] opacity-70 mt-0.5">{desc}</span>
-                                </button>
-                            ))}
-                        </div>
+                        {/* Man chinh Cai dat la Tong quan + danh sach nhom ben duoi;
+                            vao nhom con thi co mui ten quay lai man chinh nay. */}
+                        {activeSettingsGroup !== 'overview' && (
+                            <button type="button" onClick={() => setSettingsGroup('overview')} className="flex items-center gap-2 px-3 py-2.5 rounded-2xl bg-white border border-slate-200 shadow-sm text-sm font-bold text-slate-700 active:border-slate-400">
+                                <ArrowLeft size={18} className="shrink-0" />
+                                Quay lại
+                                <span className="text-slate-400 font-medium">·</span>
+                                <span className="text-slate-900">{settingsGroups.find((g) => g.id === activeSettingsGroup)?.label}</span>
+                            </button>
+                        )}
 
                         {activeSettingsGroup === 'overview' && (
                             <>
