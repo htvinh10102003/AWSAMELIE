@@ -881,24 +881,79 @@ function redactQa(t:string):string{return String(t||"").replace(/[\w.+-]+@[\w-]+
 async function logQa(sb:any,asker:string,question:string,context:string,answer:string){try{const st=await getBotSettings(sb);const cases=matchedCases(st,question,context).map((c:any)=>c.id).join(",");await sb.from("zalo_qa_log").insert({asker_name:String(asker||"").slice(0,80),question:redactQa(question),matched_cases:cases,reply:redactQa(answer)});}catch{}}
 
 // --- Nhan dien anh san pham (kho anh rieng o Supabase moi) ---
+// Zalo Bot Platform webhook: anh nam o message.photo_url (string), kem
+// caption; KHONG co truong photo/image object va KHONG co truong
+// reply/quote duoc tai lieu hoa. Ban cu chi doc msg.photo/msg.image nen
+// photo_url bi bo qua -> anh gui vao (khong text) bi roi im lang, reply
+// anh roi tag bot thi bot bao khong thay anh. Nay quet sau toan payload
+// (ke ca moi bien the trich dan neu Zalo gui kem), uu tien photo_url hon
+// thumbnail, bo qua avatar/profile/chat/from de khong lay nham anh dai dien.
 function extractImageRef(msg:any, body:any): {url:string,fileId:string} {
-  const urls:string[]=[]; const ids:string[]=[];
-  const walk=(v:any,depth:number)=>{
-    if(depth>5||v==null) return;
-    if(typeof v==="string"){ if(/^https?:\/\//i.test(v)&&/(jpg|jpeg|png|webp|image|photo|cdn|zalo)/i.test(v)) urls.push(v); return; }
-    if(Array.isArray(v)){ v.forEach(x=>walk(x,depth+1)); return; }
+  const scored:{url:string,score:number}[]=[]; const ids:string[]=[];
+  const skipKey=/^(from|chat|sender|user|profile|avatar|icon|logo|mentions?|entities)$/;
+  const walk=(v:any,depth:number,keyHint:string)=>{
+    if(depth>6||v==null) return;
+    if(typeof v==="string"){
+      if(!/^https?:\/\//i.test(v)) return;
+      const lk=keyHint.toLowerCase();
+      let score=-1;
+      if(lk==="photo_url"||lk==="image_url"||lk==="photo"||lk==="image") score=100;
+      else if(/photo|image|picture/.test(lk)) score=80;
+      else if(lk==="thumbnail_url"||/thumbnail/.test(lk)) score=40;
+      else if(lk==="file_url"&&/\.(jpe?g|png|webp)(\?|$)/i.test(v)) score=60;
+      else if(/(attachment|media)/.test(lk)&&/(jpg|jpeg|png|webp|image|photo|cdn|zalo)/i.test(v)) score=50;
+      if(score>=0) scored.push({url:v,score});
+      return;
+    }
+    if(Array.isArray(v)){ v.forEach(x=>walk(x,depth+1,keyHint)); return; }
     if(typeof v==="object"){
       for(const [k,val] of Object.entries(v)){
         const lk=k.toLowerCase();
-        if((lk.includes("file_id")||lk==="fileid")&&typeof val==="string") ids.push(val);
-        if(/photo|image|attachment|media|thumbnail|picture|url|src|href/.test(lk)) walk(val,depth+1);
+        if(skipKey.test(lk)||/avatar|profile_pic/.test(lk)) continue;
+        if((lk.includes("file_id")||lk==="fileid")&&typeof val==="string"&&val) ids.push(val);
+        walk(val,depth+1,lk);
       }
     }
   };
-  for(const src of [msg,body]) for(const k of ["photo","photos","image","images","attachment","attachments","media","document","sticker"]) if(src?.[k]!=null) walk(src[k],0);
-  // Anh trong tin trich dan
-  for(const k of ["reply_to_message","quoted_message","quote","reference","reply","quoted"]) { const v=msg?.[k]; if(v&&typeof v==="object") for(const kk of ["photo","image","attachment","media"]) if(v[kk]!=null) walk(v[kk],0); }
-  return {url:urls[0]||"",fileId:ids[0]||""};
+  walk(msg,0,""); walk(body,0,"");
+  scored.sort((a,b)=>b.score-a.score);
+  return {url:scored[0]?.url||"",fileId:ids[0]||""};
+}
+// Zalo khong gui kem anh cua tin duoc reply/quote cho bot, nen luu anh
+// gan nhat bot nhan duoc theo nhom+nguoi gui (30 phut, toi da 30 anh):
+// dien thoai gui anh truoc roi reply+tag "tim mau" thi lay anh vua gui.
+async function cacheRecentImage(sb:any,chatId:string,fromId:string,ref:{url:string,fileId:string},messageId:string){
+  try{
+    let list:any[]=[]; try{ list=JSON.parse((await getSecret(sb,"zalo_recent_images"))||"[]"); }catch{}
+    const now=Date.now();
+    list=list.filter((x:any)=>now-Number(x.at||0)<30*60000&&!(String(x.chatId)===chatId&&String(x.fromId)===fromId&&String(x.url||"")===ref.url&&String(x.fileId||"")===ref.fileId));
+    list.push({chatId,fromId,url:ref.url,fileId:ref.fileId,messageId,at:now});
+    await setSecret(sb,"zalo_recent_images",JSON.stringify(list.slice(-30)));
+  }catch{}
+}
+async function recentImageFor(sb:any,chatId:string,fromId:string):Promise<{url:string,fileId:string}|null>{
+  try{
+    const list:any[]=JSON.parse((await getSecret(sb,"zalo_recent_images"))||"[]");
+    const now=Date.now();
+    const fresh=list.filter((x:any)=>String(x.chatId)===chatId&&now-Number(x.at||0)<15*60000&&(x.url||x.fileId));
+    const mine=fresh.filter((x:any)=>String(x.fromId)===fromId).pop();
+    const pick=mine||fresh.pop();
+    return pick?{url:String(pick.url||""),fileId:String(pick.fileId||"")}:null;
+  }catch{ return null; }
+}
+// Ghi cau truc khoa payload (khong gia tri, khong bi mat) khi hoi anh ma
+// khong trich duoc anh, de lan test sau biet Zalo gui truong gi that.
+async function logPayloadKeys(sb:any,body:any){
+  try{
+    const paths:string[]=[];
+    const walk=(v:any,depth:number,prefix:string)=>{
+      if(depth>4||v==null||paths.length>120) return;
+      if(Array.isArray(v)){ if(v.length) walk(v[0],depth+1,prefix+"[]"); return; }
+      if(typeof v==="object") for(const [k,val] of Object.entries(v)){ paths.push(prefix+k); walk(val,depth+1,prefix+k+"."); }
+    };
+    walk(body,0,"");
+    await setSecret(sb,"zalo_last_image_payload_keys",JSON.stringify({at:new Date().toISOString(),keys:paths}));
+  }catch{}
 }
 async function downloadImage(url:string):Promise<{mime:string,data:string}|null>{
   try{
@@ -1570,7 +1625,7 @@ serve(async (req) => {
         } catch {}
       }
       const text = String(msg.text || msg.caption || "").trim();
-      const imageRef = extractImageRef(msg, body);
+      let imageRef = extractImageRef(msg, body);
       const botSettings = await getBotSettings(sb);
       if (!botSettings.enabled) return json({ ok: true, skipped: true });
       const token = await getSecret(sb, "zalo_bot_token");
@@ -1624,6 +1679,31 @@ serve(async (req) => {
         let typingTimer: number | undefined;
         try {
           const blockedList: string[] = JSON.parse((await getSecret(sb, "zalo_blocked")) || "[]");
+          // Anh bot nhan duoc: luu lai de tin reply+tag sau do dung lai
+          // (Zalo khong gui kem anh trich dan). Anh trong nhom khong tag
+          // bot thi chi luu, khong tu tra loi gay phien nhom.
+          if (imageRef.url || imageRef.fileId) {
+            await cacheRecentImage(sb, String(chat.id), fromId, imageRef, String(msg.message_id || ""));
+            if (chat.chat_type === "GROUP" && !botTagged) return json({ ok: true, imageCached: true });
+          } else if (cmdIdx < 0 && (botTagged || chat.chat_type !== "GROUP")) {
+            // Reply anh + tag bot hoi tim mau/ma nao/nhan duoc anh chua:
+            // payload text khong kem anh -> lay anh gan nhat cung nhom.
+            const normQ = normText(text);
+            const imageIntent = /(anh|mau|vay|san pham)/.test(normQ) && /(tim|ma|nhan|day la|check|nao|chua)/.test(normQ);
+            if (imageIntent) {
+              const cached = await recentImageFor(sb, String(chat.id), fromId);
+              if (cached) imageRef = cached;
+              else {
+                await logPayloadKeys(sb, body);
+                if (!(fromId && blockedList.includes(fromId))) {
+                  const guide = "Em chưa nhận được ảnh trong tin này ạ (Zalo không gửi kèm ảnh của tin được trả lời cho bot). Anh/chị gửi ảnh kèm nhắc tên bot trong chú thích ảnh, hoặc nhắn riêng ảnh cho bot, em tìm mã luôn nhé.";
+                  await reply(guide);
+                  await logQa(sb, askerName, text, "", guide);
+                }
+                return json({ ok: true, imageMissing: true });
+              }
+            }
+          }
           if (imageRef.url || imageRef.fileId) {
             if (fromId && blockedList.includes(fromId)) await reply("Bạn đã bị block");
             else if (!botSettings.aiEnabled) await reply("Trợ lý AI đang tắt nên em chưa đọc được ảnh ạ");
