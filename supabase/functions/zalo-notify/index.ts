@@ -11,7 +11,7 @@ const json = (b: unknown, s = 200) => new Response(JSON.stringify(b), { status: 
 const admin = () => createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
 async function getSecret(sb: any, key: string) { const { data } = await sb.from("system_secrets").select("value").eq("key", key).maybeSingle(); return data?.value || ""; }
 async function setSecret(sb: any, key: string, value: string) { const { error } = await sb.from("system_secrets").upsert({ key, value, updated_at: new Date().toISOString() }); if (error) throw error; }
-const BOT_DEFAULTS = { enabled:true, aiEnabled:true, modelOrder:["gemini","groq"], aiName:"WMS BOT", aiBirth:"16/12/2026", aiOwner:"VinhStudio by Hồ Tá Vinh", aiFunction:"Trợ lý tra cứu kho Amelie/Lunara", aiModelDisplay:"", permReadDb:true, permNhanhEdit:false, permSendOrder:false, allowedUsers:[] as string[], xungHo:{} as Record<string,string>, fixedNames:{} as Record<string,string>, sheets:[{ name:"Data theo dõi hàng", url:"https://docs.google.com/spreadsheets/d/1qbCQQHRuxOCMYCH1mDbyfCTo9WmJpkeSpyIaMNFZBD0/edit#gid=0", description:"Theo dõi hàng đặt/đã về/chưa về theo mã sản phẩm, tra cứu khi hỏi mã hàng về bao nhiêu, còn thiếu bao nhiêu" }] };
+const BOT_DEFAULTS = { enabled:true, aiEnabled:true, modelOrder:["gemini","groq"], aiName:"WMS BOT", aiBirth:"16/12/2026", aiOwner:"VinhStudio by Hồ Tá Vinh", aiFunction:"Trợ lý tra cứu kho Amelie/Lunara", aiModelDisplay:"", permReadDb:true, permNhanhEdit:false, permSendOrder:false, allowedUsers:[] as string[], xungHo:{} as Record<string,string>, fixedNames:{} as Record<string,string>, pickupAddress:"20 Ngõ 126 Mễ Trì Hạ, Từ Liêm, Hà Nội", sheets:[{ name:"Data theo dõi hàng", url:"https://docs.google.com/spreadsheets/d/1qbCQQHRuxOCMYCH1mDbyfCTo9WmJpkeSpyIaMNFZBD0/edit#gid=0", description:"Theo dõi hàng đặt/đã về/chưa về theo mã sản phẩm, tra cứu khi hỏi mã hàng về bao nhiêu, còn thiếu bao nhiêu" }] };
 async function getBotSettings(sb:any){ try{ const raw=await getSecret(sb,"zalo_bot_settings"); const st={...BOT_DEFAULTS, ...(raw?JSON.parse(raw):{})}; const mo=(Array.isArray(st.modelOrder)?st.modelOrder:[]).filter((m:string)=>["gemini","groq"].includes(m)); st.modelOrder=mo.length?[...new Set(mo)]:[...BOT_DEFAULTS.modelOrder]; if(!st.fixedNames||typeof st.fixedNames!=="object")st.fixedNames={}; return st; }catch{ return {...BOT_DEFAULTS}; } }
 
 // mention-guard:start
@@ -139,6 +139,8 @@ function isHardCommandZalo(ps) {
       return args.length === 0 || (args.length === 1 && codeOk(args[0]));
     case "help": case "thieuhang": case "toilachu": case "xacnhan": case "lichsu":
       return args.length === 0;
+    case "checkxanhsm":
+      return args.length >= 1 && args.join(" ").length <= 300;
     case "inshopee": case "intiktok":
       return args.length <= 4 && !parsePrintArgsZalo(args).error;
     case "baocao":
@@ -170,6 +172,16 @@ function cancelMethodFor(carrierCode) { return String(carrierCode || "").trim() 
 function packingProgressVars(waitingPrint, packing, packedWaiting) {
   const a = Number(waitingPrint)||0, b = Number(packing)||0, c = Number(packedWaiting)||0;
   return { cho_in:String(a), dang_dong_goi:String(b), da_dong_cho_di:String(c), tong_tien_do:String(a+b+c) };
+}
+function greenExpressFare(km) {
+  const d = Math.max(0, Number(km) || 0);
+  const extraKm = Math.max(0, d - 2);
+  const base = 15000 + extraKm * 5700; // pro-rata theo km le thuc te, khong lam tron len km nguyen
+  const insurance = 1000;
+  const buffer = d < 2 ? 5000 : d <= 5 ? 10000 : 15000;
+  const exact = base + insurance + buffer;
+  const collect = Math.round(exact / 1000) * 1000; // thu khach lam tron den nghin gan nhat
+  return { km: d, extraKm, base, insurance, buffer, exact, collect };
 }
 // pure-logic:end
 
@@ -846,6 +858,35 @@ async function dispatchReports(sb:any){
   await saveReportStore(sb,store);
   return results;
 }
+async function geocodeVn(address: string) {
+  const variants = [address];
+  if (!/hà nội|ha noi|hồ chí minh|ho chi minh|sài gòn|đà nẵng/i.test(address)) variants.push(address + ", Hà Nội");
+  for (const q of variants) {
+    try {
+      const ctrl = new AbortController(); const t = setTimeout(() => ctrl.abort(), 8000);
+      const r = await fetch("https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&countrycodes=vn&q=" + encodeURIComponent(q), { headers: { "User-Agent": "AWSAMELIE-WMS/1.0 (warehouse bot)" }, signal: ctrl.signal });
+      clearTimeout(t);
+      const d = await r.json().catch(() => []);
+      if (Array.isArray(d) && d[0]?.lat && d[0]?.lon) return { lat: Number(d[0].lat), lon: Number(d[0].lon), display: String(d[0].display_name || q) };
+    } catch {}
+    await new Promise((res) => setTimeout(res, 1100)); // Nominatim: toi da 1 req/giay
+  }
+  return null;
+}
+async function routeKm(a: any, b: any) {
+  try {
+    const ctrl = new AbortController(); const t = setTimeout(() => ctrl.abort(), 8000);
+    const r = await fetch(`https://router.project-osrm.org/route/v1/driving/${a.lon},${a.lat};${b.lon},${b.lat}?overview=false`, { signal: ctrl.signal });
+    clearTimeout(t);
+    const d = await r.json().catch(() => null);
+    const meters = Number(d?.routes?.[0]?.distance);
+    if (meters > 0) return { km: meters / 1000, estimated: false };
+  } catch {}
+  const R = 6371, rad = (x: number) => x * Math.PI / 180;
+  const dLat = rad(b.lat - a.lat), dLon = rad(b.lon - a.lon);
+  const h = Math.sin(dLat/2)**2 + Math.cos(rad(a.lat)) * Math.cos(rad(b.lat)) * Math.sin(dLon/2)**2;
+  return { km: 2 * R * Math.asin(Math.sqrt(h)) * 1.3, estimated: true };
+}
 serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
   const sb = admin();
@@ -936,7 +977,7 @@ serve(async (req) => {
         const asker = address ? `${address} ơi, ` : "";
         const reply = (t: string) => sendZalo(token, String(chat.id), asker + (asker ? t.charAt(0).toLowerCase() + t.slice(1) : t));
         const fromId = String(msg.from?.id || "");
-        const knownCmds = ["check","checkhang","kiemtra","help","baocao","thieuhang","block","unblock","toilachu","checkdoanhso","xacnhan","huy","khongnhac","nhaclai","t","bbbg","inshopee","intiktok","lichsu"];
+        const knownCmds = ["check","checkhang","kiemtra","help","baocao","thieuhang","block","unblock","toilachu","checkdoanhso","xacnhan","huy","khongnhac","nhaclai","t","bbbg","inshopee","intiktok","lichsu","checkxanhsm"];
         if (fromId && askerName) {
           try {
             const users = JSON.parse((await getSecret(sb, "zalo_users")) || "{}");
@@ -1167,7 +1208,7 @@ serve(async (req) => {
             }
           } else if (false) {
           }
-          if (!isBlocked && ["check","checkhang","kiemtra","baocao","thieuhang","checkdoanhso","t","bbbg","inshopee","intiktok","lichsu","huy"].includes(cmd)) {
+          if (!isBlocked && ["check","checkhang","kiemtra","baocao","thieuhang","checkdoanhso","t","bbbg","inshopee","intiktok","lichsu","huy","checkxanhsm"].includes(cmd)) {
             const pingTyping = () => { fetch(`https://bot-api.zaloplatforms.com/bot${token}/sendChatAction`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ chat_id: String(chat.id), action: "typing" }) }).catch(() => {}); };
             pingTyping();
             typingTimer = setInterval(pingTyping, 4000);
@@ -1288,6 +1329,34 @@ serve(async (req) => {
                 await reply(`Doanh thu T${month}/${year} của ${emp} là ${total.toLocaleString("vi-VN")} đ từ ${mine.length} đơn`);
               }
             }
+          } else if (!isBlocked && cmd === "checkxanhsm") {
+            const dest = parts.slice(1).join(" ").trim();
+            const pickup = String(botSettings.pickupAddress || "").trim();
+            if (!dest) await reply("Dùng: checkxanhsm <địa chỉ giao>, vd checkxanhsm Hồ Gươm, Hoàn Kiếm, Hà Nội");
+            else if (!pickup) await reply("Chưa cài địa chỉ lấy hàng. Vào Admin > Cài đặt Bot, nhập địa chỉ lấy hàng rồi lưu trước nhé");
+            else {
+              const from = await geocodeVn(pickup);
+              const to = from ? await geocodeVn(dest) : null;
+              if (!from) await reply(`Không tìm thấy địa chỉ lấy hàng "${pickup}" trên bản đồ, kiểm tra lại trong Admin > Cài đặt Bot nhé`);
+              else if (!to) await reply(`Không tìm thấy địa chỉ giao "${dest}" trên bản đồ, bạn ghi rõ hơn (số nhà, đường, phường/quận) nhé`);
+              else {
+                const route = await routeKm(from, to);
+                const f = greenExpressFare(route.km);
+                const money = (n: number) => Math.round(n).toLocaleString("vi-VN") + "đ";
+                const kmFmt = (n: number) => n.toLocaleString("vi-VN", { maximumFractionDigits: 2 });
+                await reply([
+                  `Phí Green Express Siêu tốc tới ${dest}:`,
+                  `- Khoảng cách: ${kmFmt(f.km)} km ${route.estimated ? "(ước tính đường chim bay x1,3, máy chủ tuyến đường đang lỗi)" : "(đường đi)"} từ ${pickup}`,
+                  `- Điểm giao khớp bản đồ: ${to.display}`,
+                  `- Cước: 15.000đ (2km đầu)${f.extraKm > 0 ? ` + ${kmFmt(f.extraKm)}km x 5.700đ` : ""} = ${money(f.base)}`,
+                  `- Bảo hiểm hàng hoá: ${money(f.insurance)}`,
+                  `- Tiền chênh: ${money(f.buffer)} (${f.km < 2 ? "dưới 2km" : f.km <= 5 ? "2-5km" : "trên 5km"})`,
+                  `- Tổng chính xác: ${money(f.exact)}`,
+                  `- Thu khách (làm tròn đến nghìn gần nhất): ${money(f.collect)}`,
+                  `Chưa gồm phụ phí giờ cao điểm/khuyến mãi trong app Xanh SM.`,
+                ].join("\n"));
+              }
+            }
           } else if (!isBlocked && cmd === "help") {
             await reply([
               "Các lệnh của bot (nhắc tên bot rồi gõ lệnh):",
@@ -1298,6 +1367,7 @@ serve(async (req) => {
               "inshopee/intiktok [giới hạn] [ĐVVC] [ngày] [email] - xem trước rồi xacnhan để in (chủ bot/người được cấp quyền)",
               "lichsu - 20 lệnh in gần nhất (chủ bot/người được cấp quyền)",
               "bbbg <mã biên bản> - tra đơn thuộc biên bản bàn giao, vd bbbg 6809",
+              "checkxanhsm <địa chỉ giao> - tính phí Green Express từ địa chỉ lấy hàng đã cài, vd checkxanhsm Hồ Gươm, Hà Nội",
               "huy <mã đơn> - chuẩn bị hủy đơn rồi xacnhan (chủ bot/người được cấp quyền)",
               "baocao quahan|duhang|tongket|tonthang - gọi báo cáo ngay",
               "thieuhang - sản phẩm của đơn quá 15 ngày vẫn thiếu hàng",

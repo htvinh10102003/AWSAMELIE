@@ -2613,6 +2613,14 @@ export default function Admin() {
                     <p className="text-xs text-slate-500 mt-2">Sửa/gửi đơn luôn hỏi xác nhận trong nhóm trước khi thực hiện, chỉ chủ bot và người được chọn dưới đây ra lệnh được.</p>
                   </div>
                   <div>
+                    <div className="text-sm font-bold text-slate-700 mb-2">Địa chỉ lấy hàng (lệnh checkxanhsm tính phí Green Express):</div>
+                    <div className="flex flex-col sm:flex-row gap-2">
+                      <input value={botCfg?.pickupAddress || ''} placeholder="Vd 20 Ngõ 126 Mễ Trì Hạ, Từ Liêm, Hà Nội" onChange={(e) => setBotCfg({ ...botCfg, pickupAddress: e.target.value })} className="flex-1 px-3 py-2.5 border border-slate-300 rounded-xl outline-none focus:border-slate-900 bg-white text-slate-900 text-sm font-medium" />
+                      <button disabled={zaloBusy || !botCfg} onClick={() => saveBotCfg({}, 'Đã lưu địa chỉ lấy hàng.')} className="px-4 py-2.5 bg-slate-900 text-white text-sm font-bold rounded-xl disabled:opacity-50">Lưu địa chỉ lấy hàng</button>
+                    </div>
+                    <p className="text-xs text-slate-500 mt-2">Trong nhóm Zalo nhắc tên bot rồi gõ checkxanhsm kèm địa chỉ giao, bot tự tính khoảng cách và phí thu khách.</p>
+                  </div>
+                  <div>
                     <div className="text-sm font-bold text-slate-700 mb-2">Google Sheet liên kết (AI tự chọn sheet theo mô tả để tra cứu):</div>
                     <div className="space-y-2">
                       {(botCfg?.sheets || []).map((sh, i) => (
