@@ -242,7 +242,7 @@ async function classifyMuseIntent(sb: any, text: string, address: string): Promi
   const styles = ["ngắn gọn, thân thiện", "lễ phép, nhẹ nhàng", "tự nhiên như nhắn tin trong nhóm", "hơi dí dỏm một chút nhưng vẫn lễ phép", "ấm áp, chu đáo"];
   const style = styles[Math.floor(Math.random() * styles.length)];
   const system = `Bạn là WMS BOT, trợ lý kho Amelie/Lunara, xưng "em", gọi Muse là "anh Muse". Người dùng vừa nhắn một tin có chứa chữ "muse". Hãy phân loại ý định:
-- relay=true: người dùng muốn nhờ/chuyển một câu hỏi hoặc yêu cầu TỚI Muse để Muse xử lý/trả lời, bất kể chữ muse ở đầu, giữa hay cuối câu. Ví dụ: "muse check đơn này", "nhờ muse check cho tôi cái này", "muse ơi xem giúp tôi", "bảo muse sửa địa chỉ đơn...", "hỏi muse xem sao".
+- relay=true: người dùng muốn nhờ/chuyển một câu hỏi hoặc yêu cầu TỚI Muse để Muse xử lý/trả lời, bất kể chữ muse ở đầu, giữa hay cuối câu. Ví dụ: "muse check đơn này",
 - relay=false: người dùng chỉ nhắc tới hoặc hỏi VỀ Muse, không giao việc cho Muse. Ví dụ: "tầm bao lâu thì muse phản hồi", "muse là ai", "muse có giỏi không", kể chuyện về muse.
 Trả về DUY NHẤT một JSON, không markdown, không giải thích: {"relay": true/false, "content": "...", "confirm": "..."}
 - content: khi relay=true, là nội dung câu hỏi/yêu cầu cần chuyển cho Muse, giữ nguyên mọi mã đơn, số liệu, chi tiết; viết lại thành lời nhắn trực tiếp cho Muse nếu cần (ví dụ "nhờ muse check cho tôi đơn 123" thành "check cho tôi đơn 123"). Khi relay=false, content để rỗng.
@@ -528,7 +528,6 @@ const METRIC_CATALOG: Record<string,{label:string,vars:string[],threshold?:boole
   packed_waiting_pickup:{label:"Đơn Shopee/TikTok đã đóng gói chờ ship lấy (chỉ gửi khi trên 20)",vars:["so_cho_lay","cho_lay_shopee","cho_lay_tiktok","danh_sach_cho_lay"],list:true},
   size_break:{label:"Cảnh báo gãy size / sắp hết hàng bán chạy 7 ngày",vars:["so_gay_size","danh_sach_gay_size"],list:true},
   slow_sellers:{label:"30 mã bán ít nhất 30 ngày, gợi ý xả kho",vars:["danh_sach_ban_cham"],list:true},
-  muse_pending:{label:"Việc chuyển Muse treo quá 4 giờ",vars:["so_viec_treo","danh_sach_viec_treo"],list:true},
 };
 const seedReports = () => ([
   {id:"tonthang",name:"Đơn đủ hàng tạo quá 1 tháng chưa đi",enabled:true,times:["10:00"],days:[1,2,3,4,5,6,7],groupChatId:"",groupName:"",metrics:[{key:"tonthang",source:"current",thresholdDays:30}],template:"{ten_bao_cao} {gio} {ngay}\n{danh_sach_ton_thang}",silentWhenEmpty:true,lastRunAt:"",lastRunStatus:""},
@@ -538,7 +537,6 @@ const seedReports = () => ([
   {id:"cho_lay_1800",name:"Đơn sàn đã đóng gói chờ ship lấy",enabled:true,times:["18:00"],days:[1,2,3,4,5,6,7],groupChatId:"",groupName:"",metrics:[{key:"packed_waiting_pickup",source:"current"}],template:"{ten_bao_cao} {gio} {ngay}: {so_cho_lay} đơn (Shopee {cho_lay_shopee}, TikTok {cho_lay_tiktok}), ship chưa lấy, kho xử lý giúp\n{danh_sach_cho_lay}",silentWhenEmpty:true,lastRunAt:"",lastRunStatus:""},
   {id:"gay_size_1400",name:"Cảnh báo gãy size, sắp hết hàng bán chạy",enabled:true,times:["14:00"],days:[1,2,3,4,5,6,7],groupChatId:"",groupName:"",metrics:[{key:"size_break",source:"current"}],template:"{ten_bao_cao} {gio} {ngay}\n{danh_sach_gay_size}",silentWhenEmpty:true,lastRunAt:"",lastRunStatus:""},
   {id:"xa_kho_t7",name:"30 mã bán ít nhất 30 ngày qua, gợi ý sale xả kho",enabled:true,times:["09:00"],days:[6],groupChatId:"",groupName:"",metrics:[{key:"slow_sellers",source:"current"}],template:"{ten_bao_cao} {ngay}\n{danh_sach_ban_cham}\nGợi ý: cân nhắc sale/combo xả kho các mã trên.",silentWhenEmpty:true,lastRunAt:"",lastRunStatus:""},
-  {id:"muse_treo",name:"Việc chuyển Muse treo quá 4 giờ",enabled:true,times:["17:00"],days:[1,2,3,4,5,6,7],groupChatId:"",groupName:"",metrics:[{key:"muse_pending",source:"current"}],template:"{ten_bao_cao} {gio} {ngay}\n{danh_sach_viec_treo}",silentWhenEmpty:true,lastRunAt:"",lastRunStatus:""},
 ]);
 async function getReportStore(sb:any){
   let store:any=null;
@@ -546,6 +544,7 @@ async function getReportStore(sb:any){
   if(!store || !Array.isArray(store.reports)){ store={reports:seedReports(),sent:{},pendingAssign:null}; await setSecret(sb,"zalo_report_settings",JSON.stringify(store)); }
   store.sent=store.sent||{};
   // Bo sung bao cao mau moi (18/12) vao store da co, khong ghi de cai dat cu.
+  store.reports.forEach((r:any)=>{ if(r.id==="muse_treo") r.enabled=false; });
   const have=new Set(store.reports.map((r:any)=>String(r.id)));
   const missing=seedReports().filter((r:any)=>!have.has(r.id));
   let dirty=missing.length>0;
@@ -831,7 +830,7 @@ serve(async (req) => {
         const museMatch = text.match(/\bmuse\b/i);
         let hardCmdCharIdx = -1;
         if (cmdIdx >= 0) { let seen = -1; for (const m of text.matchAll(/\S+/g)) { seen++; if (seen === cmdIdx) { hardCmdCharIdx = m.index ?? -1; break; } } }
-        const museCandidate = !!museMatch && (cmdIdx < 0 || hardCmdCharIdx > (museMatch.index ?? 0));
+        const museCandidate = false; // Chuyen muse da tat 19/12: nhac muse = cau hoi thuong qua AI
         const askerName = String(msg.from?.display_name || "").trim();
         const xungHo = String(botSettings.xungHo?.[String(msg.from?.id || "")] || "").trim();
         const fixedName = String(botSettings.fixedNames?.[String(msg.from?.id || "")] || "").trim();
@@ -1139,7 +1138,6 @@ serve(async (req) => {
               "checkdoanhso T<tháng> <tên nhân viên> - doanh thu tháng của nhân viên",
               "xacnhan / huy - xác nhận hoặc hủy thao tác sửa/gửi đơn đang chờ",
               "khongnhac <mã đơn> / nhaclai <mã đơn> - bỏ qua hoặc nhắc lại đơn trong báo cáo tồn tháng (chủ bot/người được cấp quyền)",
-              "nhờ muse <câu hỏi hoặc yêu cầu> - chuyển lời cho Muse xử lý rồi trả lời vào đây (chủ bot/người được cấp quyền)",
             ].join("\n"));
           } else if (!isBlocked && cmd === "baocao") {
             const kind = (parts[1] || "").toLowerCase();
