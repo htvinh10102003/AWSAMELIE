@@ -5,6 +5,279 @@ import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 // - save_token/status/test: chi Owner (JWT), token luu system_secrets.
 // - webhook: Zalo goi, xac thuc X-Bot-Api-Secret-Token, ghi ma nhom.
 // - report: pg_cron goi bang x-cron-secret, type overdue|stale|summary.
+// === BEGIN SHARED PERMISSIONS (copied from supabase/functions/_shared/permissions.ts — keep in sync, do not hand-edit) ===
+// ============================================================================
+// PHAN QUYEN AWSAMELIE — BAN MIRROR TS CHO EDGE FUNCTIONS.
+// Mirror byte-identical cua src/lib/permissions.js (frontend). Moi thay doi
+// danh muc/goi quyen PHAI sua ca 2 file giong nhau — test
+// ~/workspace/test-permissions.cjs se assert parity (set + thu tu PERMISSIONS).
+// (2026-12-09: da go tinh nang khoa — page.feature_locks +
+// feature_locks.manage + canAccessLockedPage da xoa; dong bo them
+// orders.create sang mirror vi frontend co tu 09/12 ma mirror chua co.)
+//
+// NOTE TRIỂN KHAI (Dashboard single-file deploys): cac edge function deploy
+// len Supabase Dashboard duoi dang 1 file don le, khong kem duoc _shared.
+// Vi vay _shared/* o day la SOURCE CHUAN; khi deploy 1 edge len Dashboard,
+// copy nguyen van noi dung file nay (va _shared/auth.ts neu edge do dung)
+// vao dau file edge do. Khong sua logic khi copy — chi doi import thanh
+// code noi bo.
+// ============================================================================
+
+export const SUPER_OWNER_EMAIL = 'contact.hotavinh@gmail.com';
+
+export const ROLE_OWNER = 'owner';
+export const ROLE_MANAGER = 'manager';
+export const ROLE_SUPER_ADMIN = 'super_admin';
+export const ROLE_ADMIN = 'admin';
+export const ROLE_USER = 'user';
+
+export const ROLES: string[] = [ROLE_OWNER, ROLE_MANAGER, ROLE_SUPER_ADMIN, ROLE_ADMIN, ROLE_USER];
+
+export type AppUser = {
+  email?: string | null;
+  app_metadata?: Record<string, unknown> | null;
+};
+
+export function roleLabel(role: string): string {
+  if (role === ROLE_OWNER) return 'Owner';
+  if (role === ROLE_MANAGER) return 'Manager';
+  if (role === ROLE_SUPER_ADMIN) return 'Super Admin';
+  if (role === ROLE_ADMIN) return 'Admin';
+  return 'Staff';
+}
+
+export type PermissionEntry = { id: string; group: string; label: string };
+
+// THU TU PHAI Y HET src/lib/permissions.js — test parity se so sanh.
+export const PERMISSIONS: PermissionEntry[] = [
+  { id: 'page.dashboard', group: 'Trang', label: 'Dashboard' },
+  { id: 'page.dashboard.don_di_hang_ngay', group: 'Trang', label: 'Dashboard / Đơn đi hàng ngày' },
+  { id: 'page.dashboard.dashboard_don_hoan', group: 'Trang', label: 'Dashboard / SL Đơn hoàn theo ngày' },
+  { id: 'page.dashboard.dashboard_kpi', group: 'Trang', label: 'Dashboard / Tổng quan KPI tháng' },
+  { id: 'page.dashboard.tra_cuu_luan_chuyen', group: 'Trang', label: 'Dashboard / Tra cứu luân chuyển' },
+  { id: 'page.print_orders', group: 'Trang', label: 'Đơn in' },
+  { id: 'page.print_orders.bao_cao_don', group: 'Trang', label: 'Đơn in / Đơn có thể in' },
+  { id: 'page.print_orders.bao_cao_dac_biet', group: 'Trang', label: 'Đơn in / Báo cáo đặc biệt' },
+  { id: 'page.print_orders.check_don', group: 'Trang', label: 'Đơn in / Check đơn' },
+  { id: 'page.print_orders.check_hang_giuc_ve', group: 'Trang', label: 'Đơn in / Check hàng giục về' },
+  { id: 'page.print_orders.don_da_in', group: 'Trang', label: 'Đơn in / Đơn đã in hôm nay' },
+  { id: 'page.print_orders.loc_don_day_ke', group: 'Trang', label: 'Đơn in / Lọc đơn chia theo dãy kệ' },
+  { id: 'page.print_orders.chen_vi_tri_awb', group: 'Trang', label: 'Đơn in / Chèn vị trí SP vào AWB' },
+  { id: 'page.print_orders.in_don_spx', group: 'Trang', label: 'Đơn in / In Đơn SPX Tự Động' },
+  { id: 'page.print_orders.don_da_xoa', group: 'Trang', label: 'Đơn in / Đơn đã xóa' },
+  { id: 'page.print_orders.gui_don_san', group: 'Trang', label: 'Đơn in / Gửi đơn sàn' },
+  { id: 'page.print_orders.in_bill', group: 'Trang', label: 'Đơn in / In bill tùy chỉnh' },
+  { id: 'page.packing', group: 'Trang', label: 'Đóng gói' },
+  { id: 'page.packing.dong_goi_don_hang', group: 'Trang', label: 'Đóng gói / Đóng gói đơn hàng' },
+  { id: 'page.packing.toc_do_dong_goi_chung', group: 'Trang', label: 'Đóng gói / Đóng gói chung' },
+  { id: 'page.packing.toc_do_dong_goi_nhan_su', group: 'Trang', label: 'Đóng gói / Theo nhân sự' },
+  { id: 'page.return_orders', group: 'Trang', label: 'Báo cáo đơn hoàn' },
+  { id: 'page.return_orders.bao_cao_hoan_tong_hop', group: 'Trang', label: 'Báo cáo đơn hoàn / Tổng hợp đơn hoàn' },
+  { id: 'page.return_orders.xu_ly_don_hoan', group: 'Trang', label: 'Báo cáo đơn hoàn / Xử lý Đơn hoàn' },
+  { id: 'page.return_orders.kiem_tra_don_hoan', group: 'Trang', label: 'Báo cáo đơn hoàn / Kiểm tra & Chốt SL' },
+  { id: 'page.return_orders.bao_cao_hoan_chua_nhan', group: 'Trang', label: 'Báo cáo đơn hoàn / Đơn hoàn chưa nhận' },
+  { id: 'page.return_orders.tra_hang_hoan_tien', group: 'Trang', label: 'Báo cáo đơn hoàn / Trả hàng hoàn tiền' },
+  { id: 'page.return_orders.doi_chieu_hang_loat', group: 'Trang', label: 'Báo cáo đơn hoàn / Đối chiếu hàng loạt' },
+  { id: 'page.return_orders.quet_nhan_hang', group: 'Trang', label: 'Báo cáo đơn hoàn / Quét nhận hàng' },
+  { id: 'page.return_orders.lich_su_kiem_nhan', group: 'Trang', label: 'Báo cáo đơn hoàn / Lịch sử kiểm nhận' },
+  { id: 'page.return_orders.can_check_tay', group: 'Trang', label: 'Báo cáo đơn hoàn / Cần check tay' },
+  { id: 'page.inventory_check', group: 'Trang', label: 'Báo cáo kiểm kê' },
+  { id: 'page.inventory_check.thong_ke_kiem_ke', group: 'Trang', label: 'Báo cáo kiểm kê / Báo cáo chung' },
+  { id: 'page.inventory_check.danh_sach_kiem_ke', group: 'Trang', label: 'Báo cáo kiểm kê / Danh sách cần kiểm kê' },
+  { id: 'page.standalone_doi_soat', group: 'Trang', label: 'Đối soát đơn cuối ngày' },
+  { id: 'page.inventory_report', group: 'Trang', label: 'Báo cáo tồn kho' },
+  { id: 'page.inventory_report.bao_cao_ton_kho', group: 'Trang', label: 'Báo cáo tồn kho / Tồn kho thực tế' },
+  { id: 'page.inventory_report.nhap_xuat_kho', group: 'Trang', label: 'Báo cáo tồn kho / Nhập / Xuất kho' },
+  { id: 'page.inventory_report.vi_tri_san_pham', group: 'Trang', label: 'Báo cáo tồn kho / Vị trí sản phẩm' },
+  { id: 'page.inventory_report.chi_tiet_san_pham', group: 'Trang', label: 'Báo cáo tồn kho / Chi tiết sản phẩm' },
+  { id: 'page.inventory_report.don_thay_doi_ton_kho', group: 'Trang', label: 'Báo cáo tồn kho / Đơn làm thay đổi tồn kho' },
+  { id: 'page.complaints', group: 'Trang', label: 'Khiếu nại' },
+  { id: 'page.complaints.tong_hop_khieu_nai', group: 'Trang', label: 'Khiếu nại / Tổng hợp đơn khiếu nại' },
+  { id: 'page.complaints.video_khieu_nai', group: 'Trang', label: 'Khiếu nại / Video khiếu nại' },
+  { id: 'page.standalone_khai_gia', group: 'Trang', label: 'Đơn không khai giá' },
+  { id: 'page.admin_sys', group: 'Trang', label: 'Quản trị Hệ thống' },
+  { id: 'page.kpi', group: 'Trang', label: 'Quản lý KPI & Lỗi' },
+  { id: 'page.kpi.quan_ly_kpi', group: 'Trang', label: 'Quản lý KPI & Lỗi / Cấu hình KPI' },
+  { id: 'page.kpi.nhap_lieu_kpi', group: 'Trang', label: 'Quản lý KPI & Lỗi / Nhập liệu hàng ngày' },
+  { id: 'page.system_adjust', group: 'Trang', label: 'Cập nhật & Hiệu chỉnh' },
+  { id: 'page.system_adjust.cap_nhat_nguoi_dong_goi', group: 'Trang', label: 'Cập nhật & Hiệu chỉnh / Người đóng gói' },
+  { id: 'page.system_adjust.cap_nhat_lich_lam_viec', group: 'Trang', label: 'Cập nhật & Hiệu chỉnh / Lịch làm việc' },
+  { id: 'page.system_adjust.cap_nhat_san_pham', group: 'Trang', label: 'Cập nhật & Hiệu chỉnh / Hiệu chỉnh sản phẩm' },
+  { id: 'page.system_adjust.cap_nhat_so_do_kho', group: 'Trang', label: 'Cập nhật & Hiệu chỉnh / Sơ đồ Kho hàng' },
+  { id: 'page.system_adjust.cap_nhat_day_ke', group: 'Trang', label: 'Cập nhật & Hiệu chỉnh / Quy ước dãy kệ' },
+  { id: 'page.system_adjust.cap_nhat_webhook', group: 'Trang', label: 'Cập nhật & Hiệu chỉnh / Chạy lại Webhook' },
+  { id: 'page.system_adjust.upload_video_hoan', group: 'Trang', label: 'Cập nhật & Hiệu chỉnh / Upload video hàng hoàn' },
+  { id: 'page.admin.view', group: 'Trang', label: 'Trang Quản trị hệ thống (/admin)' },
+  { id: 'orders.send', group: 'Tác vụ', label: 'Gửi đơn sang hãng / sàn' },
+  { id: 'orders.cancel', group: 'Tác vụ', label: 'Hủy đơn' },
+  { id: 'orders.edit', group: 'Tác vụ', label: 'Sửa đơn' },
+  { id: 'orders.create', group: 'Tác vụ', label: 'Tạo đơn hàng' },
+  { id: 'orders.print', group: 'Tác vụ', label: 'In đơn / nhãn' },
+  { id: 'orders.print_sort_product', group: 'Tác vụ', label: 'Sắp xếp in theo sản phẩm (gom mẫu/màu/size)' },
+  { id: 'orders.print_insert_location', group: 'Tác vụ', label: 'In đơn chèn vị trí (nhãn sàn)' },
+  { id: 'orders.history', group: 'Tác vụ', label: 'Xem lịch sử thao tác đơn (chỉ đọc)' },
+  { id: 'inventory.receipt.create', group: 'Tác vụ', label: 'Tạo phiếu Nhập / Xuất kho' },
+  { id: 'inventory.sync', group: 'Tác vụ', label: 'Đồng bộ tồn kho (Nhanh)' },
+  { id: 'sheets.scan', group: 'Tác vụ', label: 'Quét Google Sheet đơn in / đơn đi' },
+  { id: 'sync.trigger', group: 'Tác vụ', label: 'Chạy đồng bộ (đơn / tồn / master / hoàn)' },
+  { id: 'returns.check', group: 'Tác vụ', label: 'Kiểm tra & chốt SL đơn hoàn' },
+  { id: 'returns.process', group: 'Tác vụ', label: 'Xử lý đơn hoàn' },
+  { id: 'users.create', group: 'Tác vụ', label: 'Tạo tài khoản mới' },
+  { id: 'users.manage_roles', group: 'Tác vụ', label: 'Quản lý vai trò & quyền lẻ (chỉ Owner)' },
+  { id: 'config.edit', group: 'Tác vụ', label: 'Sửa cấu hình chung' },
+  { id: 'config.edit_sensitive', group: 'Tác vụ', label: 'Sửa cấu hình nhạy cảm (link Nhanh / Sheet / cài đặt in)' },
+  { id: 'maintenance.toggle', group: 'Tác vụ', label: 'Bật / tắt chế độ bảo trì' },
+  { id: 'kpi.manage', group: 'Tác vụ', label: 'Cấu hình KPI' },
+  { id: 'kpi.enter', group: 'Tác vụ', label: 'Nhập liệu KPI hàng ngày' },
+  { id: 'complaints.video_upload', group: 'Tác vụ', label: 'Upload video khiếu nại / hàng hoàn' },
+  { id: 'webhook.retry', group: 'Tác vụ', label: 'Chạy lại Webhook' },
+  { id: 'returns.sync', group: 'Tác vụ', label: 'Kéo đơn Trả hàng hoàn tiền (đồng bộ đơn hoàn)' },
+  { id: 'admin.db_cleanup', group: 'Tác vụ', label: 'Dọn dẹp Database (xóa dữ liệu cũ)' },
+  { id: 'admin.themes', group: 'Tác vụ', label: 'Cài đặt giao diện Tết / Giáng sinh' },
+  { id: 'admin.action_logs', group: 'Tác vụ', label: 'Xem Nhật ký thao tác (Admin)' },
+  { id: 'admin.notifications', group: 'Tác vụ', label: 'Cài đặt thông báo (Admin)' },
+  { id: 'orders.overdue_history', group: 'Tác vụ', label: 'Xem lịch sử đơn quá hạn (log đơn trễ hạn)' },
+  { id: 'webhook.refresh_missing', group: 'Tác vụ', label: 'Cập nhật lại đơn miss mã vận đơn / webhook đơn hoàn' },
+  { id: 'orders.send_history', group: 'Tác vụ', label: 'Xem lịch sử gửi đơn sang hãng' },
+  { id: 'returns.unreceived_manage', group: 'Tác vụ', label: 'Tick / sửa đơn hoàn chưa nhận' },
+  { id: 'returns.bulk_reconcile', group: 'Tác vụ', label: 'Đối chiếu hàng loạt (hoàn chưa nhận)' },
+  { id: 'users.manage_accounts', group: 'Tác vụ', label: 'Quản lý tài khoản (sửa / xóa / khóa / đá ra)' },
+  { id: 'products.view_cost', group: 'Tác vụ', label: 'Xem giá nhập / giá vốn sản phẩm' },
+  { id: 'returns.check_delete', group: 'Tác vụ', label: 'Xóa biên bản kiểm tra hoàn / xem toàn bộ lịch sử phiên' },
+  { id: 'admin.zalo_bot', group: 'Tác vụ', label: 'Xem cài đặt bot Zalo & trợ lý AI (chỉ xem)' },
+  { id: 'admin.maintenance_recovery', group: 'Tác vụ', label: 'Tạo mã khôi phục bảo trì' },
+  { id: 'bot.connect', group: 'Tác vụ', label: 'Kết nối bot Zalo (mã bot / nhóm / gửi tin thử)' },
+  { id: 'bot.reset_owner', group: 'Tác vụ', label: 'Đặt lại chủ bot Zalo' },
+  { id: 'bot.ai_config', group: 'Tác vụ', label: 'Cấu hình trợ lý AI bot Zalo' },
+  { id: 'bot.ai_keys', group: 'Tác vụ', label: 'Khóa API AI của bot Zalo' },
+  { id: 'bot.permissions', group: 'Tác vụ', label: 'Quyền & thành viên bot Zalo' },
+  { id: 'bot.data_sources', group: 'Tác vụ', label: 'Nguồn dữ liệu bot Zalo (Google Sheet)' },
+  { id: 'bot.reports', group: 'Tác vụ', label: 'Báo cáo tự động bot Zalo' },
+  { id: 'bot.reminders', group: 'Tác vụ', label: 'Nhắc việc bot Zalo' },
+  { id: 'bot.telegram', group: 'Tác vụ', label: 'Bot Telegram (bật / tắt)' },
+  { id: 'settings.restock_report', group: 'Tác vụ', label: 'Cài đặt báo cáo hàng về / đặt hàng' },
+  { id: 'settings.netpost', group: 'Tác vụ', label: 'Cài đặt Netpost' },
+  { id: 'admin.webhook_view', group: 'Tác vụ', label: 'Xem trạng thái Webhook (Admin)' },
+  { id: 'admin.db_view', group: 'Tác vụ', label: 'Xem thông tin Database (Admin)' },
+  { id: 'users.view', group: 'Tác vụ', label: 'Xem danh sách tài khoản' },
+  { id: 'owner.change_owner', group: 'Tác vụ', label: 'Owner: Đổi chủ sở hữu' },
+  { id: 'owner.grant_owner_manager', group: 'Tác vụ', label: 'Owner: Cấp / thu hồi vai trò Owner & Manager' },
+  { id: 'owner.view_rotate_secrets', group: 'Tác vụ', label: 'Owner: Xem / xoay secret Nhanh.vn' },
+];
+
+const STAFF_PAGE_IDS: string[] = [
+  'page.dashboard', 'page.dashboard.don_di_hang_ngay', 'page.dashboard.dashboard_don_hoan',
+  'page.dashboard.dashboard_kpi', 'page.dashboard.tra_cuu_luan_chuyen',
+  'page.print_orders', 'page.print_orders.bao_cao_don', 'page.print_orders.check_don',
+  'page.print_orders.check_hang_giuc_ve', 'page.print_orders.don_da_in',
+  'page.print_orders.loc_don_day_ke', 'page.print_orders.chen_vi_tri_awb',
+  'page.print_orders.in_don_spx', 'page.print_orders.don_da_xoa',
+  'page.print_orders.gui_don_san', 'page.print_orders.in_bill',
+  'page.packing', 'page.packing.dong_goi_don_hang', 'page.packing.toc_do_dong_goi_chung',
+  'page.packing.toc_do_dong_goi_nhan_su',
+  'page.return_orders', 'page.return_orders.bao_cao_hoan_tong_hop',
+  'page.return_orders.xu_ly_don_hoan', 'page.return_orders.kiem_tra_don_hoan',
+  'page.return_orders.bao_cao_hoan_chua_nhan', 'page.return_orders.tra_hang_hoan_tien',
+  'page.return_orders.doi_chieu_hang_loat', 'page.return_orders.quet_nhan_hang',
+  'page.return_orders.lich_su_kiem_nhan', 'page.return_orders.can_check_tay',
+  'page.inventory_check', 'page.inventory_check.thong_ke_kiem_ke',
+  'page.inventory_check.danh_sach_kiem_ke',
+  'page.standalone_doi_soat',
+  'page.inventory_report', 'page.inventory_report.bao_cao_ton_kho',
+  'page.inventory_report.nhap_xuat_kho', 'page.inventory_report.vi_tri_san_pham',
+  'page.inventory_report.chi_tiet_san_pham', 'page.inventory_report.don_thay_doi_ton_kho',
+  'page.complaints', 'page.complaints.tong_hop_khieu_nai', 'page.complaints.video_khieu_nai',
+  'page.standalone_khai_gia',
+];
+
+const ADMIN_EXTRA_PAGE_IDS: string[] = [
+  'page.admin.view', 'page.admin_sys',
+  'page.kpi', 'page.kpi.quan_ly_kpi', 'page.kpi.nhap_lieu_kpi',
+  'page.system_adjust', 'page.system_adjust.cap_nhat_nguoi_dong_goi',
+  'page.system_adjust.cap_nhat_lich_lam_viec', 'page.system_adjust.cap_nhat_san_pham',
+  'page.system_adjust.cap_nhat_so_do_kho', 'page.system_adjust.cap_nhat_day_ke',
+  'page.system_adjust.cap_nhat_webhook', 'page.system_adjust.upload_video_hoan',
+];
+
+const USER_ACTION_IDS: string[] = ['orders.history', 'returns.check', 'returns.process'];
+
+const ADMIN_EXTRA_ACTION_IDS: string[] = ['users.create', 'config.edit', 'sync.trigger', 'sheets.scan', 'inventory.sync', 'kpi.manage', 'kpi.enter', 'webhook.retry', 'complaints.video_upload', 'users.view', 'settings.restock_report', 'settings.netpost', 'admin.db_view'];
+
+const OWNER_ONLY_IDS: string[] = ['owner.change_owner', 'owner.grant_owner_manager', 'owner.view_rotate_secrets'];
+
+// Quyền chỉ cấp lẻ theo từng tài khoản (Owner tick trong màn Phân quyền),
+// KHÔNG nằm trong gói mặc định của bất kỳ vai trò nào (kể cả Manager).
+const PER_ACCOUNT_ONLY_IDS: string[] = ['page.print_orders.bao_cao_dac_biet', 'orders.create', 'admin.db_cleanup', 'orders.print_sort_product', 'orders.print_insert_location', 'products.view_cost', 'admin.zalo_bot', 'admin.maintenance_recovery', 'bot.connect', 'bot.reset_owner', 'bot.ai_config', 'bot.ai_keys', 'bot.permissions', 'bot.data_sources', 'bot.reports', 'bot.reminders', 'bot.telegram', 'admin.webhook_view'];
+
+const ALL_PERMISSION_IDS: string[] = PERMISSIONS.map((p) => p.id);
+
+export const ROLE_PACKAGES: Record<string, string[]> = {
+  [ROLE_OWNER]: ['*'],
+  [ROLE_MANAGER]: ALL_PERMISSION_IDS.filter(
+    (id) => !OWNER_ONLY_IDS.includes(id) && !PER_ACCOUNT_ONLY_IDS.includes(id) && id !== 'users.manage_roles',
+  ),
+  [ROLE_SUPER_ADMIN]: [
+    ...STAFF_PAGE_IDS, ...ADMIN_EXTRA_PAGE_IDS,
+    ...USER_ACTION_IDS, ...ADMIN_EXTRA_ACTION_IDS,
+    'config.edit_sensitive',
+  ],
+  [ROLE_ADMIN]: [
+    ...STAFF_PAGE_IDS, ...ADMIN_EXTRA_PAGE_IDS,
+    ...USER_ACTION_IDS, ...ADMIN_EXTRA_ACTION_IDS,
+  ],
+  [ROLE_USER]: [...STAFF_PAGE_IDS, ...USER_ACTION_IDS],
+};
+
+// CHI doc app_metadata (+ email). Khong bao gio doc user_metadata o day.
+export function getRole(user: AppUser | null | undefined): string {
+  const role = user?.app_metadata?.['role'];
+  if (typeof role === 'string' && ROLES.includes(role)) return role;
+  return ROLE_USER;
+}
+
+export function getExtraGrants(user: AppUser | null | undefined): string[] {
+  const perms = user?.app_metadata?.['permissions'];
+  if (!Array.isArray(perms)) return [];
+  return [...new Set(perms.filter((p): p is string => typeof p === 'string' && ALL_PERMISSION_IDS.includes(p)))];
+}
+
+// Quyen BI TAT rieng theo tai khoan (app_metadata.revoked_permissions).
+// Tat thang cap: quyen nao vua co (goi vai tro / quyen le) vua bi tat thi
+// coi nhu KHONG CO. Gan theo tai khoan, doi vai tro van giu nguyen.
+// Owner mien tat — effectivePermissions tra full catalog cho Owner.
+export function getRevokedPermissions(user: AppUser | null | undefined): string[] {
+  const revoked = user?.app_metadata?.['revoked_permissions'];
+  if (!Array.isArray(revoked)) return [];
+  return [...new Set(revoked.filter((p): p is string => typeof p === 'string' && ALL_PERMISSION_IDS.includes(p)))];
+}
+
+export function isOwnerUser(user: AppUser | null | undefined): boolean {
+  if (!user) return false;
+  return user.email === SUPER_OWNER_EMAIL || user?.app_metadata?.['role'] === ROLE_OWNER;
+}
+
+export function effectivePermissions(user: AppUser | null | undefined): string[] {
+  if (isOwnerUser(user)) return [...ALL_PERMISSION_IDS];
+  const pkg = ROLE_PACKAGES[getRole(user)] || [];
+  const revoked = new Set(getRevokedPermissions(user));
+  return [...new Set([...pkg, ...getExtraGrants(user)])].filter((id) => !revoked.has(id));
+}
+
+export function hasPermission(user: AppUser | null | undefined, perm: string): boolean {
+  if (isOwnerUser(user)) return true;
+  return effectivePermissions(user).includes(perm);
+}
+
+export function normalizePageId(pageId: string): string {
+  if (!pageId) return '';
+  return pageId.startsWith('page.') ? pageId : `page.${pageId}`;
+}
+
+export function hasPagePermission(user: AppUser | null | undefined, pageId: string): boolean {
+  return hasPermission(user, normalizePageId(pageId));
+}
+// === END SHARED PERMISSIONS ===
+
 const cors = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-cron-secret, x-bot-api-secret-token", "Access-Control-Allow-Methods": "POST, OPTIONS" };
 const OWNER = "contact.hotavinh@gmail.com";
 const json = (b: unknown, s = 200) => new Response(JSON.stringify(b), { status: s, headers: { ...cors, "Content-Type": "application/json" } });
@@ -1732,12 +2005,24 @@ serve(async (req) => {
     }
     const auth = req.headers.get("authorization") || "";
     const { data: userData } = await sb.auth.getUser(auth.replace(/^Bearer\s+/i, ""));
-    const meta: any = userData?.user?.app_metadata || {}; const canBot = userData?.user?.email === OWNER || (Array.isArray(meta.permissions) && meta.permissions.includes("admin.zalo_bot") && !(meta.revoked_permissions || []).includes("admin.zalo_bot")); if (!userData?.user || !canBot) return json({ success: false, message: "Chỉ Owner hoặc tài khoản được cấp quyền bot" }, 403);
-    if (action === "status") {
+    if (!userData?.user) return json({ success: false, message: "Chưa đăng nhập" }, 403);
+    // Phan quyen v2 (19/12/2026): quyen hieu luc = goi vai tro (mirror
+    // _shared/permissions.ts o dau file) + quyen cap le - quyen bi thu hoi;
+    // Owner full. admin.zalo_bot chi la quyen XEM; sua tung phan can quyen
+    // bot.* tuong ung (cap le theo tai khoan, manager khong mac dinh co).
+    const effPerms = new Set(effectivePermissions(userData.user as any));
+    const isOwnerReq = isOwnerUser(userData.user as any);
+    const hasPerm = (perm: string) => isOwnerReq || effPerms.has(perm);
+    const BOT_PERMS = ["bot.connect","bot.reset_owner","bot.ai_config","bot.ai_keys","bot.permissions","bot.data_sources","bot.reports","bot.reminders","bot.telegram"];
+    const canViewBot = hasPerm("admin.zalo_bot") || BOT_PERMS.some((x) => hasPerm(x));
+    const denyPerm = (perm: string) => json({ success: false, message: `Tài khoản chưa được cấp quyền ${perm}` }, 403);
+    const needPerm = (perm: string) => (hasPerm(perm) ? null : denyPerm(perm));
+    const needView = () => (canViewBot ? null : json({ success: false, message: "Chỉ Owner hoặc tài khoản được cấp quyền xem bot (admin.zalo_bot / bot.*)" }, 403));
+    if (action === "status") { const g = needView(); if (g) return g;
       const users = JSON.parse((await getSecret(sb,"zalo_users")) || "{}");
       return json({ success: true, tokenConfigured: !!(await getSecret(sb,"zalo_bot_token")), groupConfigured: !!(await getSecret(sb,"zalo_group_chat_id")), geminiConfigured: !!(await getSecret(sb,"gemini_api_key")), groqConfigured: !!(await getSecret(sb,"groq_api_key")), swearing: (await getSecret(sb,"zalo_ai_swearing")) || "off", offTopic: (await getSecret(sb,"zalo_ai_offtopic")) || "off", settings: await getBotSettings(sb), users: Object.entries(users).map(([id,name])=>({id,name})), telegramEnabled: (await getSecret(sb,"telegram_bot_enabled")) !== "off" });
     }
-    if (action === "list_sheet_tabs") {
+    if (action === "list_sheet_tabs") { const g = needPerm("bot.data_sources"); if (g) return g;
       try {
         const tabs = await listSheetTabs(String(body.url || ""));
         if (!tabs.length) return json({ success: false, message: "Không thấy tab nào, kiểm tra sheet đã chia sẻ công khai chưa" }, 400);
@@ -1745,7 +2030,32 @@ serve(async (req) => {
       } catch (e) { return json({ success: false, message: String((e as Error).message || e) }, 400); }
     }
     if (action === "save_bot_settings") {
+      const gv = needView(); if (gv) return gv;
       const cur = await getBotSettings(sb);
+      // Chi kiem tra field THUC SU thay doi so voi hien tai (Admin gui ca
+      // object). Field la (ngoai danh muc) chi Owner sua duoc — fail-closed.
+      const FIELD_PERM: Record<string, string> = {
+        enabled: "bot.connect",
+        aiEnabled: "bot.ai_config", modelOrder: "bot.ai_config",
+        aiName: "bot.ai_config", aiBirth: "bot.ai_config", aiOwner: "bot.ai_config",
+        aiFunction: "bot.ai_config", aiModelDisplay: "bot.ai_config",
+        permReadDb: "bot.permissions", permNhanhEdit: "bot.permissions",
+        permSendOrder: "bot.permissions", allowedUsers: "bot.permissions",
+        xungHo: "bot.permissions", fixedNames: "bot.permissions",
+        sheets: "bot.data_sources",
+        reminderUsers: "bot.reminders",
+      };
+      const stable = (v: any): string => Array.isArray(v)
+        ? `[${v.map(stable).join(",")}]`
+        : (v && typeof v === "object")
+          ? `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${stable(v[k])}`).join(",")}}`
+          : JSON.stringify(v) ?? "undefined";
+      for (const [field, value] of Object.entries(body.settings || {})) {
+        if (stable(value) === stable((cur as any)[field])) continue;
+        const perm = FIELD_PERM[field];
+        if (!perm) { if (!isOwnerReq) return json({ success: false, message: `Field cài đặt bot không xác định: ${field} (chỉ Owner sửa được)` }, 403); continue; }
+        const g = needPerm(perm); if (g) return g;
+      }
       const next = { ...cur, ...(body.settings || {}) };
       next.modelOrder = (Array.isArray(next.modelOrder)?next.modelOrder:[]).filter((m:string)=>["gemini","groq"].includes(m));
       if(!next.modelOrder.length) next.modelOrder=[...BOT_DEFAULTS.modelOrder];
@@ -1753,17 +2063,17 @@ serve(async (req) => {
       await setSecret(sb, "zalo_bot_settings", JSON.stringify(next));
       return json({ success: true, settings: next });
     }
-    if (action === "save_telegram_enabled") { await setSecret(sb, "telegram_bot_enabled", body.enabled ? "on" : "off"); return json({ success: true }); }
-    if (action === "save_ai_keys") {
+    if (action === "save_telegram_enabled") { const g = needPerm("bot.telegram"); if (g) return g; await setSecret(sb, "telegram_bot_enabled", body.enabled ? "on" : "off"); return json({ success: true }); }
+    if (action === "save_ai_keys") { const g = needPerm("bot.ai_keys"); if (g) return g;
       if (body.geminiKey) await setSecret(sb, "gemini_api_key", String(body.geminiKey).trim());
       if (body.groqKey) await setSecret(sb, "groq_api_key", String(body.groqKey).trim());
       return json({ success: true, message: "Đã lưu khóa AI" });
     }
-    if (action === "save_swearing") { await setSecret(sb, "zalo_ai_swearing", ["off","vui","matday"].includes(body.mode) ? body.mode : "off"); return json({ success: true }); }
-    if (action === "save_offtopic") { await setSecret(sb, "zalo_ai_offtopic", body.mode === "on" ? "on" : "off"); return json({ success: true }); }
-    if (action === "reset_group") { await setSecret(sb, "zalo_group_pending", "1"); return json({ success: true }); }
-    if (action === "reset_owner") { await setSecret(sb, "zalo_owner_id", ""); return json({ success: true }); }
-    if (action === "save_token") {
+    if (action === "save_swearing") { const g = needPerm("bot.ai_config"); if (g) return g; await setSecret(sb, "zalo_ai_swearing", ["off","vui","matday"].includes(body.mode) ? body.mode : "off"); return json({ success: true }); }
+    if (action === "save_offtopic") { const g = needPerm("bot.ai_config"); if (g) return g; await setSecret(sb, "zalo_ai_offtopic", body.mode === "on" ? "on" : "off"); return json({ success: true }); }
+    if (action === "reset_group") { const g = needPerm("bot.connect"); if (g) return g; await setSecret(sb, "zalo_group_pending", "1"); return json({ success: true }); }
+    if (action === "reset_owner") { const g = needPerm("bot.reset_owner"); if (g) return g; await setSecret(sb, "zalo_owner_id", ""); return json({ success: true }); }
+    if (action === "save_token") { const g = needPerm("bot.connect"); if (g) return g;
       const token = String(body.token || "").trim();
       if (!/^\d+:.+/.test(token)) return json({ success: false, message: "Mã bot không đúng dạng" }, 400);
       const r = await fetch(`https://bot-api.zaloplatforms.com/bot${token}/getMe`); const d = await r.json().catch(()=>({}));
@@ -1776,7 +2086,7 @@ serve(async (req) => {
       const wd = await wr.json().catch(()=>({}));
       return json({ success: true, message: "Đã lưu mã bot và đăng ký nhận tin từ Zalo", webhookOk: wr.ok && wd.ok !== false, botName: d.result?.name || d.result?.username || "" });
     }
-    if (action === "test") {
+    if (action === "test") { const g = needPerm("bot.connect"); if (g) return g;
       const token = await getSecret(sb,"zalo_bot_token"); const chatId = await getSecret(sb,"zalo_group_chat_id");
       if (!token) return json({ success:false, message:"Chưa cài mã bot" },400);
       if (!chatId) return json({ success:false, message:"Chưa ghi mã nhóm. Mời bot vào nhóm rồi nhắc tên bot trong nhóm." },400);
@@ -1784,6 +2094,7 @@ serve(async (req) => {
       return json({ success:true, message:"Đã gửi tin thử vào nhóm" });
     }
     if (action === "muse_queue_list" || action === "muse_queue_done" || action === "muse_queue_fail") {
+      if (!isOwnerReq) return json({ success: false, message: "Hàng chờ Muse chỉ Owner dùng được" }, 403);
       let queue: any[] = [];
       try { queue = JSON.parse((await getSecret(sb, "zalo_muse_queue")) || "[]"); if (!Array.isArray(queue)) queue = []; } catch { queue = []; }
       if (action === "muse_queue_list") return json({ success: true, pending: queue.filter((q:any) => q.status === "pending" || q.status === "confirmed") });
@@ -1799,11 +2110,11 @@ serve(async (req) => {
       await setSecret(sb, "zalo_muse_queue", JSON.stringify(queue.filter((q:any) => String(q.id) !== String(item.id))));
       return json({ success: true, item });
     }
-    if (action === "reports_get") {
+    if (action === "reports_get") { const g = needView(); if (g) return g;
       const store = await getReportStore(sb);
       return json({ success: true, reports: store.reports, pendingAssign: store.pendingAssign, catalog: METRIC_CATALOG, sources: REPORT_SOURCES });
     }
-    if (action === "reports_save") {
+    if (action === "reports_save") { const g = needPerm("bot.reports"); if (g) return g;
       const err = validateReports(body.reports);
       if (err) return json({ success: false, message: err }, 400);
       if ((body.reports || []).some((r:any) => (r.metrics||[]).some((m:any)=>m.key==="revenue_today")) && userData.user.email !== OWNER) return json({ success:false, message:"Chỉ số doanh số hôm nay chỉ Owner bật được" }, 403);
@@ -1813,13 +2124,13 @@ serve(async (req) => {
       await saveReportStore(sb, store);
       return json({ success: true, reports: store.reports });
     }
-    if (action === "reports_preview") {
+    if (action === "reports_preview") { const g = needPerm("bot.reports"); if (g) return g;
       const err = validateReports([body.report]);
       if (err) return json({ success: false, message: err }, 400);
       const { text, allEmpty } = await renderReport(sb, body.report);
       return json({ success: true, text, allEmpty });
     }
-    if (action === "reports_send_test") {
+    if (action === "reports_send_test") { const g = needPerm("bot.reports"); if (g) return g;
       const store = await getReportStore(sb);
       const r = store.reports.find((x:any)=>String(x.id)===String(body.id||"")) || body.report;
       if (!r) return json({ success:false, message:"Không tìm thấy báo cáo" },404);
@@ -1831,7 +2142,7 @@ serve(async (req) => {
       await sendChunked(token, chatId, "[Tin thử] " + text);
       return json({ success:true, message:"Đã gửi tin thử vào nhóm của báo cáo" });
     }
-    if (action === "reports_assign_start") {
+    if (action === "reports_assign_start") { const g = needPerm("bot.reports"); if (g) return g;
       const ids = (body.ids||[]).map(String).filter(Boolean);
       if (!ids.length) return json({ success:false, message:"Tick chọn ít nhất một báo cáo trước" },400);
       const store = await getReportStore(sb);
@@ -1841,9 +2152,10 @@ serve(async (req) => {
       await saveReportStore(sb, store);
       return json({ success:true, message:`Đang chờ gán nhóm cho ${names.length} báo cáo: ${names.join(", ")}. Nhắc tên bot trong nhóm đích trong vòng 10 phút (chỉ chủ bot/người được cấp quyền tag mới nhận).`, pendingAssign: store.pendingAssign });
     }
-    if (action === "reports_assign_cancel") { const store=await getReportStore(sb); store.pendingAssign=null; await saveReportStore(sb,store); return json({ success:true, message:"Đã hủy chờ gán nhóm" }); }
-    if (action === "reports_unassign") { const store=await getReportStore(sb); const r=store.reports.find((x:any)=>String(x.id)===String(body.id||"")); if(!r) return json({success:false,message:"Không tìm thấy báo cáo"},404); r.groupChatId=""; r.groupName=""; await saveReportStore(sb,store); return json({ success:true, reports: store.reports, message:"Đã gỡ gán, báo cáo quay về nhóm mặc định" }); }
-    if (action === "send_report") return json({ success:true, ...(await report(sb, body.type)) });
+    if (action === "reports_assign_cancel") { const g = needPerm("bot.reports"); if (g) return g; const store=await getReportStore(sb); store.pendingAssign=null; await saveReportStore(sb,store); return json({ success:true, message:"Đã hủy chờ gán nhóm" }); }
+    if (action === "reports_unassign") { const g = needPerm("bot.reports"); if (g) return g; const store=await getReportStore(sb); const r=store.reports.find((x:any)=>String(x.id)===String(body.id||"")); if(!r) return json({success:false,message:"Không tìm thấy báo cáo"},404); r.groupChatId=""; r.groupName=""; await saveReportStore(sb,store); return json({ success:true, reports: store.reports, message:"Đã gỡ gán, báo cáo quay về nhóm mặc định" }); }
+    if (action === "send_report") { const g = needPerm("bot.reports"); if (g) return g; return json({ success:true, ...(await report(sb, body.type)) }); }
+    { const g = needView(); if (g) return g; }
     return json({ success:false, message:"Hành động không hợp lệ" },400);
   } catch (e) { return json({ success:false, message: String((e as Error).message || e) }, 500); }
 });
