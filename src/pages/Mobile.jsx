@@ -222,6 +222,24 @@ export default function Mobile() {
     const [locMessage, setLocMessage] = useState('');
     // Chế độ trong tab Vị trí: 'search' tìm vị trí | 'noloc' có tồn chưa vị trí.
     const [locMode, setLocMode] = useState('search');
+    const [voiceOn, setVoiceOn] = useState(false);
+    const [voiceNote, setVoiceNote] = useState('');
+    const [voiceCache, setVoiceCache] = useState('');
+    useEffect(() => {
+        const sync = () => { try { setVoiceOn(!!window.WmsVoice?.isRunning?.());
+            const info = window.WmsVoice?.getCacheInfo?.();
+            if (info) { const [n, t] = String(info).split('|'); setVoiceCache(Number(n) > 0 ? `Đã tải ${Number(n).toLocaleString('vi-VN')} sản phẩm lúc ${new Date(Number(t)).toLocaleTimeString('vi-VN')}, tự làm mới mỗi 5 phút` : 'Đang tải dữ liệu vị trí...'); }
+        } catch { /* browser */ } };
+        sync(); const t = setInterval(sync, 2000); return () => clearInterval(t);
+    }, []);
+    const toggleVoice = () => {
+        if (window.WmsVoice?.toggle) {
+            try { setVoiceOn(!!window.WmsVoice.toggle()); setVoiceNote(''); } catch { setVoiceNote('Không gọi được tính năng nghe của app.'); }
+            setTimeout(() => { try { setVoiceOn(!!window.WmsVoice.isRunning()); } catch {} }, 800);
+        } else {
+            setVoiceNote('Nghe liên tục tắt màn hình chỉ chạy trong app WMS Android. Mở app WMS trên điện thoại kho để dùng Voice chat.');
+        }
+    };
     const [noLocItems, setNoLocItems] = useState([]);
     const [noLocLoading, setNoLocLoading] = useState(false);
     const [noLocLoaded, setNoLocLoaded] = useState(false);
@@ -1193,11 +1211,36 @@ export default function Mobile() {
                 )}
                 {activeTab === 'location' && (
                     <div className="bg-slate-100 px-3 pt-2 pb-2 space-y-2 border-b border-slate-200">
-                        <div className="grid grid-cols-2 gap-2 bg-slate-100 border border-slate-200 rounded-2xl p-1.5">
+                        <div className="grid grid-cols-3 gap-2 bg-slate-100 border border-slate-200 rounded-2xl p-1.5">
                             <button onClick={() => setLocMode('search')} className={`py-3 rounded-xl text-sm font-bold ${locMode === 'search' ? 'bg-emerald-600 text-white shadow-sm' : 'text-slate-500 hover:bg-white'}`}>Tìm vị trí</button>
                             <button onClick={() => { setLocMode('noloc'); if (!noLocLoaded && !noLocLoading) fetchNoLoc(); }} className={`py-3 rounded-xl text-sm font-bold ${locMode === 'noloc' ? 'bg-emerald-600 text-white shadow-sm' : 'text-slate-500 hover:bg-white'}`}>Có tồn chưa vị trí{noLocLoaded ? ` (${noLocItems.length})` : ''}</button>
+                            <button onClick={() => setLocMode('voice')} className={`py-3 rounded-xl text-sm font-bold ${locMode === 'voice' ? 'bg-emerald-600 text-white shadow-sm' : 'text-slate-500 hover:bg-white'}`}>Voice chat</button>
                         </div>
-                        {locMode === 'search' ? (
+                        {locMode === 'voice' ? (
+                            <div className="bg-white rounded-2xl border border-slate-200 p-4 space-y-3">
+                                <div className="flex items-center justify-between gap-3">
+                                    <div>
+                                        <div className="font-bold text-slate-900">Voice chat</div>
+                                        <div className={`text-sm font-bold ${voiceOn ? 'text-emerald-700' : 'text-slate-500'}`}>{voiceOn ? 'Đang nghe liên tục' : 'Đang tắt'}</div>
+                                    </div>
+                                    <button onClick={toggleVoice} className={`px-5 py-3 rounded-xl text-sm font-bold text-white ${voiceOn ? 'bg-red-600' : 'bg-emerald-600'}`}>{voiceOn ? 'Tắt nghe' : 'Bật nghe'}</button>
+                                </div>
+                                <div className="text-sm text-slate-600 space-y-1">
+                                    <div>Nói: <b>“WMS, vị trí mã 831”</b> để nghe vị trí sản phẩm.</div>
+                                    <div>Nói: <b>“WMS, tồn kho mã 831”</b> để nghe tồn kho.</div>
+                                    <div>Chỉ phản hồi đúng hai lệnh trên, tắt màn hình vẫn nghe được trong app WMS Android.</div>
+                                    {voiceCache && <div className="text-xs text-slate-500">{voiceCache}</div>}
+                                </div>
+                                {window.WmsVoice?.requestBattery && <button onClick={() => window.WmsVoice.requestBattery()} className="w-full py-2.5 bg-white border border-slate-300 text-slate-700 rounded-xl text-sm font-bold">Cho phép chạy nền (tắt tối ưu pin)</button>}
+                                <div className="text-xs text-slate-500 border-t border-slate-100 pt-2 space-y-0.5">
+                                    <div>* Ví dụ: “WMS, vị trí mã 831”, “WMS, tồn kho mã 831”.</div>
+                                    <div>* Tắt màn hình vẫn nghe được trong app WMS Android.</div>
+                                    <div>* Dữ liệu vị trí/tồn tự tải lại mỗi 5 phút khi đang bật nghe.</div>
+                                    <div>* Nhớ cho phép chạy nền (tắt tối ưu pin) để không bị máy tắt giữa chừng.</div>
+                                </div>
+                                {voiceNote && <div className="text-sm font-medium text-amber-700 bg-amber-50 border border-amber-200 rounded-xl p-3">{voiceNote}</div>}
+                            </div>
+                        ) : locMode === 'search' ? (
                             <div className="flex gap-2">
                                 <div className="relative flex-1">
                                     <input type="text" value={locQuery} onChange={(e) => setLocQuery(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') handleLocationSearch(); }} placeholder="Tìm theo tên sản phẩm..." className="w-full pl-10 pr-3 py-3 text-base border border-slate-300 rounded-xl outline-none focus:border-slate-700 bg-white" />
