@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Navigate, useNavigate } from 'react-router-dom';
-import { Printer, AlertTriangle, MapPin, Search, ScanLine, Settings, ClipboardList, RefreshCw, Package, PackageCheck, Pencil, X, LogOut, Lock, Bell, FileSpreadsheet, User, Clock, Check, Palette, ShieldCheck, ScrollText, Wifi, LayoutGrid, Link2, Bot, Users, Database, Send, Sparkles, CalendarClock, ChevronRight, ArrowLeft } from 'lucide-react';
+import { Printer, AlertTriangle, MapPin, Search, ScanLine, Settings, ClipboardList, RefreshCw, Package, PackageCheck, Pencil, X, LogOut, Lock, FileSpreadsheet, User, Clock, Check, ShieldCheck, ScrollText, Wifi, LayoutGrid, Link2, Bot, Users, Send, CalendarClock, ChevronRight, ArrowLeft } from 'lucide-react';
 import { readBarcodesFromImageData, setZXingModuleOverrides } from 'zxing-wasm/reader';
 import zxingReaderWasmUrl from 'zxing-wasm/reader/zxing_reader.wasm?url';
 import { supabase, SUPABASE_URL, SUPABASE_ANON_KEY } from '../lib/supabase';
@@ -22,7 +22,6 @@ import ChristmasMusic from '../components/ChristmasMusic';
 import { TET_IMG_LANTERN, TET_IMG_SILK, TET_IMG_FRAME } from '../themes/tet-2027/tetImages';
 import { TET_DEFAULTS } from '../lib/tetConfig';
 import PackingOrders from './PackingOrders';
-import ReportSettings from '../components/ReportSettings';
 import { isHandoverWarning, isHandoverWarningBlink, isHandoverWarningAny } from '../lib/overdue';
 
 // Giao diện điện thoại riêng, chỉ xem nhanh và thao tác gọn trên điện thoại.
@@ -293,10 +292,6 @@ export default function Mobile() {
     const [sheetPrintMsg, setSheetPrintMsg] = useState('');
     const [sheetDailyLoading, setSheetDailyLoading] = useState(false);
     const [sheetPrintLoading, setSheetPrintLoading] = useState(false);
-    const [banner, setBanner] = useState({ enabled: false, type: 'info', content: '', speed: 15 });
-    const [popupNotif, setPopupNotif] = useState({ enabled: false, type: 'info', title: '', content: '' });
-    const [notifMessage, setNotifMessage] = useState('');
-    const [notifSaving, setNotifSaving] = useState(false);
     const [settingsLoaded, setSettingsLoaded] = useState(false);
     const [maintenanceOn, setMaintenanceOn] = useState(false);
     const [maintenanceLoading, setMaintenanceLoading] = useState(false);
@@ -307,8 +302,6 @@ export default function Mobile() {
     const [syncOrdersMsg, setSyncOrdersMsg] = useState('');
     const [syncReturnsLoading, setSyncReturnsLoading] = useState(false);
     const [syncReturnsMsg, setSyncReturnsMsg] = useState('');
-    const [themeSaving, setThemeSaving] = useState(false);
-    const [themeMsg, setThemeMsg] = useState('');
     const [showMyPerms, setShowMyPerms] = useState(false);
     const [mobileLogs, setMobileLogs] = useState(null);
     const [mobileLogsLoading, setMobileLogsLoading] = useState(false);
@@ -322,10 +315,6 @@ export default function Mobile() {
     const [botStatus, setBotStatus] = useState(null);
     const [botBusy, setBotBusy] = useState(false);
     const [botMsg, setBotMsg] = useState('');
-    const [botToken, setBotToken] = useState('');
-    const [geminiKey, setGeminiKey] = useState('');
-    const [groqKey, setGroqKey] = useState('');
-    const [newSheet, setNewSheet] = useState({ name: '', url: '', description: '' });
     const [dbSizeMb, setDbSizeMb] = useState(null);
 
     const user = session?.user || null;
@@ -336,26 +325,22 @@ export default function Mobile() {
     const visibleTabs = TABS.filter((t) => !t.perm || hasPermission(user, t.perm));
     const activeTab = visibleTabs.some((t) => t.id === tab) ? tab : (visibleTabs[0]?.id || 'settings');
     const canEditLocation = hasPermission(user, 'config.edit');
-    const BOT_PERMS = ['bot.connect','bot.reset_owner','bot.ai_config','bot.ai_keys','bot.permissions','bot.data_sources','bot.reports','bot.reminders','bot.telegram'];
+    const BOT_PERMS = ['bot.connect','bot.ai_config','bot.reminders']; // mobile chi thao tac nhanh, viec nang de may tinh
     const canViewBot = isOwner || hasPermission(user, 'admin.zalo_bot') || BOT_PERMS.some((x) => hasPermission(user, x));
     const botCfg = botStatus?.settings || null;
     const settingsGroups = [
         { id: 'overview', label: 'Tổng quan', desc: 'Trạng thái hệ thống', icon: LayoutGrid, show: true },
         { id: 'connect', label: 'Kết nối & Dữ liệu', desc: 'Sheet, cấu hình, đồng bộ', icon: Link2, show: hasPermission(user, 'sheets.scan') },
         { id: 'ops', label: 'Vận hành đơn', desc: 'Đơn, in, kho', icon: PackageCheck, show: hasPermission(user, 'sync.trigger') || hasPermission(user, 'returns.sync') },
-        { id: 'bots', label: 'Bot & Tự động hoá', desc: 'Zalo, AI, báo cáo', icon: Bot, show: canViewBot },
-        { id: 'notifications', label: 'Thông báo & Giao diện', desc: 'Banner, giao diện lễ', icon: Bell, show: hasPermission(user, 'admin.notifications') || hasPermission(user, 'admin.themes') },
+        { id: 'bots', label: 'Bot & Tự động hoá', desc: 'Zalo, AI, nhắc việc', icon: Bot, show: canViewBot },
         { id: 'users', label: 'Người dùng & Phân quyền', desc: 'Tài khoản, quyền của tôi', icon: Users, show: true },
         { id: 'monitor', label: 'Giám sát & Bảo trì', desc: 'Kết nối, nhật ký, bảo trì', icon: ShieldCheck, show: true },
     ].filter((g) => g.show);
     const activeSettingsGroup = settingsGroups.some((g) => g.id === settingsGroup) ? settingsGroup : 'overview';
     const botSubs = [
-        { id: 'connect', label: 'Kết nối', show: isOwner || hasPermission(user, 'admin.zalo_bot') || hasPermission(user, 'bot.connect') || hasPermission(user, 'bot.reset_owner') },
-        { id: 'ai', label: 'Trợ lý AI', show: isOwner || hasPermission(user, 'admin.zalo_bot') || hasPermission(user, 'bot.ai_config') || hasPermission(user, 'bot.ai_keys') },
-        { id: 'members', label: 'Thành viên & Quyền bot', show: isOwner || hasPermission(user, 'admin.zalo_bot') || hasPermission(user, 'bot.permissions') },
-        { id: 'data', label: 'Nguồn dữ liệu', show: isOwner || hasPermission(user, 'admin.zalo_bot') || hasPermission(user, 'bot.data_sources') },
-        { id: 'reports', label: 'Lịch báo cáo & Nhắc việc', show: isOwner || hasPermission(user, 'admin.zalo_bot') || hasPermission(user, 'bot.reports') || hasPermission(user, 'bot.reminders') },
-        { id: 'telegram', label: 'Telegram', show: isOwner || hasPermission(user, 'admin.zalo_bot') || hasPermission(user, 'bot.telegram') },
+        { id: 'connect', label: 'Kết nối', show: isOwner || hasPermission(user, 'admin.zalo_bot') || hasPermission(user, 'bot.connect') },
+        { id: 'ai', label: 'Trợ lý AI', show: isOwner || hasPermission(user, 'admin.zalo_bot') || hasPermission(user, 'bot.ai_config') },
+        { id: 'reports', label: 'Nhắc việc', show: isOwner || hasPermission(user, 'admin.zalo_bot') || hasPermission(user, 'bot.reminders') },
     ].filter((x) => x.show);
     const activeBotSub = botSubs.some((x) => x.id === botSub) ? botSub : (botSubs[0]?.id || 'connect');
 
@@ -879,16 +864,6 @@ export default function Mobile() {
         setSettingsLoaded(true);
         try {
             if (canToggleMaintenance) setMaintenanceOn(await getMaintenanceMode());
-            if (hasPermission(user, 'admin.notifications')) {
-                const { data } = await supabase.from('system_configs').select('key, value').in('key', ['global_banner', 'global_notification']);
-                data?.forEach(row => {
-                    try {
-                        const parsed = JSON.parse(row.value);
-                        if (row.key === 'global_banner') setBanner({ enabled: !!parsed.enabled, type: parsed.type || 'info', content: parsed.content || '', speed: parsed.speed ?? 15 });
-                        if (row.key === 'global_notification') setPopupNotif({ enabled: !!parsed.enabled, type: parsed.type || 'info', title: parsed.title || '', content: parsed.content || '' });
-                    } catch (e) {}
-                });
-            }
         } catch (e) {}
     };
 
@@ -909,28 +884,6 @@ export default function Mobile() {
         } finally {
             setMaintenanceLoading(false);
         }
-    };
-
-    const saveBanner = async () => {
-        setNotifSaving(true); setNotifMessage('');
-        try {
-            const { error } = await supabase.from('system_configs').upsert([{ key: 'global_banner', value: JSON.stringify(banner) }], { onConflict: 'key' });
-            if (error) throw error;
-            setNotifMessage('Đã lưu dải thông báo chạy ngang.');
-        } catch (err) { setNotifMessage('Lỗi: ' + err.message); }
-        finally { setNotifSaving(false); }
-    };
-
-    const savePopupNotif = async () => {
-        setNotifSaving(true); setNotifMessage('');
-        try {
-            const payload = { ...popupNotif, id: Date.now() };
-            const { error } = await supabase.from('system_configs').upsert([{ key: 'global_notification', value: JSON.stringify(payload) }], { onConflict: 'key' });
-            if (error) throw error;
-            setPopupNotif(payload);
-            setNotifMessage('Đã lưu và phát thông báo popup toàn hệ thống.');
-        } catch (err) { setNotifMessage('Lỗi: ' + err.message); }
-        finally { setNotifSaving(false); }
     };
 
     const handleSheetScan = async (type) => {
@@ -990,18 +943,6 @@ export default function Mobile() {
             setSyncReturnsMsg(`Đồng bộ xong ${data.syncedCount || 0} đơn hoàn${perPlatform ? ` (${perPlatform})` : ''}.`);
         } catch (err) { setSyncReturnsMsg('Lỗi: ' + err.message); }
         finally { setSyncReturnsLoading(false); }
-    };
-
-    const handleToggleThemeMobile = async (key, next) => {
-        setThemeSaving(true); setThemeMsg('');
-        try {
-            const { error } = await supabase.from('system_configs').upsert([{ key, value: String(next) }], { onConflict: 'key' });
-            if (error) throw error;
-            if (key === 'tet_theme_enabled') setTetEnabled(next);
-            if (key === 'christmas_theme_enabled') setChristmasEnabled(next);
-            setThemeMsg(next ? 'Đã bật giao diện lễ cho toàn hệ thống.' : 'Đã tắt giao diện lễ.');
-        } catch (err) { setThemeMsg('Lỗi: ' + err.message); }
-        finally { setThemeSaving(false); }
     };
 
     const loadMobileLogs = async () => {
@@ -1574,7 +1515,7 @@ export default function Mobile() {
                         )}
 
                         {activeSettingsGroup === 'bots' && canViewBot && (
-                            <Section icon={Bot} title="Bot & Tự động hoá" desc="Bot Zalo, trợ lý AI, lịch báo cáo và nhắc việc">
+                            <Section icon={Bot} title="Bot & Tự động hoá" desc="Thao tác nhanh: bật/tắt bot, AI, gửi thử, đổi nhóm, nhắc việc. Dán mã bot/khóa AI, nguồn dữ liệu và lịch báo cáo làm trên máy tính">
                                 <div className="flex gap-1.5 overflow-x-auto pb-1 -mx-1 px-1">
                                     {botSubs.map(({ id, label }) => (
                                         <button key={id} onClick={() => setBotSub(id)} className={`px-3 py-2 rounded-xl text-[13px] font-bold whitespace-nowrap border ${activeBotSub === id ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-600 border-slate-200'}`}>{label}</button>
@@ -1596,14 +1537,9 @@ export default function Mobile() {
                                                     <span className="text-sm font-medium text-slate-800">Bot đang hoạt động</span>
                                                     <Toggle checked={!!botCfg?.enabled} onChange={(c) => !botBusy && saveBotPatch({ enabled: c }, c ? 'Đã bật bot.' : 'Đã tắt bot.')} />
                                                 </div>
-                                                <input type="password" value={botToken} onChange={(e) => setBotToken(e.target.value)} placeholder="Dán mã bot Zalo để cài / thay" className="w-full px-3 py-3 text-base border border-slate-300 rounded-xl outline-none focus:border-slate-700 bg-white" />
-                                                <button disabled={botBusy || !botToken.trim()} onClick={async () => { const d = await botCall({ action: 'save_token', token: botToken.trim() }); if (d) setBotToken(''); }} className="w-full py-3 bg-slate-900 text-white rounded-xl text-sm font-bold disabled:opacity-50">Lưu mã bot</button>
                                                 <button disabled={botBusy} onClick={() => botCall({ action: 'test' }, 'Đã gửi tin thử vào nhóm.')} className="w-full py-3 bg-emerald-600 text-white rounded-xl text-sm font-bold disabled:opacity-50 flex items-center justify-center gap-2"><Send size={16} /> Gửi tin thử vào nhóm</button>
                                                 <button disabled={botBusy} onClick={() => { if (window.confirm('Đổi nhóm thông báo? Nhắc bot trong nhóm mới để đặt làm nhóm nhận báo cáo.')) botCall({ action: 'reset_group' }, 'Đã mở đổi nhóm: nhắc bot trong nhóm mới.'); }} className="w-full py-3 bg-white border border-slate-300 text-slate-700 rounded-xl text-sm font-bold disabled:opacity-50">Đổi nhóm thông báo</button>
                                             </>
-                                        )}
-                                        {hasPermission(user, 'bot.reset_owner') && (
-                                            <button disabled={botBusy} onClick={() => { if (window.confirm('Đặt lại chủ bot? Chủ mới gõ toilachu trong nhóm để ghi nhận.')) botCall({ action: 'reset_owner' }, 'Đã đặt lại chủ bot: gõ toilachu trong nhóm.'); }} className="w-full py-3 bg-white border border-red-200 text-red-700 rounded-xl text-sm font-bold disabled:opacity-50">Đặt lại chủ bot</button>
                                         )}
                                     </div>
                                 )}
@@ -1614,86 +1550,12 @@ export default function Mobile() {
                                             <span className={`px-3 py-1.5 rounded-lg text-xs font-bold ${botStatus.geminiConfigured ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-amber-50 text-amber-700 border border-amber-200'}`}>Gemini: {botStatus.geminiConfigured ? 'đã cài khóa' : 'chưa cài khóa'}</span>
                                             <span className={`px-3 py-1.5 rounded-lg text-xs font-bold ${botStatus.groqConfigured ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-amber-50 text-amber-700 border border-amber-200'}`}>Groq: {botStatus.groqConfigured ? 'đã cài khóa' : 'chưa cài khóa'}</span>
                                         </div>
-                                        <div className="text-sm text-slate-600">Thứ tự model: <span className="font-bold text-slate-900">{(botCfg?.modelOrder || []).join(' → ') || '—'}</span></div>
                                         {hasPermission(user, 'bot.ai_config') && (
                                             <>
                                                 <div className="flex items-center justify-between gap-2">
                                                     <span className="text-sm font-medium text-slate-800">Trợ lý AI trả lời trong nhóm</span>
                                                     <Toggle checked={!!botCfg?.aiEnabled} onChange={(c) => !botBusy && saveBotPatch({ aiEnabled: c }, c ? 'Đã bật trợ lý AI.' : 'Đã tắt trợ lý AI.')} />
                                                 </div>
-                                                <div>
-                                                    <div className="text-sm font-medium text-slate-800 mb-1.5">Chế độ chửi</div>
-                                                    <div className="flex gap-1.5">
-                                                        {[['off', 'Tắt'], ['vui', 'Chửi vui'], ['matday', 'Chửi mất dạy']].map(([mode, label]) => (
-                                                            <button key={mode} disabled={botBusy} onClick={() => botCall({ action: 'save_swearing', mode }, 'Đã đặt chế độ chửi: ' + label)} className={`flex-1 py-2.5 text-sm font-bold rounded-xl border disabled:opacity-50 ${(botStatus.swearing || 'off') === mode ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-700 border-slate-300'}`}>{label}</button>
-                                                        ))}
-                                                    </div>
-                                                </div>
-                                                <div className="flex items-center justify-between gap-2">
-                                                    <span className="text-sm font-medium text-slate-800">Trả lời ngoài chủ đề kho</span>
-                                                    <Toggle checked={botStatus.offTopic === 'on'} onChange={(c) => !botBusy && botCall({ action: 'save_offtopic', mode: c ? 'on' : 'off' }, c ? 'Đã bật trả lời ngoài chủ đề.' : 'Đã tắt trả lời ngoài chủ đề.')} />
-                                                </div>
-                                            </>
-                                        )}
-                                        {hasPermission(user, 'bot.ai_keys') && (
-                                            <>
-                                                <input type="password" value={geminiKey} onChange={(e) => setGeminiKey(e.target.value)} placeholder={botStatus.geminiConfigured ? 'Đã cài khóa Gemini, dán để thay' : 'Dán khóa Gemini API'} className="w-full px-3 py-3 text-base border border-slate-300 rounded-xl outline-none focus:border-slate-700 bg-white" />
-                                                <input type="password" value={groqKey} onChange={(e) => setGroqKey(e.target.value)} placeholder={botStatus.groqConfigured ? 'Đã cài khóa Groq, dán để thay' : 'Dán khóa Groq API dự phòng'} className="w-full px-3 py-3 text-base border border-slate-300 rounded-xl outline-none focus:border-slate-700 bg-white" />
-                                                <button disabled={botBusy || (!geminiKey.trim() && !groqKey.trim())} onClick={async () => { const d = await botCall({ action: 'save_ai_keys', geminiKey: geminiKey.trim(), groqKey: groqKey.trim() }, 'Đã lưu khóa AI.'); if (d) { setGeminiKey(''); setGroqKey(''); } }} className="w-full py-3 bg-slate-900 text-white rounded-xl text-sm font-bold disabled:opacity-50 flex items-center justify-center gap-2"><Sparkles size={16} /> Lưu khóa AI</button>
-                                            </>
-                                        )}
-                                    </div>
-                                )}
-
-                                {botStatus && activeBotSub === 'members' && (
-                                    <div className="space-y-3">
-                                        <div className="text-sm text-slate-600">Đã có <span className="font-bold text-slate-900">{(botStatus.users || []).length}</span> người tương tác với bot.</div>
-                                        {hasPermission(user, 'bot.permissions') && (
-                                            <>
-                                                {[['permReadDb', 'AI được đọc dữ liệu kho'], ['permNhanhEdit', 'Bot được sửa đơn trên Nhanh'], ['permSendOrder', 'Bot được gửi đơn sang hãng']].map(([k, label]) => (
-                                                    <div key={k} className="flex items-center justify-between gap-2">
-                                                        <span className="text-sm font-medium text-slate-800">{label}</span>
-                                                        <Toggle checked={!!botCfg?.[k]} onChange={(c) => !botBusy && saveBotPatch({ [k]: c })} />
-                                                    </div>
-                                                ))}
-                                                <div>
-                                                    <div className="text-sm font-bold text-slate-900 mb-1">Người được cấp quyền dùng lệnh sửa / in / hủy</div>
-                                                    <div className="text-xs text-slate-500 mb-2">Tick người được phép ra lệnh quan trọng cho bot trong nhóm.</div>
-                                                    {(botStatus.users || []).length === 0 && <div className="text-sm text-slate-500">Chưa có ai tương tác với bot.</div>}
-                                                    <div className="space-y-1.5 max-h-72 overflow-y-auto">
-                                                        {(botStatus.users || []).map((u) => (
-                                                            <label key={u.id} className="flex items-center gap-2.5 border border-slate-100 rounded-xl px-3 py-2.5 text-sm font-medium text-slate-800">
-                                                                <input type="checkbox" disabled={botBusy} checked={(botCfg?.allowedUsers || []).map(String).includes(String(u.id))} onChange={() => toggleBotUserList('allowedUsers', u.id)} className="w-4 h-4 shrink-0" />
-                                                                <span className="break-all">{u.name}</span>
-                                                            </label>
-                                                        ))}
-                                                    </div>
-                                                </div>
-                                            </>
-                                        )}
-                                    </div>
-                                )}
-
-                                {botStatus && activeBotSub === 'data' && (
-                                    <div className="space-y-3">
-                                        <div className="text-sm text-slate-600">Bot đang tra cứu <span className="font-bold text-slate-900">{(botCfg?.sheets || []).length}</span> Google Sheet.</div>
-                                        {(botCfg?.sheets || []).map((sh, i) => (
-                                            <div key={i} className="border border-slate-100 rounded-xl px-3 py-2.5 space-y-1">
-                                                <div className="flex items-start justify-between gap-2">
-                                                    <span className="text-sm font-bold text-slate-900 break-all">{sh.name || 'Sheet chưa đặt tên'}</span>
-                                                    {hasPermission(user, 'bot.data_sources') && (
-                                                        <button disabled={botBusy} onClick={() => { if (window.confirm(`Xóa sheet "${sh.name}" khỏi nguồn dữ liệu bot?`)) saveBotPatch({ sheets: (botCfg.sheets || []).filter((_, j) => j !== i) }, 'Đã xóa sheet.'); }} className="shrink-0 px-2.5 py-1 text-xs font-bold text-red-700 bg-red-50 border border-red-200 rounded-lg disabled:opacity-50">Xóa</button>
-                                                    )}
-                                                </div>
-                                                {sh.description && <div className="text-xs text-slate-500">{sh.description}</div>}
-                                            </div>
-                                        ))}
-                                        {hasPermission(user, 'bot.data_sources') && (
-                                            <>
-                                                <input value={newSheet.name} onChange={(e) => setNewSheet({ ...newSheet, name: e.target.value })} placeholder="Tên sheet, vd Báo cáo KCS" className="w-full px-3 py-3 text-base border border-slate-300 rounded-xl outline-none focus:border-slate-700 bg-white" />
-                                                <input value={newSheet.url} onChange={(e) => setNewSheet({ ...newSheet, url: e.target.value })} placeholder="Đường dẫn Google Sheet" className="w-full px-3 py-3 text-base border border-slate-300 rounded-xl outline-none focus:border-slate-700 bg-white" />
-                                                <input value={newSheet.description} onChange={(e) => setNewSheet({ ...newSheet, description: e.target.value })} placeholder="Mô tả dữ liệu, tra cứu gì ở đây" className="w-full px-3 py-3 text-base border border-slate-300 rounded-xl outline-none focus:border-slate-700 bg-white" />
-                                                <button disabled={botBusy || !newSheet.name.trim() || !newSheet.url.trim()} onClick={async () => { const d = await saveBotPatch({ sheets: [...(botCfg?.sheets || []), { name: newSheet.name.trim(), url: newSheet.url.trim(), description: newSheet.description.trim() }] }, 'Đã thêm sheet.'); if (d) setNewSheet({ name: '', url: '', description: '' }); }} className="w-full py-3 bg-slate-900 text-white rounded-xl text-sm font-bold disabled:opacity-50 flex items-center justify-center gap-2"><Database size={16} /> Thêm sheet</button>
                                             </>
                                         )}
                                     </div>
@@ -1716,23 +1578,9 @@ export default function Mobile() {
                                                 </div>
                                             </div>
                                         )}
-                                        {(isOwner || hasPermission(user, 'admin.zalo_bot') || hasPermission(user, 'bot.reports')) && (
-                                            <div className="-mx-4 overflow-x-auto"><ReportSettings /></div>
-                                        )}
                                     </div>
                                 )}
 
-                                {botStatus && activeBotSub === 'telegram' && (
-                                    <div className="space-y-3">
-                                        <div className="flex items-center justify-between gap-2">
-                                            <span className="text-sm font-medium text-slate-800">Bot Telegram</span>
-                                            <span className={`px-3 py-1.5 rounded-lg text-xs font-bold ${botStatus.telegramEnabled !== false ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-slate-100 text-slate-600 border border-slate-200'}`}>{botStatus.telegramEnabled !== false ? 'Đang bật' : 'Đang tắt'}</span>
-                                        </div>
-                                        {hasPermission(user, 'bot.telegram') && (
-                                            <button disabled={botBusy} onClick={() => botCall({ action: 'save_telegram_enabled', enabled: !(botStatus.telegramEnabled !== false) }, botStatus.telegramEnabled !== false ? 'Đã tắt bot Telegram.' : 'Đã bật bot Telegram.')} className="w-full py-3 bg-slate-900 text-white rounded-xl text-sm font-bold disabled:opacity-50">{botStatus.telegramEnabled !== false ? 'Tắt bot Telegram' : 'Bật bot Telegram'}</button>
-                                        )}
-                                    </div>
-                                )}
                             </Section>
                         )}
                         <Section hidden={activeSettingsGroup !== 'users'} icon={User} title="Tài khoản" desc="Hồ sơ, mật khẩu và đăng xuất của bạn">
@@ -1801,24 +1649,6 @@ export default function Mobile() {
                         </Section>
                         )}
 
-                        {hasPermission(user, 'admin.themes') && (
-                        <Section hidden={activeSettingsGroup !== 'notifications'} icon={Palette} title="Giao diện Tết / Giáng sinh" desc="Bật giao diện lễ cho toàn hệ thống">
-                            {hasPermission(user, 'admin.themes') && (
-                                <>
-                                    <div className="flex items-center justify-between gap-2">
-                                        <span className="text-sm font-medium text-slate-800">Giao diện Giáng sinh</span>
-                                        <Toggle checked={christmasEnabled} onChange={(c) => !themeSaving && handleToggleThemeMobile('christmas_theme_enabled', c)} />
-                                    </div>
-                                    <div className="flex items-center justify-between gap-2">
-                                        <span className="text-sm font-medium text-slate-800">Giao diện Tết</span>
-                                        <Toggle checked={tetEnabled} onChange={(c) => !themeSaving && handleToggleThemeMobile('tet_theme_enabled', c)} />
-                                    </div>
-                                    {themeMsg && <div className="text-sm font-medium text-slate-700">{themeMsg}</div>}
-                                </>
-                            )}
-                        </Section>
-                        )}
-
                         <Section hidden={activeSettingsGroup !== 'users'} icon={ShieldCheck} title="Quyền của tôi" desc="Vai trò và các quyền tài khoản đang có">
                             <div className="text-sm text-slate-700">Vai trò <span className="font-bold text-slate-900">{roleLabel(role)}{isOwner ? ' (Owner)' : ''}</span> · đang có <span className="font-bold text-slate-900">{effectivePermissions(user).length}/{PERMISSIONS.length}</span> quyền</div>
                             <button onClick={() => setShowMyPerms(v => !v)} className="w-full py-3 bg-white border border-slate-300 hover:bg-slate-50 rounded-xl text-sm font-bold text-slate-700">{showMyPerms ? 'Ẩn danh sách quyền' : 'Xem danh sách quyền'}</button>
@@ -1866,42 +1696,6 @@ export default function Mobile() {
                             ))}
                         </Section>
 
-                        {hasPermission(user, 'admin.notifications') && (
-                            <>
-                                <Section hidden={activeSettingsGroup !== 'notifications'} icon={Bell} title="Dải thông báo chạy ngang" desc="Dải chữ chạy trên cùng màn hình cho toàn kho">
-                                    <div className="flex items-center justify-between gap-2">
-                                        <span className="text-sm font-medium text-slate-800">Bật dải chữ chạy</span>
-                                        <Toggle checked={banner.enabled} onChange={(c) => setBanner({ ...banner, enabled: c })} />
-                                    </div>
-                                    <select value={banner.type} onChange={(e) => setBanner({ ...banner, type: e.target.value })} className="w-full px-3 py-3 text-base border border-slate-300 rounded-xl outline-none focus:border-slate-700 bg-white">
-                                        <option value="info">Thông tin chung</option>
-                                        <option value="alert">Báo động khẩn</option>
-                                        <option value="warning">Cảnh báo</option>
-                                    </select>
-                                    <input type="text" value={banner.content} onChange={(e) => setBanner({ ...banner, content: e.target.value })} placeholder="Nội dung chữ chạy" className="w-full px-3 py-3 text-base border border-slate-300 rounded-xl outline-none focus:border-slate-700 bg-white" />
-                                    <div className="flex items-center gap-2">
-                                        <span className="text-sm text-slate-500 shrink-0">Tốc độ (giây)</span>
-                                        <input type="number" min={5} max={60} value={banner.speed} onChange={(e) => setBanner({ ...banner, speed: Number(e.target.value) })} className="flex-1 px-3 py-3 text-base border border-slate-300 rounded-xl outline-none focus:border-slate-700 bg-white" />
-                                    </div>
-                                    <button onClick={saveBanner} disabled={notifSaving} className="w-full py-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-sm font-bold disabled:opacity-50">Lưu dải thông báo</button>
-                                </Section>
-
-                                <Section hidden={activeSettingsGroup !== 'notifications'} icon={Bell} title="Thông báo popup toàn hệ thống" desc="Phát popup tới mọi nhân viên đang dùng hệ thống">
-                                    <div className="flex items-center justify-between gap-2">
-                                        <span className="text-sm font-medium text-slate-800">Bật thông báo</span>
-                                        <Toggle checked={popupNotif.enabled} onChange={(c) => setPopupNotif({ ...popupNotif, enabled: c })} />
-                                    </div>
-                                    <select value={popupNotif.type} onChange={(e) => setPopupNotif({ ...popupNotif, type: e.target.value })} className="w-full px-3 py-3 text-base border border-slate-300 rounded-xl outline-none focus:border-slate-700 bg-white">
-                                        <option value="info">Thông báo chung</option>
-                                        <option value="update">Cập nhật tính năng</option>
-                                    </select>
-                                    <input type="text" value={popupNotif.title} onChange={(e) => setPopupNotif({ ...popupNotif, title: e.target.value })} placeholder="Tiêu đề" className="w-full px-3 py-3 text-base border border-slate-300 rounded-xl outline-none focus:border-slate-700 bg-white" />
-                                    <textarea rows={3} value={popupNotif.content} onChange={(e) => setPopupNotif({ ...popupNotif, content: e.target.value })} placeholder="Nội dung chi tiết" className="w-full px-3 py-3 text-base border border-slate-300 rounded-xl outline-none focus:border-slate-700 bg-white resize-none" />
-                                    <button onClick={savePopupNotif} disabled={notifSaving} className="w-full py-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-sm font-bold disabled:opacity-50">Phát thông báo</button>
-                                    {notifMessage && <div className="text-sm font-medium text-slate-700">{notifMessage}</div>}
-                                </Section>
-                            </>
-                        )}
                     </div>
                 )}
             </main>
