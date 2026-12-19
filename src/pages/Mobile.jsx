@@ -227,12 +227,15 @@ export default function Mobile() {
     const [voiceCache, setVoiceCache] = useState('');
     const [voiceStatus, setVoiceStatus] = useState('');
     const [viMissing, setViMissing] = useState(false);
+    const [voices, setVoices] = useState([]);
+    const [voiceName, setVoiceName] = useState('');
     useEffect(() => {
         const sync = () => { try { setVoiceOn(!!window.WmsVoice?.isRunning?.());
             const info = window.WmsVoice?.getCacheInfo?.();
             if (info) { const [n, t] = String(info).split('|'); setVoiceCache(Number(n) > 0 ? `Đã tải ${Number(n).toLocaleString('vi-VN')} sản phẩm lúc ${new Date(Number(t)).toLocaleTimeString('vi-VN')}, tự làm mới mỗi 5 phút` : 'Đang tải dữ liệu vị trí...'); }
             const st = window.WmsVoice?.getStatus?.(); if (st) setVoiceStatus(String(st));
             try { setViMissing(!!window.WmsVoice?.isViVoiceMissing?.()); } catch {}
+            try { const vs = JSON.parse(window.WmsVoice?.listVoices?.() || '[]'); if (Array.isArray(vs) && vs.length) { setVoices(vs); const sel = vs.find(v => v.selected); if (sel) setVoiceName(sel.name); } } catch {}
         } catch { /* browser */ } };
         sync(); const t = setInterval(sync, 2000); return () => clearInterval(t);
     }, []);
@@ -1236,6 +1239,17 @@ export default function Mobile() {
                                     {voiceCache && <div className="text-xs text-slate-500">{voiceCache}</div>}
                                     {voiceStatus && <div className="text-xs font-medium text-slate-700 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-2">{voiceStatus}</div>}
                                 </div>
+                                {window.WmsVoice?.listVoices && voices.length > 0 && (
+                                    <div className="space-y-2">
+                                        <div className="text-sm font-bold text-slate-700">Giọng đọc</div>
+                                        <select value={voiceName} onChange={(e) => { setVoiceName(e.target.value); try { window.WmsVoice.setVoice(e.target.value); } catch {} }} className="w-full px-3 py-2.5 border border-slate-300 rounded-xl text-sm bg-white outline-none">
+                                            <option value="">Mặc định của máy</option>
+                                            {voices.map(v => <option key={v.name} value={v.name}>{v.lang} ({v.locale}) - {v.name}</option>)}
+                                        </select>
+                                        <div className="text-xs text-slate-500">Chọn giọng là nghe thử ngay, app nhớ lựa chọn cho lần sau.</div>
+                                    </div>
+                                )}
+                                {window.WmsVoice?.addVoice && <button onClick={() => window.WmsVoice.addVoice()} className="w-full py-2.5 bg-white border border-slate-300 text-slate-700 rounded-xl text-sm font-bold">Thêm giọng</button>}
                                 {window.WmsVoice?.speakTest && <button onClick={() => window.WmsVoice.speakTest()} className="w-full py-2.5 bg-white border border-slate-300 text-slate-700 rounded-xl text-sm font-bold">Nghe thử</button>}
                                 {viMissing && <div className="text-sm text-amber-800 bg-amber-50 border border-amber-200 rounded-xl p-3 space-y-2"><div>Máy chưa có giọng đọc tiếng Việt nên tiếng đọc sẽ không rõ. Cài dữ liệu giọng tiếng Việt cho Google TTS: mở cài đặt, chọn công cụ Google, tải giọng tiếng Việt, xong quay lại bật nghe.</div>{window.WmsVoice?.openTtsSettings && <button onClick={() => window.WmsVoice.openTtsSettings()} className="w-full py-2.5 bg-amber-600 text-white rounded-xl text-sm font-bold">Mở cài đặt giọng đọc, cài tiếng Việt</button>}</div>}
                                 {window.WmsVoice?.requestBattery && <button onClick={() => window.WmsVoice.requestBattery()} className="w-full py-2.5 bg-white border border-slate-300 text-slate-700 rounded-xl text-sm font-bold">Cho phép chạy nền (tắt tối ưu pin)</button>}
