@@ -137,6 +137,8 @@ function isHardCommandZalo(ps) {
       return args.length === 1 && codeOk(args[0]);
     case "huy":
       return args.length === 0 || (args.length === 1 && codeOk(args[0]));
+    case "huynhac":
+      return args.length >= 1 && args.length <= 5 && args.every((t) => /^NV\d+$/i.test(t));
     case "help": case "thieuhang": case "toilachu": case "xacnhan": case "lichsu":
       return args.length === 0;
     case "inshopee": case "intiktok":
@@ -845,19 +847,34 @@ function vnWallToUtc(y:number,mo:number,d:number,h:number,mi:number){ return new
 function fmtVn(dt:Date){ const v=new Date(dt.getTime()+7*3600000); return `${String(v.getUTCDate()).padStart(2,"0")}/${String(v.getUTCMonth()+1).padStart(2,"0")}/${v.getUTCFullYear()} ${String(v.getUTCHours()).padStart(2,"0")}:${String(v.getUTCMinutes()).padStart(2,"0")}`; }
 function next0845(now=new Date()){ const v=new Date(now.getTime()+7*3600000); let t=vnWallToUtc(v.getUTCFullYear(),v.getUTCMonth()+1,v.getUTCDate(),8,45); if(t.getTime()<=now.getTime()) t=new Date(t.getTime()+86400000); return t; }
 function parseReminderTime(text:string, now=new Date()){
-  const t=" "+normText(text).replace(/\s+/g," ")+" ";
-  let m=t.match(/(\d+)\s*(phut|gio)\s*(nua|sau)/); if(m) return new Date(now.getTime()+Number(m[1])*(m[2]==="gio"?3600000:60000));
+  // Bo link va @ten truoc khi doc gio: link Sheets chua so/ngay, ten nguoi
+  // (vd @Mai) khong duoc hieu thanh "mai" = ngay mai.
+  const cleaned=String(text||"").replace(/https?:\/\/[^\s]+/gi," ").replace(/@Bot WMS Announcement/gi," ").replace(/@[^\s@,;:!?()[\]{}<>]+/gu," ");
+  const t=" "+normText(cleaned).replace(/\s+/g," ")+" ";
+  let m=t.match(/(?<![\d.])(\d{1,3})\s*(phut|gio)\s*(nua|sau)(?![\w])/);
+  if(m){ const n=Number(m[1]); if(n>0&&n<=(m[2]==="gio"?168:10080)) return new Date(now.getTime()+n*(m[2]==="gio"?3600000:60000)); }
   const v=new Date(now.getTime()+7*3600000);
-  const timeM=t.match(/(?:luc\s*)?(\d{1,2})(?:[:h](\d{1,2})?)?\s*(?:gio)?\s*(sang|trua|chieu|toi|dem)?(?=[\s,.]|$)/);
-  // Chi nhan gio khi co dau hieu ro: "9h", "9:30", "9 gio", "luc 9", kem sang/chieu...
-  const explicit=/\d{1,2}\s*[:h]\s*\d{0,2}|\d{1,2}\s*gio|luc\s*\d{1,2}/.test(t);
-  let h=-1,mi=0;
-  if(explicit&&timeM){ h=Number(timeM[1]); mi=Number(timeM[2]||0); const ap=timeM[3]||""; if((ap==="chieu"||ap==="toi")&&h<12)h+=12; if(ap==="trua"&&h<11)h+=12; if(h>23||mi>59)h=-1; }
-  const dateM=t.match(/(\d{1,2})\/(\d{1,2})(?:\/(\d{4}))?/);
-  if(dateM){ const d=Number(dateM[1]),mo=Number(dateM[2]),y=Number(dateM[3]||v.getUTCFullYear()); let dt=vnWallToUtc(y,mo,d,h>=0?h:8,h>=0?mi:45); if(!dateM[3]&&dt.getTime()<=now.getTime()) dt=vnWallToUtc(y+1,mo,d,h>=0?h:8,h>=0?mi:45); return dt; }
-  const tomorrow=/\b(ngay mai|mai)\b/.test(t);
-  if(h>=0){ let dt=vnWallToUtc(v.getUTCFullYear(),v.getUTCMonth()+1,v.getUTCDate(),h,mi); if(tomorrow||dt.getTime()<=now.getTime()) dt=new Date(dt.getTime()+86400000); return dt; }
-  if(tomorrow){ const base=next0845(now); const bv=new Date(base.getTime()+7*3600000); const today845=vnWallToUtc(v.getUTCFullYear(),v.getUTCMonth()+1,v.getUTCDate(),8,45); return today845.getTime()>now.getTime()?new Date(today845.getTime()+86400000):base; }
+  // Gio neo chat: luc 9 / luc 9h30 / 9:30 / 9h / 9h30 / 9 gio / 9 gio 30 phut,
+  // khong lay so trong ma don, ti le, ngay thang.
+  let h=-1,mi=0,ap="";
+  const tm=t.match(/(?<![\w\d\/.-])(?:luc\s*)?(\d{1,2})(?::(\d{2})|h(\d{1,2})?|\s*gio(?:\s*(\d{1,2})\s*phut)?)\s*(sang|trua|chieu|toi|dem)?(?![\w\d])/)
+        || t.match(/(?<![\w\d\/.-])luc\s*(\d{1,2})\s*(sang|trua|chieu|toi|dem)?(?![\w\d])/);
+  if(tm){ h=Number(tm[1]); mi=Number([tm[2],tm[3],tm[4]].find((x:any)=>x&&/^\d+$/.test(x))||0); ap=tm[5]||((tm[2]&&/^(sang|trua|chieu|toi|dem)$/.test(tm[2]))?tm[2]:"");
+    if((ap==="chieu"||ap==="toi")&&h<12)h+=12; if(ap==="trua"&&h<11)h+=12; if(ap==="dem"&&h<12)h+=12;
+    if(h>23||mi>59){h=-1;mi=0;} }
+  const dateM=t.match(/(?<![\d\/])(\d{1,2})\/(\d{1,2})(?:\/(\d{4}))?(?![\d\/])/);
+  if(dateM){ const d=Number(dateM[1]),mo=Number(dateM[2]),y=Number(dateM[3]||v.getUTCFullYear());
+    if(d>=1&&d<=31&&mo>=1&&mo<=12&&(dateM[3]||d>9||mo>9||/\bngay\s*\d{1,2}\//.test(t))){ let dt=vnWallToUtc(y,mo,d,h>=0?h:8,h>=0?mi:45);
+      if(!dateM[3]&&dt.getTime()<=now.getTime()) dt=vnWallToUtc(y+1,mo,d,h>=0?h:8,h>=0?mi:45); return dt; } }
+  // "mai" chi la ngay mai khi co ngu canh thoi gian ro, ten Mai khong tinh.
+  const tomorrow=/\b(ngay mai|sang mai|chieu mai|toi mai|mai sang|mai chieu|mai toi|mai luc)\b/.test(t)
+    || /\bmai\s+\d{1,2}\s*[:h]/.test(t) || /\d{1,2}\s*(?::\d{2}|h\d{0,2})\s*(sang|chieu|toi)?\s+mai\b/.test(t);
+  if(h>=0){ let dt=vnWallToUtc(v.getUTCFullYear(),v.getUTCMonth()+1,v.getUTCDate(),h,mi);
+    if(tomorrow){ dt=new Date(dt.getTime()+86400000); }
+    else if(dt.getTime()<=now.getTime()) dt=new Date(dt.getTime()+86400000);
+    return dt; }
+  if(tomorrow){ const today845=vnWallToUtc(v.getUTCFullYear(),v.getUTCMonth()+1,v.getUTCDate(),8,45);
+    return new Date(today845.getTime()+86400000); }
   return next0845(now);
 }
 function structuredOtherMentions(msg:any,body:any,botId:string){
@@ -876,19 +893,40 @@ async function dispatchReminders(sb:any){
   const token=await getSecret(sb,"zalo_bot_token"); if(!token) return [];
   const {data:due,error}=await sb.from("zalo_reminders").select("*").eq("status","pending").lte("next_remind_at",new Date().toISOString()).order("next_remind_at").limit(50);
   if(error||!due?.length) return error?[{reminderError:String(error.message||error)}]:[];
+  const settings=await getBotSettings(sb);
+  let blocked:string[]=[]; try{ blocked=JSON.parse((await getSecret(sb,"zalo_blocked"))||"[]"); }catch{}
   const results:any[]=[];
   for(const r of due){
-    // Claim truoc: day lich tiep theo 08:45 ngay mai, chong gui trung 2 luot cron.
-    const tomorrow=new Date(Date.now()+86400000); const tv=new Date(tomorrow.getTime()+7*3600000);
-    const next=vnWallToUtc(tv.getUTCFullYear(),tv.getUTCMonth()+1,tv.getUTCDate(),8,45);
-    const {data:claimed}=await sb.from("zalo_reminders").update({next_remind_at:next.toISOString()}).eq("id",r.id).eq("status","pending").eq("next_remind_at",r.next_remind_at).select("id");
+    // Claim lease ngan 5 phut chong gui trung, khong day lich ca ngay:
+    // gui loi/crash thi 5 phut sau cron khac nhac lai duoc.
+    const lease=new Date(Date.now()+5*60000);
+    const {data:claimed}=await sb.from("zalo_reminders").update({next_remind_at:lease.toISOString()}).eq("id",r.id).eq("status","pending").eq("next_remind_at",r.next_remind_at).select("id");
     if(!claimed?.length) continue;
+    // Kiem tra lai quyen luc gui: bi bo tick / bi block thi dung nhac.
+    if(!(settings.reminderUsers||[]).map(String).includes(String(r.assignee_id))||blocked.includes(String(r.assignee_id))){
+      await sb.from("zalo_reminders").update({status:"cancelled",last_error:"assignee removed from reminderUsers or blocked"}).eq("id",r.id).eq("status","pending");
+      if(r.group_chat_id) try{ await sendZalo(token,String(r.group_chat_id),`Bot dừng nhắc việc [${r.code}] cho ${r.assignee_name||"người nhận"} vì người này không còn trong danh sách nhắc việc hoặc đã bị block.`); }catch{}
+      results.push({reminder:r.code,cancelled:true}); continue;
+    }
     const text=`Nhắc việc [${r.code}]${r.assigner_name?` từ ${r.assigner_name}`:""}:\n${r.task}${r.link?`\n${r.link}`:""}\nXong việc này thì nhắn lại bot: xong ${r.code}\nChưa xong bot sẽ nhắc lại 08:45 sáng mai.`;
     try{ await sendZalo(token,String(r.assignee_id),text);
-      await sb.from("zalo_reminders").update({sent_count:(Number(r.sent_count)||0)+1,last_sent_at:new Date().toISOString(),last_error:null}).eq("id",r.id);
+      // Nhac lai 08:45 ke tiep: gui truoc 08:45 hom nay thi nhac lai
+      // 08:45 hom nay, tu 08:45 tro di thi sang mai.
+      const next=next0845(new Date());
+      await sb.from("zalo_reminders").update({next_remind_at:next.toISOString(),sent_count:(Number(r.sent_count)||0)+1,error_count:0,last_sent_at:new Date().toISOString(),last_error:null}).eq("id",r.id).eq("status","pending");
       results.push({reminder:r.code,sent:true});
-    }catch(e){ await sb.from("zalo_reminders").update({next_remind_at:new Date(Date.now()+15*60000).toISOString(),last_error:String((e as Error).message||e)}).eq("id",r.id);
-      results.push({reminder:r.code,error:String((e as Error).message||e)}); }
+    }catch(e){
+      const errCount=(Number(r.error_count)||0)+1; const errMsg=String((e as Error).message||e);
+      if(errCount>=5){
+        await sb.from("zalo_reminders").update({status:"failed",error_count:errCount,last_error:errMsg}).eq("id",r.id).eq("status","pending");
+        if(r.group_chat_id) try{ await sendZalo(token,String(r.group_chat_id),`Bot không nhắn riêng được cho ${r.assignee_name||"người nhận"} việc [${r.code}] sau 5 lần thử nên dừng nhắc. Người nhận cần nhắn riêng bot một lần trước để bot gửi được.`); }catch{}
+        results.push({reminder:r.code,failed:true,error:errMsg});
+      }else{
+        await sb.from("zalo_reminders").update({next_remind_at:new Date(Date.now()+15*60000).toISOString(),error_count:errCount,last_error:errMsg}).eq("id",r.id).eq("status","pending");
+        if(errCount===1&&r.group_chat_id) try{ await sendZalo(token,String(r.group_chat_id),`Bot chưa nhắn riêng được cho ${r.assignee_name||"người nhận"} việc [${r.code}], sẽ thử lại. Người nhận nhắn riêng bot một lần để bot gửi được nhé.`); }catch{}
+        results.push({reminder:r.code,error:errMsg,errorCount:errCount});
+      }
+    }
   }
   return results;
 }
@@ -1017,7 +1055,7 @@ serve(async (req) => {
         const asker = address ? `${address} ơi, ` : "";
         const reply = (t: string) => sendZalo(token, String(chat.id), asker + (asker ? t.charAt(0).toLowerCase() + t.slice(1) : t));
         const fromId = String(msg.from?.id || "");
-        const knownCmds = ["check","checkhang","kiemtra","help","baocao","thieuhang","block","unblock","toilachu","checkdoanhso","xacnhan","huy","khongnhac","nhaclai","t","bbbg","inshopee","intiktok","lichsu","setting"];
+        const knownCmds = ["check","checkhang","kiemtra","help","baocao","thieuhang","block","unblock","toilachu","checkdoanhso","xacnhan","huy","khongnhac","nhaclai","t","bbbg","inshopee","intiktok","lichsu","setting","huynhac"];
         if (fromId && askerName) {
           try {
             const users = JSON.parse((await getSecret(sb, "zalo_users")) || "{}");
@@ -1032,17 +1070,32 @@ serve(async (req) => {
           // --- Nhac viec rieng ---
           let reminderHandled=false;
           if(chat.chat_type!=="GROUP" && cmdIdx<0){
-            const doneM=text.match(/\b(?:xong|done|hoan thanh|hoàn thành)\s*(NV\d+)?/i) || text.match(/^\s*(NV\d+)\s*$/i);
-            if(doneM){
+            const normDone=normText(text);
+            const negated=/\b(chua|khong|chang|chua he|not yet)\b[^.]{0,20}\b(xong|done|hoan thanh)\b/.test(normDone)||/\b(xong|done)\b[^.]{0,10}\b(chua|dau)\b/.test(normDone);
+            const codes=[...new Set([...text.matchAll(/\bNV\d+\b/gi)].map((x:any)=>String(x[0]).toUpperCase()))];
+            const doneWord=/\b(xong|done|hoan thanh|hoàn thành)\b/i.test(text)||/^\s*(NV\d+[\s,]*)+$/i.test(text);
+            if(doneWord||codes.length){
               const {data:pend}=await sb.from("zalo_reminders").select("*").eq("assignee_id",fromId).eq("status","pending").order("created_at");
-              const list=pend||[]; const code=String(doneM[1]||"").toUpperCase();
-              if(list.length||code){
+              const list=pend||[];
+              if(list.length||codes.length){
                 reminderHandled=true;
                 if(fromId&&blockedList.includes(fromId)) await reply("Bạn đã bị block");
-                else if(code){ const item=list.find((x:any)=>String(x.code).toUpperCase()===code);
-                  if(!item) await reply(`Không thấy việc ${code} đang chờ của bạn`);
-                  else { await sb.from("zalo_reminders").update({status:"done",done_at:new Date().toISOString()}).eq("id",item.id); await reply(`Đã ghi nhận xong việc ${code}, bot không nhắc nữa`); } }
-                else if(list.length===1){ await sb.from("zalo_reminders").update({status:"done",done_at:new Date().toISOString()}).eq("id",list[0].id); await reply(`Đã ghi nhận xong việc ${list[0].code}, bot không nhắc nữa`); }
+                else if(negated) await reply(`Đã ghi nhận bạn chưa xong, bot vẫn nhắc tiếp nhé${list.length?`:\n`+list.map((x:any)=>`- ${x.code}: ${String(x.task).slice(0,100)}`).join("\n"):""}`);
+                else if(codes.length){
+                  const doneCodes:string[]=[],missing:string[]=[];
+                  for(const code of codes){ const item=list.find((x:any)=>String(x.code).toUpperCase()===code);
+                    if(!item){missing.push(code);continue;}
+                    const {data:upd}=await sb.from("zalo_reminders").update({status:"done",done_at:new Date().toISOString()}).eq("id",item.id).eq("status","pending").select("id");
+                    if(upd?.length){ doneCodes.push(code);
+                      if(item.assigner_id&&String(item.assigner_id)!==fromId) try{ await sendZalo(token,String(item.assigner_id),`${askerName||item.assignee_name||"Người nhận"} đã báo xong việc [${code}]: ${String(item.task).slice(0,200)}`); }catch{}
+                    } else missing.push(code);
+                  }
+                  await reply([doneCodes.length?`Đã ghi nhận xong việc ${doneCodes.join(", ")}, bot không nhắc nữa`:"",missing.length?`Không thấy việc ${missing.join(", ")} đang chờ của bạn`:""].filter(Boolean).join("\n"));
+                }
+                else if(list.length===1){ const item=list[0];
+                  const {data:upd}=await sb.from("zalo_reminders").update({status:"done",done_at:new Date().toISOString()}).eq("id",item.id).eq("status","pending").select("id");
+                  if(upd?.length&&item.assigner_id&&String(item.assigner_id)!==fromId) try{ await sendZalo(token,String(item.assigner_id),`${askerName||item.assignee_name||"Người nhận"} đã báo xong việc [${item.code}]: ${String(item.task).slice(0,200)}`); }catch{}
+                  await reply(`Đã ghi nhận xong việc ${item.code}, bot không nhắc nữa`); }
                 else await reply(`Bạn đang có ${list.length} việc chờ, nhắn xong kèm mã từng việc nhé:\n`+list.map((x:any)=>`- ${x.code}: ${String(x.task).slice(0,100)}`).join("\n"));
               }
             }
@@ -1068,10 +1121,12 @@ serve(async (req) => {
                 await reply(`${targetName?targetName+" ":"Người này "}không được thêm vào danh sách nhắc việc, nên bot không lên lịch nhắc riêng được. Thêm người này trong Admin > Cài đặt Bot > Người được nhắc riêng nhé`);
               } else {
                 const link=(text.match(/https?:\/\/[^\s]+/)||[""])[0];
-                let task=text.replace(/@Bot WMS Announcement/gi,"").replace(targetName?"@"+targetName:"","").replace(/\s+/g," ").trim();
+                let task=text.replace(/@Bot WMS Announcement/gi,"").replace(targetName?"@"+targetName:"","")
+                  .replace(botSettings.fixedNames?.[targetId]?"@"+botSettings.fixedNames[targetId]:"","")
+                  .replace(targetName?"@"+String(targetName).trim().split(/\s+/).pop():"","").replace(/\s+/g," ").trim();
                 if(link) task=task.replace(link,"").replace(/\s+/g," ").trim();
                 if(!task) task=link||"Việc được giao trong nhóm";
-                const when=parseReminderTime(text);
+                const when=parseReminderTime(task);
                 const seq=Number(await getSecret(sb,"zalo_reminder_seq")||"100")+1; await setSecret(sb,"zalo_reminder_seq",String(seq));
                 const code="NV"+seq;
                 const {error:insErr}=await sb.from("zalo_reminders").insert({code,assignee_id:String(targetId),assignee_name:targetName||usersMap[targetId]||"",assigner_id:fromId,assigner_name:askerName,group_chat_id:String(chat.id),task,link:link||null,remind_at:when.toISOString(),next_remind_at:when.toISOString()});
@@ -1452,6 +1507,20 @@ serve(async (req) => {
                 await reply(`Doanh thu T${month}/${year} của ${emp} là ${total.toLocaleString("vi-VN")} đ từ ${mine.length} đơn`);
               }
             }
+          } else if (!isBlocked && cmd === "huynhac") {
+            const codes=[...new Set(parts.slice(1).map((x:string)=>String(x).toUpperCase()))];
+            const ownerIdH=await getSecret(sb,"zalo_owner_id");
+            const msgs:string[]=[];
+            for(const code of codes){
+              const {data:item}=await sb.from("zalo_reminders").select("*").eq("code",code).eq("status","pending").maybeSingle();
+              if(!item){ msgs.push(`Không thấy việc ${code} đang chờ`); continue; }
+              if(String(item.assigner_id||"")!==fromId&&String(ownerIdH||"")!==fromId){ msgs.push(`Việc ${code} chỉ người giao việc hoặc chủ bot mới hủy nhắc được`); continue; }
+              const {data:upd}=await sb.from("zalo_reminders").update({status:"cancelled",last_error:"cancelled by assigner/owner"}).eq("id",item.id).eq("status","pending").select("id");
+              if(upd?.length){ msgs.push(`Đã hủy nhắc việc ${code}`);
+                if(item.assignee_id&&String(item.assignee_id)!==fromId) try{ await sendZalo(token,String(item.assignee_id),`Việc [${code}] đã được hủy nhắc: ${String(item.task).slice(0,200)}`); }catch{}
+              } else msgs.push(`Việc ${code} không còn đang chờ`);
+            }
+            await reply(msgs.join("\n"));
           } else if (!isBlocked && cmd === "help") {
             await reply([
               "Các lệnh của bot (nhắc tên bot rồi gõ lệnh):",
@@ -1461,7 +1530,7 @@ serve(async (req) => {
               "kiemtra [ĐVVC] [ngày] - đếm đơn đủ hàng để in",
               "inshopee/intiktok [giới hạn] [ĐVVC] [ngày] [email] - xem trước rồi xacnhan để in (chủ bot/người được cấp quyền)",
               "lichsu - 20 lệnh in gần nhất (chủ bot/người được cấp quyền)",
-              "Tag bot + tag người được nhắc riêng kèm nội dung việc - bot lên lịch nhắn riêng nhắc việc; xong việc nhắn riêng bot: xong <mã việc>",
+              "Tag bot + tag người được nhắc riêng kèm nội dung việc - bot lên lịch nhắn riêng nhắc việc; xong việc nhắn riêng bot: xong <mã việc>; huynhac <mã việc> - hủy nhắc (người giao việc/chủ bot)",
               "setting - liệt kê email máy in, gõ số để chọn; setting <email> - đặt email mới (chủ bot/người được cấp quyền)",
               "bbbg <mã biên bản> - tra đơn thuộc biên bản bàn giao, vd bbbg 6809",
               "huy <mã đơn> - chuẩn bị hủy đơn rồi xacnhan (chủ bot/người được cấp quyền)",
