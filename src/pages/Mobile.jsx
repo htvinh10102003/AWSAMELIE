@@ -1549,6 +1549,7 @@ export default function Mobile() {
                                         <div className="flex flex-wrap gap-2">
                                             <span className={`px-3 py-1.5 rounded-lg text-xs font-bold ${botStatus.geminiConfigured ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-amber-50 text-amber-700 border border-amber-200'}`}>Gemini: {botStatus.geminiConfigured ? 'đã cài khóa' : 'chưa cài khóa'}</span>
                                             <span className={`px-3 py-1.5 rounded-lg text-xs font-bold ${botStatus.groqConfigured ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-amber-50 text-amber-700 border border-amber-200'}`}>Groq: {botStatus.groqConfigured ? 'đã cài khóa' : 'chưa cài khóa'}</span>
+                                            <span className={`px-3 py-1.5 rounded-lg text-xs font-bold ${botStatus.deepseekConfigured ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-amber-50 text-amber-700 border border-amber-200'}`}>DeepSeek Flash: {botStatus.deepseekConfigured ? 'đã cài khóa' : 'chưa cài khóa'}</span>
                                         </div>
                                         {hasPermission(user, 'bot.ai_config') && (
                                             <>

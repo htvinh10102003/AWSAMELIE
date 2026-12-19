@@ -277,6 +277,7 @@ export default function Admin() {
   const [zaloToken, setZaloToken] = useState('');
   const [geminiKey, setGeminiKey] = useState('');
   const [groqKey, setGroqKey] = useState('');
+  const [deepseekKey, setDeepseekKey] = useState('');
   // Nhận diện ảnh sản phẩm: URL project Supabase riêng lưu trong botCfg,
   // service_role key chỉ giữ tạm ở state này rồi gửi lên server lưu bí mật,
   // không bao giờ lưu vào botCfg/trình duyệt.
@@ -2611,7 +2612,8 @@ export default function Admin() {
                 <div className="flex flex-col sm:flex-row gap-2 max-w-3xl mt-2">
                   <input type="password" value={geminiKey} onChange={(e) => setGeminiKey(e.target.value)} placeholder={zaloStatus?.geminiConfigured ? 'Đã cài khóa Gemini, dán để thay' : 'Dán khóa Gemini API vào đây'} className="flex-1 px-3 py-2.5 border border-slate-300 rounded-xl outline-none focus:border-slate-900 bg-white text-slate-900 text-sm" />
                   <input type="password" value={groqKey} onChange={(e) => setGroqKey(e.target.value)} placeholder={zaloStatus?.groqConfigured ? 'Đã cài khóa Groq, dán để thay' : 'Dán khóa Groq API dự phòng'} className="flex-1 px-3 py-2.5 border border-slate-300 rounded-xl outline-none focus:border-slate-900 bg-white text-slate-900 text-sm" />
-                  <button onClick={async () => { setZaloBusy(true); try { const { data, error } = await supabase.functions.invoke('zalo-notify', { body: { action: 'save_ai_keys', geminiKey: geminiKey.trim(), groqKey: groqKey.trim() } }); if (error) throw error; setGeminiKey(''); setGroqKey(''); setZaloMsg(data?.message || 'Đã lưu khóa AI.'); loadZaloStatus(); } catch (err) { setZaloMsg('Lỗi: ' + (err.message || err)); } finally { setZaloBusy(false); } }} disabled={zaloBusy} className="px-4 py-2.5 bg-slate-900 text-white text-sm font-bold rounded-xl hover:bg-slate-800 disabled:opacity-50">Lưu khóa AI</button>
+                  <input type="password" value={deepseekKey} onChange={(e) => setDeepseekKey(e.target.value)} placeholder={zaloStatus?.deepseekConfigured ? 'Đã cài khóa DeepSeek Flash, dán để thay' : 'Dán khóa DeepSeek API (bản Flash rẻ)'} className="flex-1 px-3 py-2.5 border border-slate-300 rounded-xl outline-none focus:border-slate-900 bg-white text-slate-900 text-sm" />
+                  <button onClick={async () => { setZaloBusy(true); try { const { data, error } = await supabase.functions.invoke('zalo-notify', { body: { action: 'save_ai_keys', geminiKey: geminiKey.trim(), groqKey: groqKey.trim(), deepseekKey: deepseekKey.trim() } }); if (error) throw error; setGeminiKey(''); setGroqKey(''); setDeepseekKey(''); setZaloMsg(data?.message || 'Đã lưu khóa AI.'); loadZaloStatus(); } catch (err) { setZaloMsg('Lỗi: ' + (err.message || err)); } finally { setZaloBusy(false); } }} disabled={zaloBusy} className="px-4 py-2.5 bg-slate-900 text-white text-sm font-bold rounded-xl hover:bg-slate-800 disabled:opacity-50">Lưu khóa AI</button>
                 </div>
                 <div className="flex flex-wrap items-center gap-2 max-w-3xl mt-2">
                   <span className="text-sm font-bold text-slate-700">Chế độ chửi của trợ lý AI:</span>
@@ -2636,13 +2638,13 @@ export default function Admin() {
                   <div>
                     <div className="text-sm font-bold text-slate-700 mb-2">Thứ tự ưu tiên model AI (hết hạn mức tự chuyển model sau):</div>
                     <div className="space-y-1.5">
-                      {(botCfg?.modelOrder || []).filter((m) => ['gemini','groq'].includes(m)).map((m, i) => (
+                      {[...new Set([...(botCfg?.modelOrder || []), 'gemini','groq','deepseek'])].filter((m) => ['gemini','groq','deepseek'].includes(m)).map((m, i, arr) => (
                         <div key={m} className="flex items-center gap-2 text-sm">
                           <span className="w-6 font-bold text-slate-500">{i + 1}.</span>
-                          <span className="font-bold text-slate-800 capitalize w-28">{m}</span>
+                          <span className="font-bold text-slate-800 w-28">{{ gemini: 'Gemini', groq: 'Groq', deepseek: 'DeepSeek Flash' }[m] || m}</span>
                           <span className="text-xs text-slate-500">{zaloStatus?.[m + 'Configured'] ? 'Đã cài khóa' : 'Chưa cài khóa'}</span>
-                          <button disabled={zaloBusy || i === 0} onClick={() => { const o = [...botCfg.modelOrder]; [o[i-1], o[i]] = [o[i], o[i-1]]; saveBotCfg({ modelOrder: o }); }} className="px-2 py-1 border border-slate-300 rounded-lg bg-white disabled:opacity-40">Lên</button>
-                          <button disabled={zaloBusy || i === botCfg.modelOrder.length - 1} onClick={() => { const o = [...botCfg.modelOrder]; [o[i+1], o[i]] = [o[i], o[i+1]]; saveBotCfg({ modelOrder: o }); }} className="px-2 py-1 border border-slate-300 rounded-lg bg-white disabled:opacity-40">Xuống</button>
+                          <button disabled={zaloBusy || i === 0} onClick={() => { const o = [...arr]; [o[i-1], o[i]] = [o[i], o[i-1]]; saveBotCfg({ modelOrder: o }); }} className="px-2 py-1 border border-slate-300 rounded-lg bg-white disabled:opacity-40">Lên</button>
+                          <button disabled={zaloBusy || i === arr.length - 1} onClick={() => { const o = [...arr]; [o[i+1], o[i]] = [o[i], o[i+1]]; saveBotCfg({ modelOrder: o }); }} className="px-2 py-1 border border-slate-300 rounded-lg bg-white disabled:opacity-40">Xuống</button>
                         </div>
                       ))}
                     </div>
