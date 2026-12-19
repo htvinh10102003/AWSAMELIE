@@ -9,7 +9,7 @@ import {
   Users, UserPlus, UserX, Eye, EyeOff, KeyRound, Pencil, X, Zap, Lock, RefreshCcw, User, ShieldAlert,
   Database, HardDrive, Trash2, AlertTriangle, Info, Copy, Check, ExternalLink,
   BellRing, Megaphone, MonitorPlay, Ban, History, LogOut, Printer, PartyPopper, TreePine,
-  Truck, Webhook
+  Truck, Webhook, ChevronDown, ChevronRight
 } from 'lucide-react';
 import { shortDeviceName } from '../lib/presence';
 import { LockedButton } from '../components/ui';
@@ -284,6 +284,8 @@ export default function Admin() {
   const [imageDbBusy, setImageDbBusy] = useState(false);
   const [imageDbStatus, setImageDbStatus] = useState('');
   const [botCfg, setBotCfg] = useState(null);
+  const [openCaseIds, setOpenCaseIds] = useState(() => new Set());
+  const toggleCaseOpen = (id) => setOpenCaseIds(prev => { const n = new Set(prev); n.has(id) ? n.delete(id) : n.add(id); return n; });
   const [zaloStatus, setZaloStatus] = useState(null);
   const [zaloMsg, setZaloMsg] = useState('');
   const [zaloBusy, setZaloBusy] = useState(false);
@@ -2657,18 +2659,26 @@ export default function Admin() {
                       {(botCfg?.caseMemory || []).map((c, i) => (
                         <div key={c.id || i} className="border border-slate-200 rounded-xl p-3 bg-slate-50 space-y-2">
                           <div className="flex items-center gap-2">
-                            <input type="checkbox" className="accent-emerald-600" checked={c.on !== false} onChange={(e) => { const arr=[...(botCfg.caseMemory||[])]; arr[i]={...arr[i],on:e.target.checked}; setBotCfg({...botCfg,caseMemory:arr}); }} />
-                            <span className="text-xs font-bold text-slate-600 flex-1">{c.on !== false ? 'Đang dùng' : 'Đã tắt'} · ~{Math.ceil(((c.q||'').length+(c.a||'').length)/4)} token khi khớp</span>
-                            <button disabled={zaloBusy} onClick={() => saveBotCfg({ caseMemory: (botCfg.caseMemory||[]).filter((_,j)=>j!==i) }, 'Đã xóa case.')} className="px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white text-xs font-bold text-slate-600 disabled:opacity-50">Xóa</button>
+                            <input type="checkbox" className="accent-emerald-600 shrink-0" checked={c.on !== false} onChange={(e) => { const arr=[...(botCfg.caseMemory||[])]; arr[i]={...arr[i],on:e.target.checked}; setBotCfg({...botCfg,caseMemory:arr}); }} title="Bật/tắt case" />
+                            <button type="button" onClick={() => toggleCaseOpen(c.id || i)} aria-expanded={openCaseIds.has(c.id || i)} className="flex-1 min-w-0 flex items-center gap-2 text-left px-1 py-1 rounded-lg hover:bg-white">
+                              {openCaseIds.has(c.id || i) ? <ChevronDown size={16} className="shrink-0 text-slate-500" /> : <ChevronRight size={16} className="shrink-0 text-slate-500" />}
+                              <span className="min-w-0">
+                                <span className="block text-sm font-bold text-slate-800 truncate">{c.q || c.k || 'Case mới chưa viết'}</span>
+                                <span className="block text-xs text-slate-500 truncate">{c.on !== false ? 'Đang dùng' : 'Đã tắt'} · ~{Math.ceil(((c.q||'').length+(c.a||'').length)/4)} token khi khớp{c.k ? ' · ' + c.k : ''}</span>
+                              </span>
+                            </button>
+                            <button disabled={zaloBusy} onClick={() => saveBotCfg({ caseMemory: (botCfg.caseMemory||[]).filter((_,j)=>j!==i) }, 'Đã xóa case.')} className="px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white text-xs font-bold text-slate-600 disabled:opacity-50 shrink-0">Xóa</button>
                           </div>
+                          {openCaseIds.has(c.id || i) && (<>
                           <input value={c.k || ''} maxLength={120} placeholder="Từ khóa cách nhau dấu phẩy, vd đóng gói, đã chuyển" onChange={(e)=>{const arr=[...(botCfg.caseMemory||[])];arr[i]={...arr[i],k:e.target.value};setBotCfg({...botCfg,caseMemory:arr});}} className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white text-slate-900 text-sm" />
                           <input value={c.q || ''} maxLength={160} placeholder="Tình huống mẫu, viết ngắn" onChange={(e)=>{const arr=[...(botCfg.caseMemory||[])];arr[i]={...arr[i],q:e.target.value};setBotCfg({...botCfg,caseMemory:arr});}} className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white text-slate-900 text-sm" />
                           <textarea value={c.a || ''} maxLength={240} rows={2} placeholder="Cách hiểu/tra/trả lời đúng, viết ngắn nhất" onChange={(e)=>{const arr=[...(botCfg.caseMemory||[])];arr[i]={...arr[i],a:e.target.value};setBotCfg({...botCfg,caseMemory:arr});}} className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white text-slate-900 text-sm" />
+                          </>)}
                         </div>
                       ))}
                     </div>
                     <div className="flex gap-2 mt-2">
-                      <button disabled={zaloBusy || !botCfg} onClick={() => setBotCfg({ ...botCfg, caseMemory: [...(botCfg?.caseMemory || []), { id: 'case-' + Date.now(), k: '', q: '', a: '', on: true }] })} className="px-4 py-2.5 bg-white border border-slate-300 text-slate-700 text-sm font-bold rounded-xl disabled:opacity-50">Thêm case</button>
+                      <button disabled={zaloBusy || !botCfg} onClick={() => { const id = 'case-' + Date.now(); setOpenCaseIds(prev => new Set(prev).add(id)); setBotCfg({ ...botCfg, caseMemory: [...(botCfg?.caseMemory || []), { id, k: '', q: '', a: '', on: true }] }); }} className="px-4 py-2.5 bg-white border border-slate-300 text-slate-700 text-sm font-bold rounded-xl disabled:opacity-50">Thêm case</button>
                       <button disabled={zaloBusy || !botCfg} onClick={() => saveBotCfg({}, 'Đã lưu bộ nhớ case.')} className="px-4 py-2.5 bg-slate-900 text-white text-sm font-bold rounded-xl disabled:opacity-50">Lưu bộ nhớ case</button>
                     </div>
                   </div>

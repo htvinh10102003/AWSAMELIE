@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react';
+import { ChevronDown, ChevronRight } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 
 // Cai dat bao cao bot Zalo: moi bao cao co gio/ngay/nhom/chi so/form rieng.
@@ -14,6 +15,8 @@ export default function ReportSettings() {
   const [selected, setSelected] = useState([]);
   const [pending, setPending] = useState(null);
   const [previews, setPreviews] = useState({});
+  const [openIds, setOpenIds] = useState(() => new Set());
+  const toggleOpen = (id) => setOpenIds(prev => { const n = new Set(prev); n.has(id) ? n.delete(id) : n.add(id); return n; });
 
   const call = async (body) => {
     const { data, error } = await supabase.functions.invoke('zalo-notify', { body });
@@ -38,13 +41,13 @@ export default function ReportSettings() {
     finally { setBusy(false); }
   };
   const save = () => run(() => call({ action: 'reports_save', reports }), 'Đã lưu cài đặt báo cáo.');
-  const addReport = () => setReports(rs => [...rs, {
-    id: 'bc-' + Date.now().toString(36), name: 'Báo cáo mới', enabled: false,
+  const addReport = () => { const id = 'bc-' + Date.now().toString(36); setOpenIds(prev => new Set(prev).add(id)); setReports(rs => [...rs, {
+    id, name: 'Báo cáo mới', enabled: false,
     times: ['09:00'], days: [1,2,3,4,5,6,7], groupChatId: '', groupName: '',
     metrics: [{ key: 'printed_today', source: 'current' }],
     template: '{ten_bao_cao} {ngay} lúc {gio}\n- Đã in hôm nay: {da_in}',
     silentWhenEmpty: false, lastRunAt: '', lastRunStatus: '',
-  }]);
+  }]); };
   const toggleMetric = (i, key, on) => {
     const r = reports[i];
     const metrics = on
@@ -81,14 +84,25 @@ export default function ReportSettings() {
       <div className="space-y-4">
         {reports.map((r, i) => (
           <div key={r.id} className="border border-slate-200 rounded-2xl p-4 sm:p-5 bg-slate-50/50">
-            <div className="flex flex-wrap items-center gap-3 mb-3">
+            <div className="flex flex-wrap items-center gap-3">
               <input type="checkbox" className="accent-emerald-600 w-4 h-4" checked={selected.includes(r.id)}
                 onChange={e => setSelected(s => e.target.checked ? [...s, r.id] : s.filter(x => x !== r.id))} title="Chọn để gán nhóm" />
-              <input value={r.name} onChange={e => patch(i, { name: e.target.value })} className="flex-1 min-w-52 px-3 py-2.5 border border-slate-300 rounded-xl bg-white text-sm font-bold text-slate-900 outline-none focus:border-slate-900" />
+              <button type="button" onClick={() => toggleOpen(r.id)} aria-expanded={openIds.has(r.id)} className="flex-1 min-w-52 flex items-center gap-2 text-left px-2 py-2 rounded-xl hover:bg-white">
+                {openIds.has(r.id) ? <ChevronDown size={18} className="shrink-0 text-slate-500" /> : <ChevronRight size={18} className="shrink-0 text-slate-500" />}
+                <span className="min-w-0">
+                  <span className="block text-sm font-bold text-slate-900 truncate">{r.name || 'Báo cáo chưa đặt tên'}</span>
+                  <span className="block text-xs text-slate-500 truncate">{(r.times || []).join(', ') || 'Chưa đặt giờ'} · {(r.days || []).length === 7 ? 'Mọi ngày' : (r.days || []).map(d => DAYS.find(x => x[0] === d)?.[1]).filter(Boolean).join(', ')} · {r.groupChatId ? (r.groupName || 'Nhóm đã gán') : 'Nhóm mặc định'}</span>
+                </span>
+              </button>
               <button disabled={busy} onClick={() => patch(i, { enabled: !r.enabled })} className={`px-4 py-2 text-sm font-bold rounded-xl border ${r.enabled ? 'bg-emerald-600 text-white border-emerald-600' : 'bg-white text-slate-500 border-slate-300'}`}>{r.enabled ? 'Đang bật' : 'Đang tắt'}</button>
               <button disabled={busy} onClick={() => { if (window.confirm(`Xóa báo cáo "${r.name}"? Lịch gửi của báo cáo này dừng ngay sau khi lưu.`)) setReports(rs => rs.filter((_, j) => j !== i)); }} className="px-3 py-2 bg-white border border-red-200 text-red-600 text-sm font-bold rounded-xl">Xóa</button>
             </div>
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            {openIds.has(r.id) && (<>
+            <div className="mt-3 max-w-xl">
+              <div className="text-xs font-bold text-slate-500 mb-1.5">Tên báo cáo</div>
+              <input value={r.name} onChange={e => patch(i, { name: e.target.value })} className="w-full px-3 py-2.5 border border-slate-300 rounded-xl bg-white text-sm font-bold text-slate-900 outline-none focus:border-slate-900" />
+            </div>
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 mt-4">
               <div className="space-y-3">
                 <div>
                   <div className="text-xs font-bold text-slate-500 mb-1.5">Giờ gửi (giờ Việt Nam)</div>
@@ -168,6 +182,7 @@ export default function ReportSettings() {
                 {previews[r.id] && <pre className="whitespace-pre-wrap text-sm bg-white border border-slate-200 rounded-xl p-3 text-slate-800 max-h-72 overflow-auto">{previews[r.id]}</pre>}
               </div>
             </div>
+            </>)}
           </div>
         ))}
       </div>
