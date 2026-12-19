@@ -274,8 +274,6 @@ export default function Admin() {
   const [zaloToken, setZaloToken] = useState('');
   const [geminiKey, setGeminiKey] = useState('');
   const [groqKey, setGroqKey] = useState('');
-  const [cerebrasKey, setCerebrasKey] = useState('');
-  const [openrouterKey, setOpenrouterKey] = useState('');
   const [botCfg, setBotCfg] = useState(null);
   const [zaloStatus, setZaloStatus] = useState(null);
   const [zaloMsg, setZaloMsg] = useState('');
@@ -2558,9 +2556,7 @@ export default function Admin() {
                 <div className="flex flex-col sm:flex-row gap-2 max-w-3xl mt-2">
                   <input type="password" value={geminiKey} onChange={(e) => setGeminiKey(e.target.value)} placeholder={zaloStatus?.geminiConfigured ? 'Đã cài khóa Gemini, dán để thay' : 'Dán khóa Gemini API vào đây'} className="flex-1 px-3 py-2.5 border border-slate-300 rounded-xl outline-none focus:border-slate-900 bg-white text-slate-900 text-sm" />
                   <input type="password" value={groqKey} onChange={(e) => setGroqKey(e.target.value)} placeholder={zaloStatus?.groqConfigured ? 'Đã cài khóa Groq, dán để thay' : 'Dán khóa Groq API dự phòng'} className="flex-1 px-3 py-2.5 border border-slate-300 rounded-xl outline-none focus:border-slate-900 bg-white text-slate-900 text-sm" />
-                  <input type="password" value={cerebrasKey} onChange={(e) => setCerebrasKey(e.target.value)} placeholder={zaloStatus?.cerebrasConfigured ? 'Đã cài khóa Cerebras, dán để thay' : 'Dán khóa Cerebras API'} className="flex-1 px-3 py-2.5 border border-slate-300 rounded-xl outline-none focus:border-slate-900 bg-white text-slate-900 text-sm" />
-                  <input type="password" value={openrouterKey} onChange={(e) => setOpenrouterKey(e.target.value)} placeholder={zaloStatus?.openrouterConfigured ? 'Đã cài khóa OpenRouter, dán để thay' : 'Dán khóa OpenRouter API'} className="flex-1 px-3 py-2.5 border border-slate-300 rounded-xl outline-none focus:border-slate-900 bg-white text-slate-900 text-sm" />
-                  <button onClick={async () => { setZaloBusy(true); try { const { data, error } = await supabase.functions.invoke('zalo-notify', { body: { action: 'save_ai_keys', geminiKey: geminiKey.trim(), groqKey: groqKey.trim(), cerebrasKey: cerebrasKey.trim(), openrouterKey: openrouterKey.trim() } }); if (error) throw error; setGeminiKey(''); setGroqKey(''); setCerebrasKey(''); setOpenrouterKey(''); setZaloMsg(data?.message || 'Đã lưu khóa AI.'); loadZaloStatus(); } catch (err) { setZaloMsg('Lỗi: ' + (err.message || err)); } finally { setZaloBusy(false); } }} disabled={zaloBusy} className="px-4 py-2.5 bg-slate-900 text-white text-sm font-bold rounded-xl hover:bg-slate-800 disabled:opacity-50">Lưu khóa AI</button>
+                  <button onClick={async () => { setZaloBusy(true); try { const { data, error } = await supabase.functions.invoke('zalo-notify', { body: { action: 'save_ai_keys', geminiKey: geminiKey.trim(), groqKey: groqKey.trim() } }); if (error) throw error; setGeminiKey(''); setGroqKey(''); setZaloMsg(data?.message || 'Đã lưu khóa AI.'); loadZaloStatus(); } catch (err) { setZaloMsg('Lỗi: ' + (err.message || err)); } finally { setZaloBusy(false); } }} disabled={zaloBusy} className="px-4 py-2.5 bg-slate-900 text-white text-sm font-bold rounded-xl hover:bg-slate-800 disabled:opacity-50">Lưu khóa AI</button>
                 </div>
                 <div className="flex flex-wrap items-center gap-2 max-w-3xl mt-2">
                   <span className="text-sm font-bold text-slate-700">Chế độ chửi của trợ lý AI:</span>
@@ -2585,7 +2581,7 @@ export default function Admin() {
                   <div>
                     <div className="text-sm font-bold text-slate-700 mb-2">Thứ tự ưu tiên model AI (hết hạn mức tự chuyển model sau):</div>
                     <div className="space-y-1.5">
-                      {(botCfg?.modelOrder || []).map((m, i) => (
+                      {(botCfg?.modelOrder || []).filter((m) => ['gemini','groq'].includes(m)).map((m, i) => (
                         <div key={m} className="flex items-center gap-2 text-sm">
                           <span className="w-6 font-bold text-slate-500">{i + 1}.</span>
                           <span className="font-bold text-slate-800 capitalize w-28">{m}</span>
@@ -2665,7 +2661,8 @@ export default function Admin() {
                           <div key={u.id} className="flex items-center gap-2 text-sm font-medium text-slate-700 bg-white border border-slate-200 rounded-lg px-3 py-2">
                             <input type="checkbox" className="accent-emerald-600" checked={(botCfg?.allowedUsers || []).includes(u.id)} onChange={(e) => { const cur = botCfg?.allowedUsers || []; saveBotCfg({ allowedUsers: e.target.checked ? [...cur, u.id] : cur.filter((x) => x !== u.id) }); }} />
                             <span className="flex-1">{u.name || '(chưa có tên)'} <span className="text-xs text-slate-400">ID {u.id}</span></span>
-                            <input value={botCfg?.xungHo?.[u.id] || ''} placeholder="Danh xưng, vd anh Vinh" onChange={(e) => setBotCfg({ ...botCfg, xungHo: { ...(botCfg?.xungHo || {}), [u.id]: e.target.value } })} onBlur={() => saveBotCfg({}, 'Đã lưu danh xưng.')} className="w-36 px-2 py-1.5 border border-slate-300 rounded-lg outline-none focus:border-slate-900 bg-white text-slate-900 text-xs font-medium" />
+                            <input value={botCfg?.xungHo?.[u.id] || ''} placeholder="Danh xưng, vd Chị" onChange={(e) => setBotCfg({ ...botCfg, xungHo: { ...(botCfg?.xungHo || {}), [u.id]: e.target.value } })} onBlur={() => saveBotCfg({}, 'Đã lưu danh xưng.')} className="w-24 px-2 py-1.5 border border-slate-300 rounded-lg outline-none focus:border-slate-900 bg-white text-slate-900 text-xs font-medium" />
+                            <input value={botCfg?.fixedNames?.[u.id] || ''} placeholder="Tên cứng, vd Thủy" onChange={(e) => setBotCfg({ ...botCfg, fixedNames: { ...(botCfg?.fixedNames || {}), [u.id]: e.target.value } })} onBlur={() => saveBotCfg({}, 'Đã lưu tên cứng.')} className="w-28 px-2 py-1.5 border border-slate-300 rounded-lg outline-none focus:border-slate-900 bg-white text-slate-900 text-xs font-medium" />
                           </div>
                         ))}
                       </div>

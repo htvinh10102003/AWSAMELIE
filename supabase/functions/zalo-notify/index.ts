@@ -11,8 +11,8 @@ const json = (b: unknown, s = 200) => new Response(JSON.stringify(b), { status: 
 const admin = () => createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
 async function getSecret(sb: any, key: string) { const { data } = await sb.from("system_secrets").select("value").eq("key", key).maybeSingle(); return data?.value || ""; }
 async function setSecret(sb: any, key: string, value: string) { const { error } = await sb.from("system_secrets").upsert({ key, value, updated_at: new Date().toISOString() }); if (error) throw error; }
-const BOT_DEFAULTS = { enabled:true, aiEnabled:true, modelOrder:["gemini","groq","cerebras","openrouter"], aiName:"WMS BOT", aiBirth:"16/12/2026", aiOwner:"VinhStudio by Hồ Tá Vinh", aiFunction:"Trợ lý tra cứu kho Amelie/Lunara", aiModelDisplay:"", permReadDb:true, permNhanhEdit:false, permSendOrder:false, allowedUsers:[] as string[], xungHo:{} as Record<string,string>, sheets:[{ name:"Data theo dõi hàng", url:"https://docs.google.com/spreadsheets/d/1qbCQQHRuxOCMYCH1mDbyfCTo9WmJpkeSpyIaMNFZBD0/edit#gid=0", description:"Theo dõi hàng đặt/đã về/chưa về theo mã sản phẩm, tra cứu khi hỏi mã hàng về bao nhiêu, còn thiếu bao nhiêu" }] };
-async function getBotSettings(sb:any){ try{ const raw=await getSecret(sb,"zalo_bot_settings"); return {...BOT_DEFAULTS, ...(raw?JSON.parse(raw):{})}; }catch{ return {...BOT_DEFAULTS}; } }
+const BOT_DEFAULTS = { enabled:true, aiEnabled:true, modelOrder:["gemini","groq"], aiName:"WMS BOT", aiBirth:"16/12/2026", aiOwner:"VinhStudio by Hồ Tá Vinh", aiFunction:"Trợ lý tra cứu kho Amelie/Lunara", aiModelDisplay:"", permReadDb:true, permNhanhEdit:false, permSendOrder:false, allowedUsers:[] as string[], xungHo:{} as Record<string,string>, fixedNames:{} as Record<string,string>, sheets:[{ name:"Data theo dõi hàng", url:"https://docs.google.com/spreadsheets/d/1qbCQQHRuxOCMYCH1mDbyfCTo9WmJpkeSpyIaMNFZBD0/edit#gid=0", description:"Theo dõi hàng đặt/đã về/chưa về theo mã sản phẩm, tra cứu khi hỏi mã hàng về bao nhiêu, còn thiếu bao nhiêu" }] };
+async function getBotSettings(sb:any){ try{ const raw=await getSecret(sb,"zalo_bot_settings"); const st={...BOT_DEFAULTS, ...(raw?JSON.parse(raw):{})}; const mo=(Array.isArray(st.modelOrder)?st.modelOrder:[]).filter((m:string)=>["gemini","groq"].includes(m)); st.modelOrder=mo.length?[...new Set(mo)]:[...BOT_DEFAULTS.modelOrder]; if(!st.fixedNames||typeof st.fixedNames!=="object")st.fixedNames={}; return st; }catch{ return {...BOT_DEFAULTS}; } }
 
 // mention-guard:start
 // Zalo's documented webhook message has no mentions/reply fields (only
@@ -206,8 +206,6 @@ async function aiChat(sb: any, system: string, user: string): Promise<string> {
       } else {
         const conf: Record<string,{url:string,model:string,extra?:any}> = {
           groq:{ url:"https://api.groq.com/openai/v1/chat/completions", model:"openai/gpt-oss-120b", extra:{ reasoning_effort:"low" } },
-          cerebras:{ url:"https://api.cerebras.ai/v1/chat/completions", model:"llama-3.3-70b" },
-          openrouter:{ url:"https://openrouter.ai/api/v1/chat/completions", model:"meta-llama/llama-3.3-70b-instruct:free" },
         };
         const c = conf[provider]; if (!c) continue;
         const r = await fetch(c.url, { method:"POST", headers:{ "Content-Type":"application/json", Authorization:`Bearer ${key}` }, body: JSON.stringify({ model:c.model, temperature:0.2, max_tokens:2000, ...(c.extra||{}), messages:[{ role:"system", content:system }, { role:"user", content:user }] }) });
@@ -218,7 +216,7 @@ async function aiChat(sb: any, system: string, user: string): Promise<string> {
       errors.push(provider + " " + status);
     } catch { errors.push(provider + " lỗi mạng"); }
   }
-  throw new Error(errors.length ? errors.join(", ") : "Chưa cài khóa AI trong Admin");
+  throw new Error("AI_UNAVAILABLE");
 }
 
 // Phan loai y dinh nhan tin co chua chu "muse": chuyen loi cho Muse hay chi nhac toi Muse
@@ -529,7 +527,7 @@ const METRIC_CATALOG: Record<string,{label:string,vars:string[],threshold?:boole
   thieu_hang:{label:"Thiếu hàng quá X ngày (20 mục nhiều nhất)",vars:["so_thieu_hang","danh_sach_thieu_hang"],threshold:true,list:true},
   packed_waiting_pickup:{label:"Đơn Shopee/TikTok đã đóng gói chờ ship lấy (chỉ gửi khi trên 20)",vars:["so_cho_lay","cho_lay_shopee","cho_lay_tiktok","danh_sach_cho_lay"],list:true},
   size_break:{label:"Cảnh báo gãy size / sắp hết hàng bán chạy 7 ngày",vars:["so_gay_size","danh_sach_gay_size"],list:true},
-  slow_sellers:{label:"20 mã bán ít nhất 7 ngày, gợi ý xả kho",vars:["danh_sach_ban_cham"],list:true},
+  slow_sellers:{label:"30 mã bán ít nhất 30 ngày, gợi ý xả kho",vars:["danh_sach_ban_cham"],list:true},
   muse_pending:{label:"Việc chuyển Muse treo quá 4 giờ",vars:["so_viec_treo","danh_sach_viec_treo"],list:true},
 };
 const seedReports = () => ([
@@ -539,7 +537,7 @@ const seedReports = () => ([
   {id:"tongket",name:"Tổng kết đơn",enabled:true,times:["17:00"],days:[1,2,3,4,5,6,7],groupChatId:"",groupName:"",metrics:[{key:"packed_today",source:"current"},{key:"not_packed",source:"current"},{key:"cancelled_today",source:"current"},{key:"printed_today",source:"current"}],template:"{ten_bao_cao} {ngay} lúc {gio}\n- Đã đóng gói hôm nay: {da_dong_goi}\n- Chưa đóng gói, kho cần trả về: {chua_dong}\n- Bị hủy hôm nay: {da_huy}\n- Đã in hôm nay: {da_in}",silentWhenEmpty:false,lastRunAt:"",lastRunStatus:""},
   {id:"cho_lay_1800",name:"Đơn sàn đã đóng gói chờ ship lấy",enabled:true,times:["18:00"],days:[1,2,3,4,5,6,7],groupChatId:"",groupName:"",metrics:[{key:"packed_waiting_pickup",source:"current"}],template:"{ten_bao_cao} {gio} {ngay}: {so_cho_lay} đơn (Shopee {cho_lay_shopee}, TikTok {cho_lay_tiktok}), ship chưa lấy, kho xử lý giúp\n{danh_sach_cho_lay}",silentWhenEmpty:true,lastRunAt:"",lastRunStatus:""},
   {id:"gay_size_1400",name:"Cảnh báo gãy size, sắp hết hàng bán chạy",enabled:true,times:["14:00"],days:[1,2,3,4,5,6,7],groupChatId:"",groupName:"",metrics:[{key:"size_break",source:"current"}],template:"{ten_bao_cao} {gio} {ngay}\n{danh_sach_gay_size}",silentWhenEmpty:true,lastRunAt:"",lastRunStatus:""},
-  {id:"xa_kho_t7",name:"20 mã bán ít nhất tuần qua, gợi ý sale xả kho",enabled:true,times:["09:00"],days:[6],groupChatId:"",groupName:"",metrics:[{key:"slow_sellers",source:"current"}],template:"{ten_bao_cao} {ngay}\n{danh_sach_ban_cham}\nGợi ý: cân nhắc sale/combo xả kho các mã trên.",silentWhenEmpty:true,lastRunAt:"",lastRunStatus:""},
+  {id:"xa_kho_t7",name:"30 mã bán ít nhất 30 ngày qua, gợi ý sale xả kho",enabled:true,times:["09:00"],days:[6],groupChatId:"",groupName:"",metrics:[{key:"slow_sellers",source:"current"}],template:"{ten_bao_cao} {ngay}\n{danh_sach_ban_cham}\nGợi ý: cân nhắc sale/combo xả kho các mã trên.",silentWhenEmpty:true,lastRunAt:"",lastRunStatus:""},
   {id:"muse_treo",name:"Việc chuyển Muse treo quá 4 giờ",enabled:true,times:["17:00"],days:[1,2,3,4,5,6,7],groupChatId:"",groupName:"",metrics:[{key:"muse_pending",source:"current"}],template:"{ten_bao_cao} {gio} {ngay}\n{danh_sach_viec_treo}",silentWhenEmpty:true,lastRunAt:"",lastRunStatus:""},
 ]);
 async function getReportStore(sb:any){
@@ -550,7 +548,10 @@ async function getReportStore(sb:any){
   // Bo sung bao cao mau moi (18/12) vao store da co, khong ghi de cai dat cu.
   const have=new Set(store.reports.map((r:any)=>String(r.id)));
   const missing=seedReports().filter((r:any)=>!have.has(r.id));
-  if(missing.length){ store.reports.push(...missing); await saveReportStore(sb,store); }
+  let dirty=missing.length>0;
+  if(missing.length) store.reports.push(...missing);
+  for(const r of store.reports){ if(r.id==="xa_kho_t7" && /20 mã|tuần qua/.test(String(r.name||""))){ r.name="30 mã bán ít nhất 30 ngày qua, gợi ý sale xả kho"; dirty=true; } }
+  if(dirty) await saveReportStore(sb,store);
   return store;
 }
 async function saveReportStore(sb:any,store:any){ await setSecret(sb,"zalo_report_settings",JSON.stringify(store)); }
@@ -636,7 +637,7 @@ async function computeMetrics(sb:any, metrics:any[]){
       if(rows.length>20)allEmpty=false; // chi gui khi tren 20
     }
     else if(m.key==="size_break"||m.key==="slow_sellers"){
-      const since=new Date(Date.now()-7*86400000).toISOString();
+      const since=new Date(Date.now()-(m.key==="slow_sellers"?30:7)*86400000).toISOString();
       const ords=await fetchAll(sb,"orders","id,status",(q:any)=>q.gte("created_at",since));
       const valid=new Set(ords.filter((o:any)=>![58,63,64].includes(Number(o.status))).map((o:any)=>String(o.id)));
       const sold=new Map<string,number>(); const soldName=new Map<string,string>();
@@ -654,10 +655,13 @@ async function computeMetrics(sb:any, metrics:any[]){
         // Gom theo ma goc (bo mau/size cuoi), ban it nhat ma con ton.
         const baseOf=(n:string)=>{ const parts=n.split(" - "); return parts.length>=2?parts.slice(0,-1).join(" - ").trim():n; };
         const agg=new Map<string,{sold:number,stock:number}>();
-        inv.forEach((r:any)=>{ const n=String(r.product_name||"").trim(); if(!n||/lunara/i.test(String(r.brand||"")))return; const b=baseOf(n); const c=agg.get(b)||{sold:0,stock:0}; c.stock+=Number(r.on_hand)||0; agg.set(b,c); });
+        // Chi san pham thoi trang dang "THYRA 747 - Xanh baby": ten ma co chu + so roi mau.
+        // Bo nguyen vat lieu/phu kien (tag giay, thanks card, hop, giay nen, tui, vo goi, giay in...).
+        const isFashion=(b:string)=>/^[A-Za-z][A-Za-z ]*\d+\s+-\s+\S/.test(b)&&!/lunara|amelie/i.test(b);
+        inv.forEach((r:any)=>{ const n=String(r.product_name||"").trim(); if(!n||/lunara/i.test(String(r.brand||"")))return; const b=baseOf(n); if(!isFashion(b))return; const c=agg.get(b)||{sold:0,stock:0}; c.stock+=Number(r.on_hand)||0; agg.set(b,c); });
         sold.forEach((q,n)=>{ const b=baseOf(n); const c=agg.get(b); if(c)c.sold+=q; });
-        const slow=[...agg.entries()].filter(([,v])=>v.stock>0).sort((a,b)=>a[1].sold-b[1].sold||b[1].stock-a[1].stock).slice(0,20);
-        vars.danh_sach_ban_cham=slow.length?slow.map(([n,v],i)=>`${i+1}. ${n}: bán ${v.sold}/7 ngày, tồn ${v.stock}`).join("\n"):"Không có dữ liệu.";
+        const slow=[...agg.entries()].filter(([,v])=>v.stock>0).sort((a,b)=>a[1].sold-b[1].sold||b[1].stock-a[1].stock).slice(0,30);
+        vars.danh_sach_ban_cham=slow.length?slow.map(([n,v],i)=>`${i+1}. ${n}: bán ${v.sold}/30 ngày, tồn ${v.stock}`).join("\n"):"Không có dữ liệu.";
         if(slow.length)allEmpty=false;
       }
     }
@@ -830,8 +834,9 @@ serve(async (req) => {
         const museCandidate = !!museMatch && (cmdIdx < 0 || hardCmdCharIdx > (museMatch.index ?? 0));
         const askerName = String(msg.from?.display_name || "").trim();
         const xungHo = String(botSettings.xungHo?.[String(msg.from?.id || "")] || "").trim();
-        const shortName = askerName.split(/\s+/).pop() || askerName;
-        const address = xungHo ? (normText(xungHo).includes(normText(shortName)) ? xungHo : `${xungHo} ${shortName}`) : askerName;
+        const fixedName = String(botSettings.fixedNames?.[String(msg.from?.id || "")] || "").trim();
+        const shortName = fixedName || askerName.split(/\s+/).pop() || askerName;
+        const address = xungHo ? (normText(xungHo).includes(normText(shortName)) ? xungHo : `${xungHo} ${shortName}`) : (fixedName || askerName);
         const asker = address ? `${address} ơi, ` : "";
         const reply = (t: string) => sendZalo(token, String(chat.id), asker + (asker ? t.charAt(0).toLowerCase() + t.slice(1) : t));
         const fromId = String(msg.from?.id || "");
@@ -1177,7 +1182,7 @@ serve(async (req) => {
               await reply(lines.join("\n"));
             }
           }
-        } catch (e) { try { await reply("Lỗi xử lý lệnh: " + String((e as Error).message || e)); } catch {} }
+        } catch (e) { try { if (String((e as Error).message || e) === "AI_UNAVAILABLE") await sendZalo(token, String(chat.id), "Server đang quá nhiều lượt truy cập, vui lòng thử lại sau"); else await reply("Lỗi xử lý lệnh: " + String((e as Error).message || e)); } catch {} }
         finally { if (typingTimer !== undefined) clearInterval(typingTimer); }
       }
       return json({ ok: true });
@@ -1205,7 +1210,7 @@ serve(async (req) => {
     const meta: any = userData?.user?.app_metadata || {}; const canBot = userData?.user?.email === OWNER || (Array.isArray(meta.permissions) && meta.permissions.includes("admin.zalo_bot") && !(meta.revoked_permissions || []).includes("admin.zalo_bot")); if (!userData?.user || !canBot) return json({ success: false, message: "Chỉ Owner hoặc tài khoản được cấp quyền bot" }, 403);
     if (action === "status") {
       const users = JSON.parse((await getSecret(sb,"zalo_users")) || "{}");
-      return json({ success: true, tokenConfigured: !!(await getSecret(sb,"zalo_bot_token")), groupConfigured: !!(await getSecret(sb,"zalo_group_chat_id")), geminiConfigured: !!(await getSecret(sb,"gemini_api_key")), groqConfigured: !!(await getSecret(sb,"groq_api_key")), cerebrasConfigured: !!(await getSecret(sb,"cerebras_api_key")), openrouterConfigured: !!(await getSecret(sb,"openrouter_api_key")), swearing: (await getSecret(sb,"zalo_ai_swearing")) || "off", offTopic: (await getSecret(sb,"zalo_ai_offtopic")) || "off", settings: await getBotSettings(sb), users: Object.entries(users).map(([id,name])=>({id,name})), telegramEnabled: (await getSecret(sb,"telegram_bot_enabled")) !== "off" });
+      return json({ success: true, tokenConfigured: !!(await getSecret(sb,"zalo_bot_token")), groupConfigured: !!(await getSecret(sb,"zalo_group_chat_id")), geminiConfigured: !!(await getSecret(sb,"gemini_api_key")), groqConfigured: !!(await getSecret(sb,"groq_api_key")), swearing: (await getSecret(sb,"zalo_ai_swearing")) || "off", offTopic: (await getSecret(sb,"zalo_ai_offtopic")) || "off", settings: await getBotSettings(sb), users: Object.entries(users).map(([id,name])=>({id,name})), telegramEnabled: (await getSecret(sb,"telegram_bot_enabled")) !== "off" });
     }
     if (action === "list_sheet_tabs") {
       try {
@@ -1217,6 +1222,9 @@ serve(async (req) => {
     if (action === "save_bot_settings") {
       const cur = await getBotSettings(sb);
       const next = { ...cur, ...(body.settings || {}) };
+      next.modelOrder = (Array.isArray(next.modelOrder)?next.modelOrder:[]).filter((m:string)=>["gemini","groq"].includes(m));
+      if(!next.modelOrder.length) next.modelOrder=[...BOT_DEFAULTS.modelOrder];
+      if(!next.fixedNames||typeof next.fixedNames!=="object") next.fixedNames={};
       await setSecret(sb, "zalo_bot_settings", JSON.stringify(next));
       return json({ success: true, settings: next });
     }
@@ -1224,8 +1232,6 @@ serve(async (req) => {
     if (action === "save_ai_keys") {
       if (body.geminiKey) await setSecret(sb, "gemini_api_key", String(body.geminiKey).trim());
       if (body.groqKey) await setSecret(sb, "groq_api_key", String(body.groqKey).trim());
-      if (body.cerebrasKey) await setSecret(sb, "cerebras_api_key", String(body.cerebrasKey).trim());
-      if (body.openrouterKey) await setSecret(sb, "openrouter_api_key", String(body.openrouterKey).trim());
       return json({ success: true, message: "Đã lưu khóa AI" });
     }
     if (action === "save_swearing") { await setSecret(sb, "zalo_ai_swearing", ["off","vui","matday"].includes(body.mode) ? body.mode : "off"); return json({ success: true }); }
