@@ -229,12 +229,15 @@ export default function Mobile() {
     const [viMissing, setViMissing] = useState(false);
     const [voices, setVoices] = useState([]);
     const [voiceName, setVoiceName] = useState('');
+    const [voiceVolume, setVoiceVolume] = useState(100);
+    const voiceVolumeTouched = useRef(false);
     useEffect(() => {
         const sync = () => { try { setVoiceOn(!!window.WmsVoice?.isRunning?.());
             const info = window.WmsVoice?.getCacheInfo?.();
             if (info) { const [n, t] = String(info).split('|'); setVoiceCache(Number(n) > 0 ? `Đã tải ${Number(n).toLocaleString('vi-VN')} sản phẩm lúc ${new Date(Number(t)).toLocaleTimeString('vi-VN')}, tự làm mới mỗi 5 phút` : 'Đang tải dữ liệu vị trí...'); }
             const st = window.WmsVoice?.getStatus?.(); if (st) setVoiceStatus(String(st));
             try { setViMissing(!!window.WmsVoice?.isViVoiceMissing?.()); } catch {}
+            try { if (!voiceVolumeTouched.current && window.WmsVoice?.getVolume) setVoiceVolume(Math.max(10, Math.min(100, Number(window.WmsVoice.getVolume()) || 100))); } catch {}
             try { const vs = JSON.parse(window.WmsVoice?.listVoices?.() || '[]'); if (Array.isArray(vs) && vs.length) { setVoices(vs); const sel = vs.find(v => v.selected); if (sel) setVoiceName(sel.name); } } catch {}
         } catch { /* browser */ } };
         sync(); const t = setInterval(sync, 2000); return () => clearInterval(t);
@@ -1247,6 +1250,16 @@ export default function Mobile() {
                                             {voices.map(v => <option key={v.name} value={v.name}>{v.lang} ({v.locale}) - {v.name}</option>)}
                                         </select>
                                         <div className="text-xs text-slate-500">Chọn giọng là nghe thử ngay, app nhớ lựa chọn cho lần sau.</div>
+                                    </div>
+                                )}
+                                {window.WmsVoice?.setVolume && (
+                                    <div className="space-y-2">
+                                        <div className="flex items-center justify-between">
+                                            <div className="text-sm font-bold text-slate-700">Âm lượng đọc</div>
+                                            <div className="text-sm font-bold text-emerald-700">{voiceVolume}%</div>
+                                        </div>
+                                        <input type="range" min="10" max="100" step="5" value={voiceVolume} onChange={(e) => { const v = Number(e.target.value); voiceVolumeTouched.current = true; setVoiceVolume(v); try { window.WmsVoice.setVolume(v); } catch {} }} className="w-full accent-emerald-600" />
+                                        <div className="text-xs text-slate-500">Khi đọc, app nâng âm lượng máy lên mức này (100% là to nhất), đọc xong trả lại như cũ. App nhớ mức đã chọn.</div>
                                     </div>
                                 )}
                                 {window.WmsVoice?.addVoice && <button onClick={() => window.WmsVoice.addVoice()} className="w-full py-2.5 bg-white border border-slate-300 text-slate-700 rounded-xl text-sm font-bold">Thêm giọng</button>}
