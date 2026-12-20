@@ -1092,15 +1092,19 @@ function cosineTop(query:number[],rows:any[],top=12){
 }
 
 // --- So anh tung cap + trung thuc: khong in % AI tu khai, khong neu size
-// (anh khong biet size), luon tra top 3 kem "chua khang dinh chac".
+// (anh khong biet size), chi tra ten + ma, toi da 3 dong.
 function stripSizeName(name:string):string{
   return String(name||"").replace(/\s*[-–]\s*(xs|s|m|l|xl|xxl)\s*$/i,"").replace(/\s+\((xs|s|m|l|xl|xxl)\)\s*$/i,"").trim();
 }
+function imageMatchName(c:any):string{
+  const name=stripSizeName(c.product_name); const code=String(c.product_code||"").trim();
+  return code&&!new RegExp(`(^|\\D)${code.replace(/[.*+?^${}()|[\]\\]/g,"\\$&")}(\\D|$)`).test(name)?`${name} (${code})`:name;
+}
 async function pairwiseCompare(sb:any,img:any,candRows:any[],candImgs:any[]){
   const prompt=`Ảnh ĐẦU TIÊN là ảnh chụp váy cần tìm, ảnh THỨ HAI là ảnh mẫu ứng viên. Chỉ so chiếc váy, bỏ qua mẫu, khuôn mặt, cảnh, góc chụp, ánh sáng.
-Bắt buộc xét lần lượt checklist và liệt kê điểm KHÁC trước: 1 màu vải, 2 kiểu cổ/cúp ngực, 3 dây vai/tay áo, 4 nơ hoặc chi tiết giữa ngực, 5 kiểu ren/viền ren, 6 thêu hoa/đục lỗ/họa tiết vải, 7 đai eo/dây thắt eo, 8 dáng chân váy và gấu váy.
+Xét checklist: màu, cổ/cúp, dây/tay, nơ ngực, ren, thêu/đục lỗ, đai eo, dáng/gấu váy.
 Điểm khác cứng (vd một bên có nơ một bên không, một bên có đai eo một bên không, thêu đục lỗ khác hẳn ren đắp, cổ khác hẳn) thì same=false và score tối đa 4. Chỉ same=true khi mọi chi tiết nhìn thấy đều khớp.
-Trả DUY NHẤT JSON {"same":true/false,"score":0-10,"diffs":["điểm khác ngắn"],"matches":["điểm khớp ngắn"]}. Không nêu size. Không tự khai phần trăm.`;
+Trả DUY NHẤT JSON {"same":true/false,"score":0-10}.`;
   const results=await Promise.all(candRows.map(async(c:any,i:number)=>{
     try{
       let raw:string;
@@ -1108,30 +1112,61 @@ Trả DUY NHẤT JSON {"same":true/false,"score":0-10,"diffs":["điểm khác ng
       catch{ raw=await geminiVision(sb,prompt,[img,candImgs[i]]); }
       const j=parseJsonLoose(raw)||{};
       let score=Math.max(0,Math.min(10,Number(j.score)||0));
-      const diffs=(Array.isArray(j.diffs)?j.diffs:[]).map((x:any)=>String(x)).filter(Boolean).slice(0,3);
-      const matches=(Array.isArray(j.matches)?j.matches:[]).map((x:any)=>String(x)).filter(Boolean).slice(0,3);
       if(j.same!==true) score=Math.min(score,4);
-      if(diffs.length>=2) score=Math.min(score,5);
-      return {c,score,same:j.same===true,diffs,matches};
-    }catch{ return {c,score:-1,same:false,diffs:[],matches:[]}; }
+      return {c,score,same:j.same===true};
+    }catch{ return {c,score:-1,same:false}; }
   }));
   return results.filter((r:any)=>r.score>=0).sort((a:any,b:any)=>b.score-a.score||(Number(b.c.sim)||0)-(Number(a.c.sim)||0));
 }
 function formatImageMatches(ranked:any[]):string{
-  const top=ranked.slice(0,3);
-  const lines=top.map((r:any,i:number)=>{
-    const c=r.c; const note=r.matches.length?r.matches.join(", "):(r.diffs.length?`khác: ${r.diffs.join(", ")}`:"");
-    return `${i+1}. ${stripSizeName(c.product_name)} (mã ${c.product_code||c.product_id})${note?` — ${note}`:""}`;
-  });
-  const best=top[0];
-  const head=best&&best.same&&best.score>=8
-    ? "Mã khả năng cao nhất là mã đầu, nhưng em chưa khẳng định chắc. Anh/chị đối chiếu thêm giúp em nhé:"
-    : "Em chưa tìm thấy mã khớp hẳn, đây là các mã gần nhất, em chưa khẳng định chắc. Anh/chị đối chiếu thêm giúp em nhé:";
-  return `${head}\n${lines.join("\n")}`;
+  return ranked.slice(0,3).map((r:any,i:number)=>`${i+1}. ${imageMatchName(r.c)}`).join("\n");
+}
+// --- Mo rong ung vien + loc dac diem co cau truc (ca 342: ma dung hang
+// tho 309 nen top30 cu loai mat; vector dac diem dua len ~23/100, loc lo
+// anh ung vien dua vao top10 so tung cap). feature_text catalog trong
+// toan bo nen loc dua vao anh ung vien + dac diem trich tu anh gui.
+function modelBaseKey(name:string):string{
+  const n=normText(String(name||"")).trim();
+  const m=n.match(/^(.+?\d+)/);
+  return m?m[1].trim():n.replace(/\b(xs|s|m|l|xl|xxl)\b/g,"").trim();
+}
+async function geminiEmbedText(sb:any,text:string):Promise<number[]>{
+  const key=await getSecret(sb,"gemini_api_key"); if(!key) throw new Error("AI_UNAVAILABLE");
+  const r=await fetch("https://generativelanguage.googleapis.com/v1beta/models/gemini-embedding-2:embedContent",{method:"POST",headers:{"Content-Type":"application/json","x-goog-api-key":key},body:JSON.stringify({content:{parts:[{text}]},outputDimensionality:EMBED_DIM})});
+  const d=await r.json().catch(()=>null);
+  const vals=d?.embedding?.values||d?.embeddings?.[0]?.values;
+  if(!r.ok||!Array.isArray(vals)||!vals.length) throw new Error(r.status===429?"EMBED_QUOTA":"EMBED_FAIL_"+r.status);
+  return normalizeVec(vals.map(Number));
+}
+async function extractDressFeatures(sb:any,img:any):Promise<any|null>{
+  try{
+    const raw=await geminiVision(sb,`Trích đặc điểm CHIẾC VÁY trong ảnh, bỏ qua mẫu, cảnh, chữ/giao diện trên ảnh. Trả DUY NHẤT JSON: {"color":"màu chính","length":"ngắn|midi|dài","straps":"dây/tay","neckline":"cổ/cúp","lace":"ren hoặc không","sheer":"xuyên thấu hoặc không","bow":"nơ hoặc không nơ","waist":"eo/đai eo","pattern":"họa tiết/chất liệu","skirt":"dáng/gấu váy"}`,[img]);
+    const f=parseJsonLoose(raw);
+    return f&&typeof f==="object"?f:null;
+  }catch{ return null; }
+}
+async function batchFeatureFilter(sb:any,features:any,cands:any[]):Promise<any[]>{
+  // Cham lo 20 anh ung vien/luot bang Flash-Lite doi chieu dac diem;
+  // loi lo nao thi ung vien lo do giu diem -1 (xep sau, khong mat han).
+  const featText=JSON.stringify(features);
+  const batches:any[][]=[];
+  for(let i=0;i<cands.length;i+=20) batches.push(cands.slice(i,i+20));
+  const scored=await Promise.all(batches.map(async(chunk)=>{
+    const rows:any[]=[]; const imgs:any[]=[];
+    for(const c of chunk){ const d=await downloadImage(c.image_url); if(d){rows.push(c);imgs.push(d);} }
+    if(!rows.length) return chunk.map((c:any)=>({...c,batchScore:-1}));
+    try{
+      const raw=await geminiVision(sb,`Đặc điểm váy cần tìm: ${featText}. Dưới đây ${rows.length} ảnh ứng viên theo thứ tự. Chấm mỗi ảnh 0-10 mức khớp đặc điểm trên, chỉ xét chiếc váy, bỏ qua mẫu/cảnh. Khác cứng (độ dài, dây/tay, nơ, ren/xuyên thấu) trừ nặng. Trả DUY NHẤT JSON {"scores":[số,...]} đúng ${rows.length} số.`,imgs);
+      const j=parseJsonLoose(raw); const scores=Array.isArray(j?.scores)?j.scores:[];
+      const byId=new Map(rows.map((c:any,i:number)=>[c.product_id,Math.max(0,Math.min(10,Number(scores[i])||0))]));
+      return chunk.map((c:any)=>({...c,batchScore:byId.has(c.product_id)?byId.get(c.product_id):-1}));
+    }catch{ return chunk.map((c:any)=>({...c,batchScore:-1})); }
+  }));
+  return scored.flat().sort((a:any,b:any)=>((b.batchScore*10+(b.combinedSim||0))-(a.batchScore*10+(a.combinedSim||0))));
 }
 async function recognizeProductImage(sb:any,token:string,ref:{url:string,fileId:string},question:string):Promise<string>{
   const img=await resolveZaloImage(token,ref);
-  if(!img) return "Em chưa tải được ảnh này ạ. Anh/chị gửi lại ảnh kèm nhắc tên bot và hỏi mã sản phẩm giúp em nhé.";
+  if(!img) return "Chưa tải được ảnh ạ.";
   const cfg=await imageDbConfig(sb);
   // Di thang vector search, khong qua phan loai AI / mo ta anh (tiet kiem token)
   if(cfg.configured){
@@ -1139,20 +1174,31 @@ async function recognizeProductImage(sb:any,token:string,ref:{url:string,fileId:
       const qvec=await geminiEmbed(sb,img);
       const embRows=await loadEmbeddings(cfg);
       if(embRows.length>=20){
-        const ranked=cosineTop(qvec,embRows,30);
-        const seenV=new Set<string>(); const candV:any[]=[];
-        for(const c of ranked){ const base=normText(String(c.product_name||"")).replace(/\b(xs|s|m|l|xl|xxl)\b/g,"").trim(); if(seenV.has(base))continue; seenV.add(base); candV.push(c); if(candV.length>=10)break; }
+        // Dac diem co cau truc -> vector text xep lai toan kho (re: 1 lan
+        // trich + 1 lan embed text), roi top300 tho -> ~100 ma duy nhat.
+        const features=await extractDressFeatures(sb,img);
+        let tvec:number[]|null=null;
+        if(features){ try{ tvec=await geminiEmbedText(sb,"váy "+Object.values(features).filter(Boolean).join(" ")); }catch{} }
+        const allScored=embRows.map((c:any)=>{ const v=c.features?.embedding; if(!Array.isArray(v)||v.length!==qvec.length) return null;
+          let sim=0; for(let i=0;i<qvec.length;i++) sim+=qvec[i]*Number(v[i]||0);
+          let tsim=0; if(tvec) for(let i=0;i<tvec.length;i++) tsim+=tvec[i]*Number(v[i]||0);
+          return {...c,sim,combinedSim:sim+0.5*tsim}; }).filter(Boolean)
+          .sort((a:any,b:any)=>b.combinedSim-a.combinedSim).slice(0,300);
+        const seenV=new Set<string>(); let candV:any[]=[];
+        for(const c of allScored){ const base=modelBaseKey(c.product_name); if(seenV.has(base))continue; seenV.add(base); candV.push(c); if(candV.length>=100)break; }
+        if(features&&candV.length>10) candV=await batchFeatureFilter(sb,features,candV);
+        candV=candV.slice(0,10);
         const candImgs:any[]=[]; const candRows:any[]=[];
         for(const c of candV){ const d=await downloadImage(c.image_url); if(d){candImgs.push(d);candRows.push(c);} }
         if(candRows.length>=2){
           const ranked=await pairwiseCompare(sb,img,candRows,candImgs);
           if(ranked.length) return formatImageMatches(ranked);
         }
-        if(candV.length) return `Em chưa so trực tiếp được ảnh mẫu, các mã gần nhất theo vector là:\n${candV.slice(0,3).map((c:any,i:number)=>`${i+1}. ${stripSizeName(c.product_name)} (mã ${c.product_code||c.product_id})`).join("\n")}\nAnh/chị đối chiếu thêm giúp em nhé, em chưa khẳng định chắc.`;
+        if(candV.length) return candV.slice(0,3).map((c:any,i:number)=>`${i+1}. ${imageMatchName(c)}`).join("\n");
       }
     }catch{ /* roi xuong mo ta + loc tu khoa */ }
   }
-  const descRaw=await geminiVision(sb,`Mô tả CHIẾC VÁY trong ảnh để đối chiếu catalog, bỏ qua mẫu, khuôn mặt, cảnh, phụ kiện. Trả DUY NHẤT JSON: {"color":"màu chính tiếng Việt","style":"dáng váy","neckline":"cổ","sleeves":"tay","pattern":"họa tiết/chất liệu nhìn thấy","details":"chi tiết riêng như nơ, xếp ly, đính đá","keywords":["5-10 từ khóa tiếng Việt ngắn"]}. Câu hỏi kèm theo: ${question||"đây là mã sản phẩm nào"}`,[img]);
+  const descRaw=await geminiVision(sb,`Mô tả CHIẾC VÁY trong ảnh để đối chiếu catalog, bỏ qua mẫu, khuôn mặt, cảnh, phụ kiện. Trả DUY NHẤT JSON: {"color":"màu chính tiếng Việt","style":"dáng váy","neckline":"cổ","sleeves":"tay","pattern":"họa tiết/chất liệu nhìn thấy","details":"chi tiết riêng như nơ, xếp ly, đính đá","keywords":["5 từ khóa ngắn"]}. Câu hỏi kèm theo: ${question||"đây là mã sản phẩm nào"}`,[img]);
   const f=parseJsonLoose(descRaw)||{};
   const featureText=[f.color,f.style,f.neckline,f.sleeves,f.pattern,f.details,...(Array.isArray(f.keywords)?f.keywords:[])].filter(Boolean).join(" ");
   let catalog:any[]=[];
@@ -1170,19 +1216,18 @@ async function recognizeProductImage(sb:any,token:string,ref:{url:string,fileId:
   // Gom theo ten goc (bo size/mau cuoi) de khong trung 1 mau nhieu size
   const seen=new Set<string>(); const candidates:any[]=[];
   for(const c of scored){ const base=normText(String(c.product_name||"")).replace(/\b(xs|s|m|l|xl|xxl)\b/g,"").trim(); if(seen.has(base))continue; seen.add(base); candidates.push(c); if(candidates.length>=8)break; }
-  const featLine=`Đặc điểm em thấy: ${[f.color,f.style,f.neckline,f.sleeves,f.pattern,f.details].filter(Boolean).join(", ")||featureText}.`;
-  if(!candidates.length) return `${featLine}\nEm chưa đối chiếu được mã nào trong catalog${cfg.configured?"":" (kho ảnh riêng chưa nối nên chưa so được ảnh mẫu)"}. Anh/chị gửi thêm ảnh rõ váy hơn giúp em nhé.`;
+  if(!candidates.length) return "Chưa tìm thấy mã ạ.";
   const withImg=candidates.filter((c:any)=>c.image_url);
   if(withImg.length>=2){
     const candImgs:any[]=[]; const candRows:any[]=[];
     for(const c of withImg.slice(0,8)){ const d=await downloadImage(c.image_url); if(d){candImgs.push(d);candRows.push(c);} }
     if(candRows.length>=2){
       const ranked=await pairwiseCompare(sb,img,candRows,candImgs);
-      if(ranked.length) return `${featLine}\n${formatImageMatches(ranked)}`;
+      if(ranked.length) return formatImageMatches(ranked);
     }
   }
   const top=candidates.slice(0,3);
-  return `${featLine}\n${cfg.configured?"Em chưa so trực tiếp được ảnh mẫu, ":"Kho ảnh riêng chưa nối nên em mới lọc theo tên/đặc điểm, chưa so trực tiếp ảnh mẫu. "}Mã gần nhất:\n${top.map((c:any,i:number)=>`${i+1}. ${stripSizeName(c.product_name)} (mã ${c.product_code||c.product_id})`).join("\n")}\nAnh/chị đối chiếu thêm giúp em nhé, em chưa khẳng định chắc.`;
+  return top.map((c:any,i:number)=>`${i+1}. ${imageMatchName(c)}`).join("\n");
 }
 
 async function aiAnswer(sb: any, question: string, context = "", isOwner = false, askerId = "", chatId = "", askerAddress = ""): Promise<string> {
@@ -1889,7 +1934,7 @@ serve(async (req) => {
               fetch(`https://bot-api.zaloplatforms.com/bot${token}/sendChatAction`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ chat_id: String(chat.id), action: "typing" }) }).catch(() => {});
               try {
                 const answer = await recognizeProductImage(sb, token, imageRef, text.replace(/@Bot WMS Announcement/gi, "").trim());
-                await sendZalo(token, String(chat.id), (asker ? asker + answer.charAt(0).toLowerCase() + answer.slice(1) : answer));
+                await sendZalo(token, String(chat.id), answer);
                 await logQa(sb, askerName, "[ảnh] " + text, "", answer);
               } catch { await sendZalo(token, String(chat.id), "Server đang quá nhiều lượt truy cập, vui lòng thử lại sau"); }
             }
