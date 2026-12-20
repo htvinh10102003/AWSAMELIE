@@ -1349,7 +1349,7 @@ const METRIC_CATALOG: Record<string,{label:string,vars:string[],threshold?:boole
   stale:{label:"Đơn có mã vận đơn, đủ hàng quá X ngày",vars:["so_du_hang_qua_han","danh_sach_du_hang"],threshold:true,list:true},
   tonthang:{label:"Đơn đủ hàng tạo quá X ngày chưa đi (tồn-tháng)",vars:["so_ton_thang","danh_sach_ton_thang"],threshold:true,list:true},
   thieu_hang:{label:"Thiếu hàng quá X ngày (20 mục nhiều nhất)",vars:["so_thieu_hang","danh_sach_thieu_hang"],threshold:true,list:true},
-  packed_waiting_pickup:{label:"Đơn Shopee/TikTok đã đóng gói chờ ship lấy (chỉ gửi khi trên 20)",vars:["so_cho_lay","cho_lay_shopee","cho_lay_tiktok","danh_sach_cho_lay"],list:true},
+  packed_waiting_pickup:{label:"Đơn Shopee/TikTok đã đóng gói chờ ship lấy theo ĐVVC (chỉ gửi khi trên 20)",vars:["so_cho_lay","cho_lay_shopee","cho_lay_tiktok","cho_lay_theo_dvvc","danh_sach_cho_lay"],list:true},
   size_break:{label:"Cảnh báo gãy size / sắp hết hàng bán chạy 7 ngày",vars:["so_gay_size","danh_sach_gay_size"],list:true},
   slow_sellers:{label:"30 mã bán ít nhất 30 ngày, gợi ý xả kho",vars:["danh_sach_ban_cham"],list:true},
   db_size:{label:"Dung lượng database (cảnh báo trên 350MB)",vars:["dung_luong_db"]},
@@ -1360,7 +1360,7 @@ const seedReports = () => ([
   {id:"duhang",name:"Đơn có mã vận đơn, đủ hàng quá 1 ngày",enabled:true,times:["10:30","15:30"],days:[1,2,3,4,5,6,7],groupChatId:"",groupName:"",metrics:[{key:"stale",source:"current",thresholdDays:1}],template:"{ten_bao_cao} {gio} {ngay}\n{danh_sach_du_hang}",silentWhenEmpty:false,lastRunAt:"",lastRunStatus:""},
   {id:"quahan",name:"Đơn quá hạn cần đi gấp",enabled:true,times:["11:00","16:00"],days:[1,2,3,4,5,6,7],groupChatId:"",groupName:"",metrics:[{key:"overdue",source:"current"}],template:"{ten_bao_cao} {gio} {ngay}\n{danh_sach_qua_han}",silentWhenEmpty:false,lastRunAt:"",lastRunStatus:""},
   {id:"tongket",name:"Tổng kết đơn",enabled:true,times:["17:00"],days:[1,2,3,4,5,6,7],groupChatId:"",groupName:"",metrics:[{key:"packed_today",source:"current"},{key:"not_packed",source:"current"},{key:"cancelled_today",source:"current"},{key:"printed_today",source:"current"}],template:"{ten_bao_cao} {ngay} lúc {gio}\n- Đã đóng gói hôm nay: {da_dong_goi}\n- Chưa đóng gói, kho cần trả về: {chua_dong}\n- Bị hủy hôm nay: {da_huy}\n- Đã in hôm nay: {da_in}",silentWhenEmpty:false,lastRunAt:"",lastRunStatus:""},
-  {id:"cho_lay_1800",name:"Đơn sàn đã đóng gói chờ ship lấy",enabled:true,times:["18:00"],days:[1,2,3,4,5,6,7],groupChatId:"",groupName:"",metrics:[{key:"packed_waiting_pickup",source:"current"}],template:"{ten_bao_cao} {gio} {ngay}: {so_cho_lay} đơn (Shopee {cho_lay_shopee}, TikTok {cho_lay_tiktok}), ship chưa lấy, kho xử lý giúp\n{danh_sach_cho_lay}",silentWhenEmpty:true,lastRunAt:"",lastRunStatus:""},
+  {id:"cho_lay_1800",name:"Đơn sàn đã đóng gói chờ ship lấy",enabled:true,times:["18:00"],days:[1,2,3,4,5,6,7],groupChatId:"",groupName:"",metrics:[{key:"packed_waiting_pickup",source:"current"}],template:"{ten_bao_cao} {gio} {ngay}: {so_cho_lay} đơn (Shopee {cho_lay_shopee}, TikTok {cho_lay_tiktok}), ship chưa lấy, anh/chị báo ship giúp em nhé:\n{cho_lay_theo_dvvc}",silentWhenEmpty:true,lastRunAt:"",lastRunStatus:""},
   {id:"gay_size_1400",name:"Cảnh báo gãy size, sắp hết hàng bán chạy",enabled:true,times:["14:00"],days:[1,2,3,4,5,6,7],groupChatId:"",groupName:"",metrics:[{key:"size_break",source:"current"}],template:"{ten_bao_cao} {gio} {ngay}\n{danh_sach_gay_size}",silentWhenEmpty:true,lastRunAt:"",lastRunStatus:""},
   {id:"xa_kho_t7",name:"30 mã bán ít nhất 30 ngày qua, gợi ý sale xả kho",enabled:true,times:["09:00"],days:[6],groupChatId:"",groupName:"",metrics:[{key:"slow_sellers",source:"current"}],template:"{ten_bao_cao} {ngay}\n{danh_sach_ban_cham}\nGợi ý: cân nhắc sale/combo xả kho các mã trên.",silentWhenEmpty:true,lastRunAt:"",lastRunStatus:""},
 ]);
@@ -1379,7 +1379,11 @@ async function getReportStore(sb:any){
   const missing=seedReports().filter((r:any)=>!have.has(r.id));
   let dirty=missing.length>0||removedPacking;
   if(missing.length) store.reports.push(...missing);
-  for(const r of store.reports){ if(r.id==="xa_kho_t7" && /20 mã|tuần qua/.test(String(r.name||""))){ r.name="30 mã bán ít nhất 30 ngày qua, gợi ý sale xả kho"; dirty=true; } }
+  for(const r of store.reports){
+    if(r.id==="xa_kho_t7" && /20 mã|tuần qua/.test(String(r.name||""))){ r.name="30 mã bán ít nhất 30 ngày qua, gợi ý sale xả kho"; dirty=true; }
+    // Vinh 20/12: bao cao 18:00 chi tong theo DVVC, khong liet ke don.
+    if(r.id==="cho_lay_1800" && String(r.template||"").includes("{danh_sach_cho_lay}")){ r.template=String(r.template).replaceAll("{danh_sach_cho_lay}","{cho_lay_theo_dvvc}"); dirty=true; }
+  }
   if(dirty) await saveReportStore(sb,store);
   return store;
 }
@@ -1458,11 +1462,24 @@ async function computeMetrics(sb:any, metrics:any[]){
       vars.so_thieu_hang=String(sorted.length); vars.danh_sach_thieu_hang=sorted.length?sorted.map(([n,v])=>`- ${n}: thiếu ${v.missing}, ${v.orders} đơn chờ`).join("\n"):"Không có đơn nào còn thiếu hàng."; if(sorted.length)allEmpty=false;
     }
     else if(m.key==="packed_waiting_pickup"){
-      const rows=await fetchAll(sb,"orders","id,sale_channel,ecom_order_id,carrier_code,packed_at,created_at",(q:any)=>q.eq("status",40).in("sale_channel",[42,48]));
-      rows.sort((a:any,b:any)=>new Date(a.packed_at||a.created_at).getTime()-new Date(b.packed_at||b.created_at).getTime());
+      const rows=await fetchAll(sb,"orders","id,sale_channel,carrier_name",(q:any)=>q.eq("status",40).in("sale_channel",[42,48]));
       const sh=rows.filter((o:any)=>Number(o.sale_channel)===42).length; const tt=rows.length-sh;
       vars.so_cho_lay=String(rows.length); vars.cho_lay_shopee=String(sh); vars.cho_lay_tiktok=String(tt);
-      vars.danh_sach_cho_lay=rows.length?rows.slice(0,30).map((o:any)=>`- ${displayId(o)} | ${Number(o.sale_channel)===42?"Shopee":"TikTok"}${o.carrier_code?` | ${o.carrier_code}`:""}`).join("\n")+(rows.length>30?`\n... và ${rows.length-30} đơn nữa`:""):"Không có đơn nào chờ lấy.";
+      // Vinh 20/12: chi tong theo don vi van chuyen, khong liet ke tung don.
+      const carrierLabel=(raw:any)=>{
+        const name=String(raw||"").trim();
+        const n=normText(name).replace(/[^a-z0-9]/g,"");
+        if(!name)return "Chưa có ĐVVC";
+        if(n.includes("spx"))return "SPX";
+        if(n.includes("jt")||n.includes("jnt"))return "J&T";
+        if(n.includes("giaohangnhanh")||n==="ghn")return "GHN";
+        return name;
+      };
+      const byCarrier=new Map<string,number>();
+      for(const o of rows){ const label=carrierLabel(o.carrier_name); byCarrier.set(label,(byCarrier.get(label)||0)+1); }
+      const summary=[...byCarrier.entries()].sort((a,b)=>b[1]-a[1]||a[0].localeCompare(b[0],"vi")).map(([label,count])=>`- ${label}: ${count} đơn`).join("\n");
+      vars.cho_lay_theo_dvvc=summary||"Không có đơn nào chờ lấy.";
+      vars.danh_sach_cho_lay=vars.cho_lay_theo_dvvc; // tuong thich form cu
       if(rows.length>20)allEmpty=false; // chi gui khi tren 20
     }
     else if(m.key==="size_break"||m.key==="slow_sellers"){
