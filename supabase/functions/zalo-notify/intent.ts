@@ -16,8 +16,25 @@ const normalize = (text: string) =>
     .replace(/[^a-z0-9]+/g, " ")
     .trim()} `;
 
+export function isOrderStockQuestion(text: string): boolean {
+  const t = normalize(text);
+  const hasOrderId =
+    /\b\d{6,}\b/.test(t) ||
+    /\bdon [a-z0-9]{6,}\b/.test(t) ||
+    /\bdon (nay|do|tren)\b/.test(t);
+  const asksStock =
+    /\b(du|thieu)\b.*\bhang\b/.test(t) ||
+    /\bhang\b.*\b(du|thieu)\b/.test(t) ||
+    /\b(chua du|du chua|con thieu|thieu gi|chua co hang|co hang chua)\b/.test(t) ||
+    /\bma nao\b.*\b(chua du|thieu|chua co)\b/.test(t);
+  return hasOrderId && asksStock;
+}
+
 export function isImageLookupIntent(text: string): boolean {
   const t = normalize(text);
+  // "Đơn 900000183 còn mã nào chưa đủ hàng" contains "mã nào" but is an
+  // order-stock question, not a request to identify a product from a photo.
+  if (isOrderStockQuestion(text)) return false;
   return (
     /\b(ma nao|ma gi|tim mau|tim san pham|tim vay)\b/.test(t) ||
     /\b(tim|check|kiem tra|nhan dien)\b.*\b(mau|vay|san pham)\b/.test(t) ||

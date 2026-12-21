@@ -3,6 +3,7 @@ import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { formatCheckHang, formatStockSheet, parseCsv } from "./stock-sheet.ts";
 import { hasOtherMentionText, isImageLookupIntent } from "./intent.ts";
 import { sanitizeAiSql } from "./sql-guard.ts";
+import { checkOrderStockConclusion, formatCheckOrderStock } from "./check-order.ts";
 
 // Bot Zalo thong bao don (Vinh duyet 16/12/2026).
 // - save_token/status/test: chi Owner (JWT), token luu system_secrets.
@@ -971,7 +972,7 @@ async function aiTool(sb: any, tool: string, arg: string): Promise<string> {
     const { data: rows } = await sb.from("orders").select("id,sale_channel,ecom_order_id,carrier_code,carrier_name,status,packed_at,printed_at,order_products(product_name,quantity)").or(`id.eq.${/^\d+$/.test(code)?code:-1},ecom_order_id.eq.${code},carrier_code.eq.${code}`).limit(1);
     const o = rows?.[0];
     if (!o) return `Không tìm thấy đơn ${code}`;
-    let shortNames: string[] = [];
+    let shortNames: string[] | null = null;
     try {
       const ar = await fetch(`${Deno.env.get("SUPABASE_URL")}/functions/v1/wms-allocation`, { method: "POST", headers: { Authorization: `Bearer ${Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")}`, "Content-Type": "application/json" }, body: "{}" });
       const alloc = await ar.json().catch(() => null);
@@ -979,7 +980,7 @@ async function aiTool(sb: any, tool: string, arg: string): Promise<string> {
       if (found) shortNames = (found.debug_shortItems||[]).map((i:any)=>`${i.name} thiếu ${i.missing}`);
     } catch {}
     const products = (o.order_products||[]).map((p:any)=>`${p.product_name} x${p.quantity}`).join("; ");
-    return `Đơn ${displayId(o)}, trạng thái ${STATUS_NAMES[Number(o.status)]||o.status}, hãng ${o.carrier_name||"chưa có"}, mã vận đơn ${o.carrier_code||"chưa có"}, sản phẩm: ${products}. ${shortNames.length?`Đang thiếu: ${shortNames.join("; ")}`:"Đủ hàng theo phân bổ tồn kho"}`;
+    return `Đơn ${displayId(o)}, trạng thái ${STATUS_NAMES[Number(o.status)]||o.status}, hãng ${o.carrier_name||"chưa có"}, mã vận đơn ${o.carrier_code||"chưa có"}, sản phẩm: ${products}. ${checkOrderStockConclusion(o.order_products, shortNames)}`;
   }
   if (tool === "sheet") {
     const code = arg.trim();
@@ -2613,10 +2614,10 @@ serve(async (req) => {
               const o = rows?.[0];
               if (!o) await reply(`Không tìm thấy đơn ${code}`);
               else {
-                // Chi liet ke san pham du hang theo phan bo ton kho
-                // (wms-allocation): san pham trong debug_shortItems la
-                // thieu, con lai la du. Don khong nam trong phan bo
-                // (da dong goi...) thi liet ke tat ca.
+                // Theo phan bo ton kho (wms-allocation): san pham trong
+                // debug_shortItems la thieu, con lai la du. Khong tim thay
+                // don trong phan bo hoac loi doc phan bo thi giu null de
+                // bao chua kiem tra duoc, khong khang dinh du hang.
                 let shortNames: string[] | null = null;
                 try {
                   const ar = await fetch(`${Deno.env.get("SUPABASE_URL")}/functions/v1/wms-allocation`, { method: "POST", headers: { Authorization: `Bearer ${Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")}`, "Content-Type": "application/json" }, body: "{}" });
@@ -2624,14 +2625,7 @@ serve(async (req) => {
                   const found = [...(alloc?.printable || []), ...(alloc?.holding || []), ...(alloc?.outOfStock || [])].find((x: any) => String(x.id) === String(o.id));
                   if (found) shortNames = (found.debug_shortItems || []).map((i: any) => i.name);
                 } catch {}
-                const queue = shortNames ? [...shortNames] : null;
-                const lines = (o.order_products || []).filter((pr: any) => {
-                  if (!queue) return true;
-                  const qi = queue.indexOf(pr.product_name);
-                  if (qi >= 0) { queue.splice(qi, 1); return false; }
-                  return true;
-                }).map((pr: any) => `${pr.product_name} x${pr.quantity}`);
-                await reply(`Đơn ${displayId(o)} đã có:\n${lines.length ? lines.join("\n") : "Chưa có sản phẩm nào đủ hàng"}`);
+                await reply(formatCheckOrderStock(displayId(o), o.order_products, shortNames));
               }
             }
           } else if (!isBlocked && cmd === "t") {

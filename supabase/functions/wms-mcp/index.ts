@@ -2,6 +2,7 @@ import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { formatStockSheet } from "./stock-sheet.ts";
 import { sanitizeAiSql } from "./sql-guard.ts";
+import { checkOrderStockConclusion } from "./check-order.ts";
 
 // MCP server bao cao kho AWSAMELIE (JSON-RPC 2.0 over HTTP).
 // Auth: header x-mcp-secret = system_secrets.wms_mcp_secret.
@@ -73,7 +74,7 @@ async function callTool(sb: any, name: string, args: any): Promise<string> {
     const { data: rows } = await sb.from("orders").select("id,sale_channel,ecom_order_id,carrier_code,carrier_name,status,packed_at,printed_at,created_by_name,description,private_description,raw_data,customer_name,customer_phone,customer_address,cod_amount,order_total,order_value,order_products(product_name,quantity)").or(`id.eq.${/^\d+$/.test(code)?code:-1},ecom_order_id.eq.${code},carrier_code.eq.${code}`).limit(1);
     const o = rows?.[0];
     if (!o) return `Không tìm thấy đơn ${code}`;
-    let shortNames: string[] = [];
+    let shortNames: string[] | null = null;
     try {
       const alloc = await allocation(sb);
       const found = [...(alloc?.printable||[]),...(alloc?.holding||[]),...(alloc?.outOfStock||[])].find((x:any)=>String(x.id)===String(o.id));
@@ -92,7 +93,7 @@ async function callTool(sb: any, name: string, args: any): Promise<string> {
     try { rawText = JSON.stringify(sections); } catch { rawText = ""; }
     if (rawText.length > 6000) rawText = rawText.slice(0, 6000) + "…(raw_data đã cắt bớt)";
     const notes = [o.description ? `Ghi chú: ${o.description}` : "", o.private_description ? `Ghi chú nội bộ: ${o.private_description}` : ""].filter(Boolean).join(". ");
-    return `Đơn ${displayId(o)} (ID Nhanh ${o.id}), trạng thái ${STATUS_NAMES[Number(o.status)]||o.status}, hãng ${o.carrier_name||"chưa có"}, mã vận đơn ${o.carrier_code||"chưa có"}, nhân viên tạo ${o.created_by_name||"không rõ"}, sản phẩm: ${products}. ${shortNames.length?`Đang thiếu: ${shortNames.join("; ")}`:"Đủ hàng theo phân bổ tồn kho"}${customer?`. ${customer}`:""}${notes?`. ${notes}`:""}${rawText && rawText !== "{}" ? `\nRaw data đầy đủ của đơn (info, products, gifts, payment, shippingAddress, carrier, channel): ${rawText}` : ""}`;
+    return `Đơn ${displayId(o)} (ID Nhanh ${o.id}), trạng thái ${STATUS_NAMES[Number(o.status)]||o.status}, hãng ${o.carrier_name||"chưa có"}, mã vận đơn ${o.carrier_code||"chưa có"}, nhân viên tạo ${o.created_by_name||"không rõ"}, sản phẩm: ${products}. ${checkOrderStockConclusion(o.order_products, shortNames)}${customer?`. ${customer}`:""}${notes?`. ${notes}`:""}${rawText && rawText !== "{}" ? `\nRaw data đầy đủ của đơn (info, products, gifts, payment, shippingAddress, carrier, channel): ${rawText}` : ""}`;
   }
   if (name === "check_stock_sheet") {
     const code = String(args?.code || "").trim();
