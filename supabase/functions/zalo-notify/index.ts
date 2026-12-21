@@ -290,8 +290,11 @@ const admin = () => createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SU
 // bat co). Mac dinh moi nhom o DB chinh; loi/thieu bang ben DB-BOT thi
 // tu fallback DB chinh cho request do. Sau khi clear ban cu, DB-BOT la
 // nguon chuan; quay lui sao chep nguoc ve DB chinh truoc khi tat co.
-const BOT_DB_GROUPS = ["config","reports","reminders","queue","scheduled","qa"] as const;
-const BOT_DB_TABLE_GROUP: Record<string,string> = { zalo_reminders:"reminders", zalo_send_queue:"queue", scheduled_commands:"scheduled", zalo_qa_log:"qa" };
+const BOT_DB_GROUPS = ["config","reports","reminders","queue","scheduled","qa","telegram","kpi","static"] as const;
+const BOT_DB_TABLE_GROUP: Record<string,string> = { zalo_reminders:"reminders", zalo_send_queue:"queue", scheduled_commands:"scheduled", zalo_qa_log:"qa", bot_users:"telegram", bot_groups:"telegram", bot_command_log:"telegram", warehouse_staff:"kpi", working_schedules:"kpi", kpi_criteria:"kpi", kpi_errors:"kpi", kpi_error_logs:"kpi", kpi_global_variables:"kpi", kpi_variable_logs:"kpi", static_configs:"static" };
+const STATIC_TABLES = ["warehouse_staff","working_schedules","kpi_criteria","kpi_errors","kpi_error_logs","kpi_global_variables","kpi_variable_logs"];
+const TELEGRAM_TABLES = ["bot_users","bot_groups","bot_command_log"];
+const STATIC_CONFIG_KEYS = ["netpost_avg_product_weight_kg"];
 const BOT_KV_BOOTSTRAP = new Set(["image_db_key","bot_db_url","bot_db_split_flags","nhanh_secret_key","wms_mcp_secret","maintenance_totp_secret"]);
 const isBotKvKey = (key:string) => !BOT_KV_BOOTSTRAP.has(key) && (key.startsWith("zalo_") || ["gemini_api_key","groq_api_key","deepseek_api_key","telegram_bot_enabled","embed_cooldown_until","last_embed_result"].includes(key));
 const botKvGroup = (key:string) => key === "zalo_report_settings" ? "reports" : "config";
@@ -312,7 +315,7 @@ async function routedClient(main:any){
   const bot=createClient(url,key);
   // Probe bang ben DB-BOT (cache 60s): thieu bang -> nhom do o lai DB chinh.
   if(Date.now()-botDbProbeCache.at>60000){
-    const probeTable:Record<string,string>={config:"bot_kv",reports:"bot_kv",reminders:"zalo_reminders",queue:"zalo_send_queue",scheduled:"scheduled_commands",qa:"zalo_qa_log"};
+    const probeTable:Record<string,string>={config:"bot_kv",reports:"bot_kv",reminders:"zalo_reminders",queue:"zalo_send_queue",scheduled:"scheduled_commands",qa:"zalo_qa_log",telegram:"bot_users",kpi:"warehouse_staff",static:"static_configs"};
     const ok:Record<string,boolean>={};
     await Promise.all(wanted.map(async g=>{ try{ const {error}=await bot.from(probeTable[g]).select("*",{head:true,count:"exact"}).limit(1); ok[g]=!error; }catch{ ok[g]=false; } }));
     botDbProbeCache={at:Date.now(),ok};
@@ -331,7 +334,7 @@ async function botDbStatus(sb:any){
   const main=sb?.__main||sb;
   let flags:any={}; try{ flags=JSON.parse((await mainSecret(main,"bot_db_split_flags"))||"{}"); }catch{}
   const cfg=await botDbClient(sb);
-  const tables:Record<string,boolean|null>={bot_kv:null,zalo_reminders:null,zalo_send_queue:null,scheduled_commands:null,zalo_qa_log:null,product_images:null};
+  const tables:Record<string,boolean|null>={bot_kv:null,zalo_reminders:null,zalo_send_queue:null,scheduled_commands:null,zalo_qa_log:null,product_images:null,bot_users:null,bot_groups:null,bot_command_log:null,warehouse_staff:null,working_schedules:null,kpi_criteria:null,kpi_errors:null,kpi_error_logs:null,kpi_global_variables:null,kpi_variable_logs:null,static_configs:null};
   if(cfg) await Promise.all(Object.keys(tables).map(async t=>{ try{ const {error}=await cfg.bot.from(t).select("*",{head:true,count:"exact"}).limit(1); tables[t]=!error; }catch{ tables[t]=false; } }));
   return { configured:!!cfg, flags, active:[...(sb?.__active||[])], tables };
 }
@@ -361,13 +364,39 @@ async function copyMissingQa(fromRows:any[],toClient:any){
   for(let i=0;i<missing.length;i+=200){ const {error}=await toClient.from("zalo_qa_log").insert(missing.slice(i,i+200)); if(error) throw error; }
   return missing.length;
 }
+
+const TABLE_PK:Record<string,string>={bot_users:"telegram_id",bot_groups:"chat_id",bot_command_log:"id",warehouse_staff:"id",working_schedules:"id",kpi_criteria:"id",kpi_errors:"id",kpi_error_logs:"id",kpi_global_variables:"id",kpi_variable_logs:"id",static_configs:"key"};
+async function copyTablesVerified(fromClient:any,toClient:any,tables:string[]){
+  const copied:Record<string,number>={};
+  for(const table of tables){
+    const rows=await fetchAllRows(fromClient,table,TABLE_PK[table]);
+    await upsertRows(toClient,table,rows,TABLE_PK[table]);
+    const pk=TABLE_PK[table];
+    const toIds=new Set((await fetchAllRows(toClient,table,pk)).map((r:any)=>String(r[pk])));
+    if(rows.some((r:any)=>!toIds.has(String(r[pk])))) throw new Error(`DB dich thieu du lieu ${table} sau sao chep`);
+    copied[table]=rows.length;
+  }
+  return copied;
+}
+async function clearTablesVerified(main:any,bot:any,tables:string[]){
+  // tables phai truyen theo thu tu xoa an toan FK (con truoc, cha sau).
+  const copied=await copyTablesVerified(main,bot,[...tables].reverse());
+  const deleted:Record<string,number>={};
+  for(const table of tables){
+    const rows=await fetchAllRows(main,table,TABLE_PK[table]);
+    const pk=TABLE_PK[table];
+    for(let i=0;i<rows.length;i+=200){ const {error}=await main.from(table).delete().in(pk,rows.slice(i,i+200).map((r:any)=>r[pk])); if(error) throw error; }
+    deleted[table]=rows.length;
+  }
+  return {copied,deleted};
+}
 async function botDbClearOld(sb:any){
   const main=sb?.__main||sb; const cfg=await botDbClient(sb);
   if(!cfg) throw new Error("Chưa cấu hình URL/khóa DB-BOT");
   const st=await botDbStatus(sb);
   const missingTables=Object.entries(st.tables).filter(([,v])=>v!==true).map(([k])=>k);
   if(missingTables.length) throw new Error(`DB-BOT chưa có bảng: ${missingTables.join(", ")}`);
-  if(!BOT_DB_GROUPS.every(g=>st.flags?.[g]==="bot"&&sb.__active?.has(g))) throw new Error("Chưa bật đủ 6 nhóm DB-BOT, không clear bản cũ");
+  if(!BOT_DB_GROUPS.every(g=>st.flags?.[g]==="bot"&&sb.__active?.has(g))) throw new Error(`Chưa bật đủ ${BOT_DB_GROUPS.length} nhóm DB-BOT, không clear bản cũ`);
   const copied:Record<string,number>={}; const deleted:Record<string,number>={}; const kept:Record<string,number>={};
   // KV: DB-BOT la nguon chuan sau migrate; chi bo sung khoa thieu hoac
   // ban DB chinh moi hon ro rang (fallback luc DB-BOT loi) truoc khi xoa.
@@ -416,6 +445,17 @@ async function botDbClearOld(sb:any){
   if(movable.some((r:any)=>!botDedupeAfter.has(r.dedupe_key))) throw new Error("DB-BOT thiếu hàng đợi sau sao chép");
   if(movable.length){ const {error}=await main.from("zalo_send_queue").delete().in("id",movable.map((r:any)=>r.id)); if(error) throw error; }
   deleted.zalo_send_queue=movable.length; kept.zalo_send_queue=recentSending.length;
+  const tg=await clearTablesVerified(main,cfg.bot,["bot_command_log","bot_groups","bot_users"]);
+  Object.assign(copied,tg.copied); Object.assign(deleted,tg.deleted);
+  const kpi=await clearTablesVerified(main,cfg.bot,["kpi_error_logs","kpi_variable_logs","working_schedules","kpi_criteria","kpi_errors","kpi_global_variables","warehouse_staff"]);
+  Object.assign(copied,kpi.copied); Object.assign(deleted,kpi.deleted);
+  const {data:staticRows,error:staticErr}=await main.from("system_configs").select("key,value").in("key",STATIC_CONFIG_KEYS);
+  if(staticErr) throw staticErr;
+  await upsertRows(cfg.bot,"static_configs",(staticRows||[]).map((r:any)=>({key:r.key,value:String(r.value??""),updated_at:new Date().toISOString()})),"key");
+  copied.static_configs=(staticRows||[]).length;
+  // Chua clear static_configs o DB chinh: netpost-quote con host DB chinh
+  // va doc fallback system_configs. Chi clear sau khi doi hosting/URL.
+  deleted.static_configs=0; kept.static_configs=(staticRows||[]).length;
   return {copied,deleted,kept};
 }
 async function botDbRollback(sb:any){
@@ -441,6 +481,10 @@ async function botDbRollback(sb:any){
   const queueRows=botQueue.filter((r:any)=>!mainDedupe.has(r.dedupe_key)).map((r:any)=>({...r,status:r.status==="sending"?"pending":r.status,claimed_at:null}));
   await upsertRows(main,"zalo_send_queue",queueRows,"dedupe_key"); copied.zalo_send_queue=queueRows.length;
   if(claimed?.length){ const {error}=await cfg.bot.from("zalo_send_queue").delete().in("id",claimed.map((r:any)=>r.id)); if(error) throw error; }
+  Object.assign(copied,await copyTablesVerified(cfg.bot,main,["bot_users","bot_groups","bot_command_log","warehouse_staff","kpi_criteria","kpi_errors","kpi_global_variables","working_schedules","kpi_error_logs","kpi_variable_logs"]));
+  const staticRows=await fetchAllRows(cfg.bot,"static_configs","key");
+  await upsertRows(main,"system_configs",staticRows.map((r:any)=>({key:r.key,value:r.value})),"key");
+  copied.static_configs=staticRows.length;
   const flags=Object.fromEntries(BOT_DB_GROUPS.map(g=>[g,"main"]));
   const {error}=await main.from("system_secrets").upsert({key:"bot_db_split_flags",value:JSON.stringify(flags),updated_at:new Date().toISOString()});
   if(error) throw error;
@@ -468,6 +512,11 @@ async function botDbMigrate(sb:any){
     for(let i=0;i<rows.length;i+=200){ const {error}=await cfg.bot.from(table).upsert(rows.slice(i,i+200)); if(error) throw error; }
     copied[table]=rows.length;
   }
+  Object.assign(copied,await copyTablesVerified(main,cfg.bot,["bot_users","bot_groups","bot_command_log","warehouse_staff","kpi_criteria","kpi_errors","kpi_global_variables","working_schedules","kpi_error_logs","kpi_variable_logs"]));
+  const {data:staticRows,error:staticErr}=await main.from("system_configs").select("key,value").in("key",STATIC_CONFIG_KEYS);
+  if(staticErr) throw staticErr;
+  await upsertRows(cfg.bot,"static_configs",(staticRows||[]).map((r:any)=>({key:r.key,value:String(r.value??""),updated_at:new Date().toISOString()})),"key");
+  copied.static_configs=(staticRows||[]).length;
   // 3) Luu URL bootstrap + bat co tat ca nhom. Clear ban cu la action rieng.
   await main.from("system_secrets").upsert({key:"bot_db_url",value:cfg.url,updated_at:new Date().toISOString()});
   const flags=Object.fromEntries(BOT_DB_GROUPS.map(g=>[g,"bot"]));
@@ -3055,6 +3104,57 @@ serve(async (req) => {
     if (action === "bot_db_rollback") { const g = needPerm("bot.data_sources"); if (g) return g;
       try { const r=await botDbRollback(sb); return json({ success:true, ...r, message:"Đã sao chép ngược và quay lui về DB chính" }); }
       catch(e){ return json({ success:false, message:String((e as Error).message||e) },400); }
+    }
+
+    if (action === "static_data") {
+      const table=String(body.table||""); const op=String(body.op||"select");
+      if(!STATIC_TABLES.includes(table)) return json({success:false,message:"Bảng dữ liệu tĩnh không được phép"},400);
+      if(!["select","insert","update","delete","upsert"].includes(op)) return json({success:false,message:"Thao tác không được phép"},400);
+      if(op!=="select" && !(isOwnerReq||hasPerm("kpi.manage")||hasPerm("kpi.enter")||hasPerm("config.edit"))) return denyPerm("kpi.manage/kpi.enter");
+      const filters=Array.isArray(body.filters)?body.filters:[];
+      const validCol=(c:any)=>/^[a-z_][a-z0-9_]*$/.test(String(c||""));
+      const applyFilters=(q:any)=>{
+        for(const f of filters){
+          if(f?.op==="or"){
+            const v=String(f.value||"");
+            if(!/^[a-z0-9_.,=À-ỹ ()-]+$/u.test(v)||v.length>300) throw new Error("Bộ lọc or không hợp lệ");
+            q=q.or(v); continue;
+          }
+          if(!validCol(f?.column)) throw new Error("Cột lọc không hợp lệ");
+          if(f.op==="eq") q=q.eq(f.column,f.value);
+          else if(f.op==="neq") q=q.neq(f.column,f.value);
+          else if(f.op==="gte") q=q.gte(f.column,f.value);
+          else if(f.op==="lte") q=q.lte(f.column,f.value);
+          else if(f.op==="in") q=q.in(f.column,Array.isArray(f.value)?f.value.slice(0,200):[]);
+          else if(f.op==="not"&&f.operator==="eq") q=q.not(f.column,"eq",f.value);
+          else throw new Error("Bộ lọc không được phép");
+        }
+        return q;
+      };
+      try{
+        let q:any;
+        if(op==="select"){
+          const columns=String(body.columns||"*");
+          if(!/^[a-z0-9_,()* ]+$/i.test(columns)||columns.length>300) return json({success:false,message:"Cột đọc không hợp lệ"},400);
+          q=applyFilters(sb.from(table).select(columns));
+          for(const o of (Array.isArray(body.orders)?body.orders:[]).slice(0,4)){ if(!validCol(o?.column)) throw new Error("Cột sắp xếp không hợp lệ"); q=q.order(o.column,{ascending:o.ascending!==false}); }
+          if(Array.isArray(body.range)&&body.range.length===2) q=q.range(Math.max(0,Number(body.range[0])||0),Math.min(4999,Number(body.range[1])||0));
+          else q=q.limit(Math.min(5000,Math.max(1,Number(body.limit)||5000)));
+        }else if(op==="insert"||op==="upsert"){
+          const rows=Array.isArray(body.rows)?body.rows.slice(0,500):[];
+          if(!rows.length) return json({success:false,message:"Không có dữ liệu để lưu"},400);
+          const onConflict=String(body.onConflict||"").replace(/\s/g,"");
+          if(onConflict&&!/^[a-z_,]+$/.test(onConflict)) return json({success:false,message:"Khóa trùng không hợp lệ"},400);
+          q=op==="insert"?sb.from(table).insert(rows):sb.from(table).upsert(rows,onConflict?{onConflict}:undefined);
+        }else{
+          if(!filters.length) return json({success:false,message:"Thiếu điều kiện sửa/xóa"},400);
+          q=op==="update"?sb.from(table).update(body.values||{}):sb.from(table).delete();
+          q=applyFilters(q);
+        }
+        const {data,error}=await q;
+        if(error) return json({success:false,message:error.message},400);
+        return json({success:true,data:data??null,source:sb.__active?.has("kpi")?"bot":"main"});
+      }catch(e){ return json({success:false,message:String((e as Error).message||e)},400); }
     }
     if (action === "scheduled_commands_list") { const g = needView(); if (g) return g;
       const { data, error } = await sb.from("scheduled_commands").select("id,command,run_at,status,result,last_error,created_by,finished_at,created_at").order("run_at",{ascending:false}).limit(100);

@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react';
 import { supabase } from '../lib/supabase';
+import { staticData } from '../lib/staticData';
 import { 
   CalendarDays, Target, CheckCircle2, AlertCircle, FileEdit, 
   Trash2, Plus, Loader2, FileWarning, Hash, BookOpen, UserX, Save, Check
@@ -44,9 +45,9 @@ export default function KPI_DataEntry() {
 
   const fetchDictionary = async () => {
     const [{ data: errs }, { data: staffs }, { data: vars }] = await Promise.all([
-      supabase.from('kpi_errors').select('*').or(`department.eq.${selectedDept},apply_to.eq.warehouse`),
-      supabase.from('warehouse_staff').select('*').eq('role', selectedDept),
-      supabase.from('kpi_global_variables').select('*').in('source', ['daily_manual', 'monthly_manual'])
+      staticData.from('kpi_errors').select('*').or(`department.eq.${selectedDept},apply_to.eq.warehouse`),
+      staticData.from('warehouse_staff').select('*').eq('role', selectedDept),
+      staticData.from('kpi_global_variables').select('*').in('source', ['daily_manual', 'monthly_manual'])
     ]);
     if (errs) setErrorDict(errs);
     if (staffs) setStaffList(staffs);
@@ -56,7 +57,7 @@ export default function KPI_DataEntry() {
   const fetchLogs = async () => {
     setLoading(true);
     if (activeTab === 'errors') {
-      const { data } = await supabase
+      const { data } = await staticData
         .from('kpi_error_logs')
         .select('*, kpi_errors(name, apply_to), warehouse_staff(full_name)')
         .eq('department', selectedDept)
@@ -65,7 +66,7 @@ export default function KPI_DataEntry() {
       if (data) setErrorLogs(data);
     } 
     else if (activeTab === 'variables') {
-      const { data } = await supabase
+      const { data } = await staticData
         .from('kpi_variable_logs')
         .select('*')
         .eq('record_date', selectedDate);
@@ -95,7 +96,7 @@ export default function KPI_DataEntry() {
     
     setLoading(true);
     try {
-      const { error } = await supabase.from('kpi_error_logs').insert([{
+      const { error } = await staticData.from('kpi_error_logs').insert([{
         department: selectedDept,
         error_date: selectedDate,
         error_id: errorForm.error_id,
@@ -116,7 +117,7 @@ export default function KPI_DataEntry() {
 
   const handleDeleteErrorLog = async (id) => {
     if(!confirm('Bạn có chắc muốn xóa bản ghi vi phạm này?')) return;
-    await supabase.from('kpi_error_logs').delete().eq('id', id);
+    await staticData.from('kpi_error_logs').delete().eq('id', id);
     fetchLogs();
   };
 
@@ -128,7 +129,7 @@ export default function KPI_DataEntry() {
 
     setSavingVar(variableCode);
     try {
-      const { error } = await supabase.from('kpi_variable_logs').upsert({
+      const { error } = await staticData.from('kpi_variable_logs').upsert({
         variable_code: variableCode,
         record_date: selectedDate,
         value: Number(val)
@@ -173,7 +174,7 @@ export default function KPI_DataEntry() {
 
     setLoading(true);
     try {
-      const { error } = await supabase.from('kpi_variable_logs').upsert(upsertPayload, {
+      const { error } = await staticData.from('kpi_variable_logs').upsert(upsertPayload, {
         onConflict: 'variable_code, record_date'
       });
       if (error) throw error;

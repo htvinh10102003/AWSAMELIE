@@ -58,11 +58,21 @@ serve(async (req) => {
           Deno.env.get('SUPABASE_URL') ?? '',
           Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '',
         );
-        const { data } = await supabaseAdmin
-          .from('system_configs')
+        // Dual-host: khi deploy sang DB-BOT doc static_configs; khi con
+        // o DB chinh bang do khong co nen fallback system_configs.
+        let { data } = await supabaseAdmin
+          .from('static_configs')
           .select('value')
           .eq('key', AVG_PRODUCT_WEIGHT_KEY)
           .maybeSingle();
+        if (!data) {
+          const fallback = await supabaseAdmin
+            .from('system_configs')
+            .select('value')
+            .eq('key', AVG_PRODUCT_WEIGHT_KEY)
+            .maybeSingle();
+          data = fallback.data;
+        }
         const n = parseFloat(String(data?.value ?? '').replace(',', '.'));
         const avg = Number.isFinite(n) && n > 0 ? n : DEFAULT_AVG_PRODUCT_WEIGHT_KG;
         return jsonResponse({ avgProductWeightKg: avg });

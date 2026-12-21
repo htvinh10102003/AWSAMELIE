@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { supabase } from '../lib/supabase';
+import { staticData } from '../lib/staticData';
 import { 
   Activity, Loader2, CalendarDays, Target, BarChart3, 
   TrendingDown, CheckCircle2, AlertTriangle, FileWarning, 
@@ -61,7 +62,7 @@ export default function KPI_Report() {
     setExpandedCrit(null);
     
     try {
-      const { data: allCriteria } = await supabase.from('kpi_criteria').select('*');
+      const { data: allCriteria } = await staticData.from('kpi_criteria').select('*');
       if (!allCriteria || allCriteria.length === 0) {
         setActiveDepartments([]); setStaffReports([]); setLoading(false); return;
       }
@@ -94,11 +95,11 @@ export default function KPI_Report() {
       const [ 
         { data: deptStaffs }, { data: allErrors }, { data: allErrorLogs }, { data: varLogs }, { data: globalVarsData }
       ] = await Promise.all([
-        supabase.from('warehouse_staff').select('*').eq('role', currentDept),
-        supabase.from('kpi_errors').select('*'), 
-        supabase.from('kpi_error_logs').select('*').gte('error_date', daysInMonth[0]).lte('error_date', daysInMonth[daysInMonth.length-1]),
-        supabase.from('kpi_variable_logs').select('*').gte('record_date', daysInMonth[0]).lte('record_date', daysInMonth[daysInMonth.length-1]),
-        supabase.from('kpi_global_variables').select('*')
+        staticData.from('warehouse_staff').select('*').eq('role', currentDept),
+        staticData.from('kpi_errors').select('*'), 
+        staticData.from('kpi_error_logs').select('*').gte('error_date', daysInMonth[0]).lte('error_date', daysInMonth[daysInMonth.length-1]),
+        staticData.from('kpi_variable_logs').select('*').gte('record_date', daysInMonth[0]).lte('record_date', daysInMonth[daysInMonth.length-1]),
+        staticData.from('kpi_global_variables').select('*')
       ]);
 
       if (!deptStaffs || deptStaffs.length === 0) {

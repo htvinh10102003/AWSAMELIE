@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react';
 import { supabase } from '../lib/supabase';
+import { staticData } from '../lib/staticData';
 import { 
   Target, Plus, Trash2, Save, Loader2, CheckCircle2, 
   Edit, ChevronLeft, Calculator, AlertTriangle, FileWarning,
@@ -56,10 +57,10 @@ export default function KPI_Management() {
     const [ 
       { data: crits }, { data: errs }, { data: vars }, { data: staffs }
     ] = await Promise.all([
-      supabase.from('kpi_criteria').select('*').eq('department', selectedDept).order('created_at', { ascending: true }),
-      supabase.from('kpi_errors').select('*').or(`department.eq.${selectedDept},apply_to.eq.warehouse`).order('created_at', { ascending: false }),
-      supabase.from('kpi_global_variables').select('*').order('created_at', { ascending: true }),
-      supabase.from('warehouse_staff').select('*').order('role', { ascending: true })
+      staticData.from('kpi_criteria').select('*').eq('department', selectedDept).order('created_at', { ascending: true }),
+      staticData.from('kpi_errors').select('*').or(`department.eq.${selectedDept},apply_to.eq.warehouse`).order('created_at', { ascending: false }),
+      staticData.from('kpi_global_variables').select('*').order('created_at', { ascending: true }),
+      staticData.from('warehouse_staff').select('*').order('role', { ascending: true })
     ]);
     if (crits) setCriteriaList(crits);
     if (errs) setErrorList(errs);
@@ -95,8 +96,8 @@ export default function KPI_Management() {
 
     setLoading(true);
     try {
-      if (editingCriteria.id) await supabase.from('kpi_criteria').update(editingCriteria).eq('id', editingCriteria.id);
-      else await supabase.from('kpi_criteria').insert([editingCriteria]);
+      if (editingCriteria.id) await staticData.from('kpi_criteria').update(editingCriteria).eq('id', editingCriteria.id);
+      else await staticData.from('kpi_criteria').insert([editingCriteria]);
       
       showMsg(' Đã lưu cấu hình Chỉ tiêu!');
       setEditingCriteria(null);
@@ -107,7 +108,7 @@ export default function KPI_Management() {
 
   const handleDeleteCriteria = async (id) => {
     if(!confirm(' Xóa chỉ tiêu này?')) return;
-    await supabase.from('kpi_criteria').delete().eq('id', id);
+    await staticData.from('kpi_criteria').delete().eq('id', id);
     fetchData();
   };
 
@@ -231,8 +232,8 @@ export default function KPI_Management() {
     if (!errorForm.name.trim()) return;
     setLoading(true);
     try {
-      if (errorForm.id) await supabase.from('kpi_errors').update({ name: errorForm.name, apply_to: errorForm.apply_to }).eq('id', errorForm.id);
-      else await supabase.from('kpi_errors').insert([{ department: selectedDept, name: errorForm.name, apply_to: errorForm.apply_to }]);
+      if (errorForm.id) await staticData.from('kpi_errors').update({ name: errorForm.name, apply_to: errorForm.apply_to }).eq('id', errorForm.id);
+      else await staticData.from('kpi_errors').insert([{ department: selectedDept, name: errorForm.name, apply_to: errorForm.apply_to }]);
       showMsg(errorForm.id ? ' Cập nhật Lỗi thành công!' : ' Thêm Lỗi mới thành công!');
       handleCancelEditError();
       fetchData();
@@ -242,7 +243,7 @@ export default function KPI_Management() {
 
   const handleDeleteError = async (id) => {
     if(!confirm(' Bạn có chắc muốn xóa lỗi này?')) return;
-    await supabase.from('kpi_errors').delete().eq('id', id);
+    await staticData.from('kpi_errors').delete().eq('id', id);
     fetchData();
   };
 
@@ -271,10 +272,10 @@ export default function KPI_Management() {
 
     try {
       if (varForm.id) {
-        await supabase.from('kpi_global_variables').update(payload).eq('id', varForm.id);
+        await staticData.from('kpi_global_variables').update(payload).eq('id', varForm.id);
         showMsg(' Đã cập nhật thông tin Biến!');
       } else {
-        await supabase.from('kpi_global_variables').insert([payload]);
+        await staticData.from('kpi_global_variables').insert([payload]);
         showMsg(' Đã khởi tạo Biến số chung mới!');
       }
       handleCancelEditVariable();
@@ -285,7 +286,7 @@ export default function KPI_Management() {
 
   const handleDeleteVariable = async (id) => {
     if(!confirm(' Xóa biến này sẽ xóa luôn dữ liệu nhập liệu cũ. Chắc chắn xóa?')) return;
-    await supabase.from('kpi_global_variables').delete().eq('id', id);
+    await staticData.from('kpi_global_variables').delete().eq('id', id);
     fetchData();
   };
 
@@ -296,14 +297,14 @@ export default function KPI_Management() {
     e.preventDefault();
     if (!staffForm.full_name.trim()) return;
     setLoading(true);
-    await supabase.from('warehouse_staff').insert([staffForm]);
+    await staticData.from('warehouse_staff').insert([staffForm]);
     setStaffForm({ ...staffForm, full_name: '' });
     fetchData();
     showMsg(' Thêm nhân sự thành công!');
   };
   const handleDeleteStaff = async (id) => {
     if(!confirm(' Xóa nhân sự này?')) return;
-    await supabase.from('warehouse_staff').delete().eq('id', id);
+    await staticData.from('warehouse_staff').delete().eq('id', id);
     fetchData();
   };
 

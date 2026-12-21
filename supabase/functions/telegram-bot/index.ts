@@ -1806,7 +1806,7 @@ serve(async (req) => {
   }
 
   const env = readEnv();
-  const sb = createClient(env.supabaseUrl, env.serviceRoleKey, {
+  let sb:any = createClient(env.supabaseUrl, env.serviceRoleKey, {
     auth: { persistSession: false },
   });
   try {
@@ -1814,10 +1814,17 @@ serve(async (req) => {
     const { data: bootRows } = await sb.from("system_secrets").select("key,value").in("key", ["bot_db_split_flags", "bot_db_url", "image_db_key", "telegram_bot_enabled"]);
     const boot = Object.fromEntries((bootRows || []).map((r: any) => [r.key, r.value]));
     let flags: any = {}; try { flags = JSON.parse(boot.bot_db_split_flags || "{}"); } catch {}
-    if (flags.config === "bot" && boot.bot_db_url && boot.image_db_key) {
+    if (boot.bot_db_url && boot.image_db_key && (flags.config === "bot" || flags.telegram === "bot")) {
       const botDb = createClient(String(boot.bot_db_url).replace(/\/$/, ""), boot.image_db_key, { auth: { persistSession: false } });
-      const { data } = await botDb.from("bot_kv").select("value").eq("key", "telegram_bot_enabled").maybeSingle();
-      tgValue = data?.value || "";
+      if (flags.config === "bot") {
+        const { data } = await botDb.from("bot_kv").select("value").eq("key", "telegram_bot_enabled").maybeSingle();
+        tgValue = data?.value || "";
+      } else tgValue = boot.telegram_bot_enabled || "";
+      if (flags.telegram === "bot") {
+        const main = sb;
+        sb = { auth: main.auth, rpc: (...a:any[]) => main.rpc(...a),
+          from: (table:string) => ["bot_users","bot_groups","bot_command_log"].includes(table) ? botDb.from(table) : main.from(table) };
+      }
     } else tgValue = boot.telegram_bot_enabled || "";
     if (tgValue === "off") return new Response("ok", { status: 200, headers: corsHeaders });
   } catch {}

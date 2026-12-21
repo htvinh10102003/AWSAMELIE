@@ -1,5 +1,6 @@
 import { useState, useEffect, useMemo } from 'react';
 import { supabase } from '../lib/supabase';
+import { staticData } from '../lib/staticData';
 import { 
     Calendar, Package, Gauge, Users, 
     TrendingUp, Loader2, AlertCircle, Download, Table,
@@ -82,7 +83,7 @@ export default function PackingSpeed() {
             }
 
             // Kéo toàn bộ lịch trực trong tháng
-            const { data: monthScheds, error: schedError } = await supabase
+            const { data: monthScheds, error: schedError } = await staticData
                 .from('working_schedules')
                 .select(`shift, work_date, warehouse_staff(full_name, role)`)
                 .gte('work_date', `${yyyyMm}-01`)

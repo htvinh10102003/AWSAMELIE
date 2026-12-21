@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react';
 import { supabase, SUPABASE_URL, SUPABASE_ANON_KEY } from '../lib/supabase';
+import { staticData } from '../lib/staticData';
 import { UserCog, Loader2, CheckCircle2, AlertCircle, Search, Calendar, Check, Filter, RefreshCw, Users, Package, Truck } from 'lucide-react';
 
 const NHANH_STATUS_MAP = {
@@ -37,7 +38,7 @@ export default function UpdatePacker() {
   }, [selectedDate]);
 
   const loadDynamicStaff = async () => {
-    const { data } = await supabase.from('warehouse_staff').select('full_name').order('full_name');
+    const { data } = await staticData.from('warehouse_staff').select('full_name').order('full_name');
     if (data) setStaffList(data.map(s => s.full_name));
   };
 

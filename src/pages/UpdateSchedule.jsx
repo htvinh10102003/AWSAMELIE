@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react';
 import { supabase } from '../lib/supabase';
+import { staticData } from '../lib/staticData';
 import { 
   CalendarDays, Users, UserPlus, Loader2, CheckCircle2, AlertCircle, 
   Save, RefreshCw, Clock, Sun, Moon, Sunrise, Sunset, UserCheck, UserX, Download 
@@ -42,14 +43,14 @@ export default function UpdateSchedule() {
   }, [activeTab, scheduleDate]);
 
   const loadStaffData = async () => {
-    const { data, error } = await supabase.from('warehouse_staff').select('*').order('full_name');
+    const { data, error } = await staticData.from('warehouse_staff').select('*').order('full_name');
     if (!error && data) setStaff(data);
   };
 
   const loadDailySchedule = async () => {
     if (staff.length === 0) return;
     try {
-      const { data, error } = await supabase
+      const { data, error } = await staticData
         .from('working_schedules')
         .select('staff_id, shift')
         .eq('work_date', scheduleDate);
@@ -73,7 +74,7 @@ export default function UpdateSchedule() {
     setStatsDays(dates);
 
     try {
-      const { data, error } = await supabase
+      const { data, error } = await staticData
         .from('working_schedules')
         .select('staff_id, work_date, shift')
         .gte('work_date', dates[0])
@@ -95,7 +96,7 @@ export default function UpdateSchedule() {
     if (!newStaffName.trim()) return;
     setLoading(true);
     try {
-      const { error } = await supabase
+      const { error } = await staticData
         .from('warehouse_staff')
         .insert([{ full_name: newStaffName.trim(), role: newStaffRole }]);
 
@@ -118,7 +119,7 @@ export default function UpdateSchedule() {
         shift: dailyShifts[staffId]
       }));
 
-      const { error } = await supabase
+      const { error } = await staticData
         .from('working_schedules')
         .upsert(records, { onConflict: 'staff_id,work_date' });
 
@@ -141,7 +142,7 @@ export default function UpdateSchedule() {
       const endDate = `${exportMonth}-${lastDay}`;
 
       // Lấy lịch làm việc trong cả tháng
-      const { data: scheduleData, error: scheduleError } = await supabase
+      const { data: scheduleData, error: scheduleError } = await staticData
         .from('working_schedules')
         .select('staff_id, work_date, shift')
         .gte('work_date', startDate)
