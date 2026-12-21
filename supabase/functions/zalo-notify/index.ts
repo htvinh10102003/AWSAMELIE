@@ -1,5 +1,6 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { formatCheckHang, formatStockSheet, parseCsv } from "./stock-sheet.ts";
 
 // Bot Zalo thong bao don (Vinh duyet 16/12/2026).
 // - save_token/status/test: chi Owner (JWT), token luu system_secrets.
@@ -557,7 +558,7 @@ const BOT_DEFAULTS = { enabled:true, aiEnabled:true, modelOrder:["gemini","groq"
 {"id":"ton-size","k":"tồn kho,tồn size,còn bao nhiêu size,mã sản phẩm","q":"Mã 831 còn tồn size nào?","a":"Dùng t <mã> hoặc tra product_inventories theo tên chứa đúng token mã. Chỉ báo tồn theo size + tổng, không chia màu. Không khớp 8311 khi hỏi 831.","on":true},
 {"id":"bbbg","k":"bbbg,biên bản,bàn giao,mã biên bản","q":"Biên bản 6809 có bao nhiêu đơn?","a":"Dùng bbbg <mã>/orders.handover_ids chứa mã. Báo tổng, chia trạng thái/kênh, tối đa 50 mã đơn. Không tra raw_data/sheet thay cột này.","on":true},
 {"id":"huy-in","k":"hủy đơn,huy,inshopee,intiktok,in đơn,lichsu","q":"Hủy/in đơn này giúp","a":"Chỉ chủ/người được cấp quyền. huy <mã> hoặc inshopee/intiktok: bot xem trước, chờ xacnhan 5 phút mới làm; in mặc định gửi tại bưu cục. Không tự hủy/in khi chưa xác nhận, không báo thành công giả.","on":true},
-{"id":"thieu-hang","k":"thiếu hàng,thieuhang,hàng chưa về,chờ hàng,giục hàng","q":"Hàng nào thiếu lâu, mã này về chưa?","a":"thieuhang: SP đơn >15 ngày vẫn thiếu, top20. Mã hàng về/chưa về: checkhang <mã> tra sheet Data theo dõi hàng. Phân biệt thiếu cho đơn (DB) với hàng đặt chưa về (sheet).","on":true},
+{"id":"thieu-hang","k":"thiếu hàng,thieuhang,hàng chưa về,chờ hàng,giục hàng,lịch hàng về,ngày dự kiến,khi nào về,dự kiến trả hàng","q":"Hàng nào thiếu lâu, mã này khi nào về?","a":"thieuhang: SP đơn >15 ngày vẫn thiếu, top20. Mã hàng về: checkhang/MCP tra sheet Data gồm đặt/đã giao/còn lại, ngày đặt, PO, Dự kiến trả hàng. Ô dự kiến trống=chưa điền; chỉ nói thiếu cột khi header thật không có.","on":true},
 {"id":"hoan","k":"đơn hoàn,hoàn hàng,trả hàng,hoàn về,chưa hoàn","q":"Đơn này hoàn chưa, bao nhiêu đơn hoàn?","a":"Tra DB trạng thái: 71 đang hoàn, 72 đã hoàn kho, 74 xác nhận hoàn; 61 giao thất bại chưa chắc đã hoàn. Nêu mã/trạng thái/ngày cập nhật, không kết luận từ sheet hay COD.","on":true},
 {"id":"dia-chi-cod","k":"sửa địa chỉ,đổi địa chỉ,sửa cod,thu cod,giao lại,số điện thoại khách","q":"Sửa địa chỉ/COD/giao lại đơn này","a":"Bot không sửa được trên ĐVVC, không hứa/nhận đã sửa, không tự nhắn khách/ĐVVC. Báo rõ cần Vinh xử lý trên hãng và xin mã đơn + nội dung cần sửa nếu thiếu.","on":true},
 {"id":"nhac-viec","k":"nhắc việc,nhắc riêng,giao việc,huynhac,xong việc,mã việc","q":"Tag người + bot giao việc, báo xong/hủy nhắc","a":"Chỉ người trong danh sách nhắc riêng mới lên lịch; có giờ dùng giờ đó, không thì 08:45 sáng kế tiếp, nhắc lại mỗi sáng. Xong: nhắn riêng bot xong <mã việc>; hủy: huynhac <mã> (người giao/chủ bot).","on":true},
@@ -565,8 +566,11 @@ const BOT_DEFAULTS = { enabled:true, aiEnabled:true, modelOrder:["gemini","groq"
 {"id":"ma-ngan","k":"mã ngắn,token mã,tên sản phẩm,mã hàng","q":"Hỏi mã ngắn 3 số trong tên sản phẩm","a":"Mã ngắn là token trong tên SP, khớp nguyên token (831≠8311), tìm theo tên không theo ID/mã vạch. Nhiều SP cùng token: liệt kê để chọn, không đoán; thông tin sheet không phải ngày về chắc chắn.","on":true},
 {"id":"dong-goi-hom-nay","k":"đóng gói hôm nay,packed,tổng kết,chưa đóng gói,trả về kho","q":"Hôm nay đóng gói bao nhiêu, đơn nào cần trả về?","a":"Admin packed_at=giờ in; Admin tính in hôm nay + trạng thái 40/43/59/60/61/71/72/74, sàn theo packed_at hôm nay. Cần trả về=chưa đóng gói hôm nay kho phải trả, không phải đơn hoàn khách.","on":true},
 {"id":"don-cu-gioi-han","k":"đơn cũ,3 tháng,thông tin khách,note đơn,tag người,ghi chú","q":"Tra khách đơn cũ, ghi chú/tag giúp","a":"Đơn >3 tháng raw đã xóa nhưng còn cột gọn tên/SĐT/địa chỉ/COD/tổng + order_value/BBBG; thiếu thì nói rõ đã xóa. AI chỉ đọc, không ghi note/nhắn/tag thay người (trừ nhắc việc đúng luồng).","on":true}
-], xungHo:{} as Record<string,string>, fixedNames:{} as Record<string,string>, sheets:[{ name:"Data theo dõi hàng", url:"https://docs.google.com/spreadsheets/d/1qbCQQHRuxOCMYCH1mDbyfCTo9WmJpkeSpyIaMNFZBD0/edit#gid=0", description:"Theo dõi hàng đặt/đã về/chưa về theo mã sản phẩm, tra cứu khi hỏi mã hàng về bao nhiêu, còn thiếu bao nhiêu" }] };
-async function getBotSettings(sb:any){ try{ const raw=await getSecret(sb,"zalo_bot_settings"); const st={...BOT_DEFAULTS, ...(raw?JSON.parse(raw):{})}; const mo=(Array.isArray(st.modelOrder)?st.modelOrder:[]).filter((m:string)=>["gemini","groq","deepseek"].includes(m)); st.modelOrder=mo.length?[...new Set([...mo,...BOT_DEFAULTS.modelOrder])]:[...BOT_DEFAULTS.modelOrder]; if(!st.fixedNames||typeof st.fixedNames!=="object")st.fixedNames={}; if(!Array.isArray(st.reminderUsers))st.reminderUsers=[]; st.reminderUsers=st.reminderUsers.map(String); if(!Array.isArray(st.caseMemory))st.caseMemory=BOT_DEFAULTS.caseMemory; return st; }catch{ return {...BOT_DEFAULTS}; } }
+], xungHo:{} as Record<string,string>, fixedNames:{} as Record<string,string>, sheets:[{ name:"Data theo dõi hàng", url:"https://docs.google.com/spreadsheets/d/1qbCQQHRuxOCMYCH1mDbyfCTo9WmJpkeSpyIaMNFZBD0/edit#gid=0", description:"Theo dõi hàng đặt/đã giao/còn lại theo mã sản phẩm, có ngày đặt, PO và cột Dự kiến trả hàng; tra cứu khi hỏi mã hàng về bao nhiêu, còn thiếu bao nhiêu, lịch hàng về/ngày dự kiến khi nào" }] };
+async function getBotSettings(sb:any){ try{ const raw=await getSecret(sb,"zalo_bot_settings"); const st={...BOT_DEFAULTS, ...(raw?JSON.parse(raw):{})}; const mo=(Array.isArray(st.modelOrder)?st.modelOrder:[]).filter((m:string)=>["gemini","groq","deepseek"].includes(m)); st.modelOrder=mo.length?[...new Set([...mo,...BOT_DEFAULTS.modelOrder])]:[...BOT_DEFAULTS.modelOrder]; if(!st.fixedNames||typeof st.fixedNames!=="object")st.fixedNames={}; if(!Array.isArray(st.reminderUsers))st.reminderUsers=[]; st.reminderUsers=st.reminderUsers.map(String); if(!Array.isArray(st.caseMemory))st.caseMemory=BOT_DEFAULTS.caseMemory;
+    if(Array.isArray(st.sheets))st.sheets=st.sheets.map((x:any)=>{ const known=String(x?.url||"").includes("1qbCQQHRuxOCMYCH1mDbyfCTo9WmJpkeSpyIaMNFZBD0")||String(x?.name||"").toLowerCase().includes("data theo dõi hàng"); if(known&&!/dự kiến/i.test(String(x?.description||"")))return {...x,description:`${String(x?.description||"Theo dõi hàng đặt/đã giao/còn lại theo mã sản phẩm").trim()}; có ngày đặt, PO và cột Dự kiến trả hàng, dùng khi hỏi lịch hàng về/ngày dự kiến`}; return x; });
+    st.caseMemory=st.caseMemory.map((c:any)=>{ if(c?.id!=="thieu-hang")return c; const k=String(c.k||""); const a=String(c.a||""); return {...c,k:/lịch hàng về/i.test(k)?k:`${k}${k?",":""}lịch hàng về,ngày dự kiến,khi nào về,dự kiến trả hàng`,a:/dự kiến/i.test(a)?a:`${a} Dự kiến trống=chưa điền, không phải thiếu cột.`}; });
+    return st; }catch{ return {...BOT_DEFAULTS}; } }
 
 // mention-guard:start
 // Zalo's documented webhook message has no mentions/reply fields (only
@@ -978,8 +982,7 @@ async function aiTool(sb: any, tool: string, arg: string): Promise<string> {
   if (tool === "sheet") {
     const code = arg.trim();
     const csv = await (await fetch("https://docs.google.com/spreadsheets/d/1qbCQQHRuxOCMYCH1mDbyfCTo9WmJpkeSpyIaMNFZBD0/export?format=csv&gid=0")).text();
-    const lines = csv.split(/\r?\n/).filter((l)=>l.split(",")[0]?.split(/\s+/).includes(code));
-    return lines.length ? `Sheet theo dõi hàng, cột Mã,Số lượng đơn,Đã giao,Còn lại:\n${lines.join("\n")}` : `Không tìm thấy mã ${code} trong sheet theo dõi hàng`;
+    return formatStockSheet(csv, code);
   }
   if (tool === "summary") {
     const nowVn = vnNow(); const today = vnDateStr(nowVn);
@@ -1049,31 +1052,34 @@ async function sheetFetch(settings:any, arg:string, crossSheet = true): Promise<
   const codeTokens = [...new Set((query.match(/\b\d{2,6}\b/g) || []).filter((c)=>!/^(19|20)\d\d$/.test(c)))];
   const stop = new Set(["lenh","dat","hang","ngay","du","kien","ve","ma","san","pham","kiem","tra","xem","co","khong","trong","cua","la","nao","bao","nhieu","po","don","thang","nam","cho","toi","em","anh","chi","nhe","a","oi"]);
   const terms = normText(query).split(/[^a-z0-9]+/).filter((t)=>t.length>=2 && !stop.has(t) && !codeTokens.includes(t));
-  const rowHasCode = (line:string, code:string) => line.split(",").some((cell)=> new RegExp(`(^|[^0-9])${code}([^0-9]|$)`).test(cell.trim()));
+  const rowHasCode = (cells:string[], code:string) => cells.some((cell)=> new RegExp(`(^|[^0-9])${code}([^0-9]|$)`).test(cell.trim()));
   const fetchTab = async (gid: string | null, tabName: string) => {
     const csvUrl = `https://docs.google.com/spreadsheets/d/${idMatch[1]}/export?format=csv${gid?`&gid=${gid}`:""}`;
     const res = await fetch(csvUrl);
     if (!res.ok) return null;
-    const lines = (await res.text()).split(/\r?\n/).filter((l)=>l.trim());
-    if (!lines.length) return null;
-    const body = lines.slice(1);
-    let rows: string[] = [];
+    const table = parseCsv(await res.text());
+    if (!table.length) return null;
+    const headers = table[0].map((h)=>h.trim());
+    const body = table.slice(1);
+    const rowText = (cells:string[]) => cells.join(" ");
+    let matched: string[][] = [];
     if (codeTokens.length) {
-      rows = body.filter((l)=>codeTokens.some((c)=>rowHasCode(l,c)));
+      matched = body.filter((cells)=>codeTokens.some((c)=>rowHasCode(cells,c)));
       // Thu hẹp thêm bằng từ khóa phụ chỉ khi vẫn còn dòng khớp; không bao giờ để từ phụ làm mất mã.
-      if (rows.length && terms.length) {
-        const narrowed = rows.filter((l)=>terms.every((t)=>normText(l).includes(t)));
-        if (narrowed.length) rows = narrowed;
+      if (matched.length && terms.length) {
+        const narrowed = matched.filter((cells)=>terms.every((t)=>normText(rowText(cells)).includes(t)));
+        if (narrowed.length) matched = narrowed;
       }
     } else if (terms.length) {
-      rows = body.filter((l)=>{ const nl = normText(l); return terms.every((t)=>nl.includes(t)); });
-      if (!rows.length) {
-        rows = body.map((l)=>({ l, score: terms.filter((t)=>normText(l).includes(t)).length }))
-          .filter((x)=>x.score>0).sort((a,b)=>b.score-a.score).slice(0,25).map((x)=>x.l);
+      matched = body.filter((cells)=>{ const nl = normText(rowText(cells)); return terms.every((t)=>nl.includes(t)); });
+      if (!matched.length) {
+        matched = body.map((cells)=>({ cells, score: terms.filter((t)=>normText(rowText(cells)).includes(t)).length }))
+          .filter((x)=>x.score>0).sort((a,b)=>b.score-a.score).slice(0,25).map((x)=>x.cells);
       }
-    } else rows = body.slice(0, 20);
-    const headerCells = lines[0].split(",").map((h,i)=>`${i+1}=${h.trim()||"?"}`).join(", ");
-    return { tabName, header: headerCells, rows: rows.slice(0, 60), total: rows.length };
+    } else matched = body.slice(0, 20);
+    const headerCells = headers.map((h,i)=>`${i+1}=${h||"?"}`).join(", ");
+    const rows = matched.slice(0, 60).map((cells)=>headers.map((h,i)=>`${h||`Cột ${i+1}`}=${String(cells[i]??"").trim()||"(trống)"}`).join(" | "));
+    return { tabName, header: headerCells, rows, total: matched.length };
   };
   let tabs: {gid:string|null,name:string}[] = [];
   if (gidMatch) tabs = [{ gid: gidMatch[1], name: "" }];
@@ -1514,7 +1520,7 @@ raw_data là dữ liệu gốc đầy đủ của đơn từ Nhanh, gồm các m
   const caseNote = relevantCases(settings, question, context);
   const planSystem = `${identity} Bạn là bộ phân loại câu hỏi cho trợ lý kho Amelie/Lunara. Chỉ trả về đúng định dạng: dòng đầu là TOOL: mcp hoặc TOOL: sql hoặc TOOL: sheet hoặc TOOL: action hoặc TOOL: none. Nếu mcp, dòng sau là JSON {"tool":"tên công cụ","args":{...}}. Nếu sql, các dòng sau là câu SELECT PostgreSQL duy nhất. Nếu sheet, dòng sau là "Tên sheet|câu tra cứu". Nếu action, dòng sau là JSON {"type":"edit_note|edit_status|send_order","orderId":"mã đơn Nhanh","value":"nội dung ghi chú hoặc mã trạng thái số"}. Nếu none, các dòng sau là câu trả lời.
 ${schema}
-- mcp: ƯU TIÊN dùng cho tra cứu kho quen thuộc. Công cụ: check_order {code} tra một đơn; check_stock_sheet {code} hàng đặt/đã về/chưa về của mã; doanh_so {period:"hôm nay|hôm qua|tuần này|tuần trước|tháng này|tháng trước|năm nay|năm trước|7 ngày qua|T11",name} doanh số nhân viên theo kỳ (bắt buộc dùng tool này cho mọi câu hỏi doanh số theo thời gian tương đối, truyền nguyên văn cụm thời gian, không tự viết SQL, không tự đổi ngày); overdue_orders {} đơn quá hạn; stale_orders {} đơn đủ hàng quá 1 ngày; summary_today {} tổng kết hôm nay; thieu_hang {} thiếu hàng quá 15 ngày; printable_count {} đơn đủ hàng để in.
+- mcp: ƯU TIÊN dùng cho tra cứu kho quen thuộc. Công cụ: check_order {code} tra một đơn; check_stock_sheet {code} hàng đặt/đã giao/còn lại, ngày đặt, PO và ngày dự kiến trả hàng của mã (hỏi lịch hàng về/ngày dự kiến/khi nào về cũng dùng tool này); doanh_so {period:"hôm nay|hôm qua|tuần này|tuần trước|tháng này|tháng trước|năm nay|năm trước|7 ngày qua|T11",name} doanh số nhân viên theo kỳ (bắt buộc dùng tool này cho mọi câu hỏi doanh số theo thời gian tương đối, truyền nguyên văn cụm thời gian, không tự viết SQL, không tự đổi ngày); overdue_orders {} đơn quá hạn; stale_orders {} đơn đủ hàng quá 1 ngày; summary_today {} tổng kết hôm nay; thieu_hang {} thiếu hàng quá 15 ngày; printable_count {} đơn đủ hàng để in.
 - sql: chỉ khi mcp không đáp ứng được, câu hỏi tra cứu dữ liệu phức tạp. Viết một câu SELECT duy nhất, dùng múi giờ +07 khi lọc theo ngày, giới hạn kết quả hợp lý. Câu hỏi xếp hạng cao nhất/lớn nhất phải ORDER BY tiêu chí DESC, thấp nhất/nhỏ nhất phải ORDER BY tiêu chí ASC.
 - action: người dùng yêu cầu sửa ghi chú nội bộ đơn (edit_note), đổi trạng thái đơn (edit_status, value là mã số trạng thái), hoặc gửi đơn sang hãng (send_order). Chỉ dùng khi có mã đơn rõ ràng.
 - sheet: câu hỏi thuộc dữ liệu của một Google Sheet đã liên kết dưới đây, arg dạng "Tên sheet|câu tra cứu ngắn". Câu tra cứu giữ NGUYÊN mã sản phẩm người hỏi nêu (vd mã 831 thì arg chỉ cần "831", không thêm chữ lệnh đặt hàng/ngày dự kiến), tuyệt đối không đổi sang mã gần giống (831 không thành 813). Câu hỏi nối tiếp về cùng một mã/sản phẩm trong ngữ cảnh thì giữ đúng mã đó. Danh sách sheet: ${JSON.stringify((Array.isArray(settings.sheets)&&settings.sheets.length?settings.sheets:BOT_DEFAULTS.sheets).map((x:any)=>({name:x.name,description:x.description})))}.
@@ -1594,7 +1600,7 @@ ${schema}
     data = JSON.stringify(rows).slice(0, 12000);
   }
   const addressNote = askerAddress ? ` Người đang hỏi được gọi là "${askerAddress}", xưng hô như vậy khi hợp ngữ cảnh, không cần mở đầu bằng tên.` : "";
-  const answerSystem = `${identity} Bạn là trợ lý kho Amelie/Lunara đang nhắn trong nhóm Zalo. Trả lời tiếng Việt tự nhiên như người thật trong nhóm chat: ngắn gọn, đi thẳng vào ý, không mở đầu kiểu "Tên ơi, dạ", không "dạ" đầu câu, không văn mẫu. Chỉ dựa trên dữ liệu được cung cấp, không bịa số liệu, định dạng tiền có dấu chấm phân cách, không nhắc tới AI hay SQL hay công cụ. Với câu hỏi xếp hạng, người đứng đầu là dòng đầu tiên trong dữ liệu. NHẤT QUÁN NGỮ CẢNH: câu hỏi nối tiếp vẫn nói về đúng mã/sản phẩm/đơn đã nhắc trong ngữ cảnh, không tự chuyển sang mã gần giống (831 khác 813). Nếu ngữ cảnh hoặc dữ liệu đã từng tìm thấy mã đó thì tuyệt đối không nói không thấy mã. Nếu dữ liệu thiếu một cột người hỏi cần (vd ngày dự kiến về) thì nói rõ sheet không có cột đó, đồng thời vẫn nêu thông tin đã biết của đúng mã đó (lệnh đặt hàng PO, ngày đặt, số lượng) từ dữ liệu/ngữ cảnh.${addressNote}`;
+  const answerSystem = `${identity} Bạn là trợ lý kho Amelie/Lunara đang nhắn trong nhóm Zalo. Trả lời tiếng Việt tự nhiên như người thật trong nhóm chat: ngắn gọn, đi thẳng vào ý, không mở đầu kiểu "Tên ơi, dạ", không "dạ" đầu câu, không văn mẫu. Chỉ dựa trên dữ liệu được cung cấp, không bịa số liệu, định dạng tiền có dấu chấm phân cách, không nhắc tới AI hay SQL hay công cụ. Với câu hỏi xếp hạng, người đứng đầu là dòng đầu tiên trong dữ liệu. NHẤT QUÁN NGỮ CẢNH: câu hỏi nối tiếp vẫn nói về đúng mã/sản phẩm/đơn đã nhắc trong ngữ cảnh, không tự chuyển sang mã gần giống (831 khác 813). Nếu ngữ cảnh hoặc dữ liệu đã từng tìm thấy mã đó thì tuyệt đối không nói không thấy mã. Phân biệt rõ ba trường hợp: header thật không có cột người hỏi cần thì mới nói Sheet không có cột đó; header có cột nhưng ô của mã để trống hoặc dữ liệu ghi “chưa điền” thì nói chưa điền ngày dự kiến, tuyệt đối không nói thiếu cột; dữ liệu tra cứu không truyền header/cột đó thì chỉ nói dữ liệu chưa có thông tin đó, không kết luận cấu trúc Sheet. Đồng thời vẫn nêu thông tin đã biết của đúng mã đó (PO, ngày đặt, số lượng) từ dữ liệu/ngữ cảnh.${addressNote}`;
   return await aiChat(sb, answerSystem, `${context ? `Ngữ cảnh hội thoại trước (câu hỏi và câu trả lời gần nhất, tin được trích dẫn nếu có):\n${context}\n\n` : ""}Câu hỏi hiện tại: ${question}\nDữ liệu tra cứu:\n${data}`);
 }
 
@@ -2637,34 +2643,7 @@ serve(async (req) => {
             else {
               const csvRes = await fetch("https://docs.google.com/spreadsheets/d/1qbCQQHRuxOCMYCH1mDbyfCTo9WmJpkeSpyIaMNFZBD0/export?format=csv&gid=0");
               const csv = await csvRes.text();
-              const rows = csv.split(/\r?\n/).map((line) => {
-                const cells: string[] = []; let cur = ""; let inQ = false;
-                for (let i = 0; i < line.length; i++) {
-                  const ch = line[i];
-                  if (inQ) { if (ch === '"') { if (line[i+1] === '"') { cur += '"'; i++; } else inQ = false; } else cur += ch; }
-                  else if (ch === '"') inQ = true;
-                  else if (ch === ",") { cells.push(cur); cur = ""; }
-                  else cur += ch;
-                }
-                cells.push(cur); return cells;
-              });
-              const groups = new Map<string, string[]>();
-              for (const r of rows.slice(1)) {
-                const name = (r[0] || "").trim();
-                if (!name) continue;
-                const tokens = name.split(/\s+/);
-                if (!tokens.includes(code)) continue;
-                const m = name.match(/^(.*) - ([^-]+)$/);
-                const base = m ? m[1].trim() : name;
-                const size = m ? m[2].trim() : "";
-                if (!groups.has(base)) groups.set(base, []);
-                groups.get(base)!.push(`-${size} đặt ${r[1] || 0}, đã về ${r[2] || 0}, chưa về ${r[3] || 0}`);
-              }
-              if (groups.size === 0) await reply(`Không tìm thấy mã ${code} trong sheet theo dõi hàng`);
-              else {
-                const blocks = [...groups.entries()].map(([base, lines]) => `Mã ${base}\n${lines.join("\n")}`);
-                await reply(blocks.join("\n\n"));
-              }
+              await reply(formatCheckHang(csv, code));
             }
           } else if (!isBlocked && cmd === "checkdoanhso") {
             const monthArg = (parts[1] || "").toUpperCase();
@@ -2711,7 +2690,7 @@ serve(async (req) => {
             await reply([
               "Các lệnh của bot (nhắc tên bot rồi gõ lệnh):",
               "check <mã đơn> - sản phẩm đủ hàng của đơn",
-              "checkhang <mã hàng> - hàng đặt/đã về/chưa về từ sheet, vd checkhang 685",
+              "checkhang <mã hàng> - hàng đặt/đã về/chưa về, PO, ngày đặt và dự kiến trả hàng từ sheet, vd checkhang 685",
               "t <mã sản phẩm> - tồn theo size, vd t 831",
               "kiemtra [ĐVVC] [ngày] - đếm đơn đủ hàng để in",
               "inshopee/intiktok [giới hạn] [ĐVVC] [ngày] [email] - xem trước rồi xacnhan để in (chủ bot/người được cấp quyền)",

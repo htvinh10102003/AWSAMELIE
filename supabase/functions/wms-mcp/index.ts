@@ -1,5 +1,6 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { formatStockSheet } from "./stock-sheet.ts";
 
 // MCP server bao cao kho AWSAMELIE (JSON-RPC 2.0 over HTTP).
 // Auth: header x-mcp-secret = system_secrets.wms_mcp_secret.
@@ -53,7 +54,7 @@ let sheetCache: { at: number; csv: string } | null = null;
 
 const TOOLS = [
   { name: "check_order", description: "Tra cứu một đơn theo ID Nhanh, mã đơn sàn hoặc mã vận đơn: trạng thái, hãng, sản phẩm, đủ/thiếu hàng, khách hàng, SĐT, địa chỉ và toàn bộ raw data (info, products, gifts, payment, shippingAddress, carrier, channel)", inputSchema: { type: "object", properties: { code: { type: "string", description: "Mã đơn" } }, required: ["code"] } },
-  { name: "check_stock_sheet", description: "Tra sheet theo dõi hàng: số lượng đặt/đã về/chưa về của một mã sản phẩm", inputSchema: { type: "object", properties: { code: { type: "string", description: "Mã số sản phẩm, vd 685" } }, required: ["code"] } },
+  { name: "check_stock_sheet", description: "Tra sheet theo dõi hàng theo header thật: số lượng đặt/đã giao/còn lại, ngày đặt, PO và ngày dự kiến trả hàng của một mã sản phẩm; ô dự kiến trống được ghi chưa điền", inputSchema: { type: "object", properties: { code: { type: "string", description: "Mã số sản phẩm, vd 685" } }, required: ["code"] } },
   { name: "doanh_so", description: "Doanh số nhân viên kênh Admin theo kỳ tương đối: hôm nay, hôm qua, tuần này, tuần trước, tháng này, tháng trước, năm nay, năm trước, X ngày qua; hoặc tháng/ngày cụ thể. Truyền period nguyên văn cụm thời gian người dùng nói", inputSchema: { type: "object", properties: { period: { type: "string", description: "Kỳ: hôm nay/hôm qua/tuần này/tuần trước/tháng này/tháng trước/năm nay/năm trước/7 ngày qua" }, month: { type: "string", description: "Tháng, vd T11 hoặc 11/2026; bỏ trống nếu dùng date" }, date: { type: "string", description: "Ngày cụ thể: 'today'/'hôm nay' hoặc dd/mm/yyyy" }, name: { type: "string", description: "Tên nhân viên tạo đơn" } }, required: ["name"] } },
   { name: "overdue_orders", description: "Danh sách đơn quá hạn cần đi gấp hôm nay (tính từ giờ xác nhận)", inputSchema: { type: "object", properties: {} } },
   { name: "stale_orders", description: "Danh sách đơn có mã vận đơn, đủ hàng quá 1 ngày chưa đóng gói", inputSchema: { type: "object", properties: {} } },
@@ -95,9 +96,7 @@ async function callTool(sb: any, name: string, args: any): Promise<string> {
   if (name === "check_stock_sheet") {
     const code = String(args?.code || "").trim();
     if (!sheetCache || Date.now() - sheetCache.at > 60000) sheetCache = { at: Date.now(), csv: await (await fetch("https://docs.google.com/spreadsheets/d/1qbCQQHRuxOCMYCH1mDbyfCTo9WmJpkeSpyIaMNFZBD0/export?format=csv&gid=0", { signal: AbortSignal.timeout(15000) })).text() };
-    const csv = sheetCache.csv;
-    const lines = csv.split(/\r?\n/).filter((l)=>l.split(",")[0]?.split(/\s+/).includes(code));
-    return lines.length ? `Sheet theo dõi hàng, cột Mã,Số lượng đơn,Đã giao,Còn lại:\n${lines.join("\n")}` : `Không tìm thấy mã ${code} trong sheet theo dõi hàng`;
+    return formatStockSheet(sheetCache.csv, code);
   }
   if (name === "doanh_so") {
     const nameArg = String(args?.name || "").trim();
