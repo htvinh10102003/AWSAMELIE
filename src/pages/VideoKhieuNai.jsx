@@ -3,8 +3,9 @@ import { supabase } from '../lib/supabase';
 import { getUserRole, isAdminRole } from '../lib/roles';
 import { isOwnerUser } from '../lib/permissions';
 import { complaintDeleteConfirmText, deleteComplaintWithDriveVideos } from '../lib/complaintDelete';
+import ComplaintDriveLinks from '../components/ComplaintDriveLinks';
 import { 
-  Search, Video, Package, Calendar, Loader2, ExternalLink, PlaySquare, 
+  Search, Package, Calendar, Loader2, ExternalLink, PlaySquare, 
   AlertCircle, MoreVertical, Trash2, Edit, Filter, CheckCircle2, Clock, XCircle, FileText
 } from 'lucide-react';
 
@@ -157,7 +158,7 @@ export default function VideoKhieuNai() {
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Nhập ID Nhanh, Mã HVC hoặc ID Đơn hàng..."
+              placeholder="Nhập ID Nhanh, mã vận đơn trả hoặc ID đơn hàng..."
               className="w-full pl-12 pr-4 py-3 bg-slate-50 border border-slate-200 rounded-xl text-sm font-medium outline-none focus:border-blue-500 focus:bg-white transition-all"
             />
           </div>
@@ -262,32 +263,14 @@ export default function VideoKhieuNai() {
                     )}
                     {item.hvc_code && (
                       <div className="flex flex-col">
-                        <span className="text-xs uppercase font-bold text-slate-400 mb-0.5">Mã HVC</span>
+                        <span className="text-xs uppercase font-bold text-slate-400 mb-0.5">Mã vận đơn trả</span>
                         <span className="text-lg font-bold text-blue-600">{item.hvc_code}</span>
                       </div>
                     )}
                   </div>
 
-                  <div className="flex flex-wrap gap-2 lg:justify-end shrink-0">
-                    {item.packing_video_url ? (
-                      <a href={item.packing_video_url} target="_blank" rel="noreferrer" className="flex items-center gap-2 bg-blue-50 text-blue-600 hover:bg-blue-100 font-bold py-2.5 px-4 rounded-xl transition-colors border border-blue-100 text-sm">
-                        <Video size={16} /> Đóng Hàng
-                      </a>
-                    ) : (
-                      <span className="flex items-center gap-2 bg-slate-50 text-slate-400 font-bold py-2.5 px-4 rounded-xl border border-slate-200 cursor-not-allowed text-sm">
-                        Chưa có Video Đóng
-                      </span>
-                    )}
-
-                    {item.return_video_url ? (
-                      <a href={item.return_video_url} target="_blank" rel="noreferrer" className="flex items-center gap-2 bg-rose-50 text-rose-600 hover:bg-rose-100 font-bold py-2.5 px-4 rounded-xl transition-colors border border-rose-100 text-sm">
-                        <Video size={16} /> Bóc Hoàn
-                      </a>
-                    ) : (
-                      <span className="flex items-center gap-2 bg-slate-50 text-slate-400 font-bold py-2.5 px-4 rounded-xl border border-slate-200 cursor-not-allowed text-sm">
-                        Chưa có Video Bóc
-                      </span>
-                    )}
+                  <div className="w-full lg:w-[320px] shrink-0">
+                    <ComplaintDriveLinks item={item} />
                   </div>
                 </div>
 

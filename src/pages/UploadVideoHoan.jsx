@@ -1,12 +1,14 @@
-import React, { useState, useRef, useEffect } from 'react';
+import { useState, useRef, useEffect } from 'react';
 import { supabase } from '../lib/supabase';
+import ComplaintDriveLinks from '../components/ComplaintDriveLinks';
+import { RETURN_SELECT, classifyReturnMatches, dedupeReturnRows, escapePostgrestLike, formatVnd, normalizeReturnCode as normalizeLinkedReturnCode, productsToComplaintSelection, returnCodeOf, returnProducts, returnStatusLabel, returnTypeLabel } from '../lib/complaintReturns';
 import { 
   UploadCloud, Settings, Loader2, X, Video, FileVideo, 
-  CheckCircle2, AlertCircle, Database, PackageSearch,
-  Search, Plus, Minus, Trash2, Box
+  CheckCircle2, AlertCircle, PackageSearch,
+  Search, Plus, Minus, Trash2, Box, Link2, AlertTriangle, WalletCards
 } from 'lucide-react';
 
-export default function UploadVideoHoan() {
+export default function UploadVideoHoan({ compact = false } = {}) {
   const [formData, setFormData] = useState({
     nhanhId: '',
     orderId: '',
@@ -18,6 +20,18 @@ export default function UploadVideoHoan() {
   
   const [isUploading, setIsUploading] = useState(false);
   const [logs, setLogs] = useState([]);
+  const [lastUpload, setLastUpload] = useState(null);
+  const [uploadProgress, setUploadProgress] = useState({ packing: null, return: null });
+  const uploadedDriveFilesRef = useRef(new Map());
+  const [recentComplaints, setRecentComplaints] = useState([]);
+  const [recentLoading, setRecentLoading] = useState(false);
+  const [recentError, setRecentError] = useState('');
+  const [returnResults, setReturnResults] = useState([]);
+  const [selectedReturn, setSelectedReturn] = useState(null);
+  const [returnLookupState, setReturnLookupState] = useState('idle');
+  const [returnLookupError, setReturnLookupError] = useState('');
+  const [isSearchingReturn, setIsSearchingReturn] = useState(false);
+  const [showReturnResults, setShowReturnResults] = useState(false);
 
   // === STATE QUẢN LÝ SẢN PHẨM ===
   const [productSearch, setProductSearch] = useState('');
@@ -26,6 +40,9 @@ export default function UploadVideoHoan() {
   const [isSearchingProduct, setIsSearchingProduct] = useState(false);
   
   const searchTimeoutRef = useRef(null);
+  const returnSearchTimeoutRef = useRef(null);
+  const returnSearchSeqRef = useRef(0);
+  const returnDropdownRef = useRef(null);
   const packingInputRef = useRef(null);
   const returnInputRef = useRef(null);
   const searchDropdownRef = useRef(null);
@@ -36,10 +53,38 @@ export default function UploadVideoHoan() {
       if (searchDropdownRef.current && !searchDropdownRef.current.contains(event.target)) {
         setProductResults([]);
       }
+      if (returnDropdownRef.current && !returnDropdownRef.current.contains(event.target)) {
+        setShowReturnResults(false);
+      }
     };
     document.addEventListener('mousedown', handleClickOutside);
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
+
+  const fetchRecentComplaints = async () => {
+    if (!compact) return;
+    setRecentLoading(true);
+    setRecentError('');
+    try {
+      const { data, error } = await supabase
+        .from('order_complaints')
+        .select('id, nhanh_id, hvc_code, created_at, packing_video_url, return_video_url, drive_return_folder_id')
+        .order('created_at', { ascending: false })
+        .limit(10);
+      if (error) throw error;
+      setRecentComplaints(data || []);
+    } catch (error) {
+      setRecentError(error.message || 'Không tải được khiếu nại gần đây.');
+    } finally {
+      setRecentLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (compact) fetchRecentComplaints();
+    // Chỉ tải danh sách gần đây khi mở bản điện thoại.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [compact]);
 
   // ==========================================
   // HỆ THỐNG LOG
@@ -51,6 +96,76 @@ export default function UploadVideoHoan() {
   const handleInputChange = (e) => {
     const { name, value } = e.target;
     setFormData(prev => ({ ...prev, [name]: value }));
+  };
+
+  const selectReturnOrder = (row) => {
+    if (!row) return;
+    setSelectedReturn(row);
+    setReturnLookupState('linked');
+    setReturnLookupError('');
+    setShowReturnResults(false);
+    setFormData(prev => ({
+      ...prev,
+      hvcCode: returnCodeOf(row),
+      orderId: row.original_ecom_order_id || prev.orderId,
+    }));
+    const linkedProducts = productsToComplaintSelection(row);
+    if (linkedProducts.length) setSelectedProducts(linkedProducts);
+  };
+
+  const handleReturnCodeChange = (value) => {
+    setFormData(prev => ({ ...prev, hvcCode: value }));
+    setSelectedReturn(null);
+    setReturnLookupError('');
+    const code = normalizeLinkedReturnCode(value);
+    if (returnSearchTimeoutRef.current) clearTimeout(returnSearchTimeoutRef.current);
+    if (code.length < 3) {
+      setReturnResults([]);
+      setReturnLookupState('idle');
+      setShowReturnResults(false);
+      return;
+    }
+    setReturnLookupState('searching');
+    setShowReturnResults(true);
+    const seq = ++returnSearchSeqRef.current;
+    returnSearchTimeoutRef.current = setTimeout(async () => {
+      setIsSearchingReturn(true);
+      try {
+        const q = escapePostgrestLike(code);
+        const [exactResult, suggestionResult] = await Promise.all([
+          supabase
+            .from('ecom_return_orders')
+            .select(RETURN_SELECT)
+            .or(`return_tracking_number.ilike.${q},return_id.ilike.${q}`)
+            .order('return_updated_at', { ascending: false })
+            .limit(20),
+          supabase
+            .from('ecom_return_orders')
+            .select(RETURN_SELECT)
+            .or(`return_tracking_number.ilike.%${q}%,return_id.ilike.%${q}%,original_ecom_order_id.ilike.%${q}%`)
+            .order('return_updated_at', { ascending: false })
+            .limit(12),
+        ]);
+        if (seq !== returnSearchSeqRef.current) return;
+        if (exactResult.error) throw exactResult.error;
+        if (suggestionResult.error) throw suggestionResult.error;
+        const rows = dedupeReturnRows([...(exactResult.data || []), ...(suggestionResult.data || [])]);
+        setReturnResults(rows);
+        const classified = classifyReturnMatches(rows, code);
+        if (classified.state === 'linked') {
+          selectReturnOrder(classified.exact[0]);
+        } else {
+          setReturnLookupState(classified.state === 'duplicate' ? 'duplicate' : rows.length ? 'suggestions' : 'not-found');
+        }
+      } catch (err) {
+        if (seq !== returnSearchSeqRef.current) return;
+        setReturnResults([]);
+        setReturnLookupState('error');
+        setReturnLookupError(err.message || 'Không tra được dữ liệu trả hàng hoàn tiền.');
+      } finally {
+        if (seq === returnSearchSeqRef.current) setIsSearchingReturn(false);
+      }
+    }, 300);
   };
 
   // ==========================================
@@ -126,6 +241,13 @@ export default function UploadVideoHoan() {
       const file = e.target.files[0];
       if (file.size > 500 * 1024 * 1024) {
         addLog(`File ${file.name} quá lớn (>500MB)`, 'error');
+        e.target.value = '';
+        return;
+      }
+      const isVideo = String(file.type || '').startsWith('video/') || /\.(mp4|mov|m4v|webm|mkv|avi|3gp)$/i.test(file.name || '');
+      if (!isVideo) {
+        addLog(`File ${file.name} không phải video`, 'error');
+        e.target.value = '';
         return;
       }
 
@@ -202,13 +324,38 @@ export default function UploadVideoHoan() {
     return data;
   };
 
+  const uploadFileWithProgress = (uploadUrl, file, accessToken, progressKey) => new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('PUT', uploadUrl);
+    xhr.setRequestHeader('Authorization', `Bearer ${accessToken}`);
+    xhr.setRequestHeader('Content-Type', file.type || 'video/mp4');
+    xhr.upload.onprogress = (event) => {
+      if (!event.lengthComputable) return;
+      const percent = Math.min(100, Math.round((event.loaded / event.total) * 100));
+      setUploadProgress(prev => ({ ...prev, [progressKey]: percent }));
+    };
+    xhr.onload = () => resolve({ status: xhr.status, text: xhr.responseText || '' });
+    xhr.onerror = () => reject(new Error('Mất kết nối khi đang upload video. Hãy thử lại, video đã lên Drive sẽ không bị đẩy lại.'));
+    xhr.onabort = () => reject(new Error('Upload video đã bị hủy.'));
+    xhr.send(file);
+  });
+
   const uploadToDrive = async (file, fileType, drive) => {
     const { accessToken, folderId, returnCarrierCode } = drive;
+    const progressKey = fileType === 'DongHang' ? 'packing' : 'return';
+    const cacheKey = [returnCarrierCode, fileType, file.name, file.size, file.lastModified || 0].join('|');
+    const cached = uploadedDriveFilesRef.current.get(cacheKey);
+    if (cached) {
+      setUploadProgress(prev => ({ ...prev, [progressKey]: 100 }));
+      addLog(`Video ${fileType} đã có trên Drive, dùng lại để tránh upload trùng.`, 'info');
+      return cached;
+    }
     const rawExt = String(file.name || '').split('.').pop()?.toLowerCase();
     const ext = /^[a-z0-9]{2,5}$/.test(rawExt || '') ? rawExt : 'mp4';
     const filename = `${returnCarrierCode}_${fileType}_${Date.now()}.${ext}`;
 
     addLog(`Đang khởi tạo luồng upload ${fileType}...`, 'info');
+    setUploadProgress(prev => ({ ...prev, [progressKey]: 0 }));
     const initRes = await fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&supportsAllDrives=true', {
       method: 'POST',
       headers: {
@@ -230,22 +377,19 @@ export default function UploadVideoHoan() {
     if (!uploadUrl) throw new Error('Không lấy được link upload từ Google');
 
     addLog(`Đang đẩy video ${fileType} lên Google Drive...`, 'warning');
-    const uploadResponse = await fetch(uploadUrl, {
-      method: 'PUT',
-      headers: {
-        'Authorization': `Bearer ${accessToken}`,
-        'Content-Type': file.type || 'video/mp4',
-      },
-      body: file,
-    });
+    const uploadResponse = await uploadFileWithProgress(uploadUrl, file, accessToken, progressKey);
 
-    if (!uploadResponse.ok) {
-      throw new Error(friendlyDriveError(uploadResponse.status, await uploadResponse.text()));
+    if (uploadResponse.status < 200 || uploadResponse.status >= 300) {
+      throw new Error(friendlyDriveError(uploadResponse.status, uploadResponse.text));
     }
 
-    const driveFile = await uploadResponse.json();
+    let driveFile = null;
+    try { driveFile = JSON.parse(uploadResponse.text); } catch { driveFile = null; }
     if (!driveFile?.id) throw new Error('Google Drive không trả về mã file video.');
-    return { id: driveFile.id, url: `https://drive.google.com/file/d/${driveFile.id}/view` };
+    const uploaded = { id: driveFile.id, url: `https://drive.google.com/file/d/${driveFile.id}/view` };
+    uploadedDriveFilesRef.current.set(cacheKey, uploaded);
+    setUploadProgress(prev => ({ ...prev, [progressKey]: 100 }));
+    return uploaded;
   };
 
   // ==========================================
@@ -257,13 +401,20 @@ export default function UploadVideoHoan() {
       addLog('Vui lòng nhập Mã vận đơn trả để tạo thư mục Drive!', 'error');
       return;
     }
+    if (returnLookupState === 'duplicate' && !selectedReturn) {
+      addLog('Mã vận đơn trả đang trùng nhiều yêu cầu hoàn tiền. Hãy chọn đúng đơn trong danh sách gợi ý trước khi upload.', 'error');
+      setShowReturnResults(true);
+      return;
+    }
     if (!packingVideo && !returnVideo) {
       addLog('Vui lòng chọn ít nhất 1 video để upload!', 'error');
       return;
     }
 
     setIsUploading(true);
-    addLog('Bắt đầu tiến trình xử lý...', 'info');
+    setLastUpload(null);
+    setUploadProgress({ packing: packingVideo ? 0 : null, return: returnVideo ? 0 : null });
+    addLog(selectedReturn ? `Đã liên kết đơn trả ${returnCarrierCode}: ${formatVnd(selectedReturn.amount)} · ${returnStatusLabel(selectedReturn)}` : 'Bắt đầu tiến trình xử lý...', 'info');
 
     try {
       let packingVideoDrive = null;
@@ -302,9 +453,19 @@ export default function UploadVideoHoan() {
       if (dbError) throw dbError;
 
       addLog('LƯU TRỮ THÀNH CÔNG! Đã cập nhật vào hệ thống.', 'success');
+      setLastUpload({
+        hvc_code: returnCarrierCode,
+        packing_video_url: packingVideoDrive?.url || null,
+        return_video_url: returnVideoDrive?.url || null,
+        drive_return_folder_id: drive.returnFolderId || drive.folderId || null,
+      });
+      if (compact) fetchRecentComplaints();
       
       // Reset form sau khi thành công
       setFormData({ nhanhId: '', orderId: '', hvcCode: '' });
+      setSelectedReturn(null);
+      setReturnResults([]);
+      setReturnLookupState('idle');
       setSelectedProducts([]);
       removeFile('packing');
       removeFile('return');
@@ -317,32 +478,32 @@ export default function UploadVideoHoan() {
   };
 
   return (
-    <div className="max-w-[1400px] mx-auto space-y-6 animate-fade-in pb-12 mt-8 font-sans">
+    <div className={compact ? "space-y-3 animate-fade-in pb-4 font-sans" : "max-w-[1400px] mx-auto space-y-6 animate-fade-in pb-12 mt-8 font-sans"}>
       
       {/* HEADER TÍNH NĂNG */}
-      <div className="bg-white p-6 border border-slate-200 rounded-2xl shadow-sm flex items-center gap-4">
+      <div className={`bg-white border border-slate-200 rounded-2xl shadow-sm flex items-center gap-3 ${compact ? "p-4" : "p-6 gap-4"}`}>
         <div className="p-3 bg-indigo-50 text-indigo-600 rounded-2xl shadow-sm border border-indigo-100">
           <UploadCloud size={26} strokeWidth={2.5} />
         </div>
         <div>
-          <h2 className="text-xl font-bold text-slate-800 uppercase tracking-wide">Upload Video Khiếu Nại / Hàng Hoàn</h2>
+          <h2 className={`${compact ? "text-base" : "text-xl"} font-bold text-slate-800 uppercase tracking-wide`}>Upload Video Khiếu Nại / Hàng Hoàn</h2>
           <p className="text-xs text-slate-500 font-medium mt-1">Lưu trữ video bóc hàng, đóng hàng trực tiếp lên Google Drive</p>
         </div>
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+      <div className={compact ? "flex flex-col gap-3" : "grid grid-cols-1 lg:grid-cols-12 gap-6"}>
         
         {/* CỘT NHẬP LIỆU VÀ UPLOAD */}
-        <div className="lg:col-span-8 flex flex-col gap-6">
+        <div className={compact ? "flex flex-col gap-3" : "lg:col-span-8 flex flex-col gap-6"}>
           
-          <div className="bg-white border border-slate-200 rounded-2xl shadow-sm overflow-hidden p-6 space-y-8">
+          <div className={`bg-white border border-slate-200 rounded-2xl shadow-sm overflow-hidden ${compact ? "p-4 space-y-5" : "p-6 space-y-8"}`}>
             
             {/* BƯỚC 1: THÔNG TIN ĐƠN HÀNG */}
             <div>
               <h3 className="text-sm font-bold text-slate-700 uppercase flex items-center gap-2 mb-4">
                 <PackageSearch size={18} /> 1. Thông tin tra cứu
               </h3>
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <div className={compact ? "grid grid-cols-1 gap-3" : "grid grid-cols-1 md:grid-cols-3 gap-4"}>
                 <div>
                   <label className="block text-xs font-bold text-slate-500 mb-1">ID Nhanh</label>
                   <input 
@@ -351,19 +512,64 @@ export default function UploadVideoHoan() {
                     value={formData.nhanhId}
                     onChange={handleInputChange}
                     placeholder="VD: 123456789"
-                    className="w-full px-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm font-medium outline-none focus:border-indigo-500 focus:bg-white transition-all" 
+                    className={`w-full px-4 bg-slate-50 border border-slate-200 rounded-xl font-medium outline-none focus:border-indigo-500 focus:bg-white transition-all ${compact ? "py-3 text-base" : "py-2.5 text-sm"}`} disabled={isUploading} 
                   />
                 </div>
-                <div>
+                <div className="relative" ref={returnDropdownRef}>
                   <label className="block text-xs font-bold text-slate-500 mb-1">Mã vận đơn trả <span className="text-red-500">*</span></label>
-                  <input 
-                    type="text" 
-                    name="hvcCode"
-                    value={formData.hvcCode}
-                    onChange={handleInputChange}
-                    placeholder="VD: SPXVN..."
-                    className="w-full px-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm font-medium outline-none focus:border-indigo-500 focus:bg-white transition-all" 
-                  />
+                  <div className="relative">
+                    <input
+                      type="text"
+                      name="hvcCode"
+                      value={formData.hvcCode}
+                      onChange={(e) => handleReturnCodeChange(e.target.value)}
+                      onFocus={() => { if (returnResults.length) setShowReturnResults(true); }}
+                      placeholder="Gõ SPXVN... để tra đơn hoàn"
+                      autoCapitalize="characters"
+                      autoCorrect="off"
+                      autoComplete="off"
+                      className={`w-full pl-4 pr-11 bg-slate-50 border rounded-xl font-medium outline-none focus:bg-white transition-all ${selectedReturn ? 'border-emerald-300 focus:border-emerald-500' : 'border-slate-200 focus:border-indigo-500'} ${compact ? "py-3 text-base" : "py-2.5 text-sm"}`} disabled={isUploading}
+                    />
+                    <span className="absolute inset-y-0 right-3 flex items-center text-slate-400">
+                      {isSearchingReturn ? <Loader2 size={18} className="animate-spin" /> : selectedReturn ? <Link2 size={18} className="text-emerald-600" /> : <Search size={18} />}
+                    </span>
+                  </div>
+                  {showReturnResults && normalizeLinkedReturnCode(formData.hvcCode).length >= 3 && (
+                    <div className="absolute z-30 left-0 right-0 mt-2 max-h-[420px] overflow-y-auto rounded-2xl border border-slate-200 bg-white shadow-2xl">
+                      {isSearchingReturn && <div className="px-4 py-4 text-sm font-medium text-slate-500 flex items-center gap-2"><Loader2 size={16} className="animate-spin" /> Đang tra dữ liệu trả hàng hoàn tiền...</div>}
+                      {!isSearchingReturn && returnLookupState === 'duplicate' && (
+                        <div className="px-4 py-3 bg-amber-50 text-amber-800 text-xs font-bold flex gap-2"><AlertTriangle size={16} className="shrink-0" /> Mã này trùng nhiều yêu cầu hoàn. Chọn đúng đơn bên dưới.</div>
+                      )}
+                      {!isSearchingReturn && returnResults.length === 0 && returnLookupState !== 'error' && (
+                        <div className="px-4 py-4 text-sm text-slate-500">Không tìm thấy mã này trong dữ liệu trả hàng hoàn tiền. Vẫn có thể upload thủ công nếu dữ liệu chưa đồng bộ.</div>
+                      )}
+                      {!isSearchingReturn && returnLookupState === 'error' && (
+                        <div className="px-4 py-4 text-sm font-medium text-red-600">{returnLookupError}</div>
+                      )}
+                      {returnResults.map((row) => {
+                        const products = returnProducts(row);
+                        return (
+                          <button key={row.return_id} type="button" onClick={() => selectReturnOrder(row)} className="w-full text-left px-4 py-3 border-t border-slate-100 first:border-t-0 hover:bg-indigo-50 transition-colors">
+                            <span className="flex items-start justify-between gap-3">
+                              <span className="min-w-0">
+                                <span className="block font-mono font-bold text-sm text-indigo-700 break-all">{returnCodeOf(row) || row.return_id}</span>
+                                <span className="block text-xs text-slate-500 mt-0.5">{row.platform_name || 'Chưa rõ sàn'} · Đơn gốc {row.original_ecom_order_id || '—'}</span>
+                              </span>
+                              <span className="shrink-0 text-right">
+                                <span className="block font-bold text-slate-900">{formatVnd(row.amount)}</span>
+                                <span className="block text-xs font-bold text-amber-700 mt-0.5">{returnStatusLabel(row)}</span>
+                              </span>
+                            </span>
+                            {products.length > 0 && (
+                              <span className="block mt-2 text-xs text-slate-600 line-clamp-2">
+                                {products.map((product) => `${product.name} ×${product.quantity}`).join(' · ')}
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
                 <div>
                   <label className="block text-xs font-bold text-slate-500 mb-1">ID Đơn hàng (Kênh bán)</label>
@@ -373,10 +579,54 @@ export default function UploadVideoHoan() {
                     value={formData.orderId}
                     onChange={handleInputChange}
                     placeholder="Tiktok, Shopee..."
-                    className="w-full px-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm font-medium outline-none focus:border-indigo-500 focus:bg-white transition-all" 
+                    className={`w-full px-4 bg-slate-50 border border-slate-200 rounded-xl font-medium outline-none focus:border-indigo-500 focus:bg-white transition-all ${compact ? "py-3 text-base" : "py-2.5 text-sm"}`} disabled={isUploading} 
                   />
                 </div>
               </div>
+              {selectedReturn && (
+                <div className="mt-4 rounded-2xl border border-emerald-200 bg-emerald-50/70 p-4">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div>
+                      <div className="flex items-center gap-2 font-bold text-emerald-900"><Link2 size={18} /> Đã liên kết đơn trả hàng hoàn tiền</div>
+                      <div className="text-xs font-medium text-emerald-800 mt-1">
+                        {selectedReturn.platform_name || 'Chưa rõ sàn'}{returnTypeLabel(selectedReturn) ? ` · ${returnTypeLabel(selectedReturn)}` : ''} · Đơn gốc {selectedReturn.original_ecom_order_id || '—'}
+                      </div>
+                    </div>
+                    <div className="text-right">
+                      <div className="text-xs font-bold uppercase tracking-wide text-emerald-700 flex items-center justify-end gap-1"><WalletCards size={14} /> Tiền hoàn</div>
+                      <div className="text-xl font-black text-emerald-950">{formatVnd(selectedReturn.amount)}</div>
+                    </div>
+                  </div>
+                  <div className="mt-3 flex flex-wrap gap-2 text-xs font-bold">
+                    <span className="rounded-full bg-white border border-emerald-200 px-3 py-1 text-emerald-800">Nhanh: {returnStatusLabel(selectedReturn)}</span>
+                    {selectedReturn.ecom_status_name && <span className="rounded-full bg-white border border-emerald-200 px-3 py-1 text-emerald-800">Sàn: {selectedReturn.ecom_status_name}</span>}
+                    {selectedReturn.reason_name && <span className="rounded-full bg-white border border-emerald-200 px-3 py-1 text-slate-700">Lý do: {selectedReturn.reason_name}</span>}
+                  </div>
+                  {returnProducts(selectedReturn).length > 0 && (
+                    <div className="mt-3 grid gap-2 sm:grid-cols-2">
+                      {returnProducts(selectedReturn).map((product) => (
+                        <div key={product.key} className="rounded-xl bg-white border border-emerald-100 px-3 py-2 flex items-start justify-between gap-3">
+                          <div className="min-w-0">
+                            <div className="text-sm font-bold text-slate-800 line-clamp-2">{product.name}</div>
+                            {product.sku && <div className="text-xs font-mono text-slate-500 mt-0.5">{product.sku}</div>}
+                          </div>
+                          <div className="shrink-0 text-right text-xs font-bold text-slate-700">×{product.quantity}{product.price !== null && <span className="block text-slate-500 mt-0.5">{formatVnd(product.price)}</span>}</div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+              {!selectedReturn && returnLookupState === 'not-found' && (
+                <div className="mt-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm font-medium text-amber-800 flex gap-2">
+                  <AlertTriangle size={18} className="shrink-0" /> Chưa tìm thấy mã này trong dữ liệu trả hàng hoàn tiền. Kiểm tra lại mã; nếu dữ liệu chưa đồng bộ vẫn upload thủ công được.
+                </div>
+              )}
+              {!selectedReturn && returnLookupState === 'duplicate' && (
+                <div className="mt-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm font-bold text-amber-800 flex gap-2">
+                  <AlertTriangle size={18} className="shrink-0" /> Mã trả đang trùng nhiều yêu cầu hoàn tiền, hãy chọn đúng đơn trong danh sách gợi ý.
+                </div>
+              )}
             </div>
 
             <hr className="border-slate-100" />
@@ -424,7 +674,7 @@ export default function UploadVideoHoan() {
 
               {/* Danh sách đã chọn */}
               {selectedProducts.length > 0 && (
-                <div className="mt-4 grid grid-cols-1 md:grid-cols-2 gap-3">
+                <div className={`mt-4 grid grid-cols-1 gap-3 ${compact ? "" : "md:grid-cols-2"}`}>
                   {selectedProducts.map((prod, idx) => (
                     <div key={idx} className="flex items-center justify-between p-3 bg-white border border-slate-200 rounded-xl shadow-sm">
                       <div className="flex-1 pr-3">
@@ -459,7 +709,7 @@ export default function UploadVideoHoan() {
                 <Video size={18} /> 3. File Video Lưu Trữ
               </h3>
               
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+              <div className={compact ? "grid grid-cols-1 gap-4" : "grid grid-cols-1 md:grid-cols-2 gap-6"}>
                 
                 {/* Khu vực Video Đóng Hàng */}
                 <div>
@@ -473,7 +723,7 @@ export default function UploadVideoHoan() {
                       <div className="p-3 bg-blue-50 text-blue-500 rounded-full mb-3">
                         <FileVideo size={24} />
                       </div>
-                      <p className="text-sm font-bold text-slate-600">Chọn video đóng hàng</p>
+                      <p className="text-sm font-bold text-slate-600">Chọn hoặc quay video đóng hàng</p>
                       <p className="text-xs font-medium text-slate-400 mt-1">MP4, MOV (Tối đa 500MB)</p>
                     </div>
                   ) : (
@@ -487,7 +737,7 @@ export default function UploadVideoHoan() {
                         <CheckCircle2 size={32} className="text-blue-500" />
                         <div>
                           <p className="text-sm font-bold text-slate-800 line-clamp-1 break-all">{packingVideo.name}</p>
-                          <p className="text-xs font-medium text-slate-500">{(packingVideo.size / 1024 / 1024).toFixed(2)} MB</p>
+                          <p className="text-xs font-medium text-slate-500">{(packingVideo.size / 1024 / 1024).toFixed(2)} MB{uploadProgress.packing !== null ? ` · Đã upload ${uploadProgress.packing}%` : ""}</p>
                         </div>
                       </div>
                     </div>
@@ -506,7 +756,7 @@ export default function UploadVideoHoan() {
                       <div className="p-3 bg-rose-50 text-rose-500 rounded-full mb-3">
                         <FileVideo size={24} />
                       </div>
-                      <p className="text-sm font-bold text-slate-600">Chọn video bóc hoàn</p>
+                      <p className="text-sm font-bold text-slate-600">Chọn hoặc quay video bóc hoàn</p>
                       <p className="text-xs font-medium text-slate-400 mt-1">MP4, MOV (Tối đa 500MB)</p>
                     </div>
                   ) : (
@@ -520,7 +770,7 @@ export default function UploadVideoHoan() {
                         <CheckCircle2 size={32} className="text-rose-500" />
                         <div>
                           <p className="text-sm font-bold text-slate-800 line-clamp-1 break-all">{returnVideo.name}</p>
-                          <p className="text-xs font-medium text-slate-500">{(returnVideo.size / 1024 / 1024).toFixed(2)} MB</p>
+                          <p className="text-xs font-medium text-slate-500">{(returnVideo.size / 1024 / 1024).toFixed(2)} MB{uploadProgress.return !== null ? ` · Đã upload ${uploadProgress.return}%` : ""}</p>
                         </div>
                       </div>
                     </div>
@@ -529,6 +779,16 @@ export default function UploadVideoHoan() {
 
               </div>
             </div>
+
+            {lastUpload && (
+              <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-4 space-y-3">
+                <div className="flex items-center gap-2 font-bold text-emerald-800">
+                  <CheckCircle2 size={19} /> Đã upload khiếu nại {lastUpload.hvc_code}
+                </div>
+                <div className="text-xs font-medium text-emerald-700">Mở hoặc copy link thư mục mã đơn và từng video:</div>
+                <ComplaintDriveLinks item={lastUpload} compact={compact} />
+              </div>
+            )}
 
             {/* ACTION UPLOAD */}
             <div className="pt-4 border-t border-slate-100">
@@ -543,13 +803,42 @@ export default function UploadVideoHoan() {
             </div>
 
           </div>
+
+          {compact && (
+            <div className="bg-white border border-slate-200 rounded-2xl shadow-sm p-4 space-y-3">
+              <div className="flex items-center justify-between gap-3">
+                <h3 className="text-sm font-bold text-slate-800 uppercase">Khiếu nại gần đây</h3>
+                <button type="button" onClick={fetchRecentComplaints} disabled={recentLoading} className="px-3 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-600 disabled:opacity-50">
+                  {recentLoading ? 'Đang tải...' : 'Làm mới'}
+                </button>
+              </div>
+              {recentError && <div className="text-sm font-medium text-red-600">{recentError}</div>}
+              {!recentLoading && !recentError && recentComplaints.length === 0 && (
+                <div className="text-sm text-slate-500 py-4 text-center">Chưa có khiếu nại nào.</div>
+              )}
+              {recentComplaints.map((item) => (
+                <div key={item.id} className="border border-slate-200 rounded-2xl p-3 space-y-3">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="font-bold text-slate-900 break-all">{item.hvc_code || item.nhanh_id || `Khiếu nại #${item.id}`}</div>
+                      {item.nhanh_id && item.hvc_code && <div className="text-xs text-slate-500 mt-0.5">ID Nhanh: {item.nhanh_id}</div>}
+                    </div>
+                    <div className="shrink-0 text-xs font-medium text-slate-500 text-right">
+                      {item.created_at ? new Date(item.created_at).toLocaleString('vi-VN', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : ''}
+                    </div>
+                  </div>
+                  <ComplaintDriveLinks item={item} compact />
+                </div>
+              ))}
+            </div>
+          )}
         </div>
 
         {/* CỘT TRẠNG THÁI & LOG */}
-        <div className="lg:col-span-4 flex flex-col gap-6">
+        <div className={compact ? "flex flex-col gap-3" : "lg:col-span-4 flex flex-col gap-6"}>
           
           {/* LƯU Ý */}
-          <div className="bg-amber-50 border border-amber-200 rounded-2xl shadow-sm p-5">
+          <div className={`bg-amber-50 border border-amber-200 rounded-2xl shadow-sm ${compact ? "p-4" : "p-5"}`}>
             <h3 className="text-sm font-bold text-amber-800 flex items-center gap-2 mb-2">
               <AlertCircle size={18} /> Hướng dẫn & Lưu ý
             </h3>
@@ -561,7 +850,7 @@ export default function UploadVideoHoan() {
           </div>
 
           {/* BOX LOG TERMINAL */}
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl shadow-sm overflow-hidden flex flex-col flex-1 min-h-[300px]">
+          <div className={`bg-slate-900 border border-slate-800 rounded-2xl shadow-sm overflow-hidden flex flex-col flex-1 ${compact ? "min-h-[180px]" : "min-h-[300px]"}`}>
             <div className="p-3 bg-slate-800 text-xs font-bold text-slate-400 uppercase tracking-wider shrink-0 flex items-center gap-2">
               <Settings size={14} /> Trạng thái tiến trình
             </div>

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Navigate, useNavigate } from 'react-router-dom';
-import { Printer, AlertTriangle, MapPin, Search, ScanLine, Settings, ClipboardList, RefreshCw, Package, PackageCheck, Pencil, X, LogOut, Lock, FileSpreadsheet, User, Clock, Check, ShieldCheck, ScrollText, Wifi, LayoutGrid, Link2, Bot, Users, Send, CalendarClock, ChevronRight, ArrowLeft } from 'lucide-react';
+import { Printer, AlertTriangle, MapPin, Search, ScanLine, Settings, ClipboardList, RefreshCw, Package, PackageCheck, Pencil, X, LogOut, Lock, FileSpreadsheet, User, Clock, Check, ShieldCheck, ScrollText, Wifi, LayoutGrid, Link2, Bot, Users, Send, CalendarClock, ChevronRight, ArrowLeft, UploadCloud } from 'lucide-react';
 import { readBarcodesFromImageData, setZXingModuleOverrides } from 'zxing-wasm/reader';
 import zxingReaderWasmUrl from 'zxing-wasm/reader/zxing_reader.wasm?url';
 import { supabase, SUPABASE_URL, SUPABASE_ANON_KEY } from '../lib/supabase';
@@ -22,6 +22,7 @@ import ChristmasMusic from '../components/ChristmasMusic';
 import { TET_IMG_LANTERN, TET_IMG_SILK, TET_IMG_FRAME } from '../themes/tet-2027/tetImages';
 import { TET_DEFAULTS } from '../lib/tetConfig';
 import PackingOrders from './PackingOrders';
+import UploadVideoHoan from './UploadVideoHoan';
 import { isHandoverWarning, isHandoverWarningBlink, isHandoverWarningAny } from '../lib/overdue';
 
 // Giao diện điện thoại riêng, chỉ xem nhanh và thao tác gọn trên điện thoại.
@@ -135,6 +136,7 @@ const TABS = [
     { id: 'location', label: 'Vị trí', icon: MapPin, perm: 'page.inventory_report.vi_tri_san_pham' },
     { id: 'search', label: 'Tìm đơn', icon: Search, perm: 'page.print_orders.bao_cao_dac_biet' },
     { id: 'reconcile', label: 'Đối soát', icon: ClipboardList, perm: 'page.standalone_doi_soat' },
+    { id: 'complaint', label: 'Khiếu nại', icon: UploadCloud, perm: 'page.system_adjust.upload_video_hoan' },
     { id: 'settings', label: 'Cài đặt', icon: Settings },
 ];
 
@@ -322,6 +324,7 @@ export default function Mobile() {
     const isOwner = isOwnerUser(user);
     const canToggleMaintenance = hasPermission(user, 'maintenance.toggle');
     const canPack = hasPermission(user, 'page.packing.dong_goi_don_hang');
+    const canUploadComplaint = hasPermission(user, 'page.system_adjust.upload_video_hoan');
     const visibleTabs = TABS.filter((t) => !t.perm || hasPermission(user, t.perm));
     const activeTab = visibleTabs.some((t) => t.id === tab) ? tab : (visibleTabs[0]?.id || 'settings');
     const canEditLocation = hasPermission(user, 'config.edit');
@@ -1170,7 +1173,7 @@ export default function Mobile() {
                         <div className="text-[10px] text-slate-400 leading-tight">Developed by Vinh Studio</div>
                         </div>
                     </div>
-                    {tab !== 'packing' && (
+                    {activeTab !== 'packing' && activeTab !== 'complaint' && (
                     <button onClick={activeTab === 'reconcile' ? () => { fetchRecon(); } : fetchAllocation} disabled={loading || reconLoading} className="p-3 rounded-lg bg-white/10 hover:bg-white/20 disabled:opacity-50" aria-label="Làm mới">
                         <RefreshCw size={18} className={(loading || reconLoading) ? 'animate-spin' : ''} />
                     </button>
@@ -1333,7 +1336,14 @@ export default function Mobile() {
                     </div>
                 )}
 
-                {error && tab !== 'packing' && (
+                {/* Giữ mounted để chuyển tab không làm mất form/tiến trình upload video. */}
+                {canUploadComplaint && (
+                    <div className={activeTab === 'complaint' ? '' : 'hidden'}>
+                        <UploadVideoHoan compact />
+                    </div>
+                )}
+
+                {error && activeTab !== 'packing' && activeTab !== 'complaint' && (
                     <div className="bg-red-50 border border-red-200 rounded-xl p-3 text-sm font-medium text-red-700">
                         {error}
                         <button onClick={fetchAllocation} className="block mt-2 font-bold underline">Thử lại</button>
