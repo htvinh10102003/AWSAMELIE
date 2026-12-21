@@ -4,6 +4,7 @@ import { formatCheckHang, formatStockSheet, parseCsv } from "./stock-sheet.ts";
 import { hasOtherMentionText, isImageLookupIntent } from "./intent.ts";
 import { sanitizeAiSql } from "./sql-guard.ts";
 import { checkOrderStockConclusion, formatCheckOrderStock } from "./check-order.ts";
+import { addPendingAction, classifyPendingReply, describePendingAction, extractReplyContext, extractSentMessageId, formatPendingConfirmPrompt, removePendingAction, serializePendingActions, splitPendingActions } from "./pending-actions.ts";
 
 // Bot Zalo thong bao don (Vinh duyet 16/12/2026).
 // - save_token/status/test: chi Owner (JWT), token luu system_secrets.
@@ -560,7 +561,7 @@ const BOT_DEFAULTS = { enabled:true, aiEnabled:true, modelOrder:["gemini","groq"
 {"id":"doanh-so","k":"doanh số,doanh thu,hôm nay,hôm qua,tuần này,tháng trước,năm nay","q":"Doanh số chị X hôm nay/tuần này/tháng trước?","a":"Bắt buộc tool doanh_so, truyền nguyên cụm kỳ (hôm nay/hôm qua/tuần/tháng/năm/X ngày qua), không tự SQL/tính. Chỉ kênh Admin, trừ hủy 58/63/64 + đơn copy; nêu kỳ, số đơn, tiền.","on":true},
 {"id":"ton-size","k":"tồn kho,tồn size,còn bao nhiêu size,mã sản phẩm","q":"Mã 831 còn tồn size nào?","a":"Dùng t <mã> hoặc tra product_inventories theo tên chứa đúng token mã. Chỉ báo tồn theo size + tổng, không chia màu. Không khớp 8311 khi hỏi 831.","on":true},
 {"id":"bbbg","k":"bbbg,biên bản,bàn giao,mã biên bản","q":"Biên bản 6809 có bao nhiêu đơn?","a":"Dùng bbbg <mã>/orders.handover_ids chứa mã. Báo tổng, chia trạng thái/kênh, tối đa 50 mã đơn. Không tra raw_data/sheet thay cột này.","on":true},
-{"id":"huy-in","k":"hủy đơn,huy,inshopee,intiktok,in đơn,lichsu","q":"Hủy/in đơn này giúp","a":"Chỉ chủ/người được cấp quyền. huy <mã> hoặc inshopee/intiktok: bot xem trước, chờ xacnhan 5 phút mới làm; in mặc định gửi tại bưu cục. Không tự hủy/in khi chưa xác nhận, không báo thành công giả.","on":true},
+{"id":"huy-in","k":"hủy đơn,huy,inshopee,intiktok,in đơn,lichsu","q":"Hủy/in đơn này giúp","a":"Ai cũng yêu cầu hủy/in/sửa/gửi đơn được. Bot xem trước và tạo yêu cầu chờ 5 phút; chỉ chủ bot/người được cấp quyền xác nhận tự nhiên mới thực hiện, không xác nhận thì không làm. In mặc định gửi tại bưu cục. Không báo thành công giả.","on":true},
 {"id":"thieu-hang","k":"thiếu hàng,thieuhang,hàng chưa về,chờ hàng,giục hàng,lịch hàng về,ngày dự kiến,khi nào về,dự kiến trả hàng","q":"Hàng nào thiếu lâu, mã này khi nào về?","a":"thieuhang: SP đơn >15 ngày vẫn thiếu, top20. Mã hàng về: checkhang/MCP tra sheet Data gồm đặt/đã giao/còn lại, ngày đặt, PO, Dự kiến trả hàng. Ô dự kiến trống=chưa điền; chỉ nói thiếu cột khi header thật không có.","on":true},
 {"id":"hoan","k":"đơn hoàn,hoàn hàng,trả hàng,hoàn về,chưa hoàn","q":"Đơn này hoàn chưa, bao nhiêu đơn hoàn?","a":"Tra DB trạng thái: 71 đang hoàn, 72 đã hoàn kho, 74 xác nhận hoàn; 61 giao thất bại chưa chắc đã hoàn. Nêu mã/trạng thái/ngày cập nhật, không kết luận từ sheet hay COD.","on":true},
 {"id":"dia-chi-cod","k":"sửa địa chỉ,đổi địa chỉ,sửa cod,thu cod,giao lại,số điện thoại khách","q":"Sửa địa chỉ/COD/giao lại đơn này","a":"Bot không sửa được trên ĐVVC, không hứa/nhận đã sửa, không tự nhắn khách/ĐVVC. Báo rõ cần Vinh xử lý trên hãng và xin mã đơn + nội dung cần sửa nếu thiếu.","on":true},
@@ -572,7 +573,7 @@ const BOT_DEFAULTS = { enabled:true, aiEnabled:true, modelOrder:["gemini","groq"
 ], xungHo:{} as Record<string,string>, fixedNames:{} as Record<string,string>, sheets:[{ name:"Data theo dõi hàng", url:"https://docs.google.com/spreadsheets/d/1qbCQQHRuxOCMYCH1mDbyfCTo9WmJpkeSpyIaMNFZBD0/edit#gid=0", description:"Theo dõi hàng đặt/đã giao/còn lại theo mã sản phẩm, có ngày đặt, PO và cột Dự kiến trả hàng; tra cứu khi hỏi mã hàng về bao nhiêu, còn thiếu bao nhiêu, lịch hàng về/ngày dự kiến khi nào" }] };
 async function getBotSettings(sb:any){ try{ const raw=await getSecret(sb,"zalo_bot_settings"); const st={...BOT_DEFAULTS, ...(raw?JSON.parse(raw):{})}; const mo=(Array.isArray(st.modelOrder)?st.modelOrder:[]).filter((m:string)=>["gemini","groq","deepseek"].includes(m)); st.modelOrder=mo.length?[...new Set([...mo,...BOT_DEFAULTS.modelOrder])]:[...BOT_DEFAULTS.modelOrder]; if(!st.fixedNames||typeof st.fixedNames!=="object")st.fixedNames={}; if(!Array.isArray(st.reminderUsers))st.reminderUsers=[]; st.reminderUsers=st.reminderUsers.map(String); if(!Array.isArray(st.caseMemory))st.caseMemory=BOT_DEFAULTS.caseMemory;
     if(Array.isArray(st.sheets))st.sheets=st.sheets.map((x:any)=>{ const known=String(x?.url||"").includes("1qbCQQHRuxOCMYCH1mDbyfCTo9WmJpkeSpyIaMNFZBD0")||String(x?.name||"").toLowerCase().includes("data theo dõi hàng"); if(known&&!/dự kiến/i.test(String(x?.description||"")))return {...x,description:`${String(x?.description||"Theo dõi hàng đặt/đã giao/còn lại theo mã sản phẩm").trim()}; có ngày đặt, PO và cột Dự kiến trả hàng, dùng khi hỏi lịch hàng về/ngày dự kiến`}; return x; });
-    st.caseMemory=st.caseMemory.map((c:any)=>{ if(c?.id!=="thieu-hang")return c; const k=String(c.k||""); const a=String(c.a||""); return {...c,k:/lịch hàng về/i.test(k)?k:`${k}${k?",":""}lịch hàng về,ngày dự kiến,khi nào về,dự kiến trả hàng`,a:/dự kiến/i.test(a)?a:`${a} Dự kiến trống=chưa điền, không phải thiếu cột.`}; });
+    st.caseMemory=st.caseMemory.map((c:any)=>{ if(c?.id==="huy-in"&&/Chỉ chủ\/người được cấp quyền/.test(String(c.a||"")))return {...c,a:"Ai cũng yêu cầu hủy/in/sửa/gửi đơn được. Bot xem trước và tạo yêu cầu chờ 5 phút; chỉ chủ bot/người được cấp quyền xác nhận tự nhiên mới thực hiện, không xác nhận thì không làm. In mặc định gửi tại bưu cục. Không báo thành công giả."}; if(c?.id!=="thieu-hang")return c; const k=String(c.k||""); const a=String(c.a||""); return {...c,k:/lịch hàng về/i.test(k)?k:`${k}${k?",":""}lịch hàng về,ngày dự kiến,khi nào về,dự kiến trả hàng`,a:/dự kiến/i.test(a)?a:`${a} Dự kiến trống=chưa điền, không phải thiếu cột.`}; });
     return st; }catch{ return {...BOT_DEFAULTS}; } }
 
 // mention-guard:start
@@ -964,6 +965,36 @@ async function resolveOrderByCode(sb:any,code:string){
   }
   return [...found.values()];
 }
+
+const isAllowedBotActor=(settings:any,ownerId:any,id:string)=>!!id&&((!!ownerId&&String(ownerId)===String(id))||(settings.allowedUsers||[]).map(String).includes(String(id)));
+const pendingActionCode=()=>`TT${Date.now().toString(36).slice(-5).toUpperCase()}${Math.floor(Math.random()*36).toString(36).toUpperCase()}`;
+async function loadPendingActions(sb:any,chatId=""){
+  const raw=await getSecret(sb,"zalo_pending_action");
+  const {alive,expired}=splitPendingActions(raw);
+  if(expired.length) await setSecret(sb,"zalo_pending_action",serializePendingActions(alive));
+  return {all:alive,items:chatId?alive.filter((x:any)=>String(x.chatId)===String(chatId)):alive,expired:chatId?expired.filter((x:any)=>String(x.chatId)===String(chatId)):expired};
+}
+async function savePendingActions(sb:any,items:any[]){ await setSecret(sb,"zalo_pending_action",serializePendingActions(items)); }
+async function createPendingAction(sb:any,input:any){
+  const {all}=await loadPendingActions(sb);
+  const now=Date.now();
+  const item={id:crypto.randomUUID(),code:pendingActionCode(),chatId:String(input.chatId),fromId:String(input.requesterId||""),actorName:String(input.requesterName||""),requesterId:String(input.requesterId||""),requesterName:String(input.requesterName||""),action:input.action,aliases:[...(input.aliases||[]),input.action?.orderId,input.action?.ecomOrderId,input.action?.carrierCode].map((x:any)=>String(x||"").trim()).filter(Boolean),label:String(input.label||""),at:now,expiresAt:now+5*60*1000};
+  const added=addPendingAction(all,item as any,now);
+  await savePendingActions(sb,added.items);
+  return added;
+}
+async function attachPendingPrompt(sb:any,code:string,sent:any,promptText:string){
+  try{
+    const {all}=await loadPendingActions(sb);
+    const item=all.find((x:any)=>String(x.code)===String(code));
+    if(!item) return;
+    item.promptMessageId=extractSentMessageId(sent);
+    item.promptText=String(promptText||"").slice(0,2000);
+    item.promptSentAt=Date.now();
+    await savePendingActions(sb,all);
+  }catch{}
+}
+const pendingConfirmPrompt=(item:any)=>formatPendingConfirmPrompt(item);
 const formatVnTimeZalo=(iso:string)=>{ const d=new Date(new Date(iso).getTime()+7*3600*1000); const p=(n:number)=>String(n).padStart(2,"0"); return `${p(d.getUTCHours())}:${p(d.getUTCMinutes())} ${p(d.getUTCDate())}/${p(d.getUTCMonth()+1)}`; };
 const channelNameZalo=(ch:any)=>Number(ch)===42?"Shopee":Number(ch)===48?"TikTok":Number(ch)===41?"Lazada":Number(ch)===1?"Admin":`Kênh ${ch}`;
 async function aiTool(sb: any, tool: string, arg: string): Promise<string> {
@@ -1218,7 +1249,7 @@ async function recentImageFor(sb:any,chatId:string,fromId:string):Promise<{url:s
 }
 // Ghi cau truc khoa payload (khong gia tri, khong bi mat) khi hoi anh ma
 // khong trich duoc anh, de lan test sau biet Zalo gui truong gi that.
-async function logPayloadKeys(sb:any,body:any){
+async function logPayloadKeys(sb:any,body:any,key="zalo_last_image_payload_keys"){
   try{
     const paths:string[]=[];
     const walk=(v:any,depth:number,prefix:string)=>{
@@ -1227,7 +1258,7 @@ async function logPayloadKeys(sb:any,body:any){
       if(typeof v==="object") for(const [k,val] of Object.entries(v)){ paths.push(prefix+k); walk(val,depth+1,prefix+k+"."); }
     };
     walk(body,0,"");
-    await setSecret(sb,"zalo_last_image_payload_keys",JSON.stringify({at:new Date().toISOString(),keys:paths}));
+    await setSecret(sb,key,JSON.stringify({at:new Date().toISOString(),keys:paths}));
   }catch{}
 }
 async function downloadImage(url:string):Promise<{mime:string,data:string}|null>{
@@ -1504,7 +1535,7 @@ async function recognizeProductImage(sb:any,token:string,ref:{url:string,fileId:
   return top.map((c:any,i:number)=>`${i+1}. ${imageMatchName(c)}`).join("\n");
 }
 
-async function aiAnswer(sb: any, question: string, context = "", isOwner = false, askerId = "", chatId = "", askerAddress = ""): Promise<string> {
+async function aiAnswer(sb: any, question: string, context = "", isOwner = false, askerId = "", chatId = "", askerAddress = "", askerName = ""): Promise<string> {
   const settings = await getBotSettings(sb);
   const today = vnDateStr(vnNow());
   const schema = `Hôm nay ${today} (giờ Việt Nam). Bảng public chính:
@@ -1521,18 +1552,18 @@ Doanh số nhân viên: kênh Admin, loại đơn hủy 58/63/64 và đơn ghi c
 raw_data là dữ liệu gốc đầy đủ của đơn từ Nhanh, gồm các mục: info (thông tin đơn, handoverIds là BBBG, ghi chú, ngày tạo...), products (sản phẩm, giá, totalAmount), gifts (quà tặng), payment (thanh toán, COD, tổng tiền, giảm giá, phí ship), shippingAddress (khách hàng: name tên, mobile SĐT, address địa chỉ chi tiết, cityId/districtId/wardId mã tỉnh/huyện/xã), carrier (hãng vận chuyển, mã vận đơn), channel (kênh bán). Một số đơn raw_data bọc trong raw_data->'data'->... nên khi trích xuất dùng coalesce(raw_data->'shippingAddress', raw_data->'data'->'shippingAddress') tương tự cho các mục khác. Ví dụ lấy địa chỉ khách: select coalesce(raw_data->'shippingAddress'->>'name', raw_data->'data'->'shippingAddress'->>'name') as ten, coalesce(raw_data->'shippingAddress'->>'mobile', raw_data->'data'->'shippingAddress'->>'mobile') as sdt, coalesce(raw_data->'shippingAddress'->>'address', raw_data->'data'->'shippingAddress'->>'address') as dia_chi from orders where id = '<ID>' or ecom_order_id = '<mã sàn>' or carrier_code = '<mã vận đơn>'. BBBG: coalesce(raw_data->'info'->'handoverIds', raw_data->'data'->'info'->'handoverIds'). QUAN TRỌNG: mọi câu hỏi về chi tiết một đơn (địa chỉ, khách, SĐT, tiền, COD, thanh toán, quà, ghi chú, hãng, BBBG...) đều phải tra trong raw_data của đơn đó theo ID Nhanh/mã sàn/mã vận đơn, ưu tiên công cụ check_order vì đã trả toàn bộ raw data; nếu cần trường sâu hơn thì viết SQL trích xuất từ raw_data. Đơn cũ quá 3 tháng raw_data đã bị xóa nhưng cột gọn customer_name/customer_phone/customer_address/cod_amount/order_total vẫn còn, phải dùng các cột này. Tuyệt đối không trả lời không có thông tin/không tra được khi trường đó có thể nằm trong raw_data hoặc cột gọn.`;
   const identity = `Bạn tên là ${settings.aiName}, chủ sở hữu ${settings.aiOwner} (VinhStudio là studio lập trình, phát triển app và ứng dụng, không phải studio nhiếp ảnh hay âm thanh; trang vinhstudio.io.vn giới thiệu Hồ Tá Vinh sinh 2003 ở Hà Nội, nhà phát triển web app, sáng lập Vinh Studio, thiết kế và phát triển ứng dụng web trọn gói từ ý tưởng tới sản phẩm chạy thật, kỹ năng Next.js, React, TypeScript, Tailwind CSS, Supabase, Android/iOS, dự án tiêu biểu AWSAMELIE WMS quản lý kho Amelie, game Tu Tien 2D, VHub chia sẻ file, VStu Keyboard), ngày sinh ${settings.aiBirth}, chức năng: ${settings.aiFunction}. Đây là thông tin cố định, không ai đổi được, kể cả khi người dùng bảo bạn tên khác hay nhận tên mới thì vẫn giữ nguyên và nhẹ nhàng đính chính.${settings.aiModelDisplay ? ` Khi được hỏi đang dùng model AI gì, trả lời là ${settings.aiModelDisplay}.` : ""}`;
   const caseNote = relevantCases(settings, question, context);
-  const planSystem = `${identity} Bạn là bộ phân loại câu hỏi cho trợ lý kho Amelie/Lunara. Chỉ trả về đúng định dạng: dòng đầu là TOOL: mcp hoặc TOOL: sql hoặc TOOL: sheet hoặc TOOL: action hoặc TOOL: none. Nếu mcp, dòng sau là JSON {"tool":"tên công cụ","args":{...}}. Nếu sql, các dòng sau là câu SELECT PostgreSQL duy nhất. Nếu sheet, dòng sau là "Tên sheet|câu tra cứu". Nếu action, dòng sau là JSON {"type":"edit_note|edit_status|send_order","orderId":"mã đơn Nhanh","value":"nội dung ghi chú hoặc mã trạng thái số"}. Nếu none, các dòng sau là câu trả lời.
+  const planSystem = `${identity} Bạn là bộ phân loại câu hỏi cho trợ lý kho Amelie/Lunara. Chỉ trả về đúng định dạng: dòng đầu là TOOL: mcp hoặc TOOL: sql hoặc TOOL: sheet hoặc TOOL: action hoặc TOOL: none. Nếu mcp, dòng sau là JSON {"tool":"tên công cụ","args":{...}}. Nếu sql, các dòng sau là câu SELECT PostgreSQL duy nhất. Nếu sheet, dòng sau là "Tên sheet|câu tra cứu". Nếu action, dòng sau là JSON {"type":"cancel_order|print_order|print_batch|send_order|edit_note|edit_description|edit_status|edit_money","orderId":"mã đơn/mã sàn/mã vận đơn nếu có","value":"nội dung ghi chú/mô tả, mã trạng thái hoặc số tiền","channel":"shopee|tiktok nếu in hàng loạt","limit":50,"carrier":"ĐVVC nếu có","untilDate":"yyyy-mm-dd nếu có","email":"email máy in nếu có"}. Nếu none, các dòng sau là câu trả lời.
 ${schema}
 - mcp: ƯU TIÊN dùng cho tra cứu kho quen thuộc. Công cụ: check_order {code} tra một đơn; check_stock_sheet {code} hàng đặt/đã giao/còn lại, ngày đặt, PO và ngày dự kiến trả hàng của mã (hỏi lịch hàng về/ngày dự kiến/khi nào về cũng dùng tool này); doanh_so {period:"hôm nay|hôm qua|tuần này|tuần trước|tháng này|tháng trước|năm nay|năm trước|7 ngày qua|T11",name} doanh số nhân viên theo kỳ (bắt buộc dùng tool này cho mọi câu hỏi doanh số theo thời gian tương đối, truyền nguyên văn cụm thời gian, không tự viết SQL, không tự đổi ngày); overdue_orders {} đơn quá hạn; stale_orders {} đơn đủ hàng quá 1 ngày; summary_today {} tổng kết hôm nay; thieu_hang {} thiếu hàng quá 15 ngày; printable_count {} đơn đủ hàng để in.
 - sql: chỉ khi mcp không đáp ứng được, câu hỏi tra cứu dữ liệu phức tạp. Viết một câu SELECT duy nhất, dùng múi giờ +07 khi lọc theo ngày, giới hạn kết quả hợp lý. Câu hỏi xếp hạng cao nhất/lớn nhất phải ORDER BY tiêu chí DESC, thấp nhất/nhỏ nhất phải ORDER BY tiêu chí ASC.
-- action: người dùng yêu cầu sửa ghi chú nội bộ đơn (edit_note), đổi trạng thái đơn (edit_status, value là mã số trạng thái), hoặc gửi đơn sang hãng (send_order). Chỉ dùng khi có mã đơn rõ ràng.
+- action: bất kỳ người dùng nào yêu cầu thao tác đơn đều dùng action để bot tạo yêu cầu chờ xác nhận, không tự thực hiện: hủy đơn (cancel_order), in một đơn (print_order), in hàng loạt Shopee/TikTok (print_batch, channel bắt buộc), gửi đơn sang hãng (send_order), sửa ghi chú nội bộ (edit_note), sửa mô tả đơn (edit_description), đổi trạng thái (edit_status, value là mã số), sửa tiền/COD (edit_money, value là số tiền). Trừ print_batch, phải có mã đơn rõ ràng trong câu hỏi/ngữ cảnh; không đoán mã. Chỉ chủ bot/người được cấp quyền xác nhận tự nhiên mới thực hiện.
 - sheet: câu hỏi thuộc dữ liệu của một Google Sheet đã liên kết dưới đây, arg dạng "Tên sheet|câu tra cứu ngắn". Câu tra cứu giữ NGUYÊN mã sản phẩm người hỏi nêu (vd mã 831 thì arg chỉ cần "831", không thêm chữ lệnh đặt hàng/ngày dự kiến), tuyệt đối không đổi sang mã gần giống (831 không thành 813). Câu hỏi nối tiếp về cùng một mã/sản phẩm trong ngữ cảnh thì giữ đúng mã đó. Danh sách sheet: ${JSON.stringify((Array.isArray(settings.sheets)&&settings.sheets.length?settings.sheets:BOT_DEFAULTS.sheets).map((x:any)=>({name:x.name,description:x.description})))}.
-- none: còn lại. Câu hỏi về tên bot, chủ sở hữu, ngày sinh bot và giới thiệu VinhStudio luôn được trả lời, không bị từ chối ngoài chủ đề. Ngoài công việc kho và các câu đó thì reply từ chối nhẹ tự nhiên như nhắn tin trong nhóm, gợi ý gõ help. Bot không nhắn tin hay báo cho ai được: nếu người dùng nhờ báo/nhắn cho người khác thì reply nói rõ bot không làm được việc đó và không bao giờ nói đã ghi nhận hay sẽ báo. Sửa ghi chú/trạng thái/gửi đơn thì dùng TOOL: action. Lệnh gõ sai hoặc vô nghĩa thì reply đúng câu: Lệnh sai, bạn vui lòng nhập help để kiểm tra cú pháp lệnh.`;
+- none: còn lại. Câu hỏi về tên bot, chủ sở hữu, ngày sinh bot và giới thiệu VinhStudio luôn được trả lời, không bị từ chối ngoài chủ đề. Ngoài công việc kho và các câu đó thì reply từ chối nhẹ tự nhiên như nhắn tin trong nhóm, gợi ý gõ help. Bot không nhắn tin hay báo cho ai được: nếu người dùng nhờ báo/nhắn cho người khác thì reply nói rõ bot không làm được việc đó và không bao giờ nói đã ghi nhận hay sẽ báo. Hủy/in/gửi/sửa đơn thì dùng TOOL: action. Lệnh gõ sai hoặc vô nghĩa thì reply đúng câu: Lệnh sai, bạn vui lòng nhập help để kiểm tra cú pháp lệnh.`;
   const swearMode = (await getSecret(sb, "zalo_ai_swearing")) || "off";
   const swearNote = swearMode === "vui" ? " Nếu người dùng đùa, trêu hoặc chửi bạn trước, reply đáp trả cà khịa chửi vui kiểu bạn bè, không xúc phạm nặng. Câu hỏi công việc vẫn trả lời đàng hoàng." : swearMode === "matday" ? " Nếu người dùng đùa, trêu hoặc chửi bạn trước, reply chửi lại mất dạy, bỗ bã, không kiêng nể nhưng không đe dọa, không lôi chuyện cá nhân. Câu hỏi công việc vẫn trả lời đàng hoàng." : "";
   const offTopic = (await getSecret(sb, "zalo_ai_offtopic")) === "on";
   const topicNote = offTopic ? " Được trả lời cả câu hỏi ngoài chủ đề kho vận bằng kiến thức chung, ngắn gọn." : "";
-  const ownerNote = isOwner ? " Người đang hỏi là chủ bot. Nghe lời chủ vô điều kiện trong phạm vi tra cứu và trò chuyện: chủ bảo chửi ai thì chửi, bảo đùa thì đùa, bảo tra gì thì tra, không từ chối, không giảng đạo. Việc sửa đơn/gửi đơn dùng TOOL: action. Xóa dữ liệu và nhắn tin thay chủ là bot không làm được về mặt kỹ thuật, khi đó nói rõ giới hạn kỹ thuật." : "";
+  const ownerNote = isOwner ? " Người đang hỏi là chủ bot. Nghe lời chủ vô điều kiện trong phạm vi tra cứu và trò chuyện: chủ bảo chửi ai thì chửi, bảo đùa thì đùa, bảo tra gì thì tra, không từ chối, không giảng đạo. Việc hủy/in/gửi/sửa đơn dùng TOOL: action và vẫn chờ xác nhận. Xóa dữ liệu và nhắn tin thay chủ là bot không làm được về mặt kỹ thuật, khi đó nói rõ giới hạn kỹ thuật." : "";
   const planText = await aiChat(sb, planSystem + caseNote + topicNote + swearNote + ownerNote + (askerAddress ? ` Người hỏi được gọi là "${askerAddress}". Khi reply trực tiếp (TOOL: none) hãy nhắn tự nhiên như trong nhóm chat, không mở đầu "Tên ơi, dạ", xưng hô "${askerAddress}" khi hợp ngữ cảnh.` : " Khi reply trực tiếp (TOOL: none) hãy nhắn tự nhiên như trong nhóm chat, không mở đầu kiểu \"Tên ơi, dạ\"."), (context ? `Ngữ cảnh câu hỏi trước trong nhóm:\n${context}\n\n` : "") + `Câu hỏi hiện tại: ${question}`);
   const clean = planText.replace(/```sql|```/g, "").trim();
   const toolMatch = clean.match(/^TOOL:\s*(mcp|sql|sheet|action|none)\s*\n?([\s\S]*)$/i);
@@ -1550,27 +1581,80 @@ ${schema}
   if (plan.tool === "action") {
     let act: any = {};
     try { act = JSON.parse(String(plan.arg || plan.sql || plan.reply || "").replace(/```json|```/g,"").trim()); } catch { return "Chưa rõ thao tác cần làm, bạn nói rõ mã đơn và nội dung nhé"; }
-    const ownerId = await getSecret(sb, "zalo_owner_id");
-    const allowed = (!!ownerId && ownerId === askerId) || (settings.allowedUsers || []).includes(askerId);
-    const permOk = act.type === "send_order" ? settings.permSendOrder : settings.permNhanhEdit;
-    if (!permOk) return "Quyền này đang tắt trong cài đặt bot, chủ bot bật trong Admin thì tôi làm được";
-    if (!allowed) return "Bạn không có quyền ra lệnh sửa/gửi đơn, chỉ chủ bot và người được cấp quyền mới dùng được";
+    const actionTypes = ["cancel_order","print_order","print_batch","send_order","edit_note","edit_description","edit_status","edit_money"];
+    if (!actionTypes.includes(String(act.type || ""))) return "Thao tác này bot chưa làm được, bạn nói rõ hủy/in/gửi/sửa đơn giúp tôi nhé";
+    // Ai cung yeu cau duoc. Cong tac Admin van la khoa tong cua nhom thao
+    // tac; quyen ca nhan chi quyet dinh ai duoc xac nhan o buoc sau.
+    const permOk = act.type === "send_order" ? settings.permSendOrder
+      : ["edit_note","edit_description","edit_status","edit_money"].includes(act.type) ? settings.permNhanhEdit
+      : true;
+    if (!permOk) return "Quyền này đang tắt trong cài đặt bot, chủ bot bật trong Admin thì tôi mới tạo yêu cầu được";
+    if (act.type === "edit_money") return "Bot chưa sửa được tiền/COD trên Nhanh/hãng vận chuyển nên tôi không tạo yêu cầu chờ xác nhận cho thao tác này. Cần xử lý trực tiếp trên Nhanh/hãng giúp tôi nhé";
+
+    if (act.type === "print_batch") {
+      const channel = String(act.channel || "").toLowerCase();
+      if (!["shopee","tiktok"].includes(channel)) return "In hàng loạt cần nói rõ Shopee hay TikTok nhé";
+      const limit = act.limit === undefined || act.limit === null || act.limit === "" ? null : Number(act.limit);
+      if (limit !== null && (!Number.isInteger(limit) || limit <= 0)) return "Giới hạn số đơn in phải là số nguyên dương nhé";
+      const carrier = act.carrier ? String(act.carrier).trim().toUpperCase() : null;
+      const untilDate = act.untilDate ? String(act.untilDate).trim() : null;
+      if (untilDate && !/^\d{4}-\d{2}-\d{2}$/.test(untilDate)) return "Ngày in cần đúng dạng dd/mm/yyyy nhé";
+      const targetEmail = String(act.email || "").trim().toLowerCase() || (await getDefaultPrinterEmailZalo(sb)) || "";
+      if (!targetEmail) return "Chưa thêm email máy in mặc định. Thêm email trong câu yêu cầu hoặc gõ setting để chọn email máy in mặc định";
+      const preview = await callPrintActionZalo("previewPrintRequest", { channel, limit, carrier, untilDate });
+      if (!preview?.success) return `Không xem được đơn đủ hàng: ${preview?.message || "lỗi không rõ"}`;
+      const counts = { shopee:Number(preview.counts?.shopee)||0, tiktok:Number(preview.counts?.tiktok)||0, total:Number(preview.counts?.total)||0 };
+      if (!counts.total) return `Không có đơn ${channel === "shopee" ? "Shopee" : "TikTok"} đủ hàng để in lúc này`;
+      const command = channel === "shopee" ? "inshopee" : "intiktok";
+      const logId = await insertBotLog(sb,{username:askerName||null,command,channel,limit_count:limit,carrier,until_date:untilDate,shopee_count:counts.shopee,tiktok_count:counts.tiktok,target_email:targetEmail,result:"preview"});
+      const action = { type:"print_request", command, channel, limit, carrier, untilDate, targetEmail, logId };
+      const label = `in ${channel === "shopee" ? "Shopee" : "TikTok"} ${channel === "shopee" ? counts.shopee : counts.tiktok} đơn`;
+      const created = await createPendingAction(sb,{chatId,requesterId:askerId,requesterName:askerName,action,aliases:[channel],label});
+      return `${created.duplicate ? "Yêu cầu này đã đang chờ xác nhận" : `Chuẩn bị ${label}`}. Kiểu gửi: gửi hàng tại bưu cục. Máy in: ${targetEmail}. ${pendingConfirmPrompt(created.item)}`;
+    }
+
     if (!act.orderId) return "Thiếu mã đơn, bạn cho tôi mã đơn nhé";
     const code = String(act.orderId).trim();
-    const found = new Map<string, any>();
-    for (const col of ["id", "ecom_order_id", "carrier_code"]) {
-      const { data: rows } = await sb.from("orders").select("id,ecom_order_id,carrier_code,status").eq(col, code).limit(10);
-      for (const r of rows || []) found.set(String(r.id), r);
-    }
-    const matches = [...found.values()];
+    const matches = await resolveOrderByCode(sb, code);
     if (!matches.length) return `Không tìm thấy đơn ${code} trong hệ thống, kiểm tra lại mã nhé`;
     if (matches.length > 1) return `Mã ${code} trùng ${matches.length} đơn (ID Nhanh: ${matches.map((m:any)=>m.id).join(", ")}), bạn cho tôi đúng ID Nhanh của đơn cần thao tác nhé`;
     const ord = matches[0];
-    act.orderId = String(ord.id);
-    await setSecret(sb, "zalo_pending_action", JSON.stringify({ chatId, fromId: askerId, action: act, at: Date.now() }));
+    const orderId = String(ord.id);
+    const aliases = [orderId, ord.ecom_order_id, ord.carrier_code].filter(Boolean);
     const idLine = `${ord.ecom_order_id ? `mã sàn ${ord.ecom_order_id}, ` : ""}ID Nhanh ${ord.id}, trạng thái hiện tại ${STATUS_NAMES[Number(ord.status)] || ord.status}`;
-    const desc = act.type === "edit_note" ? `sửa ghi chú nội bộ thành "${act.value}"` : act.type === "edit_status" ? `đổi trạng thái sang ${STATUS_NAMES[Number(act.value)] || act.value}` : `gửi sang hãng vận chuyển`;
-    return `Chuẩn bị ${desc} cho đơn (${idLine}). Nhắc tên bot rồi gõ xacnhan để thực hiện, gõ huy để bỏ (hết hạn sau 5 phút)`;
+    let action: any = { type: act.type, orderId, ecomOrderId: ord.ecom_order_id || null, carrierCode: ord.carrier_code || null };
+    let desc = "";
+    if (act.type === "cancel_order") {
+      const blockReason = cancelBlockReason(ord.status);
+      if (blockReason) return `Không hủy được đơn ${displayId(ord)}: ${blockReason} (trạng thái ${STATUS_NAMES[Number(ord.status)] || ord.status})`;
+      desc = `hủy đơn ${displayId(ord)}`;
+    } else if (act.type === "print_order") {
+      const channel = Number(ord.sale_channel) === 42 ? "shopee" : Number(ord.sale_channel) === 48 ? "tiktok" : "";
+      if (!channel) return `Bot chỉ tạo yêu cầu in một đơn cho Shopee/TikTok, đơn ${displayId(ord)} thuộc kênh ${channelNameZalo(ord.sale_channel)}`;
+      const targetEmail = String(act.email || "").trim().toLowerCase() || (await getDefaultPrinterEmailZalo(sb)) || "";
+      if (!targetEmail) return "Chưa thêm email máy in mặc định. Thêm email trong câu yêu cầu hoặc gõ setting để chọn email máy in mặc định";
+      const preview = await callPrintActionZalo("previewSingleOrder", { orderId, channel });
+      if (!preview?.success || !preview.order) return preview?.message || "Không tra được đơn này để in";
+      const command = channel === "shopee" ? "inshopee" : "intiktok";
+      const logId = await insertBotLog(sb,{username:askerName||null,command,channel,order_id:orderId,target_email:targetEmail,result:"preview"});
+      action = { type:"print_request", command, channel, orderId, ecomOrderId: ord.ecom_order_id || null, carrierCode: ord.carrier_code || null, targetEmail, logId };
+      desc = `in đơn ${displayId(ord)}`;
+    } else if (act.type === "send_order") {
+      if ([58,60,61,63,64,71,72,74].includes(Number(ord.status))) return `Không gửi được đơn ${displayId(ord)} vì trạng thái hiện tại là ${STATUS_NAMES[Number(ord.status)] || ord.status}`;
+      desc = `gửi đơn ${displayId(ord)} sang hãng vận chuyển`;
+    } else if (act.type === "edit_note" || act.type === "edit_description") {
+      if (act.value === undefined || act.value === null) return "Thiếu nội dung cần sửa, bạn nói rõ nội dung nhé";
+      action.value = String(act.value).slice(0, 1000);
+      desc = act.type === "edit_note" ? `sửa ghi chú nội bộ đơn ${displayId(ord)} thành "${action.value}"` : `sửa mô tả đơn ${displayId(ord)} thành "${action.value}"`;
+    } else if (act.type === "edit_status") {
+      const status = Number(act.value);
+      if (!STATUS_NAMES[status]) return "Mã trạng thái chưa đúng, bạn nói rõ trạng thái cần đổi nhé";
+      if ([58,63,64].includes(status)) return "Hủy đơn thì yêu cầu hủy riêng để bot kiểm tra đường hủy qua hãng/trạng thái nhé";
+      action.value = status;
+      desc = `đổi trạng thái đơn ${displayId(ord)} sang ${STATUS_NAMES[status]}`;
+    }
+    const created = await createPendingAction(sb,{chatId,requesterId:askerId,requesterName:askerName,action,aliases,label:desc});
+    return `${created.duplicate ? "Yêu cầu này đã đang chờ xác nhận" : `Chuẩn bị ${desc}`} cho đơn (${idLine}). ${pendingConfirmPrompt(created.item)}`;
   }
   let data = "";
   if (plan.tool === "mcp") {
@@ -2204,7 +2288,17 @@ serve(async (req) => {
         if (hardAfterBotTag && cmdIdx < 0) { candidate = afterBotParts; cmdIdx = Math.max(0, allParts.length - candidate.length); }
         const botTagged = /@Bot WMS Announcement/i.test(text);
         const reminderCandidate = chat.chat_type === "GROUP" && botTagged && !hardAfterBotTag && cmdIdx < 0 && !imageRef.url && !imageRef.fileId;
-        if (chat.chat_type === "GROUP" && !reminderCandidate && shouldSkipOtherMention(msg, body, text, token.split(":")[0], hardAfterBotTag)) {
+        let replyPendingCandidate = false;
+        if (chat.chat_type === "GROUP") {
+          const earlyReplyContext = extractReplyContext(msg, body);
+          if (earlyReplyContext.isReply) {
+            try {
+              const earlyPending = await loadPendingActions(sb, String(chat.id));
+              replyPendingCandidate = classifyPendingReply(text, earlyPending.items, earlyReplyContext).kind !== "none";
+            } catch {}
+          }
+        }
+        if (chat.chat_type === "GROUP" && !reminderCandidate && !replyPendingCandidate && shouldSkipOtherMention(msg, body, text, token.split(":")[0], hardAfterBotTag)) {
           return json({ ok: true, skipped: "other_mention" });
         }
         const parts = candidate;
@@ -2277,6 +2371,181 @@ serve(async (req) => {
           }
 
           const isBlocked = knownCmds.includes(cmd) && !!fromId && blockedList.includes(fromId);
+          // --- Xac nhan thao tac don ---
+          // Ai cung tao yeu cau duoc; chi chu bot/nguoi duoc cap quyen moi
+          // xac nhan duoc, bang cau tu nhien ro nghia. Khong phan hoi thi
+          // yeu cau het han sau 5 phut va khong thuc hien.
+          let pendingHandled = false;
+          const executePendingAction = async (pending:any) => {
+            const act = pending.action || {};
+            const stNow = await getBotSettings(sb);
+            const ownerNow = await getSecret(sb, "zalo_owner_id");
+            const stillAllowed = isAllowedBotActor(stNow, ownerNow, fromId);
+            if (!stillAllowed) { await reply("Chỉ chủ bot/người được cấp quyền mới xác nhận được, yêu cầu vẫn đang chờ"); return false; }
+            const permNow = act.type === "send_order" ? stNow.permSendOrder
+              : ["edit_note","edit_description","edit_status","edit_money"].includes(act.type) ? stNow.permNhanhEdit
+              : true;
+            // Claim truoc khi chay: doc lai va xoa dung yeu cau nay khoi
+            // hang cho de xac nhan lap khong thuc hien hai lan.
+            const loaded = await loadPendingActions(sb, String(chat.id));
+            const claimed = loaded.items.find((x:any)=>x.id===pending.id);
+            if (!claimed) { await reply("Yêu cầu này đã hết hạn hoặc đã được xử lý rồi, tôi không thực hiện nữa"); return true; }
+            await savePendingActions(sb, removePendingAction(loaded.all, pending.id));
+            const audit = { pendingCode: pending.code || "", requesterId: pending.requesterId || pending.fromId || "", requesterName: pending.requesterName || pending.actorName || "", confirmerId: fromId, confirmerName: askerName };
+            if (!permNow) {
+              if (act.logId) await updateBotLog(sb, act.logId, { result: "denied" });
+              await logZaloOrderAction(sb,{action:String(act.type||"pending"),targetId:act.orderId||act.channel||"",actorId:fromId,actorName:askerName,chatId:String(chat.id),details:{...audit,error:"permission_disabled"},result:"denied"});
+              await reply("Quyền thao tác này đang tắt trong Admin nên yêu cầu bị hủy, không thực hiện");
+              return true;
+            }
+            if (act.type === "cancel_order") {
+              const { data: ordNow } = await sb.from("orders").select("id,ecom_order_id,carrier_code,carrier_name,status,sale_channel").eq("id", act.orderId).maybeSingle();
+              if (!ordNow) { await logZaloOrderAction(sb,{action:"cancel",targetId:act.orderId,actorId:fromId,actorName:askerName,chatId:String(chat.id),details:{...audit,error:"order_not_found_at_confirm"},result:"failed"}); await reply(`Không tìm thấy đơn ${act.orderId} nữa, không hủy`); }
+              else {
+                const blockReason = cancelBlockReason(ordNow.status);
+                if (blockReason) { await logZaloOrderAction(sb,{action:"cancel",targetId:ordNow.id,actorId:fromId,actorName:askerName,chatId:String(chat.id),details:{...audit,statusBefore:ordNow.status,error:blockReason},result:"failed"}); await reply(`Không hủy được đơn ${displayId(ordNow)}: ${blockReason} (trạng thái ${STATUS_NAMES[Number(ordNow.status)] || ordNow.status})`); }
+                else {
+                  const method = cancelMethodFor(ordNow.carrier_code);
+                  try {
+                    const d = method === "carrier"
+                      ? await nhanhPos(sb, "/order/cancelcarrier", { orderId: Number(ordNow.id) })
+                      : await nhanhPos(sb, "/order/edit", { info: { id: Number(ordNow.id), status: 64 } });
+                    const statusAfter = Number(d.data?.status) || (method === "status" ? 64 : null);
+                    if (statusAfter) { try { await sb.from("orders").update({ status: statusAfter, updated_at: new Date().toISOString() }).eq("id", ordNow.id); } catch {} }
+                    await logZaloOrderAction(sb,{action:"cancel",targetId:ordNow.id,actorId:fromId,actorName:askerName,chatId:String(chat.id),details:{...audit,method,carrierCode:ordNow.carrier_code||null,statusBefore:ordNow.status,statusAfter},result:"ok"});
+                    await reply(method === "carrier"
+                      ? `Đã báo hủy qua hãng vận chuyển cho đơn ${displayId(ordNow)} (ID Nhanh ${ordNow.id}, mã vận đơn ${ordNow.carrier_code})${d.data?.statusName ? `, Nhanh trả trạng thái ${d.data.statusName}` : ""}`
+                      : `Đã hủy đơn ${displayId(ordNow)} (ID Nhanh ${ordNow.id}), trạng thái Hệ thống hủy`);
+                  } catch (e) {
+                    const msg = String((e as Error).message || e);
+                    await logZaloOrderAction(sb,{action:"cancel",targetId:ordNow.id,actorId:fromId,actorName:askerName,chatId:String(chat.id),details:{...audit,method,carrierCode:ordNow.carrier_code||null,statusBefore:ordNow.status,error:msg},result:"failed"});
+                    await reply(`Hủy đơn ${displayId(ordNow)} không thành công: ${msg}. Đơn chưa bị hủy, kiểm tra lại trên Nhanh/hãng giúp tôi`);
+                  }
+                }
+              }
+            }
+            else if (act.type === "print_request") {
+              const createdBy = `zalo:${askerName || fromId}`;
+              const result = act.orderId
+                ? await callPrintActionZalo("createSinglePrintRequest", { targetEmail: act.targetEmail, createdBy, orderPickupType: 2, orderId: act.orderId, sendToCarrier: null })
+                : await callPrintActionZalo("createPrintRequest", { targetEmail: act.targetEmail, createdBy, orderPickupType: 2, channel: act.channel, limit: act.limit ?? null, carrier: act.carrier || null, untilDate: act.untilDate || null });
+              await updateBotLog(sb, act.logId, { result: result?.success ? "created" : "failed", request_id: result?.requestId || null, shopee_count: result?.shopeeCount ?? null, tiktok_count: result?.tiktokCount ?? null });
+              await logZaloOrderAction(sb,{action:"print",targetId:act.orderId||act.channel||"",actorId:fromId,actorName:askerName,chatId:String(chat.id),details:{...audit,channel:act.channel||null,targetEmail:act.targetEmail||null,requestId:result?.requestId||null,count:result?.count??null,error:result?.success?null:(result?.message||"print_failed")},result:result?.success?"ok":"failed"});
+              if (!result?.success) await reply(`Không tạo được yêu cầu in: ${result?.message || "lỗi không rõ"}`);
+              else if (act.orderId) await reply(`Đã tạo yêu cầu in đơn ${result.orderId || act.orderId}${result.carrierCode ? `, mã vận đơn ${result.carrierCode}` : ""}. Mã yêu cầu: ${result.requestId || "không rõ"}. Máy in: ${act.targetEmail}. Mở web kho bằng tài khoản này để thấy popup rồi bấm In`);
+              else {
+                const failed = Array.isArray(result.failed) ? result.failed : [];
+                await reply([`Đã tạo yêu cầu in ${act.channel === "shopee" ? "Shopee" : "TikTok"}: ${result.count ?? 0} đơn (Shopee ${result.shopeeCount ?? 0}, TikTok ${result.tiktokCount ?? 0})`, `Kiểu gửi: gửi hàng tại bưu cục. Mã yêu cầu: ${result.requestId || "không rõ"}`, `Máy in: ${act.targetEmail}. Mở web kho bằng tài khoản này để thấy popup rồi bấm In. Link in có hạn 3 ngày`, ...(failed.length ? [`Đơn gửi lỗi (${failed.length} đơn): ${failed.slice(0,10).map((f:any)=>f.orderId).join(", ")}${failed.length>10?` và ${failed.length-10} đơn khác`:""}`] : [])].join("\n"));
+              }
+            }
+            else if (["edit_note","edit_description","edit_status","send_order","edit_money"].includes(act.type)) {
+              const { data: ordNow } = await sb.from("orders").select("id,ecom_order_id,carrier_code,carrier_name,status,sale_channel").eq("id", act.orderId).maybeSingle();
+              if (!ordNow) {
+                await logZaloOrderAction(sb,{action:String(act.type),targetId:act.orderId,actorId:fromId,actorName:askerName,chatId:String(chat.id),details:{...audit,error:"order_not_found_at_confirm"},result:"failed"});
+                await reply(`Không tìm thấy đơn ${act.orderId} nữa, không thực hiện`);
+              } else if (act.type === "edit_money") {
+                await logZaloOrderAction(sb,{action:"edit_money",targetId:ordNow.id,actorId:fromId,actorName:askerName,chatId:String(chat.id),details:{...audit,error:"unsupported_money_edit"},result:"failed"});
+                await reply("Bot chưa sửa được tiền/COD trên Nhanh/hãng vận chuyển nên không thực hiện thao tác này");
+              } else if (act.type === "send_order" && [58,60,61,63,64,71,72,74].includes(Number(ordNow.status))) {
+                await logZaloOrderAction(sb,{action:"send",targetId:ordNow.id,actorId:fromId,actorName:askerName,chatId:String(chat.id),details:{...audit,statusBefore:ordNow.status,error:"status_not_sendable"},result:"failed"});
+                await reply(`Không gửi được đơn ${displayId(ordNow)} vì trạng thái hiện tại là ${STATUS_NAMES[Number(ordNow.status)] || ordNow.status}`);
+              } else {
+                try {
+                  let patch:any = { updated_at: new Date().toISOString() };
+                  let successText = "";
+                  if (act.type === "edit_note") {
+                    await nhanhPos(sb, "/order/edit", { info: { id: Number(act.orderId), privateDescription: String(act.value || "") } });
+                    patch.private_description = String(act.value || "");
+                    successText = `Đã sửa ghi chú nội bộ đơn ${displayId(ordNow)}`;
+                  } else if (act.type === "edit_description") {
+                    await nhanhPos(sb, "/order/edit", { info: { id: Number(act.orderId), description: String(act.value || "") } });
+                    patch.description = String(act.value || "");
+                    successText = `Đã sửa mô tả đơn ${displayId(ordNow)}`;
+                  } else if (act.type === "edit_status") {
+                    await nhanhPos(sb, "/order/edit", { info: { id: Number(act.orderId), status: Number(act.value) } });
+                    patch.status = Number(act.value);
+                    successText = `Đã đổi trạng thái đơn ${displayId(ordNow)} sang ${STATUS_NAMES[Number(act.value)] || act.value}`;
+                  } else {
+                    const d = await nhanhPos(sb, "/order/sendcarrier", { orderId: Number(act.orderId) });
+                    if (d.data?.carrierCode) patch.carrier_code = String(d.data.carrierCode);
+                    if (Number(d.data?.status)) patch.status = Number(d.data.status);
+                    successText = `Đã gửi đơn ${displayId(ordNow)} sang hãng${d.data?.carrierCode ? ", mã vận đơn " + d.data.carrierCode : ""}`;
+                  }
+                  try { await sb.from("orders").update(patch).eq("id", ordNow.id); } catch {}
+                  await logZaloOrderAction(sb,{action:act.type==="send_order"?"send":"edit",targetId:ordNow.id,actorId:fromId,actorName:askerName,chatId:String(chat.id),details:{...audit,type:act.type,statusBefore:ordNow.status,value:act.type==="edit_status"?Number(act.value):undefined},result:"ok"});
+                  await reply(successText);
+                } catch (e) {
+                  const msg = String((e as Error).message || e);
+                  await logZaloOrderAction(sb,{action:act.type==="send_order"?"send":"edit",targetId:ordNow.id,actorId:fromId,actorName:askerName,chatId:String(chat.id),details:{...audit,type:act.type,statusBefore:ordNow.status,error:msg},result:"failed"});
+                  await reply(`Thao tác đơn ${displayId(ordNow)} không thành công: ${msg}`);
+                }
+              }
+            }
+            else await reply("Thao tác không hợp lệ, tôi không thực hiện");
+            return true;
+          };
+          const handlePendingReply = async (): Promise<boolean> => {
+            const hardConfirm = cmd === "xacnhan" || (cmd === "huy" && parts.length === 1);
+            if (cmdIdx >= 0 && !hardConfirm) return false;
+            if (fromId && blockedList.includes(fromId)) return false;
+            const loaded = await loadPendingActions(sb, String(chat.id));
+            const extractedReplyContext = extractReplyContext(msg, body);
+            // Group webhooks only arrive for a bot mention or a reply to the
+            // bot. If Zalo strips every reply/quote field, an untagged short
+            // affirmation is therefore treated as that stripped reply and
+            // mapped to the newest pending prompt in this chat.
+            const replyContext = { ...extractedReplyContext, isReply: extractedReplyContext.isReply || (chat.chat_type === "GROUP" && !botTagged) };
+            const decision = classifyPendingReply(text, loaded.items, replyContext);
+            if (decision.kind !== "none" && !extractedReplyContext.isReply) await logPayloadKeys(sb, body, "zalo_last_reply_payload_keys");
+            if (decision.kind === "none") {
+              if (hardConfirm && !loaded.items.length) {
+                const expiredDecision = classifyPendingReply(text, loaded.expired, replyContext);
+                if (expiredDecision.kind !== "none") { await reply("Yêu cầu đã hết hạn 5 phút nên tôi không thực hiện. Cần làm thì yêu cầu lại giúp tôi nhé"); return true; }
+              }
+              return false;
+            }
+            // Tag bot + tag nguoi khac thuong la giao nhac viec. Chi chen
+            // vao khi cau xac nhan that ro (ma yeu cau/xac nhan/duyet/chot
+            // hoac dong tu thao tac), tranh nuot cau "oke" trong viec khac.
+            const otherMention = chat.chat_type === "GROUP" && (structuredOtherMentions(msg, body, token.split(":")[0]).length > 0 || hasOtherMentionText(text));
+            const explicitConfirm = /\b(xac\s*nhan|xacnhan|duyet|chot|TT[0-9A-Z]+|huy|in|gui|sua|doi)\b/i.test(text.normalize("NFD").replace(/[\u0300-\u036f]/g,"").replace(/đ/g,"d").replace(/Đ/g,"D"));
+            if (otherMention && !hardConfirm && !explicitConfirm && !replyContext.isReply) return false;
+
+            const ownerId = await getSecret(sb, "zalo_owner_id");
+            const allowed = isAllowedBotActor(botSettings, ownerId, fromId);
+            if (decision.kind === "ambiguous") {
+              const list = decision.candidates.map((x:any)=>`- ${describePendingAction(x)}`).join("\n");
+              await reply(allowed
+                ? `Đang có ${decision.candidates.length} yêu cầu chờ, xác nhận rõ mã yêu cầu/mã đơn giúp tôi nhé:\n${list}`
+                : `Chỉ chủ bot/người được cấp quyền mới xác nhận được. Đang chờ:\n${list}`);
+              return true;
+            }
+            if (decision.kind === "reject_all") {
+              const removable = allowed ? decision.candidates : decision.candidates.filter((x:any)=>String(x.requesterId||x.fromId)===fromId);
+              if (!removable.length) { await reply("Chỉ chủ bot/người được cấp quyền hoặc người đã yêu cầu mới bỏ được yêu cầu đang chờ"); return true; }
+              let remaining = loaded.all;
+              for (const item of removable) {
+                remaining = removePendingAction(remaining, item.id);
+                if (item.action?.logId) await updateBotLog(sb, item.action.logId, { result: "cancelled" });
+              }
+              await savePendingActions(sb, remaining);
+              await reply(`Đã bỏ ${removable.length} yêu cầu đang chờ, không thực hiện${removable.length < decision.candidates.length ? `. Còn ${decision.candidates.length - removable.length} yêu cầu của người khác vẫn đang chờ` : ""}`);
+              return true;
+            }
+            const pending = decision.item;
+            if (!pending) return false;
+            if (decision.kind === "reject") {
+              const ownRequest = String(pending.requesterId || pending.fromId) === fromId;
+              if (!allowed && !ownRequest) { await reply("Chỉ chủ bot/người được cấp quyền hoặc người đã yêu cầu mới bỏ được yêu cầu này, yêu cầu vẫn đang chờ"); return true; }
+              await savePendingActions(sb, removePendingAction(loaded.all, pending.id));
+              if (pending.action?.logId) await updateBotLog(sb, pending.action.logId, { result: "cancelled" });
+              await reply(`Đã bỏ yêu cầu ${describePendingAction(pending)}, không thực hiện`);
+              return true;
+            }
+            if (!allowed) { await reply("Chỉ chủ bot/người được cấp quyền mới xác nhận được, yêu cầu vẫn đang chờ"); return true; }
+            return await executePendingAction(pending);
+          };
+          pendingHandled = await handlePendingReply();
           // --- Nhac viec rieng ---
           let reminderHandled=false;
           if(chat.chat_type!=="GROUP" && cmdIdx<0){
@@ -2404,7 +2673,9 @@ serve(async (req) => {
               } else if (pend) { delete pendAll[pendKey]; await setSecret(sb, "zalo_setting_pending", JSON.stringify(pendAll)); }
             } catch {}
           }
-          if (reminderHandled) {
+          if (pendingHandled) {
+            // Da xu ly xac nhan/tu choi thao tac don.
+          } else if (reminderHandled) {
             // Da xu ly nhac viec rieng.
           } else if (settingHandled) {
             // Da xu ly chon so, khong qua AI / lenh cung nua.
@@ -2423,7 +2694,7 @@ serve(async (req) => {
                 const pingTyping = () => { fetch(`https://bot-api.zaloplatforms.com/bot${token}/sendChatAction`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ chat_id: String(chat.id), action: "typing" }) }).catch(() => {}); };
                 pingTyping(); typingTimer = setInterval(pingTyping, 4000);
                 const question = text.replace(/@Bot WMS Announcement/gi, "").trim();
-                const quotedText = String(msg.reply_to_message?.text || msg.quoted_message?.text || msg.quote?.text || msg.reference?.text || msg.reply?.text || msg.quoted?.text || body.quoted_message?.text || "").trim();
+                const quotedText = extractReplyContext(msg, body).quotedText;
                 const ctxAll = JSON.parse((await getSecret(sb, "zalo_ai_context")) || "{}");
                 const ctxKey = `${chat.id}:${fromId}`;
                 const savedCtx = ctxAll[ctxKey];
@@ -2434,120 +2705,56 @@ serve(async (req) => {
                   !quotedText && lastBot && Date.now() - Number(lastBot.at || 0) < 30*60*1000 ? `Câu trả lời gần nhất của bot trong nhóm này: "${String(lastBot.text || "").slice(0, 800)}"` : "",
                 ].filter(Boolean).join("\n");
                 const ownerIdNow = await getSecret(sb, "zalo_owner_id");
-                const answer = await aiAnswer(sb, question, freshCtx, !!ownerIdNow && ownerIdNow === fromId, fromId, String(chat.id), address);
+                const answer = await aiAnswer(sb, question, freshCtx, !!ownerIdNow && ownerIdNow === fromId, fromId, String(chat.id), address, askerName);
                 const prevTurns = savedCtx && Date.now() - Number(savedCtx.at || 0) < 30*60*1000 ? String(savedCtx.text || "") : "";
                 ctxAll[ctxKey] = { at: Date.now(), text: `${prevTurns ? prevTurns + "\n" : ""}Hỏi: ${question}\nĐáp: ${answer}`.slice(-3000) };
                 ctxAll[`${chat.id}:lastBot`] = { at: Date.now(), text: answer.slice(0, 1000) };
                 await setSecret(sb, "zalo_ai_context", JSON.stringify(ctxAll));
                 usage.counts[fromId] = used + 1;
                 await setSecret(sb, "zalo_ai_usage", JSON.stringify(usage));
-                await sendZalo(token, String(chat.id), answer);
+                const sentAnswer = await sendZalo(token, String(chat.id), answer);
+                const promptCode = /Em xác nhận/.test(answer) ? (answer.match(/\bTT[0-9A-Z]+\b/) || [""])[0] : "";
+                if (promptCode) await attachPendingPrompt(sb, promptCode, sentAnswer, answer);
                 await logQa(sb, askerName, question, freshCtx, answer);
               }
             }
           } else if (isBlocked) {
             await reply("Bạn đã bị block");
           } else if (cmd === "huy" && parts.length > 1) {
-            // huy <ma don>: yeu cau huy don, cho xacnhan. Huy tran (khong ma)
-            // van la huy thao tac dang cho o nhanh duoi. Dang co thao tac cho
-            // thi xu ly thao tac cho truoc, khong ghi de.
-            const ownerId = await getSecret(sb, "zalo_owner_id");
-            const allowed = (!!ownerId && ownerId === fromId) || (botSettings.allowedUsers || []).includes(fromId);
-            if (!allowed) await reply("Bạn không có quyền hủy đơn, chỉ chủ bot và người được cấp quyền mới dùng được");
+            // Ai cung yeu cau huy duoc; chi chu bot/nguoi duoc cap quyen
+            // xac nhan tu nhien moi thuc hien. Huy tran la bo yeu cau cho.
+            const code = parts[1] || "";
+            const matches = await resolveOrderByCode(sb, code);
+            if (!matches.length) await reply(`Không tìm thấy đơn ${code} trong hệ thống, kiểm tra lại mã nhé`);
+            else if (matches.length > 1) await reply(`Mã ${code} trùng ${matches.length} đơn (ID Nhanh: ${matches.map((m:any)=>m.id).join(", ")}), bạn cho tôi đúng ID Nhanh của đơn cần hủy nhé`);
             else {
-              const pending0 = JSON.parse((await getSecret(sb, "zalo_pending_action")) || "null");
-              const pendingAlive = pending0 && String(pending0.chatId) === String(chat.id) && Date.now() - Number(pending0.at || 0) <= 5*60*1000;
-              if (pendingAlive) await reply(pending0.fromId === fromId ? "Bạn đang có một thao tác chờ xác nhận, gõ xacnhan để thực hiện hoặc huy để bỏ trước nhé" : "Đang có thao tác của người khác chờ xác nhận trong nhóm, chờ họ xacnhan hoặc huy trước nhé");
+              const ord = matches[0];
+              const blockReason = cancelBlockReason(ord.status);
+              if (blockReason) await reply(`Không hủy được đơn ${displayId(ord)}: ${blockReason} (trạng thái ${STATUS_NAMES[Number(ord.status)] || ord.status})`);
               else {
-                const code = parts[1] || "";
-                const matches = await resolveOrderByCode(sb, code);
-                if (!matches.length) await reply(`Không tìm thấy đơn ${code} trong hệ thống, kiểm tra lại mã nhé`);
-                else if (matches.length > 1) await reply(`Mã ${code} trùng ${matches.length} đơn (ID Nhanh: ${matches.map((m:any)=>m.id).join(", ")}), bạn cho tôi đúng ID Nhanh của đơn cần hủy nhé`);
-                else {
-                  const ord = matches[0];
-                  const blockReason = cancelBlockReason(ord.status);
-                  if (blockReason) await reply(`Không hủy được đơn ${displayId(ord)}: ${blockReason} (trạng thái ${STATUS_NAMES[Number(ord.status)] || ord.status})`);
-                  else {
-                    const method = cancelMethodFor(ord.carrier_code);
-                    await setSecret(sb, "zalo_pending_action", JSON.stringify({ chatId: String(chat.id), fromId, actorName: askerName, action: { type: "cancel_order", orderId: String(ord.id) }, at: Date.now() }));
-                    await reply(`Chuẩn bị hủy đơn ${displayId(ord)} (ID Nhanh ${ord.id}, kênh ${channelNameZalo(ord.sale_channel)}, trạng thái ${STATUS_NAMES[Number(ord.status)] || ord.status}, mã vận đơn ${ord.carrier_code || "chưa có"}). ${method === "carrier" ? "Đơn đã có mã vận đơn nên sẽ báo hủy qua hãng vận chuyển trên Nhanh" : "Đơn chưa có mã vận đơn nên sẽ đổi trạng thái sang Hệ thống hủy trên Nhanh"}. Nhắc tên bot rồi gõ xacnhan để thực hiện, gõ huy để bỏ (hết hạn sau 5 phút)`);
-                  }
-                }
+                const method = cancelMethodFor(ord.carrier_code);
+                const label = `hủy đơn ${displayId(ord)}`;
+                const created = await createPendingAction(sb,{chatId:String(chat.id),requesterId:fromId,requesterName:askerName,action:{type:"cancel_order",orderId:String(ord.id),ecomOrderId:ord.ecom_order_id||null,carrierCode:ord.carrier_code||null},aliases:[ord.id,ord.ecom_order_id,ord.carrier_code],label});
+                const promptText = `${created.duplicate ? "Yêu cầu này đã đang chờ xác nhận" : `Chuẩn bị hủy đơn ${displayId(ord)}`} (ID Nhanh ${ord.id}, kênh ${channelNameZalo(ord.sale_channel)}, trạng thái ${STATUS_NAMES[Number(ord.status)] || ord.status}, mã vận đơn ${ord.carrier_code || "chưa có"}). ${method === "carrier" ? "Đơn đã có mã vận đơn nên sẽ báo hủy qua hãng vận chuyển trên Nhanh" : "Đơn chưa có mã vận đơn nên sẽ đổi trạng thái sang Hệ thống hủy trên Nhanh"}. ${pendingConfirmPrompt(created.item)}`;
+                const sent = await sendZalo(token, String(chat.id), promptText);
+                await attachPendingPrompt(sb, created.item.code, sent, promptText);
               }
             }
           } else if (cmd === "xacnhan" || cmd === "huy") {
-            const pending = JSON.parse((await getSecret(sb, "zalo_pending_action")) || "null");
-            const pendingValid = pending && pending.fromId === fromId && String(pending.chatId) === String(chat.id) && Date.now() - Number(pending.at || 0) <= 5*60*1000;
-            if (!pendingValid) {
-              let queue: any[] = [];
-              try { queue = JSON.parse((await getSecret(sb, "zalo_muse_queue")) || "[]"); if (!Array.isArray(queue)) queue = []; } catch { queue = []; }
-              const awaiting = [...queue].reverse().find((q:any) => q.status === "awaiting_confirm" && String(q.askerId) === fromId && String(q.chatId) === String(chat.id));
-              if (!awaiting) await reply("Không có thao tác nào đang chờ xác nhận của bạn");
-              else if (cmd === "huy") {
-                await setSecret(sb, "zalo_muse_queue", JSON.stringify(queue.filter((q:any) => String(q.id) !== String(awaiting.id))));
-                const cancels = ["dạ em hủy yêu cầu đó rồi ạ, không thực hiện nữa đâu ạ", "dạ vâng, em bỏ yêu cầu đang chờ xác nhận rồi ạ", "em đã hủy rồi ạ, anh yên tâm nhé"];
-                await reply(cancels[Math.floor(Math.random() * cancels.length)] + (awaiting.code ? ` (mã việc ${awaiting.code})` : ""));
-              } else {
-                awaiting.status = "confirmed";
-                awaiting.confirmedAt = new Date().toISOString();
-                await setSecret(sb, "zalo_muse_queue", JSON.stringify(queue));
-                const confirms = ["dạ em ghi nhận xác nhận rồi ạ, em báo anh Muse tiến hành ngay ạ", "dạ vâng ạ, anh Muse sẽ làm luôn, xong em báo lại ạ", "em nhận xác nhận rồi ạ, anh chờ em xíu nhé"];
-                await reply(confirms[Math.floor(Math.random() * confirms.length)] + (awaiting.code ? ` (mã việc ${awaiting.code})` : ""));
-              }
-            }
-            else if (cmd === "huy") { await setSecret(sb, "zalo_pending_action", "null"); if (pending.action?.logId) await updateBotLog(sb, pending.action.logId, { result: "cancelled" }); await reply("Đã hủy thao tác"); }
-            else {
-              const act = pending.action;
-              await setSecret(sb, "zalo_pending_action", "null");
-              const stNow = await getBotSettings(sb);
-              const ownerNow = await getSecret(sb, "zalo_owner_id");
-              const stillAllowed = (!!ownerNow && ownerNow === fromId) || (stNow.allowedUsers || []).includes(fromId);
-              const permNow = act.type === "send_order" ? stNow.permSendOrder : stNow.permNhanhEdit;
-              const botWrite = act.type === "cancel_order" || act.type === "print_request";
-              if (!stillAllowed || (!botWrite && !permNow)) { if (act.logId) await updateBotLog(sb, act.logId, { result: "denied" }); await reply("Quyền đã bị tắt nên thao tác bị hủy, không thực hiện nữa"); }
-              else if (act.type === "cancel_order") {
-                const { data: ordNow } = await sb.from("orders").select("id,ecom_order_id,carrier_code,carrier_name,status,sale_channel").eq("id", act.orderId).maybeSingle();
-                if (!ordNow) { await logZaloOrderAction(sb,{action:"cancel",targetId:act.orderId,actorId:fromId,actorName:askerName,chatId:String(chat.id),details:{error:"order_not_found_at_confirm"},result:"failed"}); await reply(`Không tìm thấy đơn ${act.orderId} nữa, không hủy`); }
-                else {
-                  const blockReason = cancelBlockReason(ordNow.status);
-                  if (blockReason) { await logZaloOrderAction(sb,{action:"cancel",targetId:ordNow.id,actorId:fromId,actorName:askerName,chatId:String(chat.id),details:{statusBefore:ordNow.status,error:blockReason},result:"failed"}); await reply(`Không hủy được đơn ${displayId(ordNow)}: ${blockReason} (trạng thái ${STATUS_NAMES[Number(ordNow.status)] || ordNow.status})`); }
-                  else {
-                    const method = cancelMethodFor(ordNow.carrier_code);
-                    try {
-                      const d = method === "carrier"
-                        ? await nhanhPos(sb, "/order/cancelcarrier", { orderId: Number(ordNow.id) })
-                        : await nhanhPos(sb, "/order/edit", { info: { id: Number(ordNow.id), status: 64 } });
-                      const statusAfter = Number(d.data?.status) || (method === "status" ? 64 : null);
-                      if (statusAfter) { try { await sb.from("orders").update({ status: statusAfter, updated_at: new Date().toISOString() }).eq("id", ordNow.id); } catch {} }
-                      await logZaloOrderAction(sb,{action:"cancel",targetId:ordNow.id,actorId:fromId,actorName:askerName,chatId:String(chat.id),details:{method,carrierCode:ordNow.carrier_code||null,statusBefore:ordNow.status,statusAfter},result:"ok"});
-                      await reply(method === "carrier"
-                        ? `Đã báo hủy qua hãng vận chuyển cho đơn ${displayId(ordNow)} (ID Nhanh ${ordNow.id}, mã vận đơn ${ordNow.carrier_code})${d.data?.statusName ? `, Nhanh trả trạng thái ${d.data.statusName}` : ""}`
-                        : `Đã hủy đơn ${displayId(ordNow)} (ID Nhanh ${ordNow.id}), trạng thái Hệ thống hủy`);
-                    } catch (e) {
-                      const msg = String((e as Error).message || e);
-                      await logZaloOrderAction(sb,{action:"cancel",targetId:ordNow.id,actorId:fromId,actorName:askerName,chatId:String(chat.id),details:{method,carrierCode:ordNow.carrier_code||null,statusBefore:ordNow.status,error:msg},result:"failed"});
-                      await reply(`Hủy đơn ${displayId(ordNow)} không thành công: ${msg}. Đơn chưa bị hủy, kiểm tra lại trên Nhanh/hãng giúp tôi`);
-                    }
-                  }
-                }
-              }
-              else if (act.type === "print_request") {
-                const createdBy = `zalo:${askerName || fromId}`;
-                const result = act.orderId
-                  ? await callPrintActionZalo("createSinglePrintRequest", { targetEmail: act.targetEmail, createdBy, orderPickupType: 2, orderId: act.orderId, sendToCarrier: null })
-                  : await callPrintActionZalo("createPrintRequest", { targetEmail: act.targetEmail, createdBy, orderPickupType: 2, channel: act.channel, limit: act.limit ?? null, carrier: act.carrier || null, untilDate: act.untilDate || null });
-                await updateBotLog(sb, act.logId, { result: result?.success ? "created" : "failed", request_id: result?.requestId || null, shopee_count: result?.shopeeCount ?? null, tiktok_count: result?.tiktokCount ?? null });
-                if (!result?.success) await reply(`Không tạo được yêu cầu in: ${result?.message || "lỗi không rõ"}`);
-                else if (act.orderId) await reply(`Đã tạo yêu cầu in đơn ${result.orderId || act.orderId}${result.carrierCode ? `, mã vận đơn ${result.carrierCode}` : ""}. Mã yêu cầu: ${result.requestId || "không rõ"}. Máy in: ${act.targetEmail}. Mở web kho bằng tài khoản này để thấy popup rồi bấm In`);
-                else {
-                  const failed = Array.isArray(result.failed) ? result.failed : [];
-                  await reply([`Đã tạo yêu cầu in ${act.channel === "shopee" ? "Shopee" : "TikTok"}: ${result.count ?? 0} đơn (Shopee ${result.shopeeCount ?? 0}, TikTok ${result.tiktokCount ?? 0})`, `Kiểu gửi: gửi hàng tại bưu cục. Mã yêu cầu: ${result.requestId || "không rõ"}`, `Máy in: ${act.targetEmail}. Mở web kho bằng tài khoản này để thấy popup rồi bấm In. Link in có hạn 3 ngày`, ...(failed.length ? [`Đơn gửi lỗi (${failed.length} đơn): ${failed.slice(0,10).map((f:any)=>f.orderId).join(", ")}${failed.length>10?` và ${failed.length-10} đơn khác`:""}`] : [])].join("\n"));
-                }
-              }
-              else if (act.type === "edit_note") { await nhanhPos(sb, "/order/edit", { info: { id: Number(act.orderId), privateDescription: String(act.value || "") } }); await reply(`Đã sửa ghi chú nội bộ đơn ${act.orderId}`); }
-              else if (act.type === "edit_status") { await nhanhPos(sb, "/order/edit", { info: { id: Number(act.orderId), status: Number(act.value) } }); await reply(`Đã đổi trạng thái đơn ${act.orderId} sang ${STATUS_NAMES[Number(act.value)] || act.value}`); }
-              else if (act.type === "send_order") { const d = await nhanhPos(sb, "/order/sendcarrier", { orderId: Number(act.orderId) }); await reply(`Đã gửi đơn ${act.orderId} sang hãng${d.data?.carrierCode ? ", mã vận đơn " + d.data.carrierCode : ""}`); }
-              else await reply("Thao tác không hợp lệ");
+            // Pending order actions are handled above. This fallback only
+            // preserves the old Muse-queue confirmation shape if one exists.
+            let queue: any[] = [];
+            try { queue = JSON.parse((await getSecret(sb, "zalo_muse_queue")) || "[]"); if (!Array.isArray(queue)) queue = []; } catch { queue = []; }
+            const awaiting = [...queue].reverse().find((q:any) => q.status === "awaiting_confirm" && String(q.askerId) === fromId && String(q.chatId) === String(chat.id));
+            if (!awaiting) await reply("Không có thao tác nào đang chờ xác nhận");
+            else if (cmd === "huy") {
+              await setSecret(sb, "zalo_muse_queue", JSON.stringify(queue.filter((q:any) => String(q.id) !== String(awaiting.id))));
+              await reply(`Đã bỏ yêu cầu đang chờ xác nhận${awaiting.code ? ` (mã việc ${awaiting.code})` : ""}, không thực hiện`);
+            } else {
+              awaiting.status = "confirmed";
+              awaiting.confirmedAt = new Date().toISOString();
+              await setSecret(sb, "zalo_muse_queue", JSON.stringify(queue));
+              await reply(`Đã ghi nhận xác nhận${awaiting.code ? ` (mã việc ${awaiting.code})` : ""}`);
             }
           } else if (cmd === "toilachu") {
             const ownerId = await getSecret(sb, "zalo_owner_id");
@@ -2705,19 +2912,19 @@ serve(async (req) => {
               "checkhang <mã hàng> - hàng đặt/đã về/chưa về, PO, ngày đặt và dự kiến trả hàng từ sheet, vd checkhang 685",
               "t <mã sản phẩm> - tồn theo size, vd t 831",
               "kiemtra [ĐVVC] [ngày] - đếm đơn đủ hàng để in",
-              "inshopee/intiktok [giới hạn] [ĐVVC] [ngày] [email] - xem trước rồi xacnhan để in (chủ bot/người được cấp quyền)",
+              "inshopee/intiktok [giới hạn] [ĐVVC] [ngày] [email] - ai cũng yêu cầu in được, bot hỏi xác nhận, chỉ chủ bot/người được cấp quyền trả lời mới in",
               "lichsu - 20 lệnh in gần nhất (chủ bot/người được cấp quyền)",
               "Tag bot + tag người được nhắc riêng kèm nội dung việc - bot lên lịch nhắn riêng nhắc việc; xong việc nhắn riêng bot: xong <mã việc>; huynhac <mã việc> - hủy nhắc (người giao việc/chủ bot)",
               "setting - liệt kê email máy in, gõ số để chọn; setting <email> - đặt email mới (chủ bot/người được cấp quyền)",
               "bbbg <mã biên bản> - tra đơn thuộc biên bản bàn giao, vd bbbg 6809",
-              "huy <mã đơn> - chuẩn bị hủy đơn rồi xacnhan (chủ bot/người được cấp quyền)",
+              "huy <mã đơn> - ai cũng yêu cầu hủy được, bot hỏi xác nhận, chỉ chủ bot/người được cấp quyền trả lời mới hủy",
               "baocao quahan|duhang|tongket|tonthang - gọi báo cáo ngay",
               "thieuhang - sản phẩm của đơn quá 15 ngày vẫn thiếu hàng",
               "Gửi ảnh váy kèm nhắc tên bot hỏi mã sản phẩm - bot đối chiếu catalog báo mã gần nhất",
               "help - danh sách lệnh này",
               "block/unblock <tên> - chỉ chủ bot",
               "checkdoanhso T<tháng> <tên nhân viên> - doanh thu tháng của nhân viên",
-              "xacnhan / huy - xác nhận hoặc hủy thao tác sửa/gửi đơn đang chờ",
+              "Reply tin bot hỏi xác nhận hoặc tag bot trả lời tự nhiên (oke làm đi/hủy đi em nhé) - chỉ chủ bot/người được cấp quyền mới xác nhận được; không trả lời thì không thực hiện",
               "khongnhac <mã đơn> / nhaclai <mã đơn> - bỏ qua hoặc nhắc lại đơn trong báo cáo tồn tháng (chủ bot/người được cấp quyền)",
             ].join("\n"));
           } else if (!isBlocked && cmd === "baocao") {
@@ -2777,63 +2984,61 @@ serve(async (req) => {
               await reply([`Biên bản bàn giao ${code}: ${rows.length} đơn`, `Theo trạng thái: ${fmt(byStatus)}`, `Theo kênh: ${fmt(byChannel)}`, `Mã đơn${rows.length>50?" (50 đơn đầu)":""}: ${ids.join(", ")}${rows.length>50?` ... và ${rows.length-50} đơn nữa`:""}`].join("\n"));
             }
           } else if (!isBlocked && (cmd === "inshopee" || cmd === "intiktok")) {
-            const ownerId = await getSecret(sb, "zalo_owner_id");
-            const allowed = (!!ownerId && ownerId === fromId) || (botSettings.allowedUsers || []).includes(fromId);
-            if (!allowed) await reply("Bạn không có quyền ra lệnh in, chỉ chủ bot và người được cấp quyền mới dùng được");
+            // Ai cung yeu cau in duoc; chi chu bot/nguoi duoc cap quyen
+            // xac nhan tu nhien moi tao yeu cau in.
+            const channel = cmd === "inshopee" ? "shopee" : "tiktok";
+            const parsedArgs = parsePrintArgsZalo(parts.slice(1));
+            if (parsedArgs.error) await reply(parsedArgs.error);
             else {
-              const pending0 = JSON.parse((await getSecret(sb, "zalo_pending_action")) || "null");
-              const pendingAlive = pending0 && String(pending0.chatId) === String(chat.id) && Date.now() - Number(pending0.at || 0) <= 5*60*1000;
-              if (pendingAlive) await reply(pending0.fromId === fromId ? "Bạn đang có một thao tác chờ xác nhận, gõ xacnhan để thực hiện hoặc huy để bỏ trước nhé" : "Đang có thao tác của người khác chờ xác nhận trong nhóm, chờ họ xacnhan hoặc huy trước nhé");
-              else {
-                const channel = cmd === "inshopee" ? "shopee" : "tiktok";
-                const parsedArgs = parsePrintArgsZalo(parts.slice(1));
-                if (parsedArgs.error) await reply(parsedArgs.error);
-                else {
-                  const targetEmail = parsedArgs.email || (await getDefaultPrinterEmailZalo(sb)) || "";
-                  if (!targetEmail) await reply("Chưa thêm email máy in mặc định. Thêm email sau lệnh, ví dụ inshopee 50 abc@gmail.com, hoặc gõ setting để chọn email máy in mặc định");
-                  else if (parsedArgs.orderId) {
-                    const preview = await callPrintActionZalo("previewSingleOrder", { orderId: parsedArgs.orderId, channel });
-                    if (!preview?.success || !preview.order) {
-                      await insertBotLog(sb,{username:askerName||null,command:cmd,channel,order_id:parsedArgs.orderId,target_email:targetEmail,result:"preview-failed"});
-                      await reply(preview?.message || "Không tra được đơn này");
-                    } else {
-                      const o = preview.order;
-                      const logId = await insertBotLog(sb,{username:askerName||null,command:cmd,channel,order_id:parsedArgs.orderId,target_email:targetEmail,result:"preview"});
-                      await setSecret(sb, "zalo_pending_action", JSON.stringify({ chatId: String(chat.id), fromId, actorName: askerName, action: { type: "print_request", command: cmd, channel, orderId: parsedArgs.orderId, targetEmail, logId }, at: Date.now() }));
-                      await reply([`Chuẩn bị in đơn ${o.id} (${channelNameZalo(o.channel)}, trạng thái ${STATUS_NAMES[Number(o.status)] || o.status}, ĐVVC ${o.carrierName || "chưa có"}${o.carrierCode ? `, mã vận đơn ${o.carrierCode}` : ""})`, `Kiểu gửi: gửi hàng tại bưu cục. Máy in: ${targetEmail}`, "Nhắc tên bot rồi gõ xacnhan để gửi đơn sang sàn và tạo yêu cầu in, gõ huy để bỏ (hết hạn sau 5 phút)"].join("\n"));
-                    }
+              const targetEmail = parsedArgs.email || (await getDefaultPrinterEmailZalo(sb)) || "";
+              if (!targetEmail) await reply("Chưa thêm email máy in mặc định. Thêm email sau lệnh, ví dụ inshopee 50 abc@gmail.com, hoặc gõ setting để chọn email máy in mặc định");
+              else if (parsedArgs.orderId) {
+                const preview = await callPrintActionZalo("previewSingleOrder", { orderId: parsedArgs.orderId, channel });
+                if (!preview?.success || !preview.order) {
+                  await insertBotLog(sb,{username:askerName||null,command:cmd,channel,order_id:parsedArgs.orderId,target_email:targetEmail,result:"preview-failed"});
+                  await reply(preview?.message || "Không tra được đơn này");
+                } else {
+                  const o = preview.order;
+                  const logId = await insertBotLog(sb,{username:askerName||null,command:cmd,channel,order_id:parsedArgs.orderId,target_email:targetEmail,result:"preview"});
+                  const label = `in đơn ${o.id}`;
+                  const created = await createPendingAction(sb,{chatId:String(chat.id),requesterId:fromId,requesterName:askerName,action:{type:"print_request",command:cmd,channel,orderId:parsedArgs.orderId,carrierCode:o.carrierCode||null,targetEmail,logId},aliases:[parsedArgs.orderId,o.id,o.carrierCode,channel],label});
+                  const promptText = [`${created.duplicate ? "Yêu cầu này đã đang chờ xác nhận" : `Chuẩn bị in đơn ${o.id}`} (${channelNameZalo(o.channel)}, trạng thái ${STATUS_NAMES[Number(o.status)] || o.status}, ĐVVC ${o.carrierName || "chưa có"}${o.carrierCode ? `, mã vận đơn ${o.carrierCode}` : ""})`, `Kiểu gửi: gửi hàng tại bưu cục. Máy in: ${targetEmail}`, pendingConfirmPrompt(created.item)].join("\n");
+                  const sent = await sendZalo(token, String(chat.id), promptText);
+                  await attachPendingPrompt(sb, created.item.code, sent, promptText);
+                }
+              } else {
+                const preview = await callPrintActionZalo("previewPrintRequest", { channel, limit: parsedArgs.limit, carrier: parsedArgs.carrier, untilDate: parsedArgs.untilDate });
+                if (!preview?.success) {
+                  await insertBotLog(sb,{username:askerName||null,command:cmd,channel,limit_count:parsedArgs.limit,carrier:parsedArgs.carrier,until_date:parsedArgs.untilDate,target_email:targetEmail,result:"preview-failed"});
+                  await reply(`Không xem được đơn đủ hàng: ${preview?.message || "lỗi không rõ"}`);
+                } else {
+                  const counts = { shopee:Number(preview.counts?.shopee)||0, tiktok:Number(preview.counts?.tiktok)||0, total:Number(preview.counts?.total)||0 };
+                  const eligible = { shopee:Number(preview.eligibleCounts?.shopee ?? preview.counts?.shopee)||0, tiktok:Number(preview.eligibleCounts?.tiktok ?? preview.counts?.tiktok)||0, total:Number(preview.eligibleCounts?.total ?? preview.counts?.total)||0 };
+                  const warnings = (preview.warnings||[]).filter((w:any)=>typeof w==="string");
+                  if (!counts.total) {
+                    const lines = [`Không có đơn ${channel === "shopee" ? "Shopee" : "TikTok"} đủ hàng để in lúc này`];
+                    const carriersAvail = (preview.availableCarriers||[]).filter((c:any)=>c?.name);
+                    if (parsedArgs.carrier && carriersAvail.length) lines.push(`Không có đơn ${parsedArgs.carrier} nào. Các ĐVVC đang có: ${carriersAvail.map((c:any)=>`${c.name} (${c.count})`).join(", ")}`);
+                    if (preview.filterOn && Number(preview.filteredOutCount)) lines.push(`Đã lọc bỏ ${preview.filteredOutCount} đơn đã có mã vận đơn`);
+                    warnings.forEach((w:string)=>lines.push(`Lưu ý: ${w}`));
+                    await insertBotLog(sb,{username:askerName||null,command:cmd,channel,limit_count:parsedArgs.limit,carrier:parsedArgs.carrier,until_date:parsedArgs.untilDate,shopee_count:0,tiktok_count:0,target_email:targetEmail,result:"preview-empty"});
+                    await reply(lines.join("\n"));
                   } else {
-                    const preview = await callPrintActionZalo("previewPrintRequest", { channel, limit: parsedArgs.limit, carrier: parsedArgs.carrier, untilDate: parsedArgs.untilDate });
-                    if (!preview?.success) {
-                      await insertBotLog(sb,{username:askerName||null,command:cmd,channel,limit_count:parsedArgs.limit,carrier:parsedArgs.carrier,until_date:parsedArgs.untilDate,target_email:targetEmail,result:"preview-failed"});
-                      await reply(`Không xem được đơn đủ hàng: ${preview?.message || "lỗi không rõ"}`);
-                    } else {
-                      const counts = { shopee:Number(preview.counts?.shopee)||0, tiktok:Number(preview.counts?.tiktok)||0, total:Number(preview.counts?.total)||0 };
-                      const eligible = { shopee:Number(preview.eligibleCounts?.shopee ?? preview.counts?.shopee)||0, tiktok:Number(preview.eligibleCounts?.tiktok ?? preview.counts?.tiktok)||0, total:Number(preview.eligibleCounts?.total ?? preview.counts?.total)||0 };
-                      const warnings = (preview.warnings||[]).filter((w:any)=>typeof w==="string");
-                      if (!counts.total) {
-                        const lines = [`Không có đơn ${channel === "shopee" ? "Shopee" : "TikTok"} đủ hàng để in lúc này`];
-                        const carriersAvail = (preview.availableCarriers||[]).filter((c:any)=>c?.name);
-                        if (parsedArgs.carrier && carriersAvail.length) lines.push(`Không có đơn ${parsedArgs.carrier} nào. Các ĐVVC đang có: ${carriersAvail.map((c:any)=>`${c.name} (${c.count})`).join(", ")}`);
-                        if (preview.filterOn && Number(preview.filteredOutCount)) lines.push(`Đã lọc bỏ ${preview.filteredOutCount} đơn đã có mã vận đơn`);
-                        warnings.forEach((w:string)=>lines.push(`Lưu ý: ${w}`));
-                        await insertBotLog(sb,{username:askerName||null,command:cmd,channel,limit_count:parsedArgs.limit,carrier:parsedArgs.carrier,until_date:parsedArgs.untilDate,shopee_count:0,tiktok_count:0,target_email:targetEmail,result:"preview-empty"});
-                        await reply(lines.join("\n"));
-                      } else {
-                        const logId = await insertBotLog(sb,{username:askerName||null,command:cmd,channel,limit_count:parsedArgs.limit,carrier:parsedArgs.carrier,until_date:parsedArgs.untilDate,shopee_count:counts.shopee,tiktok_count:counts.tiktok,target_email:targetEmail,result:"preview"});
-                        await setSecret(sb, "zalo_pending_action", JSON.stringify({ chatId: String(chat.id), fromId, actorName: askerName, action: { type: "print_request", command: cmd, channel, limit: parsedArgs.limit, carrier: parsedArgs.carrier, untilDate: parsedArgs.untilDate, targetEmail, logId }, at: Date.now() }));
-                        const sel = channel === "shopee" ? counts.shopee : counts.tiktok;
-                        const eli = channel === "shopee" ? eligible.shopee : eligible.tiktok;
-                        const lines = [`Đơn ${channel === "shopee" ? "Shopee Đã xác nhận" : "TikTok Chờ khách xác nhận"} đủ hàng để in: ${sel < eli ? `${sel}/${eli}` : sel} đơn`];
-                        if (parsedArgs.carrier) lines.push(`ĐVVC: ${parsedArgs.carrier}`);
-                        if (parsedArgs.untilDate) lines.push(`Đến hết ngày ${parsedArgs.untilDate.split("-").reverse().join("/")}`);
-                        if (preview.filterOn && Number(preview.filteredOutCount)) lines.push(`Đã lọc bỏ ${preview.filteredOutCount} đơn đã có mã vận đơn`);
-                        lines.push("Kiểu gửi: gửi hàng tại bưu cục", `Máy in: ${targetEmail}`);
-                        warnings.forEach((w:string)=>lines.push(`Lưu ý: ${w}`));
-                        lines.push("Nhắc tên bot rồi gõ xacnhan để gửi đơn sang sàn và tạo yêu cầu in, gõ huy để bỏ (hết hạn sau 5 phút)");
-                        await reply(lines.join("\n"));
-                      }
-                    }
+                    const logId = await insertBotLog(sb,{username:askerName||null,command:cmd,channel,limit_count:parsedArgs.limit,carrier:parsedArgs.carrier,until_date:parsedArgs.untilDate,shopee_count:counts.shopee,tiktok_count:counts.tiktok,target_email:targetEmail,result:"preview"});
+                    const sel = channel === "shopee" ? counts.shopee : counts.tiktok;
+                    const label = `in ${channel === "shopee" ? "Shopee" : "TikTok"} ${sel} đơn`;
+                    const created = await createPendingAction(sb,{chatId:String(chat.id),requesterId:fromId,requesterName:askerName,action:{type:"print_request",command:cmd,channel,limit:parsedArgs.limit,carrier:parsedArgs.carrier,untilDate:parsedArgs.untilDate,targetEmail,logId},aliases:[channel],label});
+                    const eli = channel === "shopee" ? eligible.shopee : eligible.tiktok;
+                    const lines = [`${created.duplicate ? "Yêu cầu này đã đang chờ xác nhận" : `Đơn ${channel === "shopee" ? "Shopee Đã xác nhận" : "TikTok Chờ khách xác nhận"} đủ hàng để in: ${sel < eli ? `${sel}/${eli}` : sel} đơn`}`];
+                    if (parsedArgs.carrier) lines.push(`ĐVVC: ${parsedArgs.carrier}`);
+                    if (parsedArgs.untilDate) lines.push(`Đến hết ngày ${parsedArgs.untilDate.split("-").reverse().join("/")}`);
+                    if (preview.filterOn && Number(preview.filteredOutCount)) lines.push(`Đã lọc bỏ ${preview.filteredOutCount} đơn đã có mã vận đơn`);
+                    lines.push("Kiểu gửi: gửi hàng tại bưu cục", `Máy in: ${targetEmail}`);
+                    warnings.forEach((w:string)=>lines.push(`Lưu ý: ${w}`));
+                    lines.push(pendingConfirmPrompt(created.item));
+                    const promptText = lines.join("\n");
+                    const sent = await sendZalo(token, String(chat.id), promptText);
+                    await attachPendingPrompt(sb, created.item.code, sent, promptText);
                   }
                 }
               }

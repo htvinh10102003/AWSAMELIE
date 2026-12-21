@@ -2720,7 +2720,7 @@ export default function Admin() {
                         <button key={k} disabled={zaloBusy || !botCfg} onClick={() => saveBotCfg({ [k]: !botCfg[k] })} className={`px-4 py-2 text-sm font-bold rounded-xl border disabled:opacity-50 ${botCfg?.[k] ? 'bg-emerald-600 text-white border-emerald-600' : 'bg-white text-slate-500 border-slate-300'}`}>{label}: {botCfg?.[k] ? 'Bật' : 'Tắt'}</button>
                       ))}
                     </div>
-                    <p className="text-xs text-slate-500 mt-2">Sửa/gửi đơn luôn hỏi xác nhận trong nhóm trước khi thực hiện, chỉ chủ bot và người được chọn dưới đây ra lệnh được.</p>
+                    <p className="text-xs text-slate-500 mt-2">Ai cũng yêu cầu hủy/in/sửa/gửi đơn được. Bot luôn hỏi xác nhận trong nhóm; chỉ chủ bot và người được chọn dưới đây trả lời xác nhận mới thực hiện, không trả lời thì không làm.</p>
                   </div>
                   <div id="bot-data" className="scroll-mt-40">
                     <div className="text-sm font-bold text-slate-700 mb-2">Google Sheet liên kết (AI tự chọn sheet theo mô tả để tra cứu):</div>
@@ -2786,7 +2786,7 @@ export default function Admin() {
                     <p className="text-xs text-slate-500 mt-2">{imageDbStatus || (botCfg?.imageDbUrl ? 'Đã có URL database ảnh. Lưu cấu hình trước khi đồng bộ nếu vừa sửa URL/khóa.' : 'Chưa cấu hình database ảnh sản phẩm.')}</p>
                   </div>
                   <div>
-                    <div className="text-sm font-bold text-slate-700 mb-2">Người được ra lệnh sửa/gửi đơn (ngoài chủ bot):</div>
+                    <div className="text-sm font-bold text-slate-700 mb-2">Người được xác nhận thao tác đơn (ngoài chủ bot):</div>
                     {(zaloStatus?.users || []).length === 0 ? <p className="text-xs text-slate-500">Chưa có ai tương tác với bot.</p> : (
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
                         {(zaloStatus.users).map((u) => (
