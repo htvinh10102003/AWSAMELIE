@@ -1,5 +1,6 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts"
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
+import { assertNhanhListOk, decideOrderSync, EXISTING_ORDER_SELECT } from './logic.ts'
 
 // Gia tri don sau giam gia (khong ship) = tong totalAmount san pham, ca 2 shape raw.
 function computeOrderValue(raw: any): number {
@@ -426,8 +427,32 @@ function safeDate(value: any) {
 }
 
 serve(async (req) => {
+  const startedAt = new Date();
+  const stats = { pages: 0, fetched: 0, changed: 0, skippedUnchanged: 0, skippedStale: 0 };
+  let supabase: any = null;
+  let lockOwner = '';
+  let lockHeld = false;
+  let lockUnavailable = false;
+
+  const finishLog = async (status: string, errorMessage?: string) => {
+    if (!supabase) return;
+    try {
+      await supabase.rpc('finish_cron_sync_log', {
+        p_started_at: startedAt.toISOString(),
+        p_duration_ms: Date.now() - startedAt.getTime(),
+        p_status: status,
+        p_pages: stats.pages,
+        p_fetched: stats.fetched,
+        p_changed: stats.changed,
+        p_skipped_unchanged: stats.skippedUnchanged,
+        p_skipped_stale: stats.skippedStale,
+        p_error: errorMessage ? String(errorMessage).slice(0, 500) : null,
+      });
+    } catch (_e) { /* log la best-effort, khong lam hong sync */ }
+  };
+
   try {
-    const supabase = createClient(supabaseUrl, supabaseServiceKey)
+    supabase = createClient(supabaseUrl, supabaseServiceKey)
 
     // 2026-12-07 (sua sau audit): 2 duong vao hop le (OR), giong
     // sync-ecom-returns:
@@ -445,30 +470,50 @@ serve(async (req) => {
       if (gate instanceof Response) return gate;
     }
 
+    // Khoa chong chay chong (21/12/2026): 2 lich 10/15 phut cung goi ham
+    // nay, truoc day :00/:30 hai luot upsert cung 1 tap don. Luot sau bo
+    // qua neu luot truoc dang chay. Chua chay migration khoa thi RPC loi:
+    // van sync nhu cu (khong khoa) thay vi dung han, log canh bao.
+    lockOwner = crypto.randomUUID();
+    const { data: claimed, error: claimError } = await supabase
+      .rpc('claim_cron_sync', { p_owner: lockOwner, p_lease_seconds: 300 });
+    if (claimError) {
+      lockUnavailable = true;
+      console.warn('cron-sync: chua co khoa claim_cron_sync, chay khong khoa:', claimError.message);
+    } else if (!claimed) {
+      await finishLog('skipped_overlap');
+      return new Response(JSON.stringify({
+        success: true,
+        skipped: true,
+        message: 'Luot cron-sync truoc dang chay, bo qua luot nay.',
+      }), { headers: { "Content-Type": "application/json" }, status: 200 });
+    } else {
+      lockHeld = true;
+    }
+
     // 1. Lấy thông tin kết nối từ Database (Do ông vừa nhập trên web React)
     const { data: configs, error: configError } = await supabase.from('system_configs').select('*');
     if (configError) throw configError;
 
     const configMap: Record<string, string> = {};
-    configs?.forEach(c => configMap[c.key] = c.value);
+    configs?.forEach((c: any) => configMap[c.key] = c.value);
 
     const APP_ID = configMap['nhanh_app_id'];
     const BUSINESS_ID = configMap['nhanh_business_id'];
     const ACCESS_TOKEN = configMap['nhanh_access_token'];
 
     if (!APP_ID || !BUSINESS_ID || !ACCESS_TOKEN) {
-      return new Response(JSON.stringify({ error: "Chưa cấu hình API Nhanh.vn trên Dashboard" }), { status: 400 });
+      throw new Error("Chưa cấu hình API Nhanh.vn trên Dashboard");
     }
 
-    // 2. Tính mốc thời gian: Lùi 2 tiếng từ hiện tại
+    // 2. Tính mốc thời gian: Lùi 2 tiếng từ hiện tại (luoi an toan khi
+    // cron/Nhanh gian doan; don khong doi se bi bo qua o buoc ghi).
     const endDate = new Date();
-    const startDate = new Date();
-    startDate.setHours(endDate.getHours() - 2);
+    const startDate = new Date(endDate.getTime() - 2 * 60 * 60 * 1000);
 
     let nextCursor = '';
-    let totalSynced = 0;
 
-    // 3. Vòng lặp kéo API và UPSERT
+    // 3. Vòng lặp kéo API, chi UPSERT don that su doi
     do {
       const payload: any = {
         filters: {
@@ -485,7 +530,8 @@ serve(async (req) => {
       if (nextCursor) payload.paginator.next = nextCursor;
 
       // Thử lại khi lỗi mạng/đứt body (error reading a body from
-      // connection) tối đa 5 lần.
+      // connection) tối đa 5 lần. Loi HTTP/API thi nem loi ngay, khong
+      // con im lang bao thanh cong nhu truoc.
       let result: any = null;
       let fetchError: any = null;
       for (let attempt = 1; attempt <= 5; attempt++) {
@@ -500,18 +546,26 @@ serve(async (req) => {
           });
           result = await res.json();
           fetchError = null;
+          // Loi HTTP/API: nem ngay o duoi, khong thu lai 5 lan.
+          assertNhanhListOk(res.ok, res.status, result);
           break;
         } catch (e: any) {
+          if (String(e?.message || '').startsWith('Nhanh order/list')) throw e;
           fetchError = e;
+          result = null;
           if (attempt < 5) await new Promise(r => setTimeout(r, 1000 * attempt));
         }
       }
       if (!result) throw fetchError;
 
-      if (result.code === 1 && result.data && result.data.length > 0) {
-        const rawOrders = result.data;
+      stats.pages += 1;
+      const rawOrders = result.data;
+      stats.fetched += rawOrders.length;
+      nextCursor = rawOrders.length > 0 ? (result.paginator?.next || '') : '';
+
+      if (rawOrders.length > 0) {
         const uniqueOrdersMap = new Map();
-        const supabaseOrderProducts: any[] = [];
+        const productsByOrder = new Map<string, any[]>();
 
         rawOrders.forEach((order: any) => {
           const info = order.info || {};
@@ -522,6 +576,8 @@ serve(async (req) => {
 
           const createdAt = safeDate(info.createdAt) || new Date().toISOString();
           const updatedAt = safeDate(info.updatedAt) || createdAt;
+          const missingCreatedAt = !safeDate(info.createdAt);
+          const missingUpdatedAt = !safeDate(info.updatedAt);
 
           // Giữ ngày đi cũ: chỉ ghi carrier_date khi Nhanh có trả ngày.
           // Nhanh không trả sendCarrier.date mà ghi NULL sẽ xóa mất
@@ -549,59 +605,97 @@ serve(async (req) => {
             carrier_name: carrier.name || '',
             carrier_code: carrier.carrierCode || '',
             ...(carrierDate ? { carrier_date: carrierDate } : {}),
-            is_declared_fee: carrier.isDeclaredFee || 0
+            is_declared_fee: carrier.isDeclaredFee || 0,
+            _missing_created_at: missingCreatedAt,
+            _missing_updated_at: missingUpdatedAt
           };
 
           uniqueOrdersMap.set(mappedOrder.id, mappedOrder);
 
+          const products: any[] = [];
           if (order.products && Array.isArray(order.products)) {
+            const seenProduct = new Set<string>();
             order.products.forEach((prod: any) => {
-              supabaseOrderProducts.push({
+              const productId = String(prod.id);
+              if (seenProduct.has(productId)) return;
+              seenProduct.add(productId);
+              products.push({
                 order_id: String(info.id),
-                product_id: String(prod.id),
+                product_id: productId,
                 product_code: String(prod.code),
                 product_name: prod.name || '',
                 quantity: Number(prod.quantity)
               });
             });
           }
+          productsByOrder.set(mappedOrder.id, products);
         });
 
         const supabaseOrders = Array.from(uniqueOrdersMap.values());
 
         if (supabaseOrders.length > 0) {
-          const { data: existingRows } = await supabase.from('orders')
-            .select('id, carrier_name, carrier_code, status')
+          const { data: existingRows, error: existingError } = await supabase.from('orders')
+            .select(EXISTING_ORDER_SELECT)
             .in('id', supabaseOrders.map((o: any) => o.id));
+          if (existingError) throw existingError;
           const existingById = new Map((existingRows || []).map((r: any) => [String(r.id), r]));
+
+          const changedOrders: any[] = [];
           supabaseOrders.forEach((o: any) => {
             const ex = existingById.get(String(o.id));
-            if (!ex) return;
-            if (!o.carrier_name) o.carrier_name = ex.carrier_name || '';
-            if (!o.carrier_code) o.carrier_code = ex.carrier_code || '';
-            if (!o.status) o.status = ex.status;
+            if (ex) {
+              if (!o.carrier_name) o.carrier_name = ex.carrier_name || '';
+              if (!o.carrier_code) o.carrier_code = ex.carrier_code || '';
+              if (!o.status) o.status = ex.status;
+              // Nhanh thieu moc thoi gian thi giu moc cu, tranh coi la
+              // don cu/doi moi luot chi vi fallback gio hien tai.
+              if (o._missing_created_at && ex.created_at) o.created_at = ex.created_at;
+              if (o._missing_updated_at && ex.updated_at) o.updated_at = ex.updated_at;
+            }
+            delete o._missing_created_at;
+            delete o._missing_updated_at;
+            const decision = decideOrderSync(ex, o);
+            if (decision === 'unchanged') stats.skippedUnchanged += 1;
+            else if (decision === 'stale') stats.skippedStale += 1;
+            else changedOrders.push(o);
           });
-          await supabase.from('orders').upsert(supabaseOrders, { onConflict: 'id' });
+
+          if (changedOrders.length > 0) {
+            const { error: upsertError } = await supabase.from('orders')
+              .upsert(changedOrders, { onConflict: 'id' });
+            if (upsertError) throw upsertError;
+            stats.changed += changedOrders.length;
+
+            // Chi ghi san pham cua don doi; don khong doi bo qua ca
+            // order_products.
+            const changedProducts = changedOrders.flatMap(
+              (o: any) => productsByOrder.get(String(o.id)) || [],
+            );
+            if (changedProducts.length > 0) {
+              const { error: productError } = await supabase.from('order_products')
+                .upsert(changedProducts, { onConflict: 'order_id,product_id' });
+              if (productError) throw productError;
+            }
+          }
         }
-
-        if (supabaseOrderProducts.length > 0) {
-          // Nhờ cái CONSTRAINT UNIQUE lúc này, giờ UPSERT thoải mái không lỗi duplicate
-          await supabase.from('order_products').upsert(supabaseOrderProducts, { onConflict: 'order_id,product_id' });
-        }
-
-        totalSynced += result.data.length;
-        nextCursor = result.paginator?.next || '';
-
-        // Tránh Rate Limit của Nhanh
-        await new Promise(r => setTimeout(r, 500));
-      } else {
-        nextCursor = '';
       }
+
+      // Gia han khoa moi trang de luot keo dai khong bi luot sau chiem.
+      if (lockHeld) {
+        const { data: renewed, error: renewError } = await supabase
+          .rpc('claim_cron_sync', { p_owner: lockOwner, p_lease_seconds: 300 });
+        if (renewError) throw renewError;
+        if (!renewed) throw new Error('Khoa cron-sync da bi luot khac chiem, dung luot nay de tranh ghi chong.');
+      }
+      if (nextCursor) await new Promise(r => setTimeout(r, 500));
     } while (nextCursor);
 
+    await finishLog('success');
     return new Response(JSON.stringify({
       success: true,
-      message: `Đã quét và cập nhật ${totalSynced} đơn hàng trong 2 tiếng qua!`
+      ...stats,
+      lockUnavailable,
+      message: `Da quet ${stats.fetched} don trong 2 tieng qua, ghi ${stats.changed} don doi, bo qua ${stats.skippedUnchanged} don khong doi, ${stats.skippedStale} don cu hon webhook.`
     }), {
       headers: { "Content-Type": "application/json" },
       status: 200
@@ -609,6 +703,11 @@ serve(async (req) => {
 
   } catch (error: any) {
     console.error("Lỗi Cron Sync:", error);
-    return new Response(JSON.stringify({ error: error.message }), { status: 500 });
+    await finishLog('error', error?.message || String(error));
+    return new Response(JSON.stringify({ error: error.message, ...stats }), { status: 500 });
+  } finally {
+    if (lockHeld && supabase) {
+      try { await supabase.rpc('release_cron_sync', { p_owner: lockOwner }); } catch (_e) { /* khoa tu het han sau 5 phut */ }
+    }
   }
 });
