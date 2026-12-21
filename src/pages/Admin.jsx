@@ -1277,7 +1277,10 @@ export default function Admin() {
         setImageDbStatus(missing.length ? `DB-BOT còn thiếu bảng: ${missing.join(', ')}. Chạy supabase/db_bot_schema.sql trong SQL Editor của project ảnh trước.` : `DB-BOT đủ bảng. Nhóm đang chạy bên DB-BOT: ${active}.`);
       } else if (action === 'bot_db_migrate') {
         const c = data.copied || {};
-        setImageDbStatus(`Đã chuyển data bot sang DB riêng: cấu hình ${c.bot_kv || 0}, nhắc việc ${c.zalo_reminders || 0}, lịch lệnh ${c.scheduled_commands || 0}, hàng đợi cũ ${c.zalo_send_queue || 0}, nhật ký hỏi đáp ${c.zalo_qa_log || 0}. Dữ liệu cũ ở DB chính vẫn giữ.`);
+        setImageDbStatus(`Đã chuyển data bot sang DB riêng: cấu hình ${c.bot_kv || 0}, nhắc việc ${c.zalo_reminders || 0}, lịch lệnh ${c.scheduled_commands || 0}, hàng đợi cũ ${c.zalo_send_queue || 0}, nhật ký hỏi đáp ${c.zalo_qa_log || 0}. Bấm Clear bản cũ để xóa bản sao ở DB chính sau đối chiếu.`);
+      } else if (action === 'bot_db_clear_old') {
+        const d = data.deleted || {}; const k = data.kept || {};
+        setImageDbStatus(`Đã clear bản cũ DB chính: cấu hình ${d.bot_kv || 0}, nhắc việc ${d.zalo_reminders || 0}, lịch lệnh ${d.scheduled_commands || 0}, hàng đợi ${d.zalo_send_queue || 0}, nhật ký hỏi đáp ${d.zalo_qa_log || 0}${k.zalo_send_queue ? `; giữ ${k.zalo_send_queue} hàng đợi đang gửi` : ''}.`);
       } else setImageDbStatus(data?.message || 'Đã quay lui về DB chính.');
       loadZaloStatus();
     } catch (err) { setImageDbStatus('Lỗi: ' + (err.message || err)); }
@@ -2777,6 +2780,7 @@ export default function Admin() {
                       <button disabled={imageDbBusy || zaloBusy || !botCfg} onClick={handleEmbedProductImages} className="px-4 py-2.5 bg-violet-600 text-white text-sm font-bold rounded-xl hover:bg-violet-700 disabled:opacity-50">{imageDbBusy ? 'Đang xử lý...' : 'Tạo vector ảnh'}</button>
                       <button disabled={imageDbBusy || zaloBusy || !botCfg} onClick={() => handleBotDb('bot_db_status')} className="px-4 py-2.5 bg-white border border-slate-300 text-slate-800 text-sm font-bold rounded-xl disabled:opacity-50">Kiểm tra DB-BOT</button>
                       <button disabled={imageDbBusy || zaloBusy || !botCfg} onClick={() => handleBotDb('bot_db_migrate')} className="px-4 py-2.5 bg-blue-600 text-white text-sm font-bold rounded-xl hover:bg-blue-700 disabled:opacity-50">Chuyển data bot sang DB riêng</button>
+                      <button disabled={imageDbBusy || zaloBusy || !botCfg} onClick={() => handleBotDb('bot_db_clear_old')} className="px-4 py-2.5 bg-amber-600 text-white text-sm font-bold rounded-xl hover:bg-amber-700 disabled:opacity-50">Clear bản cũ DB chính</button>
                       <button disabled={imageDbBusy || zaloBusy || !botCfg} onClick={() => handleBotDb('bot_db_rollback')} className="px-4 py-2.5 bg-white border border-slate-300 text-slate-800 text-sm font-bold rounded-xl disabled:opacity-50">Quay lui về DB chính</button>
                     </div>
                     <p className="text-xs text-slate-500 mt-2">{imageDbStatus || (botCfg?.imageDbUrl ? 'Đã có URL database ảnh. Lưu cấu hình trước khi đồng bộ nếu vừa sửa URL/khóa.' : 'Chưa cấu hình database ảnh sản phẩm.')}</p>

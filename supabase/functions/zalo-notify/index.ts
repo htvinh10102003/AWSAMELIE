@@ -288,7 +288,8 @@ const admin = () => createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SU
 // bao cao, nhac viec, hang doi gui, lich lenh, QA log khi co bang
 // (supabase/db_bot_schema.sql) VA da bam chuyen trong Admin (sao chep +
 // bat co). Mac dinh moi nhom o DB chinh; loi/thieu bang ben DB-BOT thi
-// tu fallback DB chinh cho request do. Khong xoa du lieu cu ben chinh.
+// tu fallback DB chinh cho request do. Sau khi clear ban cu, DB-BOT la
+// nguon chuan; quay lui sao chep nguoc ve DB chinh truoc khi tat co.
 const BOT_DB_GROUPS = ["config","reports","reminders","queue","scheduled","qa"] as const;
 const BOT_DB_TABLE_GROUP: Record<string,string> = { zalo_reminders:"reminders", zalo_send_queue:"queue", scheduled_commands:"scheduled", zalo_qa_log:"qa" };
 const BOT_KV_BOOTSTRAP = new Set(["image_db_key","bot_db_url","bot_db_split_flags","nhanh_secret_key","wms_mcp_secret","maintenance_totp_secret"]);
@@ -334,6 +335,118 @@ async function botDbStatus(sb:any){
   if(cfg) await Promise.all(Object.keys(tables).map(async t=>{ try{ const {error}=await cfg.bot.from(t).select("*",{head:true,count:"exact"}).limit(1); tables[t]=!error; }catch{ tables[t]=false; } }));
   return { configured:!!cfg, flags, active:[...(sb?.__active||[])], tables };
 }
+
+async function fetchAllRows(client:any,table:string,order="created_at"){
+  const rows:any[]=[]; const page=500;
+  for(let off=0;;off+=page){
+    let q=client.from(table).select("*");
+    if(order) q=q.order(order,{ascending:true});
+    const {data,error}=await q.range(off,off+page-1);
+    if(error) throw error;
+    rows.push(...(data||[]));
+    if(!data||data.length<page) break;
+  }
+  return rows;
+}
+async function upsertRows(client:any,table:string,rows:any[],onConflict?:string){
+  for(let i=0;i<rows.length;i+=200){
+    const q=onConflict?client.from(table).upsert(rows.slice(i,i+200),{onConflict}):client.from(table).upsert(rows.slice(i,i+200));
+    const {error}=await q; if(error) throw error;
+  }
+}
+const qaKey=(r:any)=>JSON.stringify([r.created_at||"",r.asker_name||"",r.question||"",r.matched_cases||"",r.reply||"",r.sheet_synced_at||""]);
+async function copyMissingQa(fromRows:any[],toClient:any){
+  const existing=new Set((await fetchAllRows(toClient,"zalo_qa_log")).map(qaKey));
+  const missing=fromRows.filter(r=>!existing.has(qaKey(r))).map(({id,...r}:any)=>r);
+  for(let i=0;i<missing.length;i+=200){ const {error}=await toClient.from("zalo_qa_log").insert(missing.slice(i,i+200)); if(error) throw error; }
+  return missing.length;
+}
+async function botDbClearOld(sb:any){
+  const main=sb?.__main||sb; const cfg=await botDbClient(sb);
+  if(!cfg) throw new Error("Chưa cấu hình URL/khóa DB-BOT");
+  const st=await botDbStatus(sb);
+  const missingTables=Object.entries(st.tables).filter(([,v])=>v!==true).map(([k])=>k);
+  if(missingTables.length) throw new Error(`DB-BOT chưa có bảng: ${missingTables.join(", ")}`);
+  if(!BOT_DB_GROUPS.every(g=>st.flags?.[g]==="bot"&&sb.__active?.has(g))) throw new Error("Chưa bật đủ 6 nhóm DB-BOT, không clear bản cũ");
+  const copied:Record<string,number>={}; const deleted:Record<string,number>={}; const kept:Record<string,number>={};
+  // KV: DB-BOT la nguon chuan sau migrate; chi bo sung khoa thieu hoac
+  // ban DB chinh moi hon ro rang (fallback luc DB-BOT loi) truoc khi xoa.
+  const {data:mainKv,error:mainKvErr}=await main.from("system_secrets").select("key,value,updated_at");
+  if(mainKvErr) throw mainKvErr;
+  const oldKv=(mainKv||[]).filter((r:any)=>isBotKvKey(r.key));
+  const botKvRows=await fetchAllRows(cfg.bot,"bot_kv","key");
+  const botKv=new Map(botKvRows.map((r:any)=>[r.key,r]));
+  const kvToCopy=oldKv.filter((r:any)=>{ const b=botKv.get(r.key); return !b||(r.value!==b.value&&Date.parse(r.updated_at||"")>Date.parse(b.updated_at||"")); })
+    .map((r:any)=>({key:r.key,value:r.value,updated_at:r.updated_at||new Date().toISOString()}));
+  await upsertRows(cfg.bot,"bot_kv",kvToCopy); copied.bot_kv=kvToCopy.length;
+  const botKvAfter=new Set((await fetchAllRows(cfg.bot,"bot_kv","key")).map((r:any)=>r.key));
+  const missingKv=oldKv.filter((r:any)=>!botKvAfter.has(r.key)).map((r:any)=>r.key);
+  if(missingKv.length) throw new Error(`DB-BOT thiếu khóa sau sao chép: ${missingKv.join(", ")}`);
+  if(oldKv.length){ const {error}=await main.from("system_secrets").delete().in("key",oldKv.map((r:any)=>r.key)); if(error) throw error; }
+  deleted.bot_kv=oldKv.length;
+  // Bang nhac viec/lich lenh: bo sung dong thieu theo id, DB-BOT thang khi trung.
+  for(const table of ["zalo_reminders","scheduled_commands"]){
+    const mainRows=await fetchAllRows(main,table); const botIds=new Set((await fetchAllRows(cfg.bot,table)).map((r:any)=>String(r.id)));
+    const missing=mainRows.filter((r:any)=>!botIds.has(String(r.id)));
+    await upsertRows(cfg.bot,table,missing); copied[table]=missing.length;
+    const botIdsAfter=new Set((await fetchAllRows(cfg.bot,table)).map((r:any)=>String(r.id)));
+    if(mainRows.some((r:any)=>!botIdsAfter.has(String(r.id)))) throw new Error(`DB-BOT thiếu dữ liệu ${table} sau sao chép`);
+    if(mainRows.length){ const {error}=await main.from(table).delete().in("id",mainRows.map((r:any)=>r.id)); if(error) throw error; }
+    deleted[table]=mainRows.length;
+  }
+  // QA log id identity: doi chieu theo noi dung, khong ep id cu.
+  const mainQa=await fetchAllRows(main,"zalo_qa_log");
+  copied.zalo_qa_log=await copyMissingQa(mainQa,cfg.bot);
+  const botQaKeys=new Set((await fetchAllRows(cfg.bot,"zalo_qa_log")).map(qaKey));
+  if(mainQa.some((r:any)=>!botQaKeys.has(qaKey(r)))) throw new Error("DB-BOT thiếu QA log sau sao chép");
+  if(mainQa.length){ const {error}=await main.from("zalo_qa_log").delete().in("id",mainQa.map((r:any)=>r.id)); if(error) throw error; }
+  deleted.zalo_qa_log=mainQa.length;
+  // Hang doi: claim pending ben chinh truoc de dispatcher khong gui trung,
+  // chuyen sang DB-BOT roi xoa. Sending moi (<10 phut) giu lai vi co the
+  // dang gui that; dispatcher se vet not o DB chinh.
+  const preSending=new Set((await fetchAllRows(main,"zalo_send_queue")).filter((r:any)=>r.status==="sending"&&Date.parse(r.claimed_at||"")>Date.now()-10*60000).map((r:any)=>String(r.id)));
+  await main.from("zalo_send_queue").update({status:"sending",claimed_at:new Date().toISOString()}).eq("status","pending");
+  const mainQueue=await fetchAllRows(main,"zalo_send_queue");
+  const botDedupe=new Set((await fetchAllRows(cfg.bot,"zalo_send_queue")).map((r:any)=>r.dedupe_key));
+  const recentSending=mainQueue.filter((r:any)=>preSending.has(String(r.id)));
+  const movable=mainQueue.filter((r:any)=>!preSending.has(String(r.id)));
+  const queueMissing=movable.filter((r:any)=>!botDedupe.has(r.dedupe_key)).map((r:any)=>({...r,status:r.status==="sending"?"pending":r.status,claimed_at:null}));
+  await upsertRows(cfg.bot,"zalo_send_queue",queueMissing,"dedupe_key"); copied.zalo_send_queue=queueMissing.length;
+  const botDedupeAfter=new Set((await fetchAllRows(cfg.bot,"zalo_send_queue")).map((r:any)=>r.dedupe_key));
+  if(movable.some((r:any)=>!botDedupeAfter.has(r.dedupe_key))) throw new Error("DB-BOT thiếu hàng đợi sau sao chép");
+  if(movable.length){ const {error}=await main.from("zalo_send_queue").delete().in("id",movable.map((r:any)=>r.id)); if(error) throw error; }
+  deleted.zalo_send_queue=movable.length; kept.zalo_send_queue=recentSending.length;
+  return {copied,deleted,kept};
+}
+async function botDbRollback(sb:any){
+  const main=sb?.__main||sb; const cfg=await botDbClient(sb);
+  if(!cfg) throw new Error("Chưa cấu hình URL/khóa DB-BOT");
+  const st=await botDbStatus(sb);
+  const missingTables=Object.entries(st.tables).filter(([,v])=>v!==true).map(([k])=>k);
+  if(missingTables.length) throw new Error(`DB-BOT chưa có bảng: ${missingTables.join(", ")}`);
+  const copied:Record<string,number>={};
+  const botKv=await fetchAllRows(cfg.bot,"bot_kv","key");
+  await upsertRows(main,"system_secrets",botKv.map((r:any)=>({key:r.key,value:r.value,updated_at:r.updated_at||new Date().toISOString()})));
+  copied.bot_kv=botKv.length;
+  for(const table of ["zalo_reminders","scheduled_commands"]){
+    const rows=await fetchAllRows(cfg.bot,table); await upsertRows(main,table,rows); copied[table]=rows.length;
+  }
+  copied.zalo_qa_log=await copyMissingQa(await fetchAllRows(cfg.bot,"zalo_qa_log"),main);
+  // Chuyen pending ve DB chinh: claim ben DB-BOT, sao chep, xoa ban pending
+  // ben DB-BOT de dispatcher khong gui trung sau khi tat co.
+  const {data:claimed,error:claimErr}=await cfg.bot.from("zalo_send_queue").update({status:"sending",claimed_at:new Date().toISOString()}).eq("status","pending").select("*");
+  if(claimErr) throw claimErr;
+  const botQueue=await fetchAllRows(cfg.bot,"zalo_send_queue");
+  const mainDedupe=new Set((await fetchAllRows(main,"zalo_send_queue")).map((r:any)=>r.dedupe_key));
+  const queueRows=botQueue.filter((r:any)=>!mainDedupe.has(r.dedupe_key)).map((r:any)=>({...r,status:r.status==="sending"?"pending":r.status,claimed_at:null}));
+  await upsertRows(main,"zalo_send_queue",queueRows,"dedupe_key"); copied.zalo_send_queue=queueRows.length;
+  if(claimed?.length){ const {error}=await cfg.bot.from("zalo_send_queue").delete().in("id",claimed.map((r:any)=>r.id)); if(error) throw error; }
+  const flags=Object.fromEntries(BOT_DB_GROUPS.map(g=>[g,"main"]));
+  const {error}=await main.from("system_secrets").upsert({key:"bot_db_split_flags",value:JSON.stringify(flags),updated_at:new Date().toISOString()});
+  if(error) throw error;
+  botDbProbeCache={at:0,ok:{}};
+  return {copied,flags};
+}
 async function botDbMigrate(sb:any){
   const main=sb?.__main||sb; const cfg=await botDbClient(sb);
   if(!cfg) throw new Error("Chưa cấu hình URL/khóa DB-BOT (database ảnh)");
@@ -355,7 +468,7 @@ async function botDbMigrate(sb:any){
     for(let i=0;i<rows.length;i+=200){ const {error}=await cfg.bot.from(table).upsert(rows.slice(i,i+200)); if(error) throw error; }
     copied[table]=rows.length;
   }
-  // 3) Luu URL bootstrap + bat co tat ca nhom. Du lieu cu DB chinh giu nguyen.
+  // 3) Luu URL bootstrap + bat co tat ca nhom. Clear ban cu la action rieng.
   await main.from("system_secrets").upsert({key:"bot_db_url",value:cfg.url,updated_at:new Date().toISOString()});
   const flags=Object.fromEntries(BOT_DB_GROUPS.map(g=>[g,"bot"]));
   await main.from("system_secrets").upsert({key:"bot_db_split_flags",value:JSON.stringify(flags),updated_at:new Date().toISOString()});
@@ -365,7 +478,7 @@ async function botDbMigrate(sb:any){
 
 async function getSecret(sb: any, key: string) {
   if(sb?.__bot && isBotKvKey(key) && sb.__active?.has(botKvGroup(key))){
-    try{ const {data,error}=await sb.__bot.from("bot_kv").select("value").eq("key",key).maybeSingle(); if(!error&&data?.value) return data.value; }catch{}
+    try{ const {data,error}=await sb.__bot.from("bot_kv").select("value").eq("key",key).maybeSingle(); if(!error&&data) return data.value||""; }catch{}
   }
   return mainSecret(sb?.__main||sb,key);
 }
@@ -374,8 +487,6 @@ async function setSecret(sb: any, key: string, value: string) {
   if(sb?.__bot && isBotKvKey(key) && sb.__active?.has(botKvGroup(key))){
     const {error}=await sb.__bot.from("bot_kv").upsert({key,value,updated_at:new Date().toISOString()});
     if(error) throw error;
-    // Ghi kem ban sao DB chinh de quay lui tuc thi (khong xoa ban cu).
-    try{ await main.from("system_secrets").upsert({key,value,updated_at:new Date().toISOString()}); }catch{}
     return;
   }
   const { error } = await main.from("system_secrets").upsert({ key, value, updated_at: new Date().toISOString() }); if (error) throw error;
@@ -2937,11 +3048,13 @@ serve(async (req) => {
       try { return json({ success:true, ...(await botDbMigrate(sb)) }); }
       catch(e){ return json({ success:false, message:String((e as Error).message||e) },400); }
     }
+    if (action === "bot_db_clear_old") { const g = needPerm("bot.data_sources"); if (g) return g;
+      try { const r=await botDbClearOld(sb); return json({ success:true, ...r, message:"Đã clear dữ liệu bot cũ ở DB chính sau khi đối chiếu DB-BOT" }); }
+      catch(e){ return json({ success:false, message:String((e as Error).message||e) },400); }
+    }
     if (action === "bot_db_rollback") { const g = needPerm("bot.data_sources"); if (g) return g;
-      const main=sb?.__main||sb;
-      await main.from("system_secrets").upsert({key:"bot_db_split_flags",value:JSON.stringify(Object.fromEntries(BOT_DB_GROUPS.map(g=>[g,"main"]))),updated_at:new Date().toISOString()});
-      botDbProbeCache={at:0,ok:{}};
-      return json({ success:true, message:"Đã quay lui: bot đọc/ghi DB chính (dữ liệu DB-BOT giữ nguyên)" });
+      try { const r=await botDbRollback(sb); return json({ success:true, ...r, message:"Đã sao chép ngược và quay lui về DB chính" }); }
+      catch(e){ return json({ success:false, message:String((e as Error).message||e) },400); }
     }
     if (action === "scheduled_commands_list") { const g = needView(); if (g) return g;
       const { data, error } = await sb.from("scheduled_commands").select("id,command,run_at,status,result,last_error,created_by,finished_at,created_at").order("run_at",{ascending:false}).limit(100);

@@ -1810,8 +1810,16 @@ serve(async (req) => {
     auth: { persistSession: false },
   });
   try {
-    const { data: tgSetting } = await sb.from("system_secrets").select("value").eq("key", "telegram_bot_enabled").maybeSingle();
-    if (tgSetting?.value === "off") return new Response("ok", { status: 200, headers: corsHeaders });
+    let tgValue = "";
+    const { data: bootRows } = await sb.from("system_secrets").select("key,value").in("key", ["bot_db_split_flags", "bot_db_url", "image_db_key", "telegram_bot_enabled"]);
+    const boot = Object.fromEntries((bootRows || []).map((r: any) => [r.key, r.value]));
+    let flags: any = {}; try { flags = JSON.parse(boot.bot_db_split_flags || "{}"); } catch {}
+    if (flags.config === "bot" && boot.bot_db_url && boot.image_db_key) {
+      const botDb = createClient(String(boot.bot_db_url).replace(/\/$/, ""), boot.image_db_key, { auth: { persistSession: false } });
+      const { data } = await botDb.from("bot_kv").select("value").eq("key", "telegram_bot_enabled").maybeSingle();
+      tgValue = data?.value || "";
+    } else tgValue = boot.telegram_bot_enabled || "";
+    if (tgValue === "off") return new Response("ok", { status: 200, headers: corsHeaders });
   } catch {}
   const work = handleUpdate(env, sb, update).catch((e) =>
     console.error("Lỗi xử lý update Telegram:", e),
