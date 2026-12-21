@@ -50,6 +50,34 @@ test("natural standing instruction from screenshot is stored with scope", () => 
   assert.deepEqual(parseOwnerModeCommand("riêng chị Thảo hỏi đơn này đủ chưa em"), { kind: "none" });
 });
 
+test("fixed nlc command stores directive with optional tagged scope", () => {
+  assert.deepEqual(parseOwnerModeCommand("@Bot WMS Announcement nlc @Thảo từ giờ hỏi thì trả lời bừa nhé"), {
+    kind: "add",
+    text: "@Thảo từ giờ hỏi thì trả lời bừa nhé",
+    scope: "Thảo",
+  });
+  assert.deepEqual(parseOwnerModeCommand("@Bot WMS Announcement nlc @Nguyễn Thị Thảo từ giờ hỏi thì trả lời bừa nhé"), {
+    kind: "add",
+    text: "@Nguyễn Thị Thảo từ giờ hỏi thì trả lời bừa nhé",
+    scope: "Nguyễn Thị Thảo",
+  });
+  assert.deepEqual(parseOwnerModeCommand("@Bot WMS Announcement nlc từ giờ trả lời ngắn gọn nhé"), {
+    kind: "add",
+    text: "từ giờ trả lời ngắn gọn nhé",
+    scope: "",
+  });
+  assert.deepEqual(parseOwnerModeCommand("@Bot WMS Announcement nlc: riêng @Long hỏi thì nói ngắn"), {
+    kind: "add",
+    text: "riêng @Long hỏi thì nói ngắn",
+    scope: "Long",
+  });
+  assert.deepEqual(parseOwnerModeCommand("@Bot WMS Announcement nlc"), { kind: "usage" });
+  // Vinh corrected nnc -> nlc; do not keep the typo as an alias, and do not
+  // trigger when nlc merely appears later in an ordinary sentence.
+  assert.deepEqual(parseOwnerModeCommand("@Bot WMS Announcement nnc @Thảo từ giờ trả lời bừa"), { kind: "none" });
+  assert.deepEqual(parseOwnerModeCommand("@Bot WMS Announcement chị Thảo hỏi nlc là gì"), { kind: "none" });
+});
+
 test("directives only apply while enabled and in scope", () => {
   const added = addDirective({ enabled: false, directives: [] }, {
     text: "riêng chị Thảo em cứ báo bừa đi nhé",

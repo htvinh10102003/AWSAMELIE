@@ -2603,7 +2603,8 @@ serve(async (req) => {
               else if(fromId && blockedList.includes(fromId)) await reply("Bạn đã bị block");
               else {
                 const state=await getOwnerMode(sb);
-                if(ownerModeCmd.kind==="enable"){ state.enabled=true; await saveOwnerMode(sb,state); await reply(`Đã bật mode nghe lời chủ (${state.directives.filter((d:any)=>d.enabled).length} lời đang lưu). Chỉ đổi câu trả lời, không sửa database/thao tác đơn ạ`); }
+                if(ownerModeCmd.kind==="usage"){ await reply("Dùng: tag bot + nlc + tag người phạm vi (nếu có) + chỉ thị. Ví dụ: nlc @Thảo từ giờ hỏi thì trả lời bừa nhé"); }
+                else if(ownerModeCmd.kind==="enable"){ state.enabled=true; await saveOwnerMode(sb,state); await reply(`Đã bật mode nghe lời chủ (${state.directives.filter((d:any)=>d.enabled).length} lời đang lưu). Chỉ đổi câu trả lời, không sửa database/thao tác đơn ạ`); }
                 else if(ownerModeCmd.kind==="disable"){ state.enabled=false; await saveOwnerMode(sb,state); await reply("Đã tắt mode nghe lời chủ, em trả lời bình thường ạ"); }
                 else if(ownerModeCmd.kind==="list"){
                   await reply(state.directives.length?`Mode nghe lời chủ đang ${state.enabled?"bật":"tắt"}:\n`+state.directives.map((d:any)=>`- [${d.id}] ${d.enabled?"":"(tắt) "}${d.text}${d.scopeName||d.scope?` | phạm vi: ${d.scopeName||d.scope}${d.scopeId?" (đã gắn ID)":""}`:""}`).join("\n"):`Mode nghe lời chủ đang ${state.enabled?"bật":"tắt"}, chưa lưu lời nào ạ`);
@@ -2619,7 +2620,7 @@ serve(async (req) => {
                   try{
                     const usersMap:Record<string,string>=JSON.parse((await getSecret(sb,"zalo_users"))||"{}");
                     const structured=structuredOtherMentions(msg,body,token.split(":")[0]);
-                    for(const mm of structured){ if(mm.id&&String(mm.id)!==fromId){ scopeId=String(mm.id); scopeName=scopeName||String(usersMap[scopeId]||botSettings.fixedNames?.[scopeId]||mm.name||""); break; } }
+                    for(const mm of structured){ if(mm.id&&String(mm.id)!==fromId){ scopeId=String(mm.id); scopeName=String(usersMap[scopeId]||botSettings.fixedNames?.[scopeId]||mm.name||scopeName||""); break; } }
                     if(!scopeId){
                       const wanted=normText(scopeName||structured.find((x:any)=>x.name)?.name||"");
                       const last=wanted.split(" ").filter(Boolean).pop()||"";
@@ -2991,7 +2992,7 @@ serve(async (req) => {
               "checkdoanhso T<tháng> <tên nhân viên> - doanh thu tháng của nhân viên",
               "Reply tin bot hỏi xác nhận hoặc tag bot trả lời tự nhiên (oke làm đi/hủy đi em nhé) - chỉ chủ bot/người được cấp quyền mới xác nhận được; không trả lời thì không thực hiện",
               "khongnhac <mã đơn> / nhaclai <mã đơn> - bỏ qua hoặc nhắc lại đơn trong báo cáo tồn tháng (chủ bot/người được cấp quyền)",
-              "bật/tắt mode nghe lời chủ; lưu lời chủ: <chỉ thị>; xem/xóa lời chủ - chỉ chủ bot, chỉ đổi câu trả lời",
+              "nlc [tag người phạm vi] <chỉ thị> - lưu lời chủ theo ID người được tag; bật/tắt mode nghe lời chủ; xem/xóa lời chủ - chỉ chủ bot, chỉ đổi câu trả lời",
             ].join("\n"));
           } else if (!isBlocked && cmd === "baocao") {
             const kind = (parts[1] || "").toLowerCase();

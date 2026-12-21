@@ -28,6 +28,7 @@ export type OwnerModeCommand =
   | { kind: "list" }
   | { kind: "clear"; id: string }
   | { kind: "add"; text: string; scope: string }
+  | { kind: "usage" }
   | { kind: "none" };
 
 export const EMPTY_OWNER_MODE: OwnerModeState = { enabled: false, directives: [] };
@@ -79,8 +80,20 @@ export function sanitizeOwnerMode(raw: unknown): OwnerModeState {
 }
 
 function extractScope(text: string): string {
-  const tagged = text.match(/@([^\s@,.;:!?()\[\]{}<>]+(?:\s+[^\s@,.;:!?()\[\]{}<>]+){0,2}?)(?=\s+(?:hỏi|hoi|thì|thi|em|bot|cứ|cu|trả|tra|báo|bao)\b|[,.:;]|$)/iu);
-  if (tagged?.[1] && !/^bot\b/i.test(tagged[1])) return clean(tagged[1], 80);
+  const taggedAt = text.indexOf("@");
+  if (taggedAt >= 0) {
+    const tokens = text.slice(taggedAt + 1).split(/\s+/).filter(Boolean);
+    const starters = new Set(["từ", "tu", "hỏi", "hoi", "thì", "thi", "em", "bot", "cứ", "cu", "trả", "tra", "báo", "bao", "nói", "noi", "phán", "phan", "luôn", "luon"]);
+    const nameTokens: string[] = [];
+    for (const rawToken of tokens.slice(0, 3)) {
+      const token = rawToken.replace(/[,.;:!?()\[\]{}<>]+$/u, "");
+      if (!token || (nameTokens.length && starters.has(token.toLowerCase()))) break;
+      nameTokens.push(token);
+      if (/[,.;:!?]$/u.test(rawToken)) break;
+    }
+    const taggedName = clean(nameTokens.join(" "), 80);
+    if (taggedName && !/^bot\b/i.test(taggedName)) return taggedName;
+  }
   const patterns = [
     /\briêng\s+((?:chị|anh|em|bạn|cô|chú)\s+[\p{L}]+(?:\s+[\p{L}]+){0,2}?)(?=\s+(?:em|bot|mày|cứ|thì|là)\b|[,.:;]|$)/iu,
     /\bcho\s+((?:chị|anh|em|bạn|cô|chú)\s+[\p{L}]+(?:\s+[\p{L}]+){0,2}?)(?=\s+(?:em|bot|mày|cứ|thì|là)\b|[,.:;]|$)/iu,
@@ -97,6 +110,17 @@ export function parseOwnerModeCommand(rawText: string): OwnerModeCommand {
   const original = String(rawText || "").replace(/@Bot WMS Announcement/gi, " ").replace(/\s+/g, " ").trim();
   const norm = normalizeOwnerText(original);
   if (!norm) return { kind: "none" };
+
+  // Fixed owner command, intentionally checked before every natural-language
+  // route so a tagged scope can never fall through to private reminders:
+  //   @Bot nlc @Thảo từ giờ hỏi thì trả lời bừa nhé
+  //   @Bot nlc từ giờ trả lời ngắn gọn nhé
+  // "nnc" is not an alias; Vinh corrected the command to "nlc" (nghe lời chủ).
+  const fixed = original.match(/^nlc(?:\s*[:\-]\s*|\s+|$)(.*)$/iu);
+  if (fixed) {
+    const text = clean(fixed[1], 300);
+    return text ? { kind: "add", text, scope: extractScope(text) } : { kind: "usage" };
+  }
 
   const mentionsMode = /\b(mode|che do)\b.*\b(nghe loi chu|troll|ram rap)\b/.test(norm) ||
     /\b(nghe loi chu|troll chu|chu ram rap)\b/.test(norm);
