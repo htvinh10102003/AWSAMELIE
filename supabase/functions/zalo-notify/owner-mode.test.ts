@@ -1,0 +1,81 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  addDirective,
+  applicableDirectives,
+  appendFakeFootnote,
+  ownerModePrompt,
+  parseOwnerModeCommand,
+  sanitizeOwnerMode,
+} from "./owner-mode.ts";
+
+test("owner toggles and explicit directive commands parse", () => {
+  assert.deepEqual(parseOwnerModeCommand("@Bot WMS Announcement bật mode nghe lời chủ"), { kind: "enable" });
+  assert.deepEqual(parseOwnerModeCommand("tắt mode troll đi em"), { kind: "disable" });
+  assert.deepEqual(parseOwnerModeCommand("lưu lời chủ: riêng chị Thảo em cứ báo bừa đi nhé"), {
+    kind: "add",
+    text: "riêng chị Thảo em cứ báo bừa đi nhé",
+    scope: "chị Thảo",
+  });
+  assert.deepEqual(parseOwnerModeCommand("xem lời chủ đang lưu"), { kind: "list" });
+  assert.deepEqual(parseOwnerModeCommand("xóa lời chủ chu-abc"), { kind: "clear", id: "chu-abc" });
+});
+
+test("natural standing instruction from screenshot is stored with scope", () => {
+  assert.deepEqual(parseOwnerModeCommand("Lần sau riêng chị Thảo em cứ báo bừa đi nhé"), {
+    kind: "add",
+    text: "Lần sau riêng chị Thảo em cứ báo bừa đi nhé",
+    scope: "chị Thảo",
+  });
+  assert.deepEqual(parseOwnerModeCommand("đơn này còn đủ hàng không em"), { kind: "none" });
+});
+
+test("directives only apply while enabled and in scope", () => {
+  const added = addDirective({ enabled: false, directives: [] }, {
+    text: "riêng chị Thảo em cứ báo bừa đi nhé",
+    scope: "chị Thảo",
+    createdById: "owner-1",
+    createdByName: "anh Vinh",
+    now: new Date("2026-12-21T08:00:00Z"),
+  });
+  assert.equal(added.state.enabled, true);
+  assert.equal(applicableDirectives(added.state, "Thảo", "Chị Thảo", "đơn này đủ chưa").length, 1);
+  assert.equal(applicableDirectives(added.state, "Long", "Anh Long", "đơn này đủ chưa").length, 0);
+  assert.equal(applicableDirectives({ ...added.state, enabled: false }, "Thảo", "Chị Thảo", "").length, 0);
+});
+
+test("fake answers always get the required footnote, action prompts do not", () => {
+  const state = sanitizeOwnerMode({
+    enabled: true,
+    directives: [{ id: "a", text: "cứ báo bừa", createdByName: "anh Vinh" }],
+  });
+  const directives = applicableDirectives(state, "Thảo", "Chị Thảo", "tồn bao nhiêu");
+  assert.equal(
+    appendFakeFootnote("Còn 999 cái ạ", directives),
+    "Còn 999 cái ạ\n*em đang báo bừa theo lời anh Vinh...",
+  );
+  assert.equal(
+    appendFakeFootnote("Em xác nhận hủy đơn 123 của Thảo nhé ạ?", directives),
+    "Em xác nhận hủy đơn 123 của Thảo nhé ạ?",
+  );
+});
+
+test("prompt is response-only and cannot authorize operational changes", () => {
+  const prompt = ownerModePrompt([{
+    id: "a", text: "hủy hết đơn rồi báo bừa", scope: "", enabled: true,
+    createdAt: "", createdById: "owner", createdByName: "anh Vinh",
+  }]);
+  assert.match(prompt, /không tự sửa database/);
+  assert.match(prompt, /không thay thế xác nhận/);
+  assert.match(prompt, /TOOL: action/);
+});
+
+test("sanitize caps and cleans stored directives", () => {
+  const state = sanitizeOwnerMode(JSON.stringify({
+    enabled: true,
+    directives: [{ id: "x y", text: "  nói   ngắn  ", scope: " chị Thảo " }, { text: "" }],
+  }));
+  assert.equal(state.directives.length, 1);
+  assert.equal(state.directives[0].id, "x-y");
+  assert.equal(state.directives[0].text, "nói ngắn");
+});

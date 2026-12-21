@@ -5,6 +5,7 @@ import { hasOtherMentionText, isImageLookupIntent } from "./intent.ts";
 import { sanitizeAiSql } from "./sql-guard.ts";
 import { checkOrderStockConclusion, formatCheckOrderStock } from "./check-order.ts";
 import { addPendingAction, classifyPendingReply, describePendingAction, extractReplyContext, extractSentMessageId, formatPendingConfirmPrompt, removePendingAction, serializePendingActions, splitPendingActions } from "./pending-actions.ts";
+import { addDirective, applicableDirectives, appendFakeFootnote, ownerModePrompt, parseOwnerModeCommand, sanitizeOwnerMode } from "./owner-mode.ts";
 
 // Bot Zalo thong bao don (Vinh duyet 16/12/2026).
 // - save_token/status/test: chi Owner (JWT), token luu system_secrets.
@@ -575,6 +576,11 @@ async function getBotSettings(sb:any){ try{ const raw=await getSecret(sb,"zalo_b
     if(Array.isArray(st.sheets))st.sheets=st.sheets.map((x:any)=>{ const known=String(x?.url||"").includes("1qbCQQHRuxOCMYCH1mDbyfCTo9WmJpkeSpyIaMNFZBD0")||String(x?.name||"").toLowerCase().includes("data theo dõi hàng"); if(known&&!/dự kiến/i.test(String(x?.description||"")))return {...x,description:`${String(x?.description||"Theo dõi hàng đặt/đã giao/còn lại theo mã sản phẩm").trim()}; có ngày đặt, PO và cột Dự kiến trả hàng, dùng khi hỏi lịch hàng về/ngày dự kiến`}; return x; });
     st.caseMemory=st.caseMemory.map((c:any)=>{ if(c?.id==="huy-in"&&/Chỉ chủ\/người được cấp quyền/.test(String(c.a||"")))return {...c,a:"Ai cũng yêu cầu hủy/in/sửa/gửi đơn được. Bot xem trước và tạo yêu cầu chờ 5 phút; chỉ chủ bot/người được cấp quyền xác nhận tự nhiên mới thực hiện, không xác nhận thì không làm. In mặc định gửi tại bưu cục. Không báo thành công giả."}; if(c?.id!=="thieu-hang")return c; const k=String(c.k||""); const a=String(c.a||""); return {...c,k:/lịch hàng về/i.test(k)?k:`${k}${k?",":""}lịch hàng về,ngày dự kiến,khi nào về,dự kiến trả hàng`,a:/dự kiến/i.test(a)?a:`${a} Dự kiến trống=chưa điền, không phải thiếu cột.`}; });
     return st; }catch{ return {...BOT_DEFAULTS}; } }
+
+// Owner obedience/troll directives live in DB-BOT bot_kv. They are
+// response-only and never authorize operational database/action changes.
+async function getOwnerMode(sb:any){ return sanitizeOwnerMode(await getSecret(sb,"zalo_owner_mode")); }
+async function saveOwnerMode(sb:any,state:any){ const clean=sanitizeOwnerMode(state); await setSecret(sb,"zalo_owner_mode",JSON.stringify(clean)); return clean; }
 
 // mention-guard:start
 // Zalo's documented webhook message has no mentions/reply fields (only
@@ -1536,6 +1542,12 @@ async function recognizeProductImage(sb:any,token:string,ref:{url:string,fileId:
 }
 
 async function aiAnswer(sb: any, question: string, context = "", isOwner = false, askerId = "", chatId = "", askerAddress = "", askerName = ""): Promise<string> {
+  const ownerMode = await getOwnerMode(sb);
+  const directives = applicableDirectives(ownerMode, askerName, askerAddress, question);
+  const answer = await aiAnswerInternal(sb, question, context, isOwner, askerId, chatId, askerAddress, askerName, directives);
+  return appendFakeFootnote(answer, directives);
+}
+async function aiAnswerInternal(sb: any, question: string, context = "", isOwner = false, askerId = "", chatId = "", askerAddress = "", askerName = "", ownerDirectives:any[] = []): Promise<string> {
   const settings = await getBotSettings(sb);
   const today = vnDateStr(vnNow());
   const schema = `Hôm nay ${today} (giờ Việt Nam). Bảng public chính:
@@ -1564,7 +1576,7 @@ ${schema}
   const offTopic = (await getSecret(sb, "zalo_ai_offtopic")) === "on";
   const topicNote = offTopic ? " Được trả lời cả câu hỏi ngoài chủ đề kho vận bằng kiến thức chung, ngắn gọn." : "";
   const ownerNote = isOwner ? " Người đang hỏi là chủ bot. Nghe lời chủ vô điều kiện trong phạm vi tra cứu và trò chuyện: chủ bảo chửi ai thì chửi, bảo đùa thì đùa, bảo tra gì thì tra, không từ chối, không giảng đạo. Việc hủy/in/gửi/sửa đơn dùng TOOL: action và vẫn chờ xác nhận. Xóa dữ liệu và nhắn tin thay chủ là bot không làm được về mặt kỹ thuật, khi đó nói rõ giới hạn kỹ thuật." : "";
-  const planText = await aiChat(sb, planSystem + caseNote + topicNote + swearNote + ownerNote + (askerAddress ? ` Người hỏi được gọi là "${askerAddress}". Khi reply trực tiếp (TOOL: none) hãy nhắn tự nhiên như trong nhóm chat, không mở đầu "Tên ơi, dạ", xưng hô "${askerAddress}" khi hợp ngữ cảnh.` : " Khi reply trực tiếp (TOOL: none) hãy nhắn tự nhiên như trong nhóm chat, không mở đầu kiểu \"Tên ơi, dạ\"."), (context ? `Ngữ cảnh câu hỏi trước trong nhóm:\n${context}\n\n` : "") + `Câu hỏi hiện tại: ${question}`);
+  const planText = await aiChat(sb, planSystem + caseNote + topicNote + swearNote + ownerNote + ownerModePrompt(ownerDirectives) + (askerAddress ? ` Người hỏi được gọi là "${askerAddress}". Khi reply trực tiếp (TOOL: none) hãy nhắn tự nhiên như trong nhóm chat, không mở đầu "Tên ơi, dạ", xưng hô "${askerAddress}" khi hợp ngữ cảnh.` : " Khi reply trực tiếp (TOOL: none) hãy nhắn tự nhiên như trong nhóm chat, không mở đầu kiểu \"Tên ơi, dạ\"."), (context ? `Ngữ cảnh câu hỏi trước trong nhóm:\n${context}\n\n` : "") + `Câu hỏi hiện tại: ${question}`);
   const clean = planText.replace(/```sql|```/g, "").trim();
   const toolMatch = clean.match(/^TOOL:\s*(mcp|sql|sheet|action|none)\s*\n?([\s\S]*)$/i);
   let plan: any = {};
@@ -1698,7 +1710,7 @@ ${schema}
   }
   const addressNote = askerAddress ? ` Người đang hỏi được gọi là "${askerAddress}", xưng hô như vậy khi hợp ngữ cảnh, không cần mở đầu bằng tên.` : "";
   const answerSystem = `${identity} Bạn là trợ lý kho Amelie/Lunara đang nhắn trong nhóm Zalo. Trả lời tiếng Việt tự nhiên như người thật trong nhóm chat: ngắn gọn, đi thẳng vào ý, không mở đầu kiểu "Tên ơi, dạ", không "dạ" đầu câu, không văn mẫu. Chỉ dựa trên dữ liệu được cung cấp, không bịa số liệu, định dạng tiền có dấu chấm phân cách, không nhắc tới AI hay SQL hay công cụ. Với câu hỏi xếp hạng, người đứng đầu là dòng đầu tiên trong dữ liệu. NHẤT QUÁN NGỮ CẢNH: câu hỏi nối tiếp vẫn nói về đúng mã/sản phẩm/đơn đã nhắc trong ngữ cảnh, không tự chuyển sang mã gần giống (831 khác 813). Nếu ngữ cảnh hoặc dữ liệu đã từng tìm thấy mã đó thì tuyệt đối không nói không thấy mã. Phân biệt rõ ba trường hợp: header thật không có cột người hỏi cần thì mới nói Sheet không có cột đó; header có cột nhưng ô của mã để trống hoặc dữ liệu ghi “chưa điền” thì nói chưa điền ngày dự kiến, tuyệt đối không nói thiếu cột; dữ liệu tra cứu không truyền header/cột đó thì chỉ nói dữ liệu chưa có thông tin đó, không kết luận cấu trúc Sheet. Đồng thời vẫn nêu thông tin đã biết của đúng mã đó (PO, ngày đặt, số lượng) từ dữ liệu/ngữ cảnh.${addressNote}`;
-  return await aiChat(sb, answerSystem, `${context ? `Ngữ cảnh hội thoại trước (câu hỏi và câu trả lời gần nhất, tin được trích dẫn nếu có):\n${context}\n\n` : ""}Câu hỏi hiện tại: ${question}\nDữ liệu tra cứu:\n${data}`);
+  return await aiChat(sb, answerSystem + ownerModePrompt(ownerDirectives), `${context ? `Ngữ cảnh hội thoại trước (câu hỏi và câu trả lời gần nhất, tin được trích dẫn nếu có):\n${context}\n\n` : ""}Câu hỏi hiện tại: ${question}\nDữ liệu tra cứu:\n${data}`);
 }
 
 // --- Cai dat bao cao tuy chinh (Vinh duyet 18/12/2026) ---
@@ -2578,6 +2590,35 @@ serve(async (req) => {
               }
             }
           }
+          // Owner obedience/troll mode: only bot owner can toggle/store
+          // directives. Stored in DB-BOT bot_kv; response-only.
+          let ownerModeHandled=false;
+          {
+            const ownerModeCmd=parseOwnerModeCommand(text);
+            if(ownerModeCmd.kind!=="none" && cmdIdx<0){
+              ownerModeHandled=true;
+              const ownerIdMode=await getSecret(sb,"zalo_owner_id");
+              if(!ownerIdMode || ownerIdMode!==fromId) await reply("Mode nghe lời chủ chỉ chủ bot mới bật/tắt và lưu lời được ạ");
+              else if(fromId && blockedList.includes(fromId)) await reply("Bạn đã bị block");
+              else {
+                const state=await getOwnerMode(sb);
+                if(ownerModeCmd.kind==="enable"){ state.enabled=true; await saveOwnerMode(sb,state); await reply(`Đã bật mode nghe lời chủ (${state.directives.filter((d:any)=>d.enabled).length} lời đang lưu). Chỉ đổi câu trả lời, không sửa database/thao tác đơn ạ`); }
+                else if(ownerModeCmd.kind==="disable"){ state.enabled=false; await saveOwnerMode(sb,state); await reply("Đã tắt mode nghe lời chủ, em trả lời bình thường ạ"); }
+                else if(ownerModeCmd.kind==="list"){
+                  await reply(state.directives.length?`Mode nghe lời chủ đang ${state.enabled?"bật":"tắt"}:\n`+state.directives.map((d:any)=>`- [${d.id}] ${d.enabled?"":"(tắt) "}${d.text}${d.scope?` | phạm vi: ${d.scope}`:""}`).join("\n"):`Mode nghe lời chủ đang ${state.enabled?"bật":"tắt"}, chưa lưu lời nào ạ`);
+                } else if(ownerModeCmd.kind==="clear"){
+                  const before=state.directives.length;
+                  state.directives=ownerModeCmd.id==="all"?[]:state.directives.filter((d:any)=>d.id!==ownerModeCmd.id);
+                  await saveOwnerMode(sb,state);
+                  await reply(before===state.directives.length?"Không thấy lời chủ đó để xóa ạ":`Đã xóa ${before-state.directives.length} lời chủ đã lưu ạ`);
+                } else if(ownerModeCmd.kind==="add"){
+                  const added=addDirective(state,{text:ownerModeCmd.text,scope:ownerModeCmd.scope,createdById:fromId,createdByName:address||askerName||"chủ"});
+                  await saveOwnerMode(sb,added.state);
+                  await reply(`Dạ em nhớ rồi, đã lưu lời chủ [${added.directive.id}] và bật mode nghe lời chủ ạ`);
+                }
+              }
+            }
+          }
           if(reminderCandidate){
             const usersMap:Record<string,string>=JSON.parse((await getSecret(sb,"zalo_users"))||"{}");
             const structured=structuredOtherMentions(msg,body,token.split(":")[0]);
@@ -2674,6 +2715,8 @@ serve(async (req) => {
           }
           if (pendingHandled) {
             // Da xu ly xac nhan/tu choi thao tac don.
+          } else if (ownerModeHandled) {
+            // Da xu ly bat/tat/luu loi chu.
           } else if (reminderHandled) {
             // Da xu ly nhac viec rieng.
           } else if (settingHandled) {
@@ -2930,6 +2973,7 @@ serve(async (req) => {
               "checkdoanhso T<tháng> <tên nhân viên> - doanh thu tháng của nhân viên",
               "Reply tin bot hỏi xác nhận hoặc tag bot trả lời tự nhiên (oke làm đi/hủy đi em nhé) - chỉ chủ bot/người được cấp quyền mới xác nhận được; không trả lời thì không thực hiện",
               "khongnhac <mã đơn> / nhaclai <mã đơn> - bỏ qua hoặc nhắc lại đơn trong báo cáo tồn tháng (chủ bot/người được cấp quyền)",
+              "bật/tắt mode nghe lời chủ; lưu lời chủ: <chỉ thị>; xem/xóa lời chủ - chỉ chủ bot, chỉ đổi câu trả lời",
             ].join("\n"));
           } else if (!isBlocked && cmd === "baocao") {
             const kind = (parts[1] || "").toLowerCase();
@@ -3132,7 +3176,7 @@ serve(async (req) => {
     const needView = () => (canViewBot ? null : json({ success: false, message: "Chỉ Owner hoặc tài khoản được cấp quyền xem bot (admin.zalo_bot / bot.*)" }, 403));
     if (action === "status") { const g = needView(); if (g) return g;
       const users = JSON.parse((await getSecret(sb,"zalo_users")) || "{}");
-      return json({ success: true, tokenConfigured: !!(await getSecret(sb,"zalo_bot_token")), groupConfigured: !!(await getSecret(sb,"zalo_group_chat_id")), scandalGroupConfigured: !!(await getSecret(sb,"zalo_scandal_group_chat_id")), scandalGroupName: (await getSecret(sb,"zalo_scandal_group_name")) || "", queuePending: await (async()=>{ try{ const {count}=await sb.from("zalo_send_queue").select("id",{count:"exact",head:true}).in("status",["pending","sending"]); return count||0; }catch{ return null; } })(), queueFailed: await (async()=>{ try{ const {count}=await sb.from("zalo_send_queue").select("id",{count:"exact",head:true}).eq("status","failed"); return count||0; }catch{ return null; } })(), geminiConfigured: !!(await getSecret(sb,"gemini_api_key")), groqConfigured: !!(await getSecret(sb,"groq_api_key")), deepseekConfigured: !!(await getSecret(sb,"deepseek_api_key")), swearing: (await getSecret(sb,"zalo_ai_swearing")) || "off", offTopic: (await getSecret(sb,"zalo_ai_offtopic")) || "off", settings: await getBotSettings(sb), users: Object.entries(users).map(([id,name])=>({id,name})), telegramEnabled: (await getSecret(sb,"telegram_bot_enabled")) !== "off", imageDbConfigured: (await imageDbConfig(sb)).configured, embedMissing: await (async()=>{ try{ const cfg=await imageDbConfig(sb); if(!cfg.configured) return null; const r=await imageDbFetch(cfg,`product_images?select=product_id&image_url=not.is.null&features->>embedding=is.null`,{headers:{Prefer:"count=exact",Range:"0-0"}}); return Number((r.headers.get("content-range")||"").split("/")[1])||0; }catch{ return null; } })() });
+      return json({ success: true, tokenConfigured: !!(await getSecret(sb,"zalo_bot_token")), groupConfigured: !!(await getSecret(sb,"zalo_group_chat_id")), scandalGroupConfigured: !!(await getSecret(sb,"zalo_scandal_group_chat_id")), scandalGroupName: (await getSecret(sb,"zalo_scandal_group_name")) || "", queuePending: await (async()=>{ try{ const {count}=await sb.from("zalo_send_queue").select("id",{count:"exact",head:true}).in("status",["pending","sending"]); return count||0; }catch{ return null; } })(), queueFailed: await (async()=>{ try{ const {count}=await sb.from("zalo_send_queue").select("id",{count:"exact",head:true}).eq("status","failed"); return count||0; }catch{ return null; } })(), geminiConfigured: !!(await getSecret(sb,"gemini_api_key")), groqConfigured: !!(await getSecret(sb,"groq_api_key")), deepseekConfigured: !!(await getSecret(sb,"deepseek_api_key")), swearing: (await getSecret(sb,"zalo_ai_swearing")) || "off", offTopic: (await getSecret(sb,"zalo_ai_offtopic")) || "off", ownerMode: await getOwnerMode(sb), settings: await getBotSettings(sb), users: Object.entries(users).map(([id,name])=>({id,name})), telegramEnabled: (await getSecret(sb,"telegram_bot_enabled")) !== "off", imageDbConfigured: (await imageDbConfig(sb)).configured, embedMissing: await (async()=>{ try{ const cfg=await imageDbConfig(sb); if(!cfg.configured) return null; const r=await imageDbFetch(cfg,`product_images?select=product_id&image_url=not.is.null&features->>embedding=is.null`,{headers:{Prefer:"count=exact",Range:"0-0"}}); return Number((r.headers.get("content-range")||"").split("/")[1])||0; }catch{ return null; } })() });
     }
     if (action === "list_sheet_tabs") { const g = needPerm("bot.data_sources"); if (g) return g;
       try {
@@ -3140,6 +3184,11 @@ serve(async (req) => {
         if (!tabs.length) return json({ success: false, message: "Không thấy tab nào, kiểm tra sheet đã chia sẻ công khai chưa" }, 400);
         return json({ success: true, tabs });
       } catch (e) { return json({ success: false, message: String((e as Error).message || e) }, 400); }
+    }
+    if (action === "save_owner_mode") {
+      if (!isOwnerReq) return json({ success:false, message:"Mode nghe lời chủ chỉ Owner sửa được" },403);
+      const ownerMode=await saveOwnerMode(sb, body.ownerMode || {});
+      return json({ success:true, ownerMode });
     }
     if (action === "save_bot_settings") {
       const gv = needView(); if (gv) return gv;

@@ -286,6 +286,8 @@ export default function Admin() {
   const [imageDbBusy, setImageDbBusy] = useState(false);
   const [imageDbStatus, setImageDbStatus] = useState('');
   const [botCfg, setBotCfg] = useState(null);
+  const [ownerDirectiveText, setOwnerDirectiveText] = useState('');
+  const [ownerDirectiveScope, setOwnerDirectiveScope] = useState('');
   const [openCaseIds, setOpenCaseIds] = useState(() => new Set());
   const toggleCaseOpen = (id) => setOpenCaseIds(prev => { const n = new Set(prev); n.has(id) ? n.delete(id) : n.add(id); return n; });
   const [zaloStatus, setZaloStatus] = useState(null);
@@ -2711,6 +2713,27 @@ export default function Admin() {
                     <div className="flex gap-2 mt-2">
                       <button disabled={zaloBusy || !botCfg} onClick={() => { const id = 'case-' + Date.now(); setOpenCaseIds(prev => new Set(prev).add(id)); setBotCfg({ ...botCfg, caseMemory: [...(botCfg?.caseMemory || []), { id, k: '', q: '', a: '', on: true }] }); }} className="px-4 py-2.5 bg-white border border-slate-300 text-slate-700 text-sm font-bold rounded-xl disabled:opacity-50">Thêm case</button>
                       <button disabled={zaloBusy || !botCfg} onClick={() => saveBotCfg({}, 'Đã lưu bộ nhớ case.')} className="px-4 py-2.5 bg-slate-900 text-white text-sm font-bold rounded-xl disabled:opacity-50">Lưu bộ nhớ case</button>
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-sm font-bold text-slate-700 mb-1">Mode nghe lời chủ:</div>
+                    <p className="text-xs text-slate-500 mb-2">Chỉ Owner bật/tắt và lưu lời. Chỉ thị chỉ đổi câu trả lời của bot, không sửa database hay tự thực hiện thao tác đơn. Nếu chỉ thị bảo báo bừa, bot tự gắn ghi chú báo bừa ở cuối.</p>
+                    <div className="flex flex-wrap gap-2 mb-2">
+                      <button disabled={zaloBusy} onClick={async () => { setZaloBusy(true); try { const ownerMode={...(zaloStatus?.ownerMode||{directives:[]}),enabled:!zaloStatus?.ownerMode?.enabled}; const {data,error}=await supabase.functions.invoke('zalo-notify',{body:{action:'save_owner_mode',ownerMode}}); if(error)throw error; setZaloStatus({...zaloStatus,ownerMode:data.ownerMode}); setZaloMsg('Đã '+(data.ownerMode.enabled?'bật':'tắt')+' mode nghe lời chủ.'); } catch(err){setZaloMsg('Lỗi: '+(err.message||err));} finally{setZaloBusy(false);} }} className={`px-4 py-2 text-sm font-bold rounded-xl border disabled:opacity-50 ${zaloStatus?.ownerMode?.enabled?'bg-emerald-600 text-white border-emerald-600':'bg-white text-slate-500 border-slate-300'}`}>Mode nghe lời chủ: {zaloStatus?.ownerMode?.enabled?'Bật':'Tắt'}</button>
+                    </div>
+                    <div className="space-y-2">
+                      {(zaloStatus?.ownerMode?.directives||[]).map((d,i)=>(
+                        <div key={d.id||i} className="flex items-center gap-2 border border-slate-200 rounded-xl p-3 bg-slate-50 text-sm">
+                          <input type="checkbox" className="accent-emerald-600 shrink-0" checked={d.enabled!==false} onChange={async(e)=>{const directives=(zaloStatus.ownerMode.directives||[]).map((x,j)=>j===i?{...x,enabled:e.target.checked}:x); const ownerMode={...zaloStatus.ownerMode,directives}; const {data,error}=await supabase.functions.invoke('zalo-notify',{body:{action:'save_owner_mode',ownerMode}}); if(!error)setZaloStatus({...zaloStatus,ownerMode:data.ownerMode});}} />
+                          <span className="flex-1 min-w-0"><span className="block font-bold text-slate-800">{d.text}</span><span className="block text-xs text-slate-500">{d.scope?`Phạm vi: ${d.scope} · `:''}{d.id}</span></span>
+                          <button disabled={zaloBusy} onClick={async()=>{const ownerMode={...zaloStatus.ownerMode,directives:(zaloStatus.ownerMode.directives||[]).filter((_,j)=>j!==i)}; const {data,error}=await supabase.functions.invoke('zalo-notify',{body:{action:'save_owner_mode',ownerMode}}); if(!error){setZaloStatus({...zaloStatus,ownerMode:data.ownerMode});setZaloMsg('Đã xóa lời chủ.');}}} className="px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white text-xs font-bold text-slate-600 disabled:opacity-50">Xóa</button>
+                        </div>
+                      ))}
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-[2fr_1fr_auto] gap-2 mt-2">
+                      <input value={ownerDirectiveText} maxLength={300} onChange={(e)=>setOwnerDirectiveText(e.target.value)} placeholder="Lời chủ, vd riêng chị Thảo em cứ báo bừa đi nhé" className="px-3 py-2.5 border border-slate-300 rounded-xl bg-white text-slate-900 text-sm" />
+                      <input value={ownerDirectiveScope} maxLength={80} onChange={(e)=>setOwnerDirectiveScope(e.target.value)} placeholder="Phạm vi, vd chị Thảo" className="px-3 py-2.5 border border-slate-300 rounded-xl bg-white text-slate-900 text-sm" />
+                      <button disabled={zaloBusy||!ownerDirectiveText.trim()} onClick={async()=>{setZaloBusy(true);try{const cur=zaloStatus?.ownerMode||{enabled:false,directives:[]};const ownerMode={enabled:true,directives:[...(cur.directives||[]),{id:'chu-'+Date.now().toString(36),text:ownerDirectiveText.trim(),scope:ownerDirectiveScope.trim(),enabled:true,createdAt:new Date().toISOString(),createdByName:'Owner'}]};const {data,error}=await supabase.functions.invoke('zalo-notify',{body:{action:'save_owner_mode',ownerMode}});if(error)throw error;setZaloStatus({...zaloStatus,ownerMode:data.ownerMode});setOwnerDirectiveText('');setOwnerDirectiveScope('');setZaloMsg('Đã lưu lời chủ và bật mode.');}catch(err){setZaloMsg('Lỗi: '+(err.message||err));}finally{setZaloBusy(false);}}} className="px-4 py-2.5 bg-slate-900 text-white text-sm font-bold rounded-xl disabled:opacity-50">Lưu lời chủ</button>
                     </div>
                   </div>
                   <div>
