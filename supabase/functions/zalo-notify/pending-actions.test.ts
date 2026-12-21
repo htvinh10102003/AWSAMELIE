@@ -144,17 +144,17 @@ test("reply context and sent message id parse documented and variant shapes", ()
 });
 
 
-test("confirmation prompt names the action, order and requester", () => {
-  assert.match(
-    formatPendingConfirmPrompt(item({ label: "hủy đơn 261220ABC", requesterName: "Thảo" })),
-    /^Em xác nhận hủy đơn 261220ABC của Thảo nhé ạ\?/,
+test("confirmation prompt is only the short question", () => {
+  assert.equal(
+    formatPendingConfirmPrompt(item({ label: "hủy đơn 261220ABC", requesterName: "Thảo", code: "TTSECRET" })),
+    "Em xác nhận hủy đơn 261220ABC của Thảo nhé ạ?",
   );
-  assert.match(
+  assert.equal(
     formatPendingConfirmPrompt(item({ label: "in Shopee 10 đơn", requesterName: "Long" })),
-    /^Em xác nhận in Shopee 10 đơn của Long nhé ạ\?/,
+    "Em xác nhận in Shopee 10 đơn của Long nhé ạ?",
   );
-  assert.match(
+  assert.equal(
     formatPendingConfirmPrompt(item({ label: "sửa ghi chú nội bộ đơn 900000183", requesterName: "" })),
-    /^Em xác nhận sửa ghi chú nội bộ đơn 900000183 nhé ạ\?/,
+    "Em xác nhận sửa ghi chú nội bộ đơn 900000183 nhé ạ?",
   );
 });

@@ -210,7 +210,7 @@ export function extractReplyContext(msg: any, body: any): ReplyContext {
 export function formatPendingConfirmPrompt(item: Pick<PendingActionItem, "label" | "code" | "requesterName" | "actorName">): string {
   const requester = String(item.requesterName || item.actorName || "").trim();
   const ofRequester = requester ? ` của ${requester}` : "";
-  return `Em xác nhận ${item.label || "thao tác này"}${ofRequester} nhé ạ? Chờ chủ bot/người được cấp quyền trả lời xác nhận tự nhiên trong 5 phút (ví dụ “oke làm đi em nhé”); không xác nhận thì không thực hiện, hết hạn tự hủy yêu cầu. Mã yêu cầu ${item.code}.`;
+  return `Em xác nhận ${item.label || "thao tác này"}${ofRequester} nhé ạ?`;
 }
 
 const ACTION_KEYWORDS: Record<string, RegExp> = {

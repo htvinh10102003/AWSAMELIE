@@ -1610,7 +1610,7 @@ ${schema}
       const action = { type:"print_request", command, channel, limit, carrier, untilDate, targetEmail, logId };
       const label = `in ${channel === "shopee" ? "Shopee" : "TikTok"} ${channel === "shopee" ? counts.shopee : counts.tiktok} đơn`;
       const created = await createPendingAction(sb,{chatId,requesterId:askerId,requesterName:askerName,action,aliases:[channel],label});
-      return `${created.duplicate ? "Yêu cầu này đã đang chờ xác nhận" : `Chuẩn bị ${label}`}. Kiểu gửi: gửi hàng tại bưu cục. Máy in: ${targetEmail}. ${pendingConfirmPrompt(created.item)}`;
+      return pendingConfirmPrompt(created.item);
     }
 
     if (!act.orderId) return "Thiếu mã đơn, bạn cho tôi mã đơn nhé";
@@ -1621,7 +1621,6 @@ ${schema}
     const ord = matches[0];
     const orderId = String(ord.id);
     const aliases = [orderId, ord.ecom_order_id, ord.carrier_code].filter(Boolean);
-    const idLine = `${ord.ecom_order_id ? `mã sàn ${ord.ecom_order_id}, ` : ""}ID Nhanh ${ord.id}, trạng thái hiện tại ${STATUS_NAMES[Number(ord.status)] || ord.status}`;
     let action: any = { type: act.type, orderId, ecomOrderId: ord.ecom_order_id || null, carrierCode: ord.carrier_code || null };
     let desc = "";
     if (act.type === "cancel_order") {
@@ -1654,7 +1653,7 @@ ${schema}
       desc = `đổi trạng thái đơn ${displayId(ord)} sang ${STATUS_NAMES[status]}`;
     }
     const created = await createPendingAction(sb,{chatId,requesterId:askerId,requesterName:askerName,action,aliases,label:desc});
-    return `${created.duplicate ? "Yêu cầu này đã đang chờ xác nhận" : `Chuẩn bị ${desc}`} cho đơn (${idLine}). ${pendingConfirmPrompt(created.item)}`;
+    return pendingConfirmPrompt(created.item);
   }
   let data = "";
   if (plan.tool === "mcp") {
@@ -2705,6 +2704,7 @@ serve(async (req) => {
                   !quotedText && lastBot && Date.now() - Number(lastBot.at || 0) < 30*60*1000 ? `Câu trả lời gần nhất của bot trong nhóm này: "${String(lastBot.text || "").slice(0, 800)}"` : "",
                 ].filter(Boolean).join("\n");
                 const ownerIdNow = await getSecret(sb, "zalo_owner_id");
+                const pendingBeforeAi = new Set((await loadPendingActions(sb, String(chat.id))).items.map((x:any)=>String(x.code)));
                 const answer = await aiAnswer(sb, question, freshCtx, !!ownerIdNow && ownerIdNow === fromId, fromId, String(chat.id), address, askerName);
                 const prevTurns = savedCtx && Date.now() - Number(savedCtx.at || 0) < 30*60*1000 ? String(savedCtx.text || "") : "";
                 ctxAll[ctxKey] = { at: Date.now(), text: `${prevTurns ? prevTurns + "\n" : ""}Hỏi: ${question}\nĐáp: ${answer}`.slice(-3000) };
@@ -2713,8 +2713,13 @@ serve(async (req) => {
                 usage.counts[fromId] = used + 1;
                 await setSecret(sb, "zalo_ai_usage", JSON.stringify(usage));
                 const sentAnswer = await sendZalo(token, String(chat.id), answer);
-                const promptCode = /Em xác nhận/.test(answer) ? (answer.match(/\bTT[0-9A-Z]+\b/) || [""])[0] : "";
-                if (promptCode) await attachPendingPrompt(sb, promptCode, sentAnswer, answer);
+                if (/^Em xác nhận .* nhé ạ\?$/.test(answer.trim())) {
+                  const pendingAfterAi = (await loadPendingActions(sb, String(chat.id))).items;
+                  const promptItem = pendingAfterAi
+                    .filter((x:any)=>String(x.requesterId || x.fromId || "") === String(fromId) && pendingConfirmPrompt(x) === answer.trim())
+                    .sort((a:any,b:any)=>Number(!pendingBeforeAi.has(String(b.code))) - Number(!pendingBeforeAi.has(String(a.code))) || Number(b.at||0) - Number(a.at||0))[0];
+                  if (promptItem) await attachPendingPrompt(sb, promptItem.code, sentAnswer, answer);
+                }
                 await logQa(sb, askerName, question, freshCtx, answer);
               }
             }
@@ -2732,10 +2737,9 @@ serve(async (req) => {
               const blockReason = cancelBlockReason(ord.status);
               if (blockReason) await reply(`Không hủy được đơn ${displayId(ord)}: ${blockReason} (trạng thái ${STATUS_NAMES[Number(ord.status)] || ord.status})`);
               else {
-                const method = cancelMethodFor(ord.carrier_code);
                 const label = `hủy đơn ${displayId(ord)}`;
                 const created = await createPendingAction(sb,{chatId:String(chat.id),requesterId:fromId,requesterName:askerName,action:{type:"cancel_order",orderId:String(ord.id),ecomOrderId:ord.ecom_order_id||null,carrierCode:ord.carrier_code||null},aliases:[ord.id,ord.ecom_order_id,ord.carrier_code],label});
-                const promptText = `${created.duplicate ? "Yêu cầu này đã đang chờ xác nhận" : `Chuẩn bị hủy đơn ${displayId(ord)}`} (ID Nhanh ${ord.id}, kênh ${channelNameZalo(ord.sale_channel)}, trạng thái ${STATUS_NAMES[Number(ord.status)] || ord.status}, mã vận đơn ${ord.carrier_code || "chưa có"}). ${method === "carrier" ? "Đơn đã có mã vận đơn nên sẽ báo hủy qua hãng vận chuyển trên Nhanh" : "Đơn chưa có mã vận đơn nên sẽ đổi trạng thái sang Hệ thống hủy trên Nhanh"}. ${pendingConfirmPrompt(created.item)}`;
+                const promptText = pendingConfirmPrompt(created.item);
                 const sent = await sendZalo(token, String(chat.id), promptText);
                 await attachPendingPrompt(sb, created.item.code, sent, promptText);
               }
@@ -3002,7 +3006,7 @@ serve(async (req) => {
                   const logId = await insertBotLog(sb,{username:askerName||null,command:cmd,channel,order_id:parsedArgs.orderId,target_email:targetEmail,result:"preview"});
                   const label = `in đơn ${o.id}`;
                   const created = await createPendingAction(sb,{chatId:String(chat.id),requesterId:fromId,requesterName:askerName,action:{type:"print_request",command:cmd,channel,orderId:parsedArgs.orderId,carrierCode:o.carrierCode||null,targetEmail,logId},aliases:[parsedArgs.orderId,o.id,o.carrierCode,channel],label});
-                  const promptText = [`${created.duplicate ? "Yêu cầu này đã đang chờ xác nhận" : `Chuẩn bị in đơn ${o.id}`} (${channelNameZalo(o.channel)}, trạng thái ${STATUS_NAMES[Number(o.status)] || o.status}, ĐVVC ${o.carrierName || "chưa có"}${o.carrierCode ? `, mã vận đơn ${o.carrierCode}` : ""})`, `Kiểu gửi: gửi hàng tại bưu cục. Máy in: ${targetEmail}`, pendingConfirmPrompt(created.item)].join("\n");
+                  const promptText = pendingConfirmPrompt(created.item);
                   const sent = await sendZalo(token, String(chat.id), promptText);
                   await attachPendingPrompt(sb, created.item.code, sent, promptText);
                 }
@@ -3028,15 +3032,7 @@ serve(async (req) => {
                     const sel = channel === "shopee" ? counts.shopee : counts.tiktok;
                     const label = `in ${channel === "shopee" ? "Shopee" : "TikTok"} ${sel} đơn`;
                     const created = await createPendingAction(sb,{chatId:String(chat.id),requesterId:fromId,requesterName:askerName,action:{type:"print_request",command:cmd,channel,limit:parsedArgs.limit,carrier:parsedArgs.carrier,untilDate:parsedArgs.untilDate,targetEmail,logId},aliases:[channel],label});
-                    const eli = channel === "shopee" ? eligible.shopee : eligible.tiktok;
-                    const lines = [`${created.duplicate ? "Yêu cầu này đã đang chờ xác nhận" : `Đơn ${channel === "shopee" ? "Shopee Đã xác nhận" : "TikTok Chờ khách xác nhận"} đủ hàng để in: ${sel < eli ? `${sel}/${eli}` : sel} đơn`}`];
-                    if (parsedArgs.carrier) lines.push(`ĐVVC: ${parsedArgs.carrier}`);
-                    if (parsedArgs.untilDate) lines.push(`Đến hết ngày ${parsedArgs.untilDate.split("-").reverse().join("/")}`);
-                    if (preview.filterOn && Number(preview.filteredOutCount)) lines.push(`Đã lọc bỏ ${preview.filteredOutCount} đơn đã có mã vận đơn`);
-                    lines.push("Kiểu gửi: gửi hàng tại bưu cục", `Máy in: ${targetEmail}`);
-                    warnings.forEach((w:string)=>lines.push(`Lưu ý: ${w}`));
-                    lines.push(pendingConfirmPrompt(created.item));
-                    const promptText = lines.join("\n");
+                    const promptText = pendingConfirmPrompt(created.item);
                     const sent = await sendZalo(token, String(chat.id), promptText);
                     await attachPendingPrompt(sb, created.item.code, sent, promptText);
                   }
