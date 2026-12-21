@@ -1264,6 +1264,25 @@ export default function Admin() {
     } catch (err) { setImageDbStatus('Lỗi: ' + (err.message || err)); }
     finally { setImageDbBusy(false); }
   };
+
+  const handleBotDb = async (action) => {
+    setImageDbBusy(true);
+    try {
+      const { data, error } = await supabase.functions.invoke('zalo-notify', { body: { action } });
+      if (error) throw error;
+      if (data?.success === false) throw new Error(data?.message || 'Không thành công');
+      if (action === 'bot_db_status') {
+        const missing = Object.entries(data.tables || {}).filter(([, v]) => v !== true).map(([k]) => k);
+        const active = (data.active || []).join(', ') || 'chưa nhóm nào (đang ở DB chính)';
+        setImageDbStatus(missing.length ? `DB-BOT còn thiếu bảng: ${missing.join(', ')}. Chạy supabase/db_bot_schema.sql trong SQL Editor của project ảnh trước.` : `DB-BOT đủ bảng. Nhóm đang chạy bên DB-BOT: ${active}.`);
+      } else if (action === 'bot_db_migrate') {
+        const c = data.copied || {};
+        setImageDbStatus(`Đã chuyển data bot sang DB riêng: cấu hình ${c.bot_kv || 0}, nhắc việc ${c.zalo_reminders || 0}, lịch lệnh ${c.scheduled_commands || 0}, hàng đợi cũ ${c.zalo_send_queue || 0}, nhật ký hỏi đáp ${c.zalo_qa_log || 0}. Dữ liệu cũ ở DB chính vẫn giữ.`);
+      } else setImageDbStatus(data?.message || 'Đã quay lui về DB chính.');
+      loadZaloStatus();
+    } catch (err) { setImageDbStatus('Lỗi: ' + (err.message || err)); }
+    finally { setImageDbBusy(false); }
+  };
   const suggestSheetDesc = (sheetName, tabName) => {
     const base = String(sheetName || '').replace(/^báo cáo\s+/i, '').trim() || 'sheet';
     const tab = String(tabName || '').trim();
@@ -2756,6 +2775,9 @@ export default function Admin() {
                       <button disabled={imageDbBusy || zaloBusy || !botCfg} onClick={handleSaveImageDb} className="px-4 py-2.5 bg-slate-900 text-white text-sm font-bold rounded-xl disabled:opacity-50">{imageDbBusy ? 'Đang xử lý...' : 'Lưu cấu hình ảnh'}</button>
                       <button disabled={imageDbBusy || zaloBusy || !botCfg} onClick={handleSyncProductImages} className="px-4 py-2.5 bg-emerald-600 text-white text-sm font-bold rounded-xl hover:bg-emerald-700 disabled:opacity-50">{imageDbBusy ? 'Đang xử lý...' : 'Đồng bộ ảnh từ Nhanh'}</button>
                       <button disabled={imageDbBusy || zaloBusy || !botCfg} onClick={handleEmbedProductImages} className="px-4 py-2.5 bg-violet-600 text-white text-sm font-bold rounded-xl hover:bg-violet-700 disabled:opacity-50">{imageDbBusy ? 'Đang xử lý...' : 'Tạo vector ảnh'}</button>
+                      <button disabled={imageDbBusy || zaloBusy || !botCfg} onClick={() => handleBotDb('bot_db_status')} className="px-4 py-2.5 bg-white border border-slate-300 text-slate-800 text-sm font-bold rounded-xl disabled:opacity-50">Kiểm tra DB-BOT</button>
+                      <button disabled={imageDbBusy || zaloBusy || !botCfg} onClick={() => handleBotDb('bot_db_migrate')} className="px-4 py-2.5 bg-blue-600 text-white text-sm font-bold rounded-xl hover:bg-blue-700 disabled:opacity-50">Chuyển data bot sang DB riêng</button>
+                      <button disabled={imageDbBusy || zaloBusy || !botCfg} onClick={() => handleBotDb('bot_db_rollback')} className="px-4 py-2.5 bg-white border border-slate-300 text-slate-800 text-sm font-bold rounded-xl disabled:opacity-50">Quay lui về DB chính</button>
                     </div>
                     <p className="text-xs text-slate-500 mt-2">{imageDbStatus || (botCfg?.imageDbUrl ? 'Đã có URL database ảnh. Lưu cấu hình trước khi đồng bộ nếu vừa sửa URL/khóa.' : 'Chưa cấu hình database ảnh sản phẩm.')}</p>
                   </div>
