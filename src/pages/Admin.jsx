@@ -203,6 +203,50 @@ export default function Admin() {
     }
   };
 
+
+  // --- KET NOI LAI GOOGLE DRIVE (chi Owner) ---
+  // Frontend chi nhan trang thai + link dang nhap Google; refresh token
+  // duoc Edge luu trong system_secrets, khong bao gio tra ve trinh duyet.
+  const [driveStatus, setDriveStatus] = useState(null);
+  const [driveLoading, setDriveLoading] = useState(false);
+  const [driveMessage, setDriveMessage] = useState(() => {
+    const result = new URLSearchParams(window.location.search).get('drive');
+    if (result === 'connected') return 'Đã kết nối lại Google Drive thành công.';
+    if (result === 'error') return 'Chưa kết nối được Google Drive, hãy bấm kết nối lại.';
+    return '';
+  });
+
+  const loadDriveStatus = async () => {
+    try {
+      const { data, error } = await supabase.functions.invoke('get-upload-url', {
+        body: { action: 'drive_status' },
+      });
+      if (error) throw error;
+      if (data?.error) throw new Error(data.error);
+      setDriveStatus(data);
+    } catch (e) {
+      setDriveStatus(null);
+      setDriveMessage('Chưa đọc được trạng thái Google Drive: ' + (e.message || e));
+    }
+  };
+
+  const handleConnectDrive = async () => {
+    setDriveLoading(true);
+    setDriveMessage('');
+    try {
+      const { data, error } = await supabase.functions.invoke('get-upload-url', {
+        body: { action: 'drive_connect_start' },
+      });
+      if (error) throw error;
+      if (data?.error) throw new Error(data.error);
+      if (!data?.authUrl) throw new Error('Máy chủ chưa trả link đăng nhập Google Drive.');
+      window.location.assign(data.authUrl);
+    } catch (e) {
+      setDriveMessage('Lỗi kết nối Google Drive: ' + (e.message || e));
+      setDriveLoading(false);
+    }
+  };
+
   // --- FILTER & PRIORITY ---
   const [filterConfigs, setFilterConfigs] = useState({ allowed_statuses: [] });
   const [statusList, setStatusList] = useState([]);
@@ -1609,7 +1653,7 @@ export default function Admin() {
   // React error #310 "Rendered more hooks than during the previous
   // render", trang Admin trang toan bo (loi that gap 2026-12-02).
   useEffect(() => { if (isOwner) { loadTotpStatus(); loadZaloStatus(); supabase.rpc('db_size_bytes').then(({ data }) => { if (data) setDbSizeMb(Math.round(Number(data) / 1048576)); }); } }, [isOwner]);
-  useEffect(() => { if (isOwner) loadSecretStatus(); }, [isOwner]);
+  useEffect(() => { if (isOwner) { loadSecretStatus(); loadDriveStatus(); } }, [isOwner]);
 
   if (isAuthLoading) {
     return (
@@ -1964,6 +2008,32 @@ export default function Admin() {
               <LockedFeature msg="Chỉ Chủ sở hữu (Owner) hoặc Super Admin mới được quyền thay đổi cấu hình kết nối Nhanh.vn." />
             )}
           </div>
+
+
+          {/* SECTION: GOOGLE DRIVE VIDEO KHIẾU NẠI (chỉ Owner) */}
+          {isOwner && (
+            <div className="bg-white p-6 sm:p-8 rounded-2xl shadow-sm border border-slate-200/80">
+              <h2 className="text-xl font-bold text-slate-900 flex items-center gap-2 pb-4 mb-6 border-b border-slate-200"><Database size={20} className="text-emerald-600"/> Google Drive video khiếu nại</h2>
+              <div className={`mb-5 p-4 rounded-xl border flex items-center gap-3 text-sm font-bold shadow-sm ${driveStatus?.connected ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-amber-50 text-amber-800 border-amber-200'}`}>
+                {driveStatus?.connected ? <CheckCircle2 size={20} className="flex-shrink-0"/> : <AlertTriangle size={20} className="flex-shrink-0"/>}
+                <span>
+                  {driveStatus?.connected
+                    ? 'Đã kết nối Drive bằng quyền drive.file.'
+                    : 'Chưa có token Drive mới trong hệ thống; WMS vẫn đang dùng cấu hình dự phòng cũ.'}
+                  {driveStatus?.connectedAt && <span className="block text-xs font-medium opacity-80 mt-1">Kết nối lúc {new Date(driveStatus.connectedAt).toLocaleString('vi-VN')}{driveStatus.connectedBy ? ` bởi ${driveStatus.connectedBy}` : ''}</span>}
+                </span>
+              </div>
+              {driveMessage && <p className="text-sm font-medium text-slate-600 mb-5">{driveMessage}</p>}
+              <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+                <button type="button" onClick={handleConnectDrive} disabled={driveLoading} className="px-5 py-3 bg-emerald-600 text-white text-sm font-bold rounded-xl hover:bg-emerald-700 transition disabled:opacity-50 flex items-center justify-center gap-2">
+                  {driveLoading ? <Loader2 size={16} className="animate-spin"/> : <ExternalLink size={16}/>}
+                  {driveStatus?.connected ? 'Kết nối lại Google Drive' : 'Kết nối Google Drive'}
+                </button>
+                <p className="text-xs text-slate-500 leading-relaxed">Đăng nhập tài khoản Drive 5TB và đồng ý quyền tạo/sửa file do WMS tạo. Token được lưu ở máy chủ, không hiển thị trên web.</p>
+              </div>
+              {driveStatus?.redirectUri && <p className="text-xs text-slate-500 mt-4 leading-relaxed">Callback cần khai trong Google Cloud: <span className="font-mono break-all">{driveStatus.redirectUri}</span></p>}
+            </div>
+          )}
 
           {/* SECTION 2: GOOGLE SHEETS */}
           <div className="bg-white p-6 sm:p-8 rounded-2xl shadow-sm border border-slate-200/80">

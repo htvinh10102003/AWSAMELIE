@@ -2,6 +2,15 @@ import { serve } from "https://deno.land/std@0.168.0/http/server.ts"
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import { UserRefreshClient } from "npm:google-auth-library@9.0.0"
 import { deleteComplaintDriveAssets, DriveApiError, extractDriveFileId, normalizeReturnCarrierCode, resolveComplaintDriveFolder } from "./drive-folders.ts";
+import {
+  buildDriveAuthorizationUrl,
+  DRIVE_FILE_SCOPE,
+  exchangeDriveAuthorizationCode,
+  parseDriveOAuthState,
+  pkceChallenge,
+  randomOAuthToken,
+  verifyOrCreateDriveRoot,
+} from "./drive-oauth.ts";
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -402,6 +411,109 @@ export async function requirePermission(
 // === END SHARED AUTH ===
 
 
+
+const DRIVE_OAUTH_STATE_KEY = 'drive_oauth_pending_state';
+const DRIVE_REFRESH_TOKEN_KEY = 'gcp_refresh_token';
+const DRIVE_FOLDER_ID_KEY = 'drive_folder_id';
+const DRIVE_CONNECTED_AT_KEY = 'drive_connected_at';
+const DRIVE_CONNECTED_BY_KEY = 'drive_connected_by';
+const DRIVE_SCOPE_KEY = 'drive_oauth_scope';
+
+function driveRedirectUri(): string {
+  const supabaseUrl = String(Deno.env.get('SUPABASE_URL') || '').replace(/\/$/, '');
+  if (!supabaseUrl) throw new DriveApiError('Chưa cấu hình SUPABASE_URL cho callback Drive.', 500, 'missing_supabase_url');
+  return `${supabaseUrl}/functions/v1/get-upload-url`;
+}
+
+async function readSystemSecrets(supabaseAdmin: any, keys: string[]): Promise<Record<string, string>> {
+  const { data, error } = await supabaseAdmin.from('system_secrets').select('key,value').in('key', keys);
+  if (error) throw error;
+  return Object.fromEntries((data || []).map((row: any) => [row.key, String(row.value || '')]));
+}
+
+async function writeSystemSecrets(supabaseAdmin: any, values: Record<string, string>): Promise<void> {
+  const now = new Date().toISOString();
+  const rows = Object.entries(values).map(([key, value]) => ({ key, value, updated_at: now }));
+  const { error } = await supabaseAdmin.from('system_secrets').upsert(rows, { onConflict: 'key' });
+  if (error) throw error;
+}
+
+function driveCallbackHtml(ok: boolean, message: string): Response {
+  const adminUrl = `https://wms.vinhstudio.io.vn/admin?tab=configs&drive=${ok ? 'connected' : 'error'}`;
+  const safeMessage = message.replace(/[<>&"]/g, '');
+  return new Response(`<!doctype html><html lang="vi"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Kết nối Google Drive</title><body style="font-family:Arial,sans-serif;max-width:560px;margin:64px auto;padding:24px;color:#0f172a"><h1 style="font-size:24px">${ok ? 'Đã kết nối Google Drive' : 'Chưa kết nối được Google Drive'}</h1><p>${safeMessage}</p><p><a href="${adminUrl}">Quay lại Admin WMS</a></p><script>setTimeout(function(){location.href=${JSON.stringify(adminUrl)}},1800)</script></body></html>`, {
+    status: ok ? 200 : 400,
+    headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' },
+  });
+}
+
+async function handleDriveOAuthCallback(req: Request, supabaseAdmin: any): Promise<Response> {
+  const url = new URL(req.url);
+  const oauthError = url.searchParams.get('error');
+  const code = url.searchParams.get('code') || '';
+  const state = url.searchParams.get('state') || '';
+  try {
+    const secrets = await readSystemSecrets(supabaseAdmin, [DRIVE_OAUTH_STATE_KEY, DRIVE_FOLDER_ID_KEY]);
+    const pending = parseDriveOAuthState(secrets[DRIVE_OAUTH_STATE_KEY]);
+    if (!state || state !== pending.state) {
+      throw new DriveApiError('Phiên kết nối Google Drive không khớp, hãy bấm kết nối lại trong Admin.', 400, 'oauth_state_mismatch');
+    }
+    // State dung mot lan: xoa truoc khi doi code de callback bi gui lai
+    // khong the dung lai cung mot phien.
+    const { error: deleteStateError } = await supabaseAdmin.from('system_secrets').delete().eq('key', DRIVE_OAUTH_STATE_KEY);
+    if (deleteStateError) throw deleteStateError;
+    if (oauthError) throw new DriveApiError('Bạn chưa đồng ý quyền Google Drive cho WMS.', 400, 'oauth_denied');
+    if (!code) throw new DriveApiError('Google không trả mã kết nối Drive.', 400, 'missing_oauth_code');
+
+    const clientId = Deno.env.get('GCP_CLIENT_ID');
+    const clientSecret = Deno.env.get('GCP_CLIENT_SECRET');
+    if (!clientId || !clientSecret) throw new DriveApiError('Chưa cấu hình OAuth Google Drive trên Supabase.', 500, 'missing_gcp_oauth_config');
+
+    const exchanged = await exchangeDriveAuthorizationCode({
+      code,
+      clientId,
+      clientSecret,
+      redirectUri: driveRedirectUri(),
+      codeVerifier: pending.codeVerifier,
+    });
+    const currentRootFolderId = secrets[DRIVE_FOLDER_ID_KEY] || Deno.env.get('DRIVE_FOLDER_ID') || '';
+    const verifiedRoot = await verifyOrCreateDriveRoot({
+      accessToken: exchanged.accessToken,
+      currentRootFolderId,
+    });
+
+    // Chi thay token cu sau khi scope va thu muc goc da kiem chung xong.
+    await writeSystemSecrets(supabaseAdmin, {
+      [DRIVE_REFRESH_TOKEN_KEY]: exchanged.refreshToken,
+      [DRIVE_FOLDER_ID_KEY]: verifiedRoot.rootFolderId,
+      [DRIVE_CONNECTED_AT_KEY]: new Date().toISOString(),
+      [DRIVE_CONNECTED_BY_KEY]: pending.ownerEmail || pending.ownerId,
+      [DRIVE_SCOPE_KEY]: DRIVE_FILE_SCOPE,
+    });
+    try {
+      await supabaseAdmin.from('admin_action_logs').insert({
+        user_id: pending.ownerId,
+        user_email: pending.ownerEmail || null,
+        action: 'drive_oauth_reconnect',
+        target_type: 'google_drive',
+        details: {
+          scope: DRIVE_FILE_SCOPE,
+          created_root: verifiedRoot.createdRoot,
+          root_folder_name: verifiedRoot.rootFolderName,
+        },
+        result: 'success',
+      });
+    } catch (_logError) {
+      // Ket noi da luu xong; loi nhat ky khong lam hong ket qua.
+    }
+    return driveCallbackHtml(true, verifiedRoot.createdRoot
+      ? 'WMS đã tạo thư mục gốc mới do ứng dụng sở hữu và lưu quyền upload video.'
+      : 'WMS đã lưu quyền upload video vào thư mục Drive hiện tại.');
+  } catch (error: any) {
+    return driveCallbackHtml(false, error?.message || 'Google Drive chưa kết nối được, hãy thử lại trong Admin.');
+  }
+}
+
 serve(async (req) => {
   // Xử lý CORS
   if (req.method === 'OPTIONS') {
@@ -417,6 +529,16 @@ serve(async (req) => {
       Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '',
       { auth: { persistSession: false } },
     );
+    if (req.method === 'GET') {
+      const url = new URL(req.url);
+      if (url.searchParams.has('code') || url.searchParams.has('error') || url.searchParams.has('state')) {
+        return await handleDriveOAuthCallback(req, supabaseAdmin);
+      }
+      return new Response(JSON.stringify({ error: 'Method not allowed' }), {
+        status: 405,
+        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      });
+    }
     let requestBody: any = {};
     const requestText = await req.text();
     if (requestText.trim()) {
@@ -424,14 +546,71 @@ serve(async (req) => {
       catch { throw new DriveApiError("Dữ liệu yêu cầu không hợp lệ.", 400, "invalid_json"); }
     }
     const isDeleteComplaint = requestBody?.action === 'delete_complaint';
+    const isDriveOwnerAction = ['drive_status', 'drive_connect_start'].includes(requestBody?.action);
 
     // Upload: quyền complaints.video_upload. Xóa khiếu nại: chỉ Admin trở
-    // lên như nút xóa trên giao diện; Edge kiểm tra lại, không tin frontend.
-    const gate = isDeleteComplaint
-      ? await requireRole(req, supabaseAdmin, ROLE_ADMIN, ROLE_SUPER_ADMIN, ROLE_MANAGER)
-      : await requirePermission(req, supabaseAdmin, 'complaints.video_upload');
+    // lên như nút xóa trên giao diện; kết nối Drive chỉ Owner. Edge kiểm
+    // tra lại, không tin frontend.
+    const gate = isDriveOwnerAction
+      ? await requireRole(req, supabaseAdmin)
+      : isDeleteComplaint
+        ? await requireRole(req, supabaseAdmin, ROLE_ADMIN, ROLE_SUPER_ADMIN, ROLE_MANAGER)
+        : await requirePermission(req, supabaseAdmin, 'complaints.video_upload');
     if (gate instanceof Response) return withCors(gate);
     const actor = gate;
+
+
+    if (requestBody?.action === 'drive_status') {
+      const stored = await readSystemSecrets(supabaseAdmin, [
+        DRIVE_REFRESH_TOKEN_KEY,
+        DRIVE_FOLDER_ID_KEY,
+        DRIVE_CONNECTED_AT_KEY,
+        DRIVE_CONNECTED_BY_KEY,
+        DRIVE_SCOPE_KEY,
+      ]);
+      return new Response(JSON.stringify({
+        ok: true,
+        connected: Boolean(stored[DRIVE_REFRESH_TOKEN_KEY]),
+        usingStoredToken: Boolean(stored[DRIVE_REFRESH_TOKEN_KEY]),
+        hasEnvFallback: Boolean(Deno.env.get('GCP_REFRESH_TOKEN')),
+        rootConfigured: Boolean(stored[DRIVE_FOLDER_ID_KEY] || Deno.env.get('DRIVE_FOLDER_ID')),
+        connectedAt: stored[DRIVE_CONNECTED_AT_KEY] || null,
+        connectedBy: stored[DRIVE_CONNECTED_BY_KEY] || null,
+        scope: stored[DRIVE_SCOPE_KEY] || null,
+        redirectUri: driveRedirectUri(),
+      }), { headers: { ...corsHeaders, 'Content-Type': 'application/json' }, status: 200 });
+    }
+
+    if (requestBody?.action === 'drive_connect_start') {
+      const clientId = Deno.env.get('GCP_CLIENT_ID');
+      const clientSecret = Deno.env.get('GCP_CLIENT_SECRET');
+      if (!clientId || !clientSecret) {
+        throw new DriveApiError('Chưa cấu hình OAuth Google Drive trên Supabase.', 500, 'missing_gcp_oauth_config');
+      }
+      const state = randomOAuthToken(32);
+      const codeVerifier = randomOAuthToken(64);
+      const now = new Date();
+      await writeSystemSecrets(supabaseAdmin, {
+        [DRIVE_OAUTH_STATE_KEY]: JSON.stringify({
+          state,
+          codeVerifier,
+          ownerId: actor.id,
+          ownerEmail: actor.email || '',
+          createdAt: now.toISOString(),
+          expiresAt: new Date(now.getTime() + 10 * 60 * 1000).toISOString(),
+        }),
+      });
+      const authUrl = buildDriveAuthorizationUrl({
+        clientId,
+        redirectUri: driveRedirectUri(),
+        state,
+        codeChallenge: await pkceChallenge(codeVerifier),
+      });
+      return new Response(JSON.stringify({ ok: true, authUrl, redirectUri: driveRedirectUri() }), {
+        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+        status: 200,
+      });
+    }
 
     // Frontend gửi mã vận đơn trả để Edge tìm/tạo đúng thư mục
     // <ngày DD.MM.YYYY>/<mã vận đơn trả> trước khi trả token upload.
@@ -439,12 +618,14 @@ serve(async (req) => {
       ? null
       : normalizeReturnCarrierCode(requestBody?.returnCarrierCode);
 
-    // Lấy thông tin từ Supabase Secrets (GCP_REFRESH_TOKEN đã đọc từ
-    // env từ trước — Batch 3 xác nhận, không đổi).
+    // Token/folder ket noi lai luu trong system_secrets (RLS chi Owner,
+    // Edge doc bang service role). Env cu chi la du phong truoc khi
+    // ket noi lai; token moi da kiem chung se duoc uu tien ngay.
+    const storedDrive = await readSystemSecrets(supabaseAdmin, [DRIVE_REFRESH_TOKEN_KEY, DRIVE_FOLDER_ID_KEY]);
     const clientId = Deno.env.get('GCP_CLIENT_ID')
     const clientSecret = Deno.env.get('GCP_CLIENT_SECRET')
-    const refreshToken = Deno.env.get('GCP_REFRESH_TOKEN')
-    const folderId = Deno.env.get('DRIVE_FOLDER_ID')
+    const refreshToken = storedDrive[DRIVE_REFRESH_TOKEN_KEY] || Deno.env.get('GCP_REFRESH_TOKEN')
+    const folderId = storedDrive[DRIVE_FOLDER_ID_KEY] || Deno.env.get('DRIVE_FOLDER_ID')
 
     if (!clientId || !clientSecret || !refreshToken || !folderId) {
        throw new Error("Chưa cấu hình đủ biến môi trường OAuth trên Supabase")
