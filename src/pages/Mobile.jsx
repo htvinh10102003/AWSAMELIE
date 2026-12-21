@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Navigate, useNavigate } from 'react-router-dom';
-import { Printer, AlertTriangle, MapPin, Search, ScanLine, Settings, ClipboardList, RefreshCw, Package, PackageCheck, Pencil, X, LogOut, Lock, FileSpreadsheet, User, Clock, Check, ShieldCheck, ScrollText, Wifi, LayoutGrid, Link2, Bot, Users, Send, CalendarClock, ChevronRight, ArrowLeft, UploadCloud } from 'lucide-react';
+import { Printer, AlertTriangle, MapPin, Search, ScanLine, Settings, ClipboardList, RefreshCw, Package, PackageCheck, Pencil, X, LogOut, Lock, FileSpreadsheet, User, Clock, Check, ShieldCheck, ScrollText, Wifi, LayoutGrid, Link2, Bot, Users, Send, ChevronRight, ArrowLeft, UploadCloud } from 'lucide-react';
 import { readBarcodesFromImageData, setZXingModuleOverrides } from 'zxing-wasm/reader';
 import zxingReaderWasmUrl from 'zxing-wasm/reader/zxing_reader.wasm?url';
 import { supabase, SUPABASE_URL, SUPABASE_ANON_KEY } from '../lib/supabase';
@@ -328,14 +328,14 @@ export default function Mobile() {
     const visibleTabs = TABS.filter((t) => !t.perm || hasPermission(user, t.perm));
     const activeTab = visibleTabs.some((t) => t.id === tab) ? tab : (visibleTabs[0]?.id || 'settings');
     const canEditLocation = hasPermission(user, 'config.edit');
-    const BOT_PERMS = ['bot.connect','bot.ai_config','bot.reminders']; // mobile chi thao tac nhanh, viec nang de may tinh
+    const BOT_PERMS = ['bot.connect','bot.ai_config']; // mobile chi thao tac nhanh, viec nang de may tinh
     const canViewBot = isOwner || hasPermission(user, 'admin.zalo_bot') || BOT_PERMS.some((x) => hasPermission(user, x));
     const botCfg = botStatus?.settings || null;
     const settingsGroups = [
         { id: 'overview', label: 'Tổng quan', desc: 'Trạng thái hệ thống', icon: LayoutGrid, show: true },
         { id: 'connect', label: 'Kết nối & Dữ liệu', desc: 'Sheet, cấu hình, đồng bộ', icon: Link2, show: hasPermission(user, 'sheets.scan') },
         { id: 'ops', label: 'Vận hành đơn', desc: 'Đơn, in, kho', icon: PackageCheck, show: hasPermission(user, 'sync.trigger') || hasPermission(user, 'returns.sync') },
-        { id: 'bots', label: 'Bot & Tự động hoá', desc: 'Zalo, AI, nhắc việc', icon: Bot, show: canViewBot },
+        { id: 'bots', label: 'Bot & Tự động hoá', desc: 'Zalo, AI', icon: Bot, show: canViewBot },
         { id: 'users', label: 'Người dùng & Phân quyền', desc: 'Tài khoản, quyền của tôi', icon: Users, show: true },
         { id: 'monitor', label: 'Giám sát & Bảo trì', desc: 'Kết nối, nhật ký, bảo trì', icon: ShieldCheck, show: true },
     ].filter((g) => g.show);
@@ -343,7 +343,6 @@ export default function Mobile() {
     const botSubs = [
         { id: 'connect', label: 'Kết nối', show: isOwner || hasPermission(user, 'admin.zalo_bot') || hasPermission(user, 'bot.connect') },
         { id: 'ai', label: 'Trợ lý AI', show: isOwner || hasPermission(user, 'admin.zalo_bot') || hasPermission(user, 'bot.ai_config') },
-        { id: 'reports', label: 'Nhắc việc', show: isOwner || hasPermission(user, 'admin.zalo_bot') || hasPermission(user, 'bot.reminders') },
     ].filter((x) => x.show);
     const activeBotSub = botSubs.some((x) => x.id === botSub) ? botSub : (botSubs[0]?.id || 'connect');
 
@@ -1005,11 +1004,6 @@ export default function Mobile() {
         finally { setBotBusy(false); }
     };
     const saveBotPatch = (patch, okMsg) => botCall({ action: 'save_bot_settings', settings: patch }, okMsg || 'Đã lưu cài đặt bot.');
-    const toggleBotUserList = (field, id) => {
-        const cur = (botCfg?.[field] || []).map(String);
-        const next = cur.includes(String(id)) ? cur.filter((x) => x !== String(id)) : [...cur, String(id)];
-        saveBotPatch({ [field]: next });
-    };
 
     const handleChangePassword = async (e) => {
         e.preventDefault();
@@ -1525,7 +1519,7 @@ export default function Mobile() {
                         )}
 
                         {activeSettingsGroup === 'bots' && canViewBot && (
-                            <Section icon={Bot} title="Bot & Tự động hoá" desc="Thao tác nhanh: bật/tắt bot, AI, gửi thử, đổi nhóm, nhắc việc. Dán mã bot/khóa AI, nguồn dữ liệu và lịch báo cáo làm trên máy tính">
+                            <Section icon={Bot} title="Bot & Tự động hoá" desc="Thao tác nhanh: bật/tắt bot, AI, gửi thử, đổi nhóm. Dán mã bot/khóa AI, nguồn dữ liệu và lịch báo cáo làm trên máy tính">
                                 <div className="flex gap-1.5 overflow-x-auto pb-1 -mx-1 px-1">
                                     {botSubs.map(({ id, label }) => (
                                         <button key={id} onClick={() => setBotSub(id)} className={`px-3 py-2 rounded-xl text-[13px] font-bold whitespace-nowrap border ${activeBotSub === id ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-600 border-slate-200'}`}>{label}</button>
@@ -1568,26 +1562,6 @@ export default function Mobile() {
                                                     <Toggle checked={!!botCfg?.aiEnabled} onChange={(c) => !botBusy && saveBotPatch({ aiEnabled: c }, c ? 'Đã bật trợ lý AI.' : 'Đã tắt trợ lý AI.')} />
                                                 </div>
                                             </>
-                                        )}
-                                    </div>
-                                )}
-
-                                {botStatus && activeBotSub === 'reports' && (
-                                    <div className="space-y-3">
-                                        {hasPermission(user, 'bot.reminders') && (
-                                            <div>
-                                                <div className="text-sm font-bold text-slate-900 mb-1 flex items-center gap-1.5"><CalendarClock size={15} /> Người được nhắc riêng</div>
-                                                <div className="text-xs text-slate-500 mb-2">Tick người được bot nhắn riêng nhắc việc khi được tag kèm bot trong nhóm.</div>
-                                                {(botStatus.users || []).length === 0 && <div className="text-sm text-slate-500">Chưa có ai tương tác với bot.</div>}
-                                                <div className="space-y-1.5 max-h-72 overflow-y-auto">
-                                                    {(botStatus.users || []).map((u) => (
-                                                        <label key={u.id} className="flex items-center gap-2.5 border border-slate-100 rounded-xl px-3 py-2.5 text-sm font-medium text-slate-800">
-                                                            <input type="checkbox" disabled={botBusy} checked={(botCfg?.reminderUsers || []).map(String).includes(String(u.id))} onChange={() => toggleBotUserList('reminderUsers', u.id)} className="w-4 h-4 shrink-0" />
-                                                            <span className="break-all">{u.name}</span>
-                                                        </label>
-                                                    ))}
-                                                </div>
-                                            </div>
                                         )}
                                     </div>
                                 )}

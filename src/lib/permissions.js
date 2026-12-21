@@ -223,7 +223,6 @@ export const PERMISSIONS = [
   { id: 'bot.permissions', group: 'Tác vụ', label: 'Quyền & thành viên bot Zalo' },
   { id: 'bot.data_sources', group: 'Tác vụ', label: 'Nguồn dữ liệu bot Zalo (Google Sheet)' },
   { id: 'bot.reports', group: 'Tác vụ', label: 'Báo cáo tự động bot Zalo' },
-  { id: 'bot.reminders', group: 'Tác vụ', label: 'Nhắc việc bot Zalo' },
   { id: 'bot.telegram', group: 'Tác vụ', label: 'Bot Telegram (bật / tắt)' },
   { id: 'settings.restock_report', group: 'Tác vụ', label: 'Cài đặt báo cáo hàng về / đặt hàng' },
   { id: 'settings.netpost', group: 'Tác vụ', label: 'Cài đặt Netpost' },
@@ -293,7 +292,7 @@ const OWNER_ONLY_IDS = ['owner.change_owner', 'owner.grant_owner_manager', 'owne
 // trong goi manager); admin.zalo_bot tu nay chi la quyen XEM. admin.webhook_view
 // cung khong mac dinh — migration 20261219_admin_permissions_v2.sql cap le cho
 // nguoi dang co admin.action_logs.
-const PER_ACCOUNT_ONLY_IDS = ['page.print_orders.bao_cao_dac_biet', 'orders.create', 'admin.db_cleanup', 'orders.print_sort_product', 'orders.print_insert_location', 'products.view_cost', 'admin.zalo_bot', 'admin.maintenance_recovery', 'bot.connect', 'bot.reset_owner', 'bot.ai_config', 'bot.ai_keys', 'bot.permissions', 'bot.data_sources', 'bot.reports', 'bot.reminders', 'bot.telegram', 'admin.webhook_view'];
+const PER_ACCOUNT_ONLY_IDS = ['page.print_orders.bao_cao_dac_biet', 'orders.create', 'admin.db_cleanup', 'orders.print_sort_product', 'orders.print_insert_location', 'products.view_cost', 'admin.zalo_bot', 'admin.maintenance_recovery', 'bot.connect', 'bot.reset_owner', 'bot.ai_config', 'bot.ai_keys', 'bot.permissions', 'bot.data_sources', 'bot.reports', 'bot.telegram', 'admin.webhook_view'];
 
 const ALL_PERMISSION_IDS = PERMISSIONS.map((p) => p.id);
 

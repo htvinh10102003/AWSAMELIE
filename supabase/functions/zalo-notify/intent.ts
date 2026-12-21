@@ -2,9 +2,9 @@
 //
 // Vietnamese without diacritics makes "ảnh" (photo) and "anh" (pronoun)
 // identical, and "nhận" (receive) and "nhắn" (message) identical. A loose
-// anh+nhan match therefore hijacked private-reminder assignments such as
-// "nhắc ... nhắn riêng cho anh" into the missing-image branch before the
-// reminder handler could run. Keep image intent phrase-based instead.
+// anh+nhan match therefore hijacked ordinary tagged messages such as
+// "nhắc ... nhắn riêng cho anh" into the missing-image branch. Keep image
+// intent phrase-based instead.
 
 const normalize = (text: string) =>
   ` ${String(text || "")

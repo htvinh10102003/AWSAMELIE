@@ -1721,7 +1721,7 @@ export default function Admin() {
       {/* ============================================================== */}
       {activeTab === 'overview' && (
         <div className="grid sm:grid-cols-2 xl:grid-cols-3 gap-4">
-          {[['Kết nối & Dữ liệu','Cấu hình chung, đồng bộ Nhanh, database','configs'],['Bot & Tự động hoá','Bot Zalo, trợ lý AI, lịch báo cáo, nhắc việc','bots'],['Người dùng & Phân quyền','Tài khoản, vai trò, quyền lẻ','users_management'],['Giám sát & Bảo trì','Webhook, nhật ký thao tác, bảo trì','webhook'],['Thông báo & Giao diện','Banner thông báo, giao diện lễ','notifications'],['Cá nhân','Hồ sơ và mật khẩu của bạn','profile']].map(([t,d,tab])=>(
+          {[['Kết nối & Dữ liệu','Cấu hình chung, đồng bộ Nhanh, database','configs'],['Bot & Tự động hoá','Bot Zalo, trợ lý AI, lịch báo cáo','bots'],['Người dùng & Phân quyền','Tài khoản, vai trò, quyền lẻ','users_management'],['Giám sát & Bảo trì','Webhook, nhật ký thao tác, bảo trì','webhook'],['Thông báo & Giao diện','Banner thông báo, giao diện lễ','notifications'],['Cá nhân','Hồ sơ và mật khẩu của bạn','profile']].map(([t,d,tab])=>(
             <button key={tab} onClick={()=>{setActiveTab(tab); if(tab==='bots') loadZaloStatus();}} className="text-left bg-white p-5 rounded-2xl border border-slate-200 shadow-sm hover:border-slate-400 transition-all">
               <span className="block font-bold text-slate-900">{t}</span><span className="block text-sm text-slate-500 mt-1">{d}</span>
               {tab==='bots' && dbSizeMb!==null && <span className="block text-xs font-bold mt-2 text-slate-600">Database: {dbSizeMb}MB/500MB</span>}
@@ -2672,13 +2672,13 @@ export default function Admin() {
       {/* TAB: QUẢN LÝ TÀI KHOẢN (USERS) */}
       {/* ============================================================== */}
 
-      {activeTab === 'bots' && (isOwner || hasPermission(permUser, 'admin.zalo_bot') || ['bot.connect','bot.ai_config','bot.permissions','bot.data_sources','bot.reports','bot.reminders','bot.telegram'].some(x=>hasPermission(permUser,x))) && (
+      {activeTab === 'bots' && (isOwner || hasPermission(permUser, 'admin.zalo_bot') || ['bot.connect','bot.ai_config','bot.permissions','bot.data_sources','bot.reports','bot.telegram'].some(x=>hasPermission(permUser,x))) && (
         <div className="flex gap-1.5 overflow-x-auto pb-1 -mb-2">
-          {[['connect','Kết nối'],['ai','Trợ lý AI'],['members','Thành viên & Quyền bot'],['data','Nguồn dữ liệu'],['reports','Lịch báo cáo & Nhắc việc'],['telegram','Telegram']].map(([sub,label])=>(
+          {[['connect','Kết nối'],['ai','Trợ lý AI'],['members','Thành viên & Quyền bot'],['data','Nguồn dữ liệu'],['reports','Lịch báo cáo & Lịch lệnh'],['telegram','Telegram']].map(([sub,label])=>(
             <button key={sub} onClick={()=>setBotSub(sub)} className={`px-3.5 py-2 rounded-xl text-[13px] font-bold whitespace-nowrap border ${botSub===sub?'bg-slate-900 text-white border-slate-900':'bg-white text-slate-600 border-slate-200 hover:border-slate-400'}`}>{label}</button>))}
         </div>
       )}
-      {activeTab === 'bots' && (isOwner || hasPermission(permUser, 'admin.zalo_bot') || ['bot.connect','bot.ai_config','bot.permissions','bot.data_sources','bot.reports','bot.reminders','bot.telegram'].some(x=>hasPermission(permUser,x))) && (
+      {activeTab === 'bots' && (isOwner || hasPermission(permUser, 'admin.zalo_bot') || ['bot.connect','bot.ai_config','bot.permissions','bot.data_sources','bot.reports','bot.telegram'].some(x=>hasPermission(permUser,x))) && (
         <div>
 {(isOwner || hasPermission(permUser, 'admin.zalo_bot')) && (<div className="bg-white p-6 sm:p-8 rounded-2xl shadow-sm border-2 border-slate-200">
                 <div id="bot-connect" className="text-sm font-bold text-slate-900 mb-1 scroll-mt-40">Bot Zalo</div>
@@ -2900,22 +2900,6 @@ export default function Admin() {
                   </div>
                 </div>
 </div>)}
-          <div className="bg-white p-6 sm:p-8 rounded-2xl shadow-sm border-2 border-slate-200 mt-6">
-                  <div>
-                    <div className="text-sm font-bold text-slate-700 mb-2">Người được nhắc riêng:</div>
-                    <p className="text-xs text-slate-500 mb-2">Tick người được nhận nhắc việc riêng. Trong nhóm, tag bot kèm tag người này và nội dung việc, bot sẽ lên lịch nhắn riêng (giờ ghi trong tin, không ghi thì 08:45 sáng), nhắc lại mỗi sáng đến khi người đó nhắn bot xong kèm mã việc. Người chưa tick sẽ được bot báo rõ là chưa được thêm vào danh sách nhắc việc.</p>
-                    {(zaloStatus?.users || []).length === 0 ? <p className="text-xs text-slate-500">Chưa có ai tương tác với bot.</p> : (
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-                        {(zaloStatus.users).map((u) => (
-                          <label key={'remind-' + u.id} className="flex items-center gap-2 text-sm font-medium text-slate-700 bg-white border border-slate-200 rounded-lg px-3 py-2 cursor-pointer">
-                            <input type="checkbox" className="accent-emerald-600" checked={(botCfg?.reminderUsers || []).includes(u.id)} onChange={(e) => { const cur = botCfg?.reminderUsers || []; saveBotCfg({ reminderUsers: e.target.checked ? [...cur, u.id] : cur.filter((x) => x !== u.id) }); }} />
-                            <span className="flex-1">{u.name || '(chưa có tên)'} <span className="text-xs text-slate-400">ID {u.id}</span></span>
-                          </label>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-          </div>
           <div id="bot-reports" className="scroll-mt-40"><ScheduledCommands /><ReportSettings /></div>
           <div className="bg-white p-6 sm:p-8 rounded-2xl shadow-sm border-2 border-slate-200 mt-6">
             <div id="bot-telegram" className="text-sm font-bold text-slate-900 mb-1 scroll-mt-40">Bot Telegram</div>

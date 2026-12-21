@@ -159,7 +159,6 @@ export const PERMISSIONS: PermissionEntry[] = [
   { id: 'bot.permissions', group: 'Tác vụ', label: 'Quyền & thành viên bot Zalo' },
   { id: 'bot.data_sources', group: 'Tác vụ', label: 'Nguồn dữ liệu bot Zalo (Google Sheet)' },
   { id: 'bot.reports', group: 'Tác vụ', label: 'Báo cáo tự động bot Zalo' },
-  { id: 'bot.reminders', group: 'Tác vụ', label: 'Nhắc việc bot Zalo' },
   { id: 'bot.telegram', group: 'Tác vụ', label: 'Bot Telegram (bật / tắt)' },
   { id: 'settings.restock_report', group: 'Tác vụ', label: 'Cài đặt báo cáo hàng về / đặt hàng' },
   { id: 'settings.netpost', group: 'Tác vụ', label: 'Cài đặt Netpost' },
@@ -213,7 +212,7 @@ const OWNER_ONLY_IDS: string[] = ['owner.change_owner', 'owner.grant_owner_manag
 
 // Quyền chỉ cấp lẻ theo từng tài khoản (Owner tick trong màn Phân quyền),
 // KHÔNG nằm trong gói mặc định của bất kỳ vai trò nào (kể cả Manager).
-const PER_ACCOUNT_ONLY_IDS: string[] = ['page.print_orders.bao_cao_dac_biet', 'orders.create', 'admin.db_cleanup', 'orders.print_sort_product', 'orders.print_insert_location', 'products.view_cost', 'admin.zalo_bot', 'admin.maintenance_recovery', 'bot.connect', 'bot.reset_owner', 'bot.ai_config', 'bot.ai_keys', 'bot.permissions', 'bot.data_sources', 'bot.reports', 'bot.reminders', 'bot.telegram', 'admin.webhook_view'];
+const PER_ACCOUNT_ONLY_IDS: string[] = ['page.print_orders.bao_cao_dac_biet', 'orders.create', 'admin.db_cleanup', 'orders.print_sort_product', 'orders.print_insert_location', 'products.view_cost', 'admin.zalo_bot', 'admin.maintenance_recovery', 'bot.connect', 'bot.reset_owner', 'bot.ai_config', 'bot.ai_keys', 'bot.permissions', 'bot.data_sources', 'bot.reports', 'bot.telegram', 'admin.webhook_view'];
 
 const ALL_PERMISSION_IDS: string[] = PERMISSIONS.map((p) => p.id);
 
@@ -566,13 +565,12 @@ const BOT_DEFAULTS = { enabled:true, aiEnabled:true, modelOrder:["gemini","groq"
 {"id":"thieu-hang","k":"thiếu hàng,thieuhang,hàng chưa về,chờ hàng,giục hàng,lịch hàng về,ngày dự kiến,khi nào về,dự kiến trả hàng","q":"Hàng nào thiếu lâu, mã này khi nào về?","a":"thieuhang: SP đơn >15 ngày vẫn thiếu, top20. Mã hàng về: checkhang/MCP tra sheet Data gồm đặt/đã giao/còn lại, ngày đặt, PO, Dự kiến trả hàng. Ô dự kiến trống=chưa điền; chỉ nói thiếu cột khi header thật không có.","on":true},
 {"id":"hoan","k":"đơn hoàn,hoàn hàng,trả hàng,hoàn về,chưa hoàn","q":"Đơn này hoàn chưa, bao nhiêu đơn hoàn?","a":"Tra DB trạng thái: 71 đang hoàn, 72 đã hoàn kho, 74 xác nhận hoàn; 61 giao thất bại chưa chắc đã hoàn. Nêu mã/trạng thái/ngày cập nhật, không kết luận từ sheet hay COD.","on":true},
 {"id":"dia-chi-cod","k":"sửa địa chỉ,đổi địa chỉ,sửa cod,thu cod,giao lại,số điện thoại khách","q":"Sửa địa chỉ/COD/giao lại đơn này","a":"Bot không sửa được trên ĐVVC, không hứa/nhận đã sửa, không tự nhắn khách/ĐVVC. Báo rõ cần Vinh xử lý trên hãng và xin mã đơn + nội dung cần sửa nếu thiếu.","on":true},
-{"id":"nhac-viec","k":"nhắc việc,nhắc riêng,giao việc,huynhac,xong việc,mã việc","q":"Tag người + bot giao việc, báo xong/hủy nhắc","a":"Chỉ người trong danh sách nhắc riêng mới lên lịch; có giờ dùng giờ đó, không thì 08:45 sáng kế tiếp, nhắc lại mỗi sáng. Xong: nhắn riêng bot xong <mã việc>; hủy: huynhac <mã> (người giao/chủ bot).","on":true},
 {"id":"sheet-db","k":"sheet,database,db,kcs,data theo dõi,không thấy trong sheet","q":"Tra sheet hay database, sheet không có thông tin?","a":"Đơn/trạng thái/tồn/doanh số/BBBG tra DB trước. Hàng đặt-về và KCS tra sheet liên kết theo mô tả/tab. Sheet không có không kết luận đơn không tồn tại; thử sheet khác rồi DB.","on":true},
 {"id":"ma-ngan","k":"mã ngắn,token mã,tên sản phẩm,mã hàng","q":"Hỏi mã ngắn 3 số trong tên sản phẩm","a":"Mã ngắn là token trong tên SP, khớp nguyên token (831≠8311), tìm theo tên không theo ID/mã vạch. Nhiều SP cùng token: liệt kê để chọn, không đoán; thông tin sheet không phải ngày về chắc chắn.","on":true},
 {"id":"dong-goi-hom-nay","k":"đóng gói hôm nay,packed,tổng kết,chưa đóng gói,trả về kho,so luong don da dong,da in bao nhieu,dong bao nhieu,da dong bao nhieu,chua dong bao nhieu","q":"Hôm nay đóng gói bao nhiêu, đơn nào cần trả về?","a":"Bắt buộc tool summary_today cho mọi câu số đã in/đã đóng/chưa đóng/hủy hôm nay kể cả không dấu, cấm tự SQL. Admin packed_at=giờ in; Admin tính in hôm nay + trạng thái 40/43/59/60/61/71/72/74, sàn theo packed_at hôm nay. Cần trả về=chưa đóng gói hôm nay kho phải trả, không phải đơn hoàn khách.","on":true},
-{"id":"don-cu-gioi-han","k":"đơn cũ,3 tháng,thông tin khách,note đơn,tag người,ghi chú","q":"Tra khách đơn cũ, ghi chú/tag giúp","a":"Đơn >3 tháng raw đã xóa nhưng còn cột gọn tên/SĐT/địa chỉ/COD/tổng + order_value/BBBG; thiếu thì nói rõ đã xóa. AI chỉ đọc, không ghi note/nhắn/tag thay người (trừ nhắc việc đúng luồng).","on":true}
+{"id":"don-cu-gioi-han","k":"đơn cũ,3 tháng,thông tin khách,note đơn,tag người,ghi chú","q":"Tra khách đơn cũ, ghi chú/tag giúp","a":"Đơn >3 tháng raw đã xóa nhưng còn cột gọn tên/SĐT/địa chỉ/COD/tổng + order_value/BBBG; thiếu thì nói rõ đã xóa. AI chỉ đọc, không ghi note/nhắn/tag thay người .","on":true}
 ], xungHo:{} as Record<string,string>, fixedNames:{} as Record<string,string>, sheets:[{ name:"Data theo dõi hàng", url:"https://docs.google.com/spreadsheets/d/1qbCQQHRuxOCMYCH1mDbyfCTo9WmJpkeSpyIaMNFZBD0/edit#gid=0", description:"Theo dõi hàng đặt/đã giao/còn lại theo mã sản phẩm, có ngày đặt, PO và cột Dự kiến trả hàng; tra cứu khi hỏi mã hàng về bao nhiêu, còn thiếu bao nhiêu, lịch hàng về/ngày dự kiến khi nào" }] };
-async function getBotSettings(sb:any){ try{ const raw=await getSecret(sb,"zalo_bot_settings"); const st={...BOT_DEFAULTS, ...(raw?JSON.parse(raw):{})}; const mo=(Array.isArray(st.modelOrder)?st.modelOrder:[]).filter((m:string)=>["gemini","groq","deepseek"].includes(m)); st.modelOrder=mo.length?[...new Set([...mo,...BOT_DEFAULTS.modelOrder])]:[...BOT_DEFAULTS.modelOrder]; if(!st.fixedNames||typeof st.fixedNames!=="object")st.fixedNames={}; if(!Array.isArray(st.reminderUsers))st.reminderUsers=[]; st.reminderUsers=st.reminderUsers.map(String); if(!Array.isArray(st.caseMemory))st.caseMemory=BOT_DEFAULTS.caseMemory;
+async function getBotSettings(sb:any){ try{ const raw=await getSecret(sb,"zalo_bot_settings"); const st={...BOT_DEFAULTS, ...(raw?JSON.parse(raw):{})}; const mo=(Array.isArray(st.modelOrder)?st.modelOrder:[]).filter((m:string)=>["gemini","groq","deepseek"].includes(m)); st.modelOrder=mo.length?[...new Set([...mo,...BOT_DEFAULTS.modelOrder])]:[...BOT_DEFAULTS.modelOrder]; if(!st.fixedNames||typeof st.fixedNames!=="object")st.fixedNames={}; if(!Array.isArray(st.reminderUsers))st.reminderUsers=[]; st.reminderUsers=st.reminderUsers.map(String); if(!Array.isArray(st.caseMemory))st.caseMemory=BOT_DEFAULTS.caseMemory; st.caseMemory=st.caseMemory.filter((c:any)=>c?.id!=="nhac-viec").map((c:any)=>c?.id==="don-cu-gioi-han"?{...c,a:String(c.a||"").replace(" (trừ nhắc việc đúng luồng)","")}:c);
     if(Array.isArray(st.sheets))st.sheets=st.sheets.map((x:any)=>{ const known=String(x?.url||"").includes("1qbCQQHRuxOCMYCH1mDbyfCTo9WmJpkeSpyIaMNFZBD0")||String(x?.name||"").toLowerCase().includes("data theo dõi hàng"); if(known&&!/dự kiến/i.test(String(x?.description||"")))return {...x,description:`${String(x?.description||"Theo dõi hàng đặt/đã giao/còn lại theo mã sản phẩm").trim()}; có ngày đặt, PO và cột Dự kiến trả hàng, dùng khi hỏi lịch hàng về/ngày dự kiến`}; return x; });
     st.caseMemory=st.caseMemory.map((c:any)=>{ if(c?.id==="dong-goi-hom-nay"){ const k=String(c.k||""); const a=String(c.a||""); return {...c,k:/so luong don da dong/i.test(k)?k:`${k}${k?",":""}so luong don da dong,da in bao nhieu,dong bao nhieu,da dong bao nhieu,chua dong bao nhieu`,a:/summary_today/i.test(a)?a:`Bắt buộc tool summary_today cho mọi câu số đã in/đã đóng/chưa đóng/hủy hôm nay kể cả không dấu, cấm tự SQL. ${a}`}; } if(c?.id==="huy-in"&&/Chỉ chủ\/người được cấp quyền/.test(String(c.a||"")))return {...c,a:"Ai cũng yêu cầu hủy/in/sửa/gửi đơn được. Bot xem trước và tạo yêu cầu chờ 5 phút; chỉ chủ bot/người được cấp quyền xác nhận tự nhiên mới thực hiện, không xác nhận thì không làm. In mặc định gửi tại bưu cục. Không báo thành công giả."}; if(c?.id!=="thieu-hang")return c; const k=String(c.k||""); const a=String(c.a||""); return {...c,k:/lịch hàng về/i.test(k)?k:`${k}${k?",":""}lịch hàng về,ngày dự kiến,khi nào về,dự kiến trả hàng`,a:/dự kiến/i.test(a)?a:`${a} Dự kiến trống=chưa điền, không phải thiếu cột.`}; });
     return st; }catch{ return {...BOT_DEFAULTS}; } }
@@ -705,8 +703,6 @@ function isHardCommandZalo(ps) {
       return args.length === 1 && codeOk(args[0]);
     case "huy":
       return args.length === 0 || (args.length === 1 && codeOk(args[0]));
-    case "huynhac":
-      return args.length >= 1 && args.length <= 5 && args.every((t) => /^NV\d+$/i.test(t));
     case "help": case "thieuhang": case "toilachu": case "xacnhan": case "lichsu":
       return args.length === 0;
     case "inshopee": case "intiktok":
@@ -1959,41 +1955,6 @@ async function sendChunked(token:string,chatId:string,text:string){
   return chunks.length;
 }
 
-// --- Nhac viec rieng (19/12/2026) ---
-function vnWallToUtc(y:number,mo:number,d:number,h:number,mi:number){ return new Date(Date.UTC(y,mo-1,d,h,mi)-7*3600000); }
-function fmtVn(dt:Date){ const v=new Date(dt.getTime()+7*3600000); return `${String(v.getUTCDate()).padStart(2,"0")}/${String(v.getUTCMonth()+1).padStart(2,"0")}/${v.getUTCFullYear()} ${String(v.getUTCHours()).padStart(2,"0")}:${String(v.getUTCMinutes()).padStart(2,"0")}`; }
-function next0845(now=new Date()){ const v=new Date(now.getTime()+7*3600000); let t=vnWallToUtc(v.getUTCFullYear(),v.getUTCMonth()+1,v.getUTCDate(),8,45); if(t.getTime()<=now.getTime()) t=new Date(t.getTime()+86400000); return t; }
-function parseReminderTime(text:string, now=new Date()){
-  // Bo link va @ten truoc khi doc gio: link Sheets chua so/ngay, ten nguoi
-  // (vd @Mai) khong duoc hieu thanh "mai" = ngay mai.
-  const cleaned=String(text||"").replace(/https?:\/\/[^\s]+/gi," ").replace(/@Bot WMS Announcement/gi," ").replace(/@[^\s@,;:!?()[\]{}<>]+/gu," ");
-  const t=" "+normText(cleaned).replace(/\s+/g," ")+" ";
-  let m=t.match(/(?<![\d.])(\d{1,3})\s*(phut|gio)\s*(nua|sau)(?![\w])/);
-  if(m){ const n=Number(m[1]); if(n>0&&n<=(m[2]==="gio"?168:10080)) return new Date(now.getTime()+n*(m[2]==="gio"?3600000:60000)); }
-  const v=new Date(now.getTime()+7*3600000);
-  // Gio neo chat: luc 9 / luc 9h30 / 9:30 / 9h / 9h30 / 9 gio / 9 gio 30 phut,
-  // khong lay so trong ma don, ti le, ngay thang.
-  let h=-1,mi=0,ap="";
-  const tm=t.match(/(?<![\w\d\/.-])(?:luc\s*)?(\d{1,2})(?::(\d{2})|h(\d{1,2})?|\s*gio(?:\s*(\d{1,2})\s*phut)?)\s*(sang|trua|chieu|toi|dem)?(?![\w\d])/)
-        || t.match(/(?<![\w\d\/.-])luc\s*(\d{1,2})\s*(sang|trua|chieu|toi|dem)?(?![\w\d])/);
-  if(tm){ h=Number(tm[1]); mi=Number([tm[2],tm[3],tm[4]].find((x:any)=>x&&/^\d+$/.test(x))||0); ap=tm[5]||((tm[2]&&/^(sang|trua|chieu|toi|dem)$/.test(tm[2]))?tm[2]:"");
-    if((ap==="chieu"||ap==="toi")&&h<12)h+=12; if(ap==="trua"&&h<11)h+=12; if(ap==="dem"&&h<12)h+=12;
-    if(h>23||mi>59){h=-1;mi=0;} }
-  const dateM=t.match(/(?<![\d\/])(\d{1,2})\/(\d{1,2})(?:\/(\d{4}))?(?![\d\/])/);
-  if(dateM){ const d=Number(dateM[1]),mo=Number(dateM[2]),y=Number(dateM[3]||v.getUTCFullYear());
-    if(d>=1&&d<=31&&mo>=1&&mo<=12&&(dateM[3]||d>9||mo>9||/\bngay\s*\d{1,2}\//.test(t))){ let dt=vnWallToUtc(y,mo,d,h>=0?h:8,h>=0?mi:45);
-      if(!dateM[3]&&dt.getTime()<=now.getTime()) dt=vnWallToUtc(y+1,mo,d,h>=0?h:8,h>=0?mi:45); return dt; } }
-  // "mai" chi la ngay mai khi co ngu canh thoi gian ro, ten Mai khong tinh.
-  const tomorrow=/\b(ngay mai|sang mai|chieu mai|toi mai|mai sang|mai chieu|mai toi|mai luc)\b/.test(t)
-    || /\bmai\s+\d{1,2}\s*[:h]/.test(t) || /\d{1,2}\s*(?::\d{2}|h\d{0,2})\s*(sang|chieu|toi)?\s+mai\b/.test(t);
-  if(h>=0){ let dt=vnWallToUtc(v.getUTCFullYear(),v.getUTCMonth()+1,v.getUTCDate(),h,mi);
-    if(tomorrow){ dt=new Date(dt.getTime()+86400000); }
-    else if(dt.getTime()<=now.getTime()) dt=new Date(dt.getTime()+86400000);
-    return dt; }
-  if(tomorrow){ const today845=vnWallToUtc(v.getUTCFullYear(),v.getUTCMonth()+1,v.getUTCDate(),8,45);
-    return new Date(today845.getTime()+86400000); }
-  return next0845(now);
-}
 function structuredOtherMentions(msg:any,body:any,botId:string){
   const out:any[]=[];
   for(const src of [msg,body]) for(const k of ["mentions","mention","entities","tags","tagged_users","mentioned_users"]){
@@ -2006,49 +1967,6 @@ function structuredOtherMentions(msg:any,body:any,botId:string){
   }
   return out;
 }
-async function dispatchReminders(sb:any){
-  const token=await getSecret(sb,"zalo_bot_token"); if(!token) return [];
-  const {data:due,error}=await sb.from("zalo_reminders").select("*").eq("status","pending").lte("next_remind_at",new Date().toISOString()).order("next_remind_at").limit(50);
-  if(error||!due?.length) return error?[{reminderError:String(error.message||error)}]:[];
-  const settings=await getBotSettings(sb);
-  let blocked:string[]=[]; try{ blocked=JSON.parse((await getSecret(sb,"zalo_blocked"))||"[]"); }catch{}
-  const results:any[]=[];
-  for(const r of due){
-    // Claim lease ngan 5 phut chong gui trung, khong day lich ca ngay:
-    // gui loi/crash thi 5 phut sau cron khac nhac lai duoc.
-    const lease=new Date(Date.now()+5*60000);
-    const {data:claimed}=await sb.from("zalo_reminders").update({next_remind_at:lease.toISOString()}).eq("id",r.id).eq("status","pending").eq("next_remind_at",r.next_remind_at).select("id");
-    if(!claimed?.length) continue;
-    // Kiem tra lai quyen luc gui: bi bo tick / bi block thi dung nhac.
-    if(!(settings.reminderUsers||[]).map(String).includes(String(r.assignee_id))||blocked.includes(String(r.assignee_id))){
-      await sb.from("zalo_reminders").update({status:"cancelled",last_error:"assignee removed from reminderUsers or blocked"}).eq("id",r.id).eq("status","pending");
-      if(r.group_chat_id) try{ await sendZalo(token,String(r.group_chat_id),`Bot dừng nhắc việc [${r.code}] cho ${r.assignee_name||"người nhận"} vì người này không còn trong danh sách nhắc việc hoặc đã bị block.`); }catch{}
-      results.push({reminder:r.code,cancelled:true}); continue;
-    }
-    const text=`Nhắc việc [${r.code}]${r.assigner_name?` từ ${r.assigner_name}`:""}:\n${r.task}${r.link?`\n${r.link}`:""}\nXong việc này thì nhắn lại bot: xong ${r.code}\nChưa xong bot sẽ nhắc lại 08:45 sáng mai.`;
-    try{ await sendZalo(token,String(r.assignee_id),text);
-      // Nhac lai 08:45 ke tiep: gui truoc 08:45 hom nay thi nhac lai
-      // 08:45 hom nay, tu 08:45 tro di thi sang mai.
-      const next=next0845(new Date());
-      await sb.from("zalo_reminders").update({next_remind_at:next.toISOString(),sent_count:(Number(r.sent_count)||0)+1,error_count:0,last_sent_at:new Date().toISOString(),last_error:null}).eq("id",r.id).eq("status","pending");
-      results.push({reminder:r.code,sent:true});
-    }catch(e){
-      const errCount=(Number(r.error_count)||0)+1; const errMsg=String((e as Error).message||e);
-      if(errCount>=5){
-        await sb.from("zalo_reminders").update({status:"failed",error_count:errCount,last_error:errMsg}).eq("id",r.id).eq("status","pending");
-        if(r.group_chat_id) try{ await sendZalo(token,String(r.group_chat_id),`Bot không nhắn riêng được cho ${r.assignee_name||"người nhận"} việc [${r.code}] sau 5 lần thử nên dừng nhắc. Người nhận cần nhắn riêng bot một lần trước để bot gửi được.`); }catch{}
-        results.push({reminder:r.code,failed:true,error:errMsg});
-      }else{
-        await sb.from("zalo_reminders").update({next_remind_at:new Date(Date.now()+15*60000).toISOString(),error_count:errCount,last_error:errMsg}).eq("id",r.id).eq("status","pending");
-        if(errCount===1&&r.group_chat_id) try{ await sendZalo(token,String(r.group_chat_id),`Bot chưa nhắn riêng được cho ${r.assignee_name||"người nhận"} việc [${r.code}], sẽ thử lại. Người nhận nhắn riêng bot một lần để bot gửi được nhé.`); }catch{}
-        results.push({reminder:r.code,error:errMsg,errorCount:errCount});
-      }
-    }
-  }
-  return results;
-}
-
-
 // --- Hang doi gui tin tu do (19/12/2026) ---
 // Lich Muse ghi vao zalo_send_queue (dedupe_key UNIQUE chong trung),
 // dispatcher moi phut claim nguyen tu pending->sending roi gui.
@@ -2232,7 +2150,7 @@ serve(async (req) => {
       if (!botSettings.enabled) return json({ ok: true, skipped: true });
       const token = await getSecret(sb, "zalo_bot_token");
       // Gate bao tri SOM: web bat maintenance_mode thi moi lenh/AI/anh/
-      // nhac viec/gan nhom deu dung tai day, khong side-effect. Tin nhom
+      // gan nhom deu dung tai day, khong side-effect. Tin nhom
       // khong nhac bot (anh khong tag, reply tag nguoi khac) van im lang
       // nhu luat cu. Admin/report_dispatch khong qua gate nay.
       if (await isMaintenanceOn(sb)) {
@@ -2243,8 +2161,7 @@ serve(async (req) => {
           const parts0 = text.split(/\s+/).filter(Boolean);
           const afterBotTag0 = text.match(/@Bot WMS Announcement\s+(.+)$/i)?.[1] || "";
           const hardAfterBotTag0 = !!afterBotTag0 && isHardCommandZalo(afterBotTag0.split(/\s+/).filter(Boolean));
-          const reminderCandidate0 = botTagged0 && !hardAfterBotTag0 && !isHardCommandZalo(parts0.slice(parts0.slice(0,3).join(" ").toLowerCase().replace(/^@/,"")==="bot wms announcement" ? 3 : 0)) && !imageRef.url && !imageRef.fileId;
-          if (!reminderCandidate0 && shouldSkipOtherMention(msg, body, text, token.split(":")[0], hardAfterBotTag0)) return json({ ok: true, maintenance: true, skipped: "other_mention" });
+          if (shouldSkipOtherMention(msg, body, text, token.split(":")[0], hardAfterBotTag0)) return json({ ok: true, maintenance: true, skipped: "other_mention" });
         }
         let replySent = false;
         try { await sendZalo(token, String(chat.id), MAINTENANCE_REPLY); replySent = true; } catch {}
@@ -2330,7 +2247,6 @@ serve(async (req) => {
         const hardAfterBotTag = !!afterBotTag && isHardCommand(afterBotParts);
         if (hardAfterBotTag && cmdIdx < 0) { candidate = afterBotParts; cmdIdx = Math.max(0, allParts.length - candidate.length); }
         const botTagged = /@Bot WMS Announcement/i.test(text);
-        const reminderCandidate = chat.chat_type === "GROUP" && botTagged && !hardAfterBotTag && cmdIdx < 0 && !imageRef.url && !imageRef.fileId;
         let replyPendingCandidate = false;
         if (chat.chat_type === "GROUP") {
           const earlyReplyContext = extractReplyContext(msg, body);
@@ -2342,7 +2258,7 @@ serve(async (req) => {
           }
         }
         const ownerModeCandidate = cmdIdx < 0 && parseOwnerModeCommand(text).kind !== "none";
-        if (chat.chat_type === "GROUP" && !reminderCandidate && !replyPendingCandidate && !ownerModeCandidate && shouldSkipOtherMention(msg, body, text, token.split(":")[0], hardAfterBotTag)) {
+        if (chat.chat_type === "GROUP" && !replyPendingCandidate && !ownerModeCandidate && shouldSkipOtherMention(msg, body, text, token.split(":")[0], hardAfterBotTag)) {
           return json({ ok: true, skipped: "other_mention" });
         }
         const parts = candidate;
@@ -2360,7 +2276,7 @@ serve(async (req) => {
         const asker = address ? `${address} ơi, ` : "";
         const reply = (t: string) => sendZalo(token, String(chat.id), asker + (asker ? t.charAt(0).toLowerCase() + t.slice(1) : t));
         const fromId = String(msg.from?.id || "");
-        const knownCmds = ["check","checkhang","kiemtra","help","baocao","thieuhang","block","unblock","toilachu","checkdoanhso","xacnhan","huy","khongnhac","nhaclai","t","bbbg","inshopee","intiktok","lichsu","setting","huynhac"];
+        const knownCmds = ["check","checkhang","kiemtra","help","baocao","thieuhang","block","unblock","toilachu","checkdoanhso","xacnhan","huy","khongnhac","nhaclai","t","bbbg","inshopee","intiktok","lichsu","setting"];
         if (fromId && askerName) {
           try {
             const users = JSON.parse((await getSecret(sb, "zalo_users")) || "{}");
@@ -2377,15 +2293,10 @@ serve(async (req) => {
             await cacheRecentImage(sb, String(chat.id), fromId, imageRef, String(msg.message_id || ""));
             if (chat.chat_type === "GROUP" && !botTagged) return json({ ok: true, imageCached: true });
           } else if (cmdIdx < 0 && (botTagged || chat.chat_type !== "GROUP")) {
-            // Reply anh + tag bot hoi tim mau/ma nao/nhan duoc anh chua:
-            // payload text khong kem anh -> lay anh gan nhat cung nhom.
-            // Tag bot + tag nguoi khac trong nhom la giao nhac viec rieng,
-            // khong duoc re sang nhanh thieu anh. Bo nhan dien anh cung phai
-            // theo cum tu: "anh" (dai tu) + "nhan" (nhan tin) tung nuot mat
-            // lenh nhac 14:05 ngay 21/12/2026 truoc khi tao ban ghi.
-            const reminderAssignment = reminderCandidate &&
-              (structuredOtherMentions(msg, body, token.split(":")[0]).length > 0 || hasOtherMentionText(text));
-            const imageIntent = !reminderAssignment && isImageLookupIntent(text);
+            // Reply anh + tag bot hoi tim mau/ma nao: payload khong kem
+            // anh trich dan -> lay anh gan nhat cung nhom. Nhan dien anh
+            // theo cum tu de "anh"+"nhan rieng" khong bi hieu thanh anh.
+            const imageIntent = isImageLookupIntent(text);
             if (imageIntent) {
               const cached = await recentImageFor(sb, String(chat.id), fromId);
               if (cached) imageRef = cached;
@@ -2548,7 +2459,7 @@ serve(async (req) => {
               }
               return false;
             }
-            // Tag bot + tag nguoi khac thuong la giao nhac viec. Chi chen
+            // Tag bot + tag nguoi khac thuong la noi chuyen voi nguoi do. Chi chen
             // vao khi cau xac nhan that ro (ma yeu cau/xac nhan/duyet/chot
             // hoac dong tu thao tac), tranh nuot cau "oke" trong viec khac.
             const otherMention = chat.chat_type === "GROUP" && (structuredOtherMentions(msg, body, token.split(":")[0]).length > 0 || hasOtherMentionText(text));
@@ -2590,39 +2501,6 @@ serve(async (req) => {
             return await executePendingAction(pending);
           };
           pendingHandled = await handlePendingReply();
-          // --- Nhac viec rieng ---
-          let reminderHandled=false;
-          if(chat.chat_type!=="GROUP" && cmdIdx<0){
-            const normDone=normText(text);
-            const negated=/\b(chua|khong|chang|chua he|not yet)\b[^.]{0,20}\b(xong|done|hoan thanh)\b/.test(normDone)||/\b(xong|done)\b[^.]{0,10}\b(chua|dau)\b/.test(normDone);
-            const codes=[...new Set([...text.matchAll(/\bNV\d+\b/gi)].map((x:any)=>String(x[0]).toUpperCase()))];
-            const doneWord=/\b(xong|done|hoan thanh|hoàn thành)\b/i.test(text)||/^\s*(NV\d+[\s,]*)+$/i.test(text);
-            if(doneWord||codes.length){
-              const {data:pend}=await sb.from("zalo_reminders").select("*").eq("assignee_id",fromId).eq("status","pending").order("created_at");
-              const list=pend||[];
-              if(list.length||codes.length){
-                reminderHandled=true;
-                if(fromId&&blockedList.includes(fromId)) await reply("Bạn đã bị block");
-                else if(negated) await reply(`Đã ghi nhận bạn chưa xong, bot vẫn nhắc tiếp nhé${list.length?`:\n`+list.map((x:any)=>`- ${x.code}: ${String(x.task).slice(0,100)}`).join("\n"):""}`);
-                else if(codes.length){
-                  const doneCodes:string[]=[],missing:string[]=[];
-                  for(const code of codes){ const item=list.find((x:any)=>String(x.code).toUpperCase()===code);
-                    if(!item){missing.push(code);continue;}
-                    const {data:upd}=await sb.from("zalo_reminders").update({status:"done",done_at:new Date().toISOString()}).eq("id",item.id).eq("status","pending").select("id");
-                    if(upd?.length){ doneCodes.push(code);
-                      if(item.assigner_id&&String(item.assigner_id)!==fromId) try{ await sendZalo(token,String(item.assigner_id),`${askerName||item.assignee_name||"Người nhận"} đã báo xong việc [${code}]: ${String(item.task).slice(0,200)}`); }catch{}
-                    } else missing.push(code);
-                  }
-                  await reply([doneCodes.length?`Đã ghi nhận xong việc ${doneCodes.join(", ")}, bot không nhắc nữa`:"",missing.length?`Không thấy việc ${missing.join(", ")} đang chờ của bạn`:""].filter(Boolean).join("\n"));
-                }
-                else if(list.length===1){ const item=list[0];
-                  const {data:upd}=await sb.from("zalo_reminders").update({status:"done",done_at:new Date().toISOString()}).eq("id",item.id).eq("status","pending").select("id");
-                  if(upd?.length&&item.assigner_id&&String(item.assigner_id)!==fromId) try{ await sendZalo(token,String(item.assigner_id),`${askerName||item.assignee_name||"Người nhận"} đã báo xong việc [${item.code}]: ${String(item.task).slice(0,200)}`); }catch{}
-                  await reply(`Đã ghi nhận xong việc ${item.code}, bot không nhắc nữa`); }
-                else await reply(`Bạn đang có ${list.length} việc chờ, nhắn xong kèm mã từng việc nhé:\n`+list.map((x:any)=>`- ${x.code}: ${String(x.task).slice(0,100)}`).join("\n"));
-              }
-            }
-          }
           // Owner obedience/troll mode: only bot owner can toggle/store
           // directives. Stored in DB-BOT bot_kv; response-only.
           let ownerModeHandled=false;
@@ -2647,7 +2525,7 @@ serve(async (req) => {
                   await reply(before===state.directives.length?"Không thấy lời chủ đó để xóa ạ":`Đã xóa ${before-state.directives.length} lời chủ đã lưu ạ`);
                 } else if(ownerModeCmd.kind==="add"){
                   // A tagged person in an owner directive is its scope, not a
-                  // private-reminder assignee. Persist zaloId + display name.
+                  // scope person, not an assignee. Persist zaloId + display name.
                   let scopeId="",scopeName=ownerModeCmd.scope||"";
                   try{
                     const usersMap:Record<string,string>=JSON.parse((await getSecret(sb,"zalo_users"))||"{}");
@@ -2670,42 +2548,6 @@ serve(async (req) => {
               }
             }
           }
-          if(reminderCandidate && !ownerModeHandled){
-            const usersMap:Record<string,string>=JSON.parse((await getSecret(sb,"zalo_users"))||"{}");
-            const structured=structuredOtherMentions(msg,body,token.split(":")[0]);
-            let targetId="",targetName="";
-            for(const mm of structured){ if(mm.id&&usersMap[mm.id]){targetId=mm.id;targetName=usersMap[mm.id];break;} if(mm.id){targetId=mm.id;targetName=mm.name||"";break;} }
-            if(!targetId){
-              // Khop @Ten day du / ten cung / ten cuoi duy nhat trong danh ba bot.
-              const entries=Object.entries(usersMap).sort((a,b)=>String(b[1]).length-String(a[1]).length);
-              for(const [id,name] of entries){ if(name&&text.includes("@"+name)){targetId=id;targetName=String(name);break;} }
-              if(!targetId) for(const [id,name] of entries){ const fx=String(botSettings.fixedNames?.[id]||"").trim(); if(fx&&new RegExp("@"+fx.replace(/[.*+?^${}()|[\]\\]/g,"\\$&")+"(?=\\s|$|[,.:])","u").test(text)){targetId=id;targetName=String(name);break;} }
-              if(!targetId){ const lastMatches=entries.filter(([id,name])=>{const last=String(name).trim().split(/\s+/).pop()||""; return last&&new RegExp("@"+last.replace(/[.*+?^${}()|[\]\\]/g,"\\$&")+"(?=\\s|$|[,.:])","u").test(text);});
-                if(lastMatches.length===1){targetId=lastMatches[0][0];targetName=String(lastMatches[0][1]);} }
-            }
-            const otherTagText=(text.match(/@([\p{Lu}][^\s@,;:!?()[\]{}<>]*(?:\s+[^\s@,;:!?()[\]{}<>]+){0,1})/gu)||[]).some((x:string)=>!/^@bot\s+wms/i.test(x)&&!/^@muse\b/i.test(x));
-            if(targetId||structured.length||otherTagText){
-              reminderHandled=true;
-              if(fromId&&blockedList.includes(fromId)) await reply("Bạn đã bị block");
-              else if(!targetId||!(botSettings.reminderUsers||[]).map(String).includes(String(targetId))){
-                await reply(`${targetName?targetName+" ":"Người này "}không được thêm vào danh sách nhắc việc, nên bot không lên lịch nhắc riêng được. Thêm người này trong Admin > Cài đặt Bot > Người được nhắc riêng nhé`);
-              } else {
-                const link=(text.match(/https?:\/\/[^\s]+/)||[""])[0];
-                let task=text.replace(/@Bot WMS Announcement/gi,"").replace(targetName?"@"+targetName:"","")
-                  .replace(botSettings.fixedNames?.[targetId]?"@"+botSettings.fixedNames[targetId]:"","")
-                  .replace(targetName?"@"+String(targetName).trim().split(/\s+/).pop():"","").replace(/\s+/g," ").trim();
-                if(link) task=task.replace(link,"").replace(/\s+/g," ").trim();
-                if(!task) task=link||"Việc được giao trong nhóm";
-                const when=parseReminderTime(task);
-                const seq=Number(await getSecret(sb,"zalo_reminder_seq")||"100")+1; await setSecret(sb,"zalo_reminder_seq",String(seq));
-                const code="NV"+seq;
-                const {error:insErr}=await sb.from("zalo_reminders").insert({code,assignee_id:String(targetId),assignee_name:targetName||usersMap[targetId]||"",assigner_id:fromId,assigner_name:askerName,group_chat_id:String(chat.id),task,link:link||null,remind_at:when.toISOString(),next_remind_at:when.toISOString()});
-                if(insErr) await reply("Không lên lịch nhắc được: "+String(insErr.message||insErr));
-                else await reply(`Đã lên lịch nhắc riêng ${targetName||"người được tag"} lúc ${fmtVn(when)} (mã việc ${code}). Chưa phản hồi xong thì bot nhắc lại 08:45 mỗi sáng`);
-              }
-            }
-          }
-
           let museFallthrough = false;
           if (museCandidate) {
             cmd = "";
@@ -2768,8 +2610,6 @@ serve(async (req) => {
             // Da xu ly xac nhan/tu choi thao tac don.
           } else if (ownerModeHandled) {
             // Da xu ly bat/tat/luu loi chu.
-          } else if (reminderHandled) {
-            // Da xu ly nhac viec rieng.
           } else if (settingHandled) {
             // Da xu ly chon so, khong qua AI / lenh cung nua.
           } else if ((cmdIdx < 0 && !museCandidate) || museFallthrough) {
@@ -2989,20 +2829,6 @@ serve(async (req) => {
                 await reply(`Doanh thu T${month}/${year} của ${emp} là ${total.toLocaleString("vi-VN")} đ từ ${mine.length} đơn`);
               }
             }
-          } else if (!isBlocked && cmd === "huynhac") {
-            const codes=[...new Set(parts.slice(1).map((x:string)=>String(x).toUpperCase()))];
-            const ownerIdH=await getSecret(sb,"zalo_owner_id");
-            const msgs:string[]=[];
-            for(const code of codes){
-              const {data:item}=await sb.from("zalo_reminders").select("*").eq("code",code).eq("status","pending").maybeSingle();
-              if(!item){ msgs.push(`Không thấy việc ${code} đang chờ`); continue; }
-              if(String(item.assigner_id||"")!==fromId&&String(ownerIdH||"")!==fromId){ msgs.push(`Việc ${code} chỉ người giao việc hoặc chủ bot mới hủy nhắc được`); continue; }
-              const {data:upd}=await sb.from("zalo_reminders").update({status:"cancelled",last_error:"cancelled by assigner/owner"}).eq("id",item.id).eq("status","pending").select("id");
-              if(upd?.length){ msgs.push(`Đã hủy nhắc việc ${code}`);
-                if(item.assignee_id&&String(item.assignee_id)!==fromId) try{ await sendZalo(token,String(item.assignee_id),`Việc [${code}] đã được hủy nhắc: ${String(item.task).slice(0,200)}`); }catch{}
-              } else msgs.push(`Việc ${code} không còn đang chờ`);
-            }
-            await reply(msgs.join("\n"));
           } else if (!isBlocked && cmd === "help") {
             await reply([
               "Các lệnh của bot (nhắc tên bot rồi gõ lệnh):",
@@ -3012,7 +2838,6 @@ serve(async (req) => {
               "kiemtra [ĐVVC] [ngày] - đếm đơn đủ hàng để in",
               "inshopee/intiktok [giới hạn] [ĐVVC] [ngày] [email] - ai cũng yêu cầu in được, bot hỏi xác nhận, chỉ chủ bot/người được cấp quyền trả lời mới in",
               "lichsu - 20 lệnh in gần nhất (chủ bot/người được cấp quyền)",
-              "Tag bot + tag người được nhắc riêng kèm nội dung việc - bot lên lịch nhắn riêng nhắc việc; xong việc nhắn riêng bot: xong <mã việc>; huynhac <mã việc> - hủy nhắc (người giao việc/chủ bot)",
               "setting - liệt kê email máy in, gõ số để chọn; setting <email> - đặt email mới (chủ bot/người được cấp quyền)",
               "bbbg <mã biên bản> - tra đơn thuộc biên bản bàn giao, vd bbbg 6809",
               "huy <mã đơn> - ai cũng yêu cầu hủy được, bot hỏi xác nhận, chỉ chủ bot/người được cấp quyền trả lời mới hủy",
@@ -3190,7 +3015,7 @@ serve(async (req) => {
       const st = await getBotSettings(sb);
       if (!st.enabled) return json({ success: true, skipped: true });
       if (!Deno.env.get("CRON_SECRET") || req.headers.get("x-cron-secret") !== Deno.env.get("CRON_SECRET")) return json({ success: false, message: "Không có quyền" }, 401);
-      const results=await dispatchReports(sb); try{ results.push(...await dispatchScheduledCommands(sb)); }catch(e){ results.push({scheduledError:String((e as Error).message||e)}); } try{ results.push(...await dispatchReminders(sb)); }catch(e){ results.push({reminderError:String((e as Error).message||e)}); } try{ results.push(...await dispatchSendQueue(sb)); }catch(e){ results.push({queueError:String((e as Error).message||e)}); }
+      const results=await dispatchReports(sb); try{ results.push(...await dispatchScheduledCommands(sb)); }catch(e){ results.push({scheduledError:String((e as Error).message||e)}); } try{ results.push(...await dispatchSendQueue(sb)); }catch(e){ results.push({queueError:String((e as Error).message||e)}); }
       // Backfill vector anh tu dong theo lo nho moi phut, ton trong quota
       try{
         const cool=Number(await getSecret(sb,"embed_cooldown_until"))||0;
@@ -3220,7 +3045,7 @@ serve(async (req) => {
     const effPerms = new Set(effectivePermissions(userData.user as any));
     const isOwnerReq = isOwnerUser(userData.user as any);
     const hasPerm = (perm: string) => isOwnerReq || effPerms.has(perm);
-    const BOT_PERMS = ["bot.connect","bot.reset_owner","bot.ai_config","bot.ai_keys","bot.permissions","bot.data_sources","bot.reports","bot.reminders","bot.telegram"];
+    const BOT_PERMS = ["bot.connect","bot.reset_owner","bot.ai_config","bot.ai_keys","bot.permissions","bot.data_sources","bot.reports","bot.telegram"];
     const canViewBot = hasPerm("admin.zalo_bot") || BOT_PERMS.some((x) => hasPerm(x));
     const denyPerm = (perm: string) => json({ success: false, message: `Tài khoản chưa được cấp quyền ${perm}` }, 403);
     const needPerm = (perm: string) => (hasPerm(perm) ? null : denyPerm(perm));
@@ -3255,7 +3080,7 @@ serve(async (req) => {
         permSendOrder: "bot.permissions", allowedUsers: "bot.permissions",
         xungHo: "bot.permissions", fixedNames: "bot.permissions",
         sheets: "bot.data_sources", imageDbUrl: "bot.data_sources",
-        reminderUsers: "bot.reminders", caseMemory: "bot.ai_config",
+        caseMemory: "bot.ai_config",
       };
       const stable = (v: any): string => Array.isArray(v)
         ? `[${v.map(stable).join(",")}]`

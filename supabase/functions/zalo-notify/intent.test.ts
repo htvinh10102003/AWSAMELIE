@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { hasOtherMentionText, isImageLookupIntent, isOrderStockQuestion } from "./intent.ts";
 
-test("private reminder with anh/nhắn is not an image lookup", () => {
+test("tagged message with anh/nhắn is not an image lookup", () => {
   const text = '@Bot WMS Announcement tí 14 giờ 5 phút nhắc a @My Love "Anh long là con bò" nhắn riêng cho anh nhé';
   assert.equal(isImageLookupIntent(text), false);
   assert.equal(hasOtherMentionText(text), true);

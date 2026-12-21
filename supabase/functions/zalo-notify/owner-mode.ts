@@ -112,7 +112,7 @@ export function parseOwnerModeCommand(rawText: string): OwnerModeCommand {
   if (!norm) return { kind: "none" };
 
   // Fixed owner command, intentionally checked before every natural-language
-  // route so a tagged scope can never fall through to private reminders:
+  // route so a tagged scope is always read as the directive scope:
   //   @Bot nlc @Thảo từ giờ hỏi thì trả lời bừa nhé
   //   @Bot nlc từ giờ trả lời ngắn gọn nhé
   // "nnc" is not an alias; Vinh corrected the command to "nlc" (nghe lời chủ).
@@ -145,11 +145,9 @@ export function parseOwnerModeCommand(rawText: string): OwnerModeCommand {
     return { kind: "add", text: clean(original, 300), scope: extractScope(original) };
   }
   // Same directive without the time prefix, e.g. screenshot 21/12 15:12
-  // "riêng chị @Thảo hỏi thì em trả lời bừa nhé". Without this branch the
-  // tagged person fell through to the private-reminder assignment route.
-  // Require a scoped person plus a response verb (trả lời/báo/nói/phán) so
-  // real reminder assignments ("riêng chị @Thảo mai nhắc em...") and plain
-  // questions are not swallowed.
+  // "riêng chị @Thảo hỏi thì em trả lời bừa nhé". Require a scoped person
+  // plus a response verb (trả lời/báo/nói/phán) so plain questions and
+  // ordinary tagged messages are not swallowed.
   if (/^rieng\b/.test(norm) && (/\b(hoi|nhan|chat)\b.*\b(em|bot|may)?\s*(cu\s+)?(tra loi|bao|noi|phan)\b/.test(norm) || /\b(em|bot|may)\s+cu\b.*\b(tra loi|bao|noi|phan)\b/.test(norm))) {
     return { kind: "add", text: clean(original, 300), scope: extractScope(original) };
   }

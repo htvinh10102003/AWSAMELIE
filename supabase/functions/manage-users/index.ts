@@ -147,7 +147,6 @@ export const PERMISSIONS: PermissionEntry[] = [
   { id: 'bot.permissions', group: 'Tác vụ', label: 'Quyền & thành viên bot Zalo' },
   { id: 'bot.data_sources', group: 'Tác vụ', label: 'Nguồn dữ liệu bot Zalo (Google Sheet)' },
   { id: 'bot.reports', group: 'Tác vụ', label: 'Báo cáo tự động bot Zalo' },
-  { id: 'bot.reminders', group: 'Tác vụ', label: 'Nhắc việc bot Zalo' },
   { id: 'bot.telegram', group: 'Tác vụ', label: 'Bot Telegram (bật / tắt)' },
   { id: 'settings.restock_report', group: 'Tác vụ', label: 'Cài đặt báo cáo hàng về / đặt hàng' },
   { id: 'settings.netpost', group: 'Tác vụ', label: 'Cài đặt Netpost' },
