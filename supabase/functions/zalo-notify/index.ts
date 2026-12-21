@@ -1,6 +1,7 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { formatCheckHang, formatStockSheet, parseCsv } from "./stock-sheet.ts";
+import { hasOtherMentionText, isImageLookupIntent } from "./intent.ts";
 
 // Bot Zalo thong bao don (Vinh duyet 16/12/2026).
 // - save_token/status/test: chi Owner (JWT), token luu system_secrets.
@@ -2227,8 +2228,13 @@ serve(async (req) => {
           } else if (cmdIdx < 0 && (botTagged || chat.chat_type !== "GROUP")) {
             // Reply anh + tag bot hoi tim mau/ma nao/nhan duoc anh chua:
             // payload text khong kem anh -> lay anh gan nhat cung nhom.
-            const normQ = normText(text);
-            const imageIntent = /(anh|mau|vay|san pham)/.test(normQ) && /(tim|ma|nhan|day la|check|nao|chua)/.test(normQ);
+            // Tag bot + tag nguoi khac trong nhom la giao nhac viec rieng,
+            // khong duoc re sang nhanh thieu anh. Bo nhan dien anh cung phai
+            // theo cum tu: "anh" (dai tu) + "nhan" (nhan tin) tung nuot mat
+            // lenh nhac 14:05 ngay 21/12/2026 truoc khi tao ban ghi.
+            const reminderAssignment = reminderCandidate &&
+              (structuredOtherMentions(msg, body, token.split(":")[0]).length > 0 || hasOtherMentionText(text));
+            const imageIntent = !reminderAssignment && isImageLookupIntent(text);
             if (imageIntent) {
               const cached = await recentImageFor(sb, String(chat.id), fromId);
               if (cached) imageRef = cached;
