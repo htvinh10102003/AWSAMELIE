@@ -438,12 +438,15 @@ async function writeSystemSecrets(supabaseAdmin: any, values: Record<string, str
   if (error) throw error;
 }
 
-function driveCallbackHtml(ok: boolean, message: string): Response {
+// Supabase khong cho Edge Function tra HTML tren domain supabase.co
+// (text/html bi doi thanh text/plain, trinh duyet hien ma nguon).
+// Callback chi chuyen thang ve Admin; Admin da doc ?drive=connected|error
+// de hien thong bao va trang thai ket noi.
+function driveCallbackRedirect(ok: boolean): Response {
   const adminUrl = `https://wms.vinhstudio.io.vn/admin?tab=configs&drive=${ok ? 'connected' : 'error'}`;
-  const safeMessage = message.replace(/[<>&"]/g, '');
-  return new Response(`<!doctype html><html lang="vi"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Kết nối Google Drive</title><body style="font-family:Arial,sans-serif;max-width:560px;margin:64px auto;padding:24px;color:#0f172a"><h1 style="font-size:24px">${ok ? 'Đã kết nối Google Drive' : 'Chưa kết nối được Google Drive'}</h1><p>${safeMessage}</p><p><a href="${adminUrl}">Quay lại Admin WMS</a></p><script>setTimeout(function(){location.href=${JSON.stringify(adminUrl)}},1800)</script></body></html>`, {
-    status: ok ? 200 : 400,
-    headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' },
+  return new Response(null, {
+    status: 302,
+    headers: { Location: adminUrl, 'Cache-Control': 'no-store' },
   });
 }
 
@@ -506,11 +509,11 @@ async function handleDriveOAuthCallback(req: Request, supabaseAdmin: any): Promi
     } catch (_logError) {
       // Ket noi da luu xong; loi nhat ky khong lam hong ket qua.
     }
-    return driveCallbackHtml(true, verifiedRoot.createdRoot
-      ? 'WMS đã tạo thư mục gốc mới do ứng dụng sở hữu và lưu quyền upload video.'
-      : 'WMS đã lưu quyền upload video vào thư mục Drive hiện tại.');
+    return driveCallbackRedirect(true);
   } catch (error: any) {
-    return driveCallbackHtml(false, error?.message || 'Google Drive chưa kết nối được, hãy thử lại trong Admin.');
+    // Giu chi tiet loi trong log Edge Function; Admin chi hien thong bao chung.
+    console.error('drive_oauth_callback_error', error?.code || '', error?.message || String(error));
+    return driveCallbackRedirect(false);
   }
 }
 
