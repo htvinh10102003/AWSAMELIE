@@ -48,3 +48,24 @@ export function isImageLookupIntent(text: string): boolean {
 export function hasOtherMentionText(text: string): boolean {
   return /@\S/.test(String(text || "").replace(/@Bot WMS Announcement/gi, " "));
 }
+
+// Summary-count questions (printed/packed/not-packed/cancelled today) must
+// use summary_today, never planner-written SQL: on 21/12/2026 "so luong don
+// da dong" (no diacritics, no "hôm nay") matched no case, the planner wrote
+// SQL counting only current status 40 and answered 137 instead of 258.
+export function isSummaryCountQuestion(text: string): boolean {
+  const t = normalize(text);
+  // Single-order and printable-stock questions have their own routes.
+  if (/\b\d{6,}\b/.test(t) || /\b(spxvn|ghn|jt|ghtk)[a-z0-9]{6,}\b/.test(t)) return false;
+  if (/\bdu hang\b.*\bin\b|\bin duoc\b|\bdu de in\b/.test(t)) return false;
+  if (/\bdoanh (so|thu)\b/.test(t)) return false;
+  const metric = "(da |chua )?(dong goi|dong|in|huy)";
+  return (
+    /\btong ket\b/.test(t) ||
+    new RegExp(`\\b(so luong|bao nhieu|may|tong)\\b[^?]*\\b${metric}\\b`).test(t) ||
+    new RegExp(`\\b${metric}\\b[^?]*\\b(bao nhieu|may don|may roi|duoc may)\\b`).test(t) ||
+    /\b(da in|da dong|chua dong)\b[^?]*\b(dung khong|chac|sai|chua)\b/.test(t) ||
+    /\bhom nay\b[^?]*\b(dong goi|dong|in|huy)\b/.test(t) ||
+    /\b(chua dong goi|can tra ve)\b[^?]*\b(bao nhieu|may|so luong)\b/.test(t)
+  );
+}

@@ -97,8 +97,12 @@ create table if not exists public.zalo_qa_log (
   question text,
   matched_cases text,
   reply text,
+  tool_used text,
+  sql_used text,
   sheet_synced_at timestamptz
 );
+alter table public.zalo_qa_log add column if not exists tool_used text;
+alter table public.zalo_qa_log add column if not exists sql_used text;
 create index if not exists zalo_qa_log_unsynced_idx on public.zalo_qa_log (created_at) where sheet_synced_at is null;
 alter table public.zalo_qa_log enable row level security;
 revoke all on table public.zalo_qa_log from anon, authenticated;

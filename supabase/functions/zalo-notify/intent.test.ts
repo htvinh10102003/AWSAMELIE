@@ -43,3 +43,31 @@ test("product-code image lookup without an order stock question still matches", 
   assert.equal(isImageLookupIntent("ảnh này mã nào"), true);
   assert.equal(isImageLookupIntent("mã nào đây em"), true);
 });
+
+import { isSummaryCountQuestion } from "./intent.ts";
+
+test("summary count questions incl no-diacritics force summary_today", () => {
+  for (const text of [
+    "so luong don đã đóng",
+    "đã in 301, đã đóng 137 Chắc đúng không em",
+    "hôm nay đóng gói bao nhiêu",
+    "đã in bao nhiêu đơn rồi em",
+    "nay đóng được mấy đơn",
+    "tổng kết hôm nay",
+    "chưa đóng gói bao nhiêu, cần trả về mấy đơn",
+    "hôm nay bị hủy bao nhiêu đơn",
+    "số lượng đơn đã in hôm nay",
+  ]) assert.equal(isSummaryCountQuestion(text), true, text);
+});
+
+test("single order, printable and action questions are not summary counts", () => {
+  for (const text of [
+    "đơn 900000183 đóng gói chưa em",
+    "đủ hàng để in bao nhiêu đơn",
+    "in được bao nhiêu đơn Shopee",
+    "hủy đơn 261221F46D6X82 giúp em",
+    "in đơn này giúp em",
+    "doanh số hôm nay bao nhiêu",
+    "mã 831 còn tồn bao nhiêu",
+  ]) assert.equal(isSummaryCountQuestion(text), false, text);
+});
