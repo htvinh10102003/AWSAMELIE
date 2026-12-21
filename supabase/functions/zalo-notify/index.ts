@@ -380,6 +380,15 @@ async function setSecret(sb: any, key: string, value: string) {
   }
   const { error } = await main.from("system_secrets").upsert({ key, value, updated_at: new Date().toISOString() }); if (error) throw error;
 }
+async function isMaintenanceOn(sb:any){
+  try{
+    const main=sb?.__main||sb;
+    const {data,error}=await main.from("system_configs").select("value").eq("key","maintenance_mode").maybeSingle();
+    if(error||!data) return false;
+    return data.value===true||data.value==="true";
+  }catch{ return false; }
+}
+const MAINTENANCE_REPLY="Hệ thống đang bảo trì, vui lòng thử lại sau ạ.";
 const BOT_DEFAULTS = { enabled:true, aiEnabled:true, modelOrder:["gemini","groq","deepseek"], aiName:"WMS BOT", aiBirth:"16/12/2026", aiOwner:"VinhStudio by Hồ Tá Vinh", aiFunction:"Trợ lý tra cứu kho Amelie/Lunara", aiModelDisplay:"", permReadDb:true, permNhanhEdit:false, permSendOrder:false, allowedUsers:[] as string[], reminderUsers:[] as string[], imageDbUrl:"", caseMemory:[
 {"id":"bao-cao-don","k":"đóng gói,đã chuyển,chuyển chưa,đơn này,2 đơn,quá hạn,báo cáo","q":"Trích dẫn báo cáo: kiểm tra 2 đơn đóng gói/đã chuyển chưa","a":"Lấy mọi mã đơn/mã vận đơn trong tin trích dẫn+ngữ cảnh, không hỏi lại mã. Tra DB tất cả một lượt (SQL IN id/ecom_order_id/carrier_code), không dùng sheet. Báo từng đơn: trạng thái, đóng gói chưa (40/43/59+ = rồi), đã chuyển chưa (59/60/61/71/72/74 = rồi).","on":true},
 {"id":"qua-han","k":"quá hạn,quahan,chậm đơn,đơn trễ,deadline","q":"Đơn nào quá hạn, vì sao báo quá hạn?","a":"Chỉ Shopee/TikTok; mốc xác nhận 56/57 đầu tiên, thiếu mới dùng ngày tạo. Sáng<12h: xác nhận trước hôm nay=quá hạn; chiều: hôm nay trước18h + trước hôm nay; CN không đỏ. Dùng tool/report, không tự tính khác.","on":true},
@@ -1910,6 +1919,30 @@ serve(async (req) => {
       if (secret && req.headers.get("x-bot-api-secret-token") !== secret) return json({ ok: false }, 401);
       const msg = body.message || body.result?.message || {};
       const chat = msg.chat;
+      const text = String(msg.text || msg.caption || "").trim();
+      let imageRef = extractImageRef(msg, body);
+      const botSettings = await getBotSettings(sb);
+      if (!botSettings.enabled) return json({ ok: true, skipped: true });
+      const token = await getSecret(sb, "zalo_bot_token");
+      // Gate bao tri SOM: web bat maintenance_mode thi moi lenh/AI/anh/
+      // nhac viec/gan nhom deu dung tai day, khong side-effect. Tin nhom
+      // khong nhac bot (anh khong tag, reply tag nguoi khac) van im lang
+      // nhu luat cu. Admin/report_dispatch khong qua gate nay.
+      if (await isMaintenanceOn(sb)) {
+        if (!token || !chat?.id || (!text && !imageRef.url && !imageRef.fileId)) return json({ ok: true, maintenance: true, skipped: true });
+        const botTagged0 = /@Bot WMS Announcement/i.test(text);
+        if (chat.chat_type === "GROUP" && (imageRef.url || imageRef.fileId) && !botTagged0) return json({ ok: true, maintenance: true, skipped: "image_unaddressed" });
+        if (chat.chat_type === "GROUP") {
+          const parts0 = text.split(/\s+/).filter(Boolean);
+          const afterBotTag0 = text.match(/@Bot WMS Announcement\s+(.+)$/i)?.[1] || "";
+          const hardAfterBotTag0 = !!afterBotTag0 && isHardCommandZalo(afterBotTag0.split(/\s+/).filter(Boolean));
+          const reminderCandidate0 = botTagged0 && !hardAfterBotTag0 && !isHardCommandZalo(parts0.slice(parts0.slice(0,3).join(" ").toLowerCase().replace(/^@/,"")==="bot wms announcement" ? 3 : 0)) && !imageRef.url && !imageRef.fileId;
+          if (!reminderCandidate0 && shouldSkipOtherMention(msg, body, text, token.split(":")[0], hardAfterBotTag0)) return json({ ok: true, maintenance: true, skipped: "other_mention" });
+        }
+        let replySent = false;
+        try { await sendZalo(token, String(chat.id), MAINTENANCE_REPLY); replySent = true; } catch {}
+        return json({ ok: true, maintenance: true, replySent });
+      }
       if (chat?.id && chat.chat_type === "GROUP") {
         const existingGroup = await getSecret(sb, "zalo_group_chat_id");
         const pending = await getSecret(sb, "zalo_group_pending");
@@ -1969,11 +2002,6 @@ serve(async (req) => {
           }
         } catch {}
       }
-      const text = String(msg.text || msg.caption || "").trim();
-      let imageRef = extractImageRef(msg, body);
-      const botSettings = await getBotSettings(sb);
-      if (!botSettings.enabled) return json({ ok: true, skipped: true });
-      const token = await getSecret(sb, "zalo_bot_token");
       if (token && chat?.id && (text || imageRef.url || imageRef.fileId)) {
         const allParts = text.split(/\s+/).filter(Boolean);
         // Lệnh cứng chỉ khi khớp ĐÚNG cấu trúc lệnh (sau tag bot nếu có).
