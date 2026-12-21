@@ -124,6 +124,26 @@ const hasRealCarrier = (order) => {
 // Đơn sàn đã có mã vận đơn thật (để in mã đơn sàn / phiếu gửi sàn):
 // kênh Shopee (42) / TikTok Shop (48) / Lazada (41) + mã vận đơn thật.
 // Hàm thuần (module-level) để test Node trích xuất được.
+// Gom đơn trùng mã vận đơn thật: cùng mã (không phân biệt hoa/thường,
+// bỏ khoảng trắng) và ít nhất 2 ID Nhanh khác nhau. Mã trống / mã GHN
+// NVN không gom; cùng một ID lặp lại không tính là nhiều ID.
+const groupDuplicateCarrierOrders = (orders) => {
+    const byCode = new Map();
+    (orders || []).forEach((order) => {
+        if (!hasRealCarrier(order)) return;
+        const code = String(order.carrier_code).trim();
+        const key = code.toUpperCase();
+        if (!byCode.has(key)) byCode.set(key, { code, orders: [], ids: new Set() });
+        const group = byCode.get(key);
+        if (group.ids.has(String(order.id))) return;
+        group.ids.add(String(order.id));
+        group.orders.push(order);
+    });
+    return [...byCode.values()]
+        .filter(g => g.ids.size >= 2)
+        .map(g => ({ code: g.code, orders: g.orders, nhanhIdCount: g.ids.size }));
+};
+
 const isPrintableEcomOrder = (order) => {
     if (!['42', '48', '41'].includes(String(order?.sale_channel))) return false;
     return hasRealCarrier(order);
@@ -516,6 +536,11 @@ export default function OrderReport({ initialSpecialMode = false }) {
     // thì không khớp nhóm nào.
     const [selectedStock, setSelectedStock] = useState([]);
     const [specialAgingFilter, setSpecialAgingFilter] = useState(false);
+    // Trùng mã vận đơn: tick trong popup chỉ là bản nháp, bấm Áp dụng mới
+    // lọc + gom khung. Đóng popup không áp dụng thì quay về trạng thái cũ.
+    const [duplicateCarrierDraft, setDuplicateCarrierDraft] = useState(false);
+    const [duplicateCarrierFilter, setDuplicateCarrierFilter] = useState(false);
+    const [specialDuplicateGroupCount, setSpecialDuplicateGroupCount] = useState(0);
     const STOCK_FILTER_OPTIONS = [
         { value: 'printable', label: 'Đủ hàng' },
         { value: 'holding', label: 'Giữ hàng' },
@@ -1017,6 +1042,132 @@ export default function OrderReport({ initialSpecialMode = false }) {
         try {
             const asc = specialSortOrder === 'asc';
             const orderBy = (q) => q.order('created_at', { ascending: asc }).order('id', { ascending: asc });
+            if (duplicateCarrierFilter) {
+                // Lọc trùng mã vận đơn trên TOÀN BỘ kết quả khớp các bộ lọc
+                // còn lại (không chỉ trang đang mở, tránh sót cặp bị chia
+                // trang). Kéo dòng nhẹ theo đợt, giao với nhãn/tồn/khách/
+                // sản phẩm như các đường lọc khác, rồi mới gom theo mã.
+                let baseRows = [];
+                if (idListParsed.list.length > 0) {
+                    const codes = idListParsed.list;
+                    const matched = [];
+                    const seenOrder = new Set();
+                    for (let i = 0; i < codes.length; i += 50) {
+                        const chunk = codes.slice(i, i + 50);
+                        const idVals = chunk.filter(c => /^\d+$/.test(c.raw)).map(c => c.raw);
+                        const carrierVals = chunk.map(c => c.upper);
+                        const ors = [];
+                        if (idVals.length) ors.push(`id.in.(${idVals.join(',')})`);
+                        if (carrierVals.length) ors.push(`carrier_code.in.(${carrierVals.join(',')})`);
+                        const { data: rows, error } = await supabase.from('orders')
+                            .select('id, status, carrier_name, carrier_code, created_at, sale_channel, ecom_order_id')
+                            .or(ors.join(',')).range(0, 999);
+                        if (error) throw error;
+                        (rows || []).forEach(r => { if (!seenOrder.has(String(r.id))) { seenOrder.add(String(r.id)); matched.push(r); } });
+                    }
+                    baseRows = sortRowsByPastedOrder(matched, codes);
+                    const foundKeys = new Set();
+                    baseRows.forEach(o => { foundKeys.add(String(o.id).toUpperCase()); if (o.carrier_code) foundKeys.add(String(o.carrier_code).toUpperCase()); });
+                    setIdListNotFound(codes.filter(c => !foundKeys.has(c.upper)).map(c => c.raw));
+                } else {
+                    const seen = new Set();
+                    for (let offset = 0; offset < 50000; offset += 1000) {
+                        let q = supabase.from('orders')
+                            .select('id, status, carrier_name, carrier_code, created_at, sale_channel, ecom_order_id, order_products(product_name, product_code)');
+                        q = applySpecialFilters(q, { tabId: null, missingOnly: false });
+                        q = orderBy(q).range(offset, offset + 999);
+                        const { data: rows, error } = await q;
+                        if (error) throw error;
+                        const list = rows || [];
+                        list.forEach(r => { if (!seen.has(String(r.id))) { seen.add(String(r.id)); baseRows.push(r); } });
+                        if (list.length < 1000) break;
+                    }
+                    if (debouncedSearchProduct.trim()) {
+                        const term = debouncedSearchProduct.trim().toLowerCase();
+                        baseRows = baseRows.filter(o => (o.order_products || []).some(prod =>
+                            String(prod.product_name || '').toLowerCase().includes(term) ||
+                            String(prod.product_code || '').toLowerCase().includes(term)));
+                    }
+                    let candidateIds = null;
+                    const intersect = (ids) => { candidateIds = candidateIds === null ? [...ids] : candidateIds.filter(id => ids.has(id)); };
+                    if (debouncedSearchCustomer.trim()) intersect(new Set((await fetchCustomerOrderIds(debouncedSearchCustomer)).map(String)));
+                    if (selectedTags.length > 0) {
+                        const tagIds = new Set();
+                        for (let offset = 0; offset < 50000; offset += 1000) {
+                            const { data: rows, error } = await supabase.from('order_tags').select('order_id').in('tag_id', selectedTags).range(offset, offset + 999);
+                            if (error) throw error;
+                            (rows || []).forEach(r => tagIds.add(String(r.order_id)));
+                            if ((rows || []).length < 1000) break;
+                        }
+                        intersect(tagIds);
+                    }
+                    if (selectedStock.length > 0) {
+                        const stockIds = new Set();
+                        allocationStockById.forEach((stock, id) => { if (selectedStock.includes(stock.group)) stockIds.add(String(id)); });
+                        intersect(stockIds);
+                    }
+                    if (specialAgingFilter) {
+                        const agingIds = new Set();
+                        (data.printable || []).forEach(o => {
+                            const days = o.printable_date ? Math.floor((new Date() - new Date(o.printable_date)) / 86400000) : 0;
+                            if (days >= 2) agingIds.add(String(o.id));
+                        });
+                        intersect(agingIds);
+                    }
+                    if (candidateIds !== null) {
+                        const keep = new Set(candidateIds);
+                        baseRows = baseRows.filter(o => keep.has(String(o.id)));
+                    }
+                }
+                const isConfirm = (o) => SPECIAL_CONFIRM_STATUSES.includes(String(o.status)) && !hasRealCarrier(o);
+                const isPrint = (o) => SPECIAL_PRINT_STATUSES.includes(String(o.status)) && hasRealCarrier(o);
+                const isTransit = (o) => SPECIAL_TRANSIT_STATUSES.includes(String(o.status));
+                const isMissing = (o) => SPECIAL_PRINT_STATUSES.includes(String(o.status)) && !hasRealCarrier(o);
+                const isDeleted = (o) => deletedOrderIds.has(String(o.id));
+                const visible = baseRows.filter(o => !isDeleted(o));
+                // Số trên tab cũng chỉ đếm đơn thuộc nhóm trùng mã.
+                const dupCountFor = (rows) => groupDuplicateCarrierOrders(rows).reduce((sum, g) => sum + g.orders.length, 0);
+                const counts = {
+                    all: dupCountFor(visible),
+                    confirm: dupCountFor(visible.filter(isConfirm)),
+                    print: dupCountFor(visible.filter(isPrint)),
+                    transit: dupCountFor(visible.filter(isTransit)),
+                    deleted: dupCountFor(baseRows.filter(isDeleted)),
+                };
+                const missingTotal = dupCountFor(visible.filter(isMissing));
+                const viewRows = specialTab === 'deleted'
+                    ? baseRows.filter(isDeleted)
+                    : specialOnlyMissingPrint
+                    ? visible.filter(isMissing)
+                    : visible.filter(o => specialTab === 'all' ? true : specialTab === 'confirm' ? isConfirm(o) : specialTab === 'print' ? isPrint(o) : isTransit(o));
+                const groups = groupDuplicateCarrierOrders(viewRows);
+                const flat = groups.flatMap(g => g.orders);
+                setSpecialAllCopyRows(flat.map(o => ({ id: o.id, sale_channel: o.sale_channel, ecom_order_id: o.ecom_order_id, carrier_code: o.carrier_code, carrier_name: o.carrier_name })));
+                // Phân trang theo NHÓM để một khung không bị cắt qua trang.
+                const totalGroups = groups.length;
+                const totalPages = Math.max(1, Math.ceil(totalGroups / specialPageSize));
+                const effectivePage = totalGroups > 0 ? Math.min(page, totalPages) : 1;
+                if (effectivePage !== page) setSpecialPage(effectivePage);
+                const pageGroups = groups.slice((effectivePage - 1) * specialPageSize, effectivePage * specialPageSize);
+                const pageIds = pageGroups.flatMap(g => g.orders.map(o => o.id));
+                let rows = [];
+                if (pageIds.length) {
+                    const fullById = new Map();
+                    for (let i = 0; i < pageIds.length; i += 1000) {
+                        const { data: full, error } = await supabase.from('orders').select(SPECIAL_COLUMNS).in('id', pageIds.slice(i, i + 1000));
+                        if (error) throw error;
+                        (full || []).forEach(o => fullById.set(String(o.id), o));
+                    }
+                    rows = pageIds.map(id => fullById.get(String(id))).filter(Boolean);
+                }
+                setSpecialCounts(counts);
+                setSpecialMissingTotal(missingTotal);
+                setSpecialTotal(flat.length);
+                setSpecialDuplicateGroupCount(totalGroups);
+                setSpecialPageOrders(rows);
+                return;
+            }
+            setSpecialDuplicateGroupCount(0);
             if (idListParsed.list.length > 0) {
                 // Đường tìm theo danh sách ID đơn / mã vận đơn dán vào:
                 // khớp chính xác từng mã với id hoặc carrier_code, bỏ qua
@@ -1321,7 +1472,7 @@ export default function OrderReport({ initialSpecialMode = false }) {
 
     // Đổi tab / ngày / bộ lọc / sắp xếp thì quay về trang 1 rồi mới tải,
     // để khỏi tải nhầm trang cũ với bộ lọc mới.
-    const specialFilterSig = [specialTab, specialStartDate, specialEndDate, debouncedSearchId, debouncedSearchIdList, debouncedSearchProduct, debouncedSearchNote, debouncedSearchCustomer, debouncedSearchHandover, handoverPresenceFilter, selectedStatus.join(','), selectedCarrier.join(','), selectedChannel.join(','), selectedCreator.join(','), selectedDepot.join(','), selectedTags.join(','), selectedStock.join(','), printedFilter, missingCarrierFilter ? '1' : '0', specialSortOrder, specialOnlyMissingPrint ? '1' : '0', specialAgingFilter ? '1' : '0', deletedOrderIds.size, specialPageSize].join('|');
+    const specialFilterSig = [specialTab, specialStartDate, specialEndDate, debouncedSearchId, debouncedSearchIdList, debouncedSearchProduct, debouncedSearchNote, debouncedSearchCustomer, debouncedSearchHandover, handoverPresenceFilter, selectedStatus.join(','), selectedCarrier.join(','), selectedChannel.join(','), selectedCreator.join(','), selectedDepot.join(','), selectedTags.join(','), selectedStock.join(','), printedFilter, missingCarrierFilter ? '1' : '0', specialSortOrder, specialOnlyMissingPrint ? '1' : '0', specialAgingFilter ? '1' : '0', duplicateCarrierFilter ? '1' : '0', deletedOrderIds.size, specialPageSize].join('|');
     useEffect(() => {
         if (!specialMode) return;
         if (specialFilterSigRef.current !== specialFilterSig) {
@@ -1330,7 +1481,7 @@ export default function OrderReport({ initialSpecialMode = false }) {
         }
         fetchSpecialData(specialPage);
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [specialMode, specialTab, specialStartDate, specialEndDate, debouncedSearchId, debouncedSearchIdList, debouncedSearchProduct, debouncedSearchNote, debouncedSearchCustomer, debouncedSearchHandover, handoverPresenceFilter, selectedStatus, selectedCarrier, selectedChannel, selectedCreator, selectedDepot, selectedTags, selectedStock, printedFilter, missingCarrierFilter, specialSortOrder, specialOnlyMissingPrint, specialAgingFilter, specialPage, specialPageSize, specialReloadToken, deletedOrderIds, data]);
+    }, [specialMode, specialTab, specialStartDate, specialEndDate, debouncedSearchId, debouncedSearchIdList, debouncedSearchProduct, debouncedSearchNote, debouncedSearchCustomer, debouncedSearchHandover, handoverPresenceFilter, selectedStatus, selectedCarrier, selectedChannel, selectedCreator, selectedDepot, selectedTags, selectedStock, printedFilter, missingCarrierFilter, specialSortOrder, specialOnlyMissingPrint, specialAgingFilter, duplicateCarrierFilter, specialPage, specialPageSize, specialReloadToken, deletedOrderIds, data]);
 
     // Đổi trang / đổi số dòng trên trang thì bỏ chọn cũ (các đơn đã tick
     // chỉ thuộc trang cũ; nút Xuất vẫn tính trên trang mới, còn nút Copy
@@ -1347,6 +1498,8 @@ export default function OrderReport({ initialSpecialMode = false }) {
         setCurrentPage(1);
         setSpecialTab('all');
         setSpecialOnlyMissingPrint(false);
+        setDuplicateCarrierDraft(false);
+        setDuplicateCarrierFilter(false);
         setDetailOrder(null);
         setDetailAction(null);
         setActionOrder(null);
@@ -2416,7 +2569,7 @@ export default function OrderReport({ initialSpecialMode = false }) {
     // Cửa sổ số trang cho pager của báo cáo đặc biệt: trang hiện tại ±2,
     // kèm trang đầu / cuối, chèn … ở khoảng trống.
     const specialPageWindow = () => {
-        const total = Math.max(1, Math.ceil(specialTotal / specialPageSize));
+        const total = Math.max(1, Math.ceil((duplicateCarrierFilter ? specialDuplicateGroupCount : specialTotal) / specialPageSize));
         const pages = new Set([1, total]);
         for (let p = specialPage - 2; p <= specialPage + 2; p++) if (p >= 1 && p <= total) pages.add(p);
         const sorted = [...pages].sort((a, b) => a - b);
@@ -2455,8 +2608,19 @@ export default function OrderReport({ initialSpecialMode = false }) {
     const copyCarrierDisabled = copyLoading || (!(specialMode && selectedOrders.length === 0) && carrierOrdersCount === 0);
 
     const totalOrdersCount = specialMode ? specialTotal : effectiveFiltered.length;
-    const totalPages = specialMode ? (Math.ceil(specialTotal / specialPageSize) || 1) : (Math.ceil(totalOrdersCount / pageSize) || 1);
+    const totalPages = specialMode ? (Math.ceil((duplicateCarrierFilter ? specialDuplicateGroupCount : specialTotal) / specialPageSize) || 1) : (Math.ceil(totalOrdersCount / pageSize) || 1);
     const paginatedOrders = specialMode ? specialPageOrders : effectiveFiltered.slice((currentPage - 1) * pageSize, currentPage * pageSize);
+    // Khung gom trùng mã vận đơn: chỉ khi đã bấm Áp dụng lọc. Trang hiện
+    // tại đã xếp theo nhóm nên đánh dấu đơn đầu/cuối mỗi nhóm để vẽ khung.
+    const duplicateGroupInfo = new Map();
+    if (specialMode && duplicateCarrierFilter) {
+        groupDuplicateCarrierOrders(paginatedOrders).forEach(g => {
+            g.orders.forEach((o, idx) => duplicateGroupInfo.set(String(o.id), {
+                code: g.code, nhanhIdCount: g.nhanhIdCount, orderCount: g.orders.length,
+                isFirst: idx === 0, isLast: idx === g.orders.length - 1,
+            }));
+        });
+    }
 
     // Tùy chọn lọc cho báo cáo đặc biệt: trạng thái lấy đủ từ bảng
     // order_statuses, kênh lấy đủ từ SALE_CHANNELS, còn hãng / nhân viên /
@@ -2483,7 +2647,7 @@ export default function OrderReport({ initialSpecialMode = false }) {
         specialPageOrders.forEach(o => { if (o.depot_id !== null && o.depot_id !== undefined) m.set(String(o.depot_id), DEPOT_NAMES[o.depot_id] || `Kho ${o.depot_id}`); });
         return [...m.entries()].map(([value, label]) => ({ value, label }));
     })();
-    const activeFilterCount = (searchProduct ? 1 : 0) + (searchNote ? 1 : 0) + (searchCustomer ? 1 : 0) + (searchHandover ? 1 : 0) + (handoverPresenceFilter ? 1 : 0) + selectedStatus.length + selectedCarrier.length + selectedChannel.length + selectedCreator.length + selectedDepot.length + selectedTags.length + selectedStock.length + (printedFilter ? 1 : 0) + (missingCarrierFilter ? 1 : 0) + (specialAgingFilter ? 1 : 0);
+    const activeFilterCount = (searchProduct ? 1 : 0) + (searchNote ? 1 : 0) + (searchCustomer ? 1 : 0) + (searchHandover ? 1 : 0) + (handoverPresenceFilter ? 1 : 0) + selectedStatus.length + selectedCarrier.length + selectedChannel.length + selectedCreator.length + selectedDepot.length + selectedTags.length + selectedStock.length + (printedFilter ? 1 : 0) + (missingCarrierFilter ? 1 : 0) + (specialAgingFilter ? 1 : 0) + (duplicateCarrierFilter ? 1 : 0);
     const handleClearSpecialFilters = () => {
         setSearchProduct('');
         setSearchNote('');
@@ -2500,6 +2664,8 @@ export default function OrderReport({ initialSpecialMode = false }) {
         setSpecialAgingFilter(false);
         setPrintedFilter('');
         setMissingCarrierFilter(false);
+        setDuplicateCarrierDraft(false);
+        setDuplicateCarrierFilter(false);
         setSpecialSortOrder('desc');
     };
     const effectiveStatusOptions = specialMode ? specialStatusOptions : statusOptions;
@@ -3232,7 +3398,7 @@ export default function OrderReport({ initialSpecialMode = false }) {
                                 </div>
                             )}
                             {specialMode ? (
-                                <button onClick={() => setShowFilterPopup(true)} className="px-4 py-2.5 bg-emerald-600 border border-emerald-600 rounded-xl text-sm font-bold text-white hover:bg-emerald-700 flex items-center gap-2 shadow-sm">
+                                <button onClick={() => { setDuplicateCarrierDraft(duplicateCarrierFilter); setShowFilterPopup(true); }} className="px-4 py-2.5 bg-emerald-600 border border-emerald-600 rounded-xl text-sm font-bold text-white hover:bg-emerald-700 flex items-center gap-2 shadow-sm">
                                     Bộ lọc
                                     {activeFilterCount > 0 && <span className="px-2 py-0.5 rounded-md text-xs font-bold bg-white/20 text-white">{activeFilterCount}</span>}
                                 </button>
@@ -3485,8 +3651,12 @@ export default function OrderReport({ initialSpecialMode = false }) {
                                     </select>
                                 </div>
                                 <label className="flex items-center gap-2 cursor-pointer">
-                                    <input type="checkbox" checked={missingCarrierFilter} onChange={(e) => setMissingCarrierFilter(e.target.checked)} className="w-4 h-4 text-purple-600 rounded border-slate-300 focus:ring-purple-500" />
+                                    <input type="checkbox" checked={missingCarrierFilter} onChange={(e) => { setMissingCarrierFilter(e.target.checked); if (e.target.checked) setDuplicateCarrierDraft(false); }} className="w-4 h-4 text-purple-600 rounded border-slate-300 focus:ring-purple-500" />
                                     <span className="text-sm font-medium text-slate-700">Chưa có Mã vận đơn</span>
+                                </label>
+                                <label className="flex items-center gap-2 cursor-pointer">
+                                    <input type="checkbox" checked={duplicateCarrierDraft} onChange={(e) => { setDuplicateCarrierDraft(e.target.checked); if (e.target.checked) setMissingCarrierFilter(false); }} className="w-4 h-4 text-purple-600 rounded border-slate-300 focus:ring-purple-500" />
+                                    <span className="text-sm font-medium text-slate-700">Chỉ đơn trùng mã vận đơn (nhiều ID Nhanh)</span>
                                 </label>
                                 <label className="flex items-center gap-2 cursor-pointer">
                                     <input type="checkbox" checked={specialAgingFilter} onChange={(e) => setSpecialAgingFilter(e.target.checked)} className="w-4 h-4 text-red-600 rounded border-slate-300 focus:ring-red-500" />
@@ -3495,7 +3665,7 @@ export default function OrderReport({ initialSpecialMode = false }) {
                             </div>
                             <div className="px-5 py-4 border-t border-slate-200 flex justify-between gap-3">
                                 <button onClick={handleClearSpecialFilters} className="px-4 py-2 bg-white border border-slate-300 rounded-lg text-sm font-bold text-slate-700 hover:bg-slate-50">Xóa bộ lọc</button>
-                                <button onClick={() => setShowFilterPopup(false)} className="px-4 py-2 bg-emerald-600 text-white rounded-lg text-sm font-bold hover:bg-emerald-700">Áp dụng</button>
+                                <button onClick={() => { setDuplicateCarrierFilter(duplicateCarrierDraft); setShowFilterPopup(false); }} className="px-4 py-2 bg-emerald-600 text-white rounded-lg text-sm font-bold hover:bg-emerald-700">Áp dụng</button>
                             </div>
                         </div>
                     </div>
@@ -3529,6 +3699,7 @@ export default function OrderReport({ initialSpecialMode = false }) {
                                         const statusName = isDeletedOrder ? 'Đơn đã xóa' : (specialMode ? specialStatusName(order.status) : (statusDict[order.status] || LOCAL_STATUS_NAMES[String(order.status)] || `Mã ${order.status}`));
                                         const channelName = SALE_CHANNELS[order.sale_channel] || order.sale_channel || 'Khác';
                                         const isChecked = selectedOrders.includes(order.id);
+                                        const dupGroup = duplicateGroupInfo.get(String(order.id));
                                         
                                         const channelColorClass = CHANNEL_COLORS[order.sale_channel] || 'bg-slate-100 text-slate-600 border-slate-200';
                                         const statusColorClass = isDeletedOrder ? 'bg-slate-200 text-slate-700 border border-slate-300' : (STATUS_COLORS[order.status] || 'bg-slate-100 text-slate-600 border border-slate-200');
@@ -3548,12 +3719,12 @@ export default function OrderReport({ initialSpecialMode = false }) {
                                             const qi = shortQueue.findIndex(i => i.name === prod.product_name);
                                             return qi >= 0 ? shortQueue.splice(qi, 1)[0] : undefined;
                                         });
-                                        return rowsToRender.map((prod, index) => {
+                                        const orderRows = rowsToRender.map((prod, index) => {
                                             const shortItem = shortByIndex[index];
 
                                             return (
-                                                <tr key={`${order.id}-${index}`} 
-                                                    className={`${isChecked ? 'bg-emerald-50' : isAgingOrder ? 'bg-red-50/40' : 'hover:bg-slate-50'} transition-colors`}
+                                                <tr key={`${order.id}-${index}`}
+                                                    className={`${isChecked ? 'bg-emerald-50' : isAgingOrder ? 'bg-red-50/40' : 'hover:bg-slate-50'} transition-colors ${dupGroup ? 'border-l-4 border-r-4 border-purple-300' : ''} ${dupGroup?.isLast && index === rowsToRender.length - 1 ? 'border-b-4 border-b-purple-300' : ''}`}
                                                 >
                                                     {/* Cột 1: Checkbox */}
                                                     {index === 0 && (
@@ -3735,6 +3906,16 @@ export default function OrderReport({ initialSpecialMode = false }) {
                                                 </tr>
                                             );
                                         });
+                                        if (!dupGroup?.isFirst) return orderRows;
+                                        return [
+                                            <tr key={`dup-${dupGroup.code}`} className="bg-purple-50 border-l-4 border-r-4 border-t-4 border-purple-300">
+                                                <td colSpan={headerCols.length} className="py-2.5 px-5">
+                                                    <span className="text-sm font-bold text-purple-800">Mã vận đơn <span className="font-mono">{dupGroup.code}</span></span>
+                                                    <span className="ml-3 text-xs font-semibold text-purple-600">{dupGroup.nhanhIdCount} ID Nhanh · {dupGroup.orderCount} đơn</span>
+                                                </td>
+                                            </tr>,
+                                            ...orderRows,
+                                        ];
                                     })}
                                 </tbody>
                             </table>
@@ -3747,15 +3928,15 @@ export default function OrderReport({ initialSpecialMode = false }) {
                         <div className="bg-slate-50 px-4 py-3 border-t border-slate-200 flex flex-col sm:flex-row items-center justify-between gap-4">
                             <div className="flex items-center gap-4">
                                 <span className="text-sm text-slate-600">
-                                    Đang xem <span className="font-semibold text-slate-900">{specialMode ? (specialTotal === 0 ? 0 : (specialPage - 1) * specialPageSize + 1) : (currentPage - 1) * pageSize + 1}</span> - <span className="font-semibold text-slate-900">{specialMode ? Math.min(specialPage * specialPageSize, totalOrdersCount) : Math.min(currentPage * pageSize, totalOrdersCount)}</span> / <span className="font-semibold text-slate-900">{totalOrdersCount}</span> đơn
+                                    {specialMode && duplicateCarrierFilter ? (<>Đang xem nhóm <span className="font-semibold text-slate-900">{specialDuplicateGroupCount === 0 ? 0 : (specialPage - 1) * specialPageSize + 1}</span> - <span className="font-semibold text-slate-900">{Math.min(specialPage * specialPageSize, specialDuplicateGroupCount)}</span> / <span className="font-semibold text-slate-900">{specialDuplicateGroupCount}</span> nhóm · <span className="font-semibold text-slate-900">{totalOrdersCount}</span> đơn</>) : (<>Đang xem <span className="font-semibold text-slate-900">{specialMode ? (specialTotal === 0 ? 0 : (specialPage - 1) * specialPageSize + 1) : (currentPage - 1) * pageSize + 1}</span> - <span className="font-semibold text-slate-900">{specialMode ? Math.min(specialPage * specialPageSize, totalOrdersCount) : Math.min(currentPage * pageSize, totalOrdersCount)}</span> / <span className="font-semibold text-slate-900">{totalOrdersCount}</span> đơn</>)}
                                 </span>
                                 <div className="border-l border-slate-300 pl-4">
                                     {specialMode ? (
                                         <select value={specialPageSize} onChange={(e) => setSpecialPageSize(Number(e.target.value))} className="px-2 py-1 border border-slate-300 rounded text-sm outline-none focus:ring-1 focus:ring-slate-500">
-                                            <option value={20}>20 dòng / trang</option>
-                                            <option value={50}>50 dòng / trang</option>
-                                            <option value={100}>100 dòng / trang</option>
-                                            <option value={200}>200 dòng / trang</option>
+                                            <option value={20}>20 {duplicateCarrierFilter ? 'nhóm' : 'dòng'} / trang</option>
+                                            <option value={50}>50 {duplicateCarrierFilter ? 'nhóm' : 'dòng'} / trang</option>
+                                            <option value={100}>100 {duplicateCarrierFilter ? 'nhóm' : 'dòng'} / trang</option>
+                                            <option value={200}>200 {duplicateCarrierFilter ? 'nhóm' : 'dòng'} / trang</option>
                                         </select>
                                     ) : (
                                         <select value={pageSize} onChange={(e) => setPageSize(Number(e.target.value))} className="px-2 py-1 border border-slate-300 rounded text-sm outline-none focus:ring-1 focus:ring-slate-500">
