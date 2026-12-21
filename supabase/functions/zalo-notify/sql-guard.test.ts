@@ -55,3 +55,41 @@ test("zalo-notify and wms-mcp sql-guard copies stay byte-identical", () => {
   const mcp = readFileSync(new URL("../wms-mcp/sql-guard.ts", import.meta.url));
   assert.deepEqual(zalo, mcp);
 });
+
+test("exact 21/12/2026 14:13 failing query: text id = bare integer", () => {
+  const sql = `SELECT p.product_code, p.product_name, p.quantity, pi.remain AS ton_kho
+FROM order_products p
+JOIN orders o ON p.order_id = o.id
+LEFT JOIN product_inventories pi ON p.product_id = pi.product_id
+WHERE o.id = 900000183 OR o.ecom_order_id = '900000183' OR o.carrier_code = '900000183'`;
+  const out = sanitizeAiSql(sql);
+  assert.match(out, /o\.id = '900000183'/);
+  assert.doesNotMatch(out, /o\.id = 900000183/);
+  // Join cot text voi cot text giu nguyen.
+  assert.match(out, /p\.order_id = o\.id/);
+  assert.match(out, /p\.product_id = pi\.product_id/);
+});
+
+test("text code columns: reversed, <>, IN list, ::int cast dropped", () => {
+  assert.equal(
+    sanitizeAiSql("select * from orders where 900000183 = o.id"),
+    "select * from orders where '900000183' = o.id",
+  );
+  assert.equal(
+    sanitizeAiSql("select * from orders where o.id <> 900000183::int"),
+    "select * from orders where o.id <> '900000183'",
+  );
+  assert.equal(
+    sanitizeAiSql("select * from order_products where order_id in (900000183, 900000184)"),
+    "select * from order_products where order_id in ('900000183', '900000184')",
+  );
+  assert.equal(
+    sanitizeAiSql("select * from orders where carrier_code = 123456"),
+    "select * from orders where carrier_code = '123456'",
+  );
+});
+
+test("numeric columns and string literals are not quoted/touched", () => {
+  const sql = "select id from orders where depot_id = 180540 and status = 40 and sale_channel = 42 and quantity > 2 and description ilike '%id = 123%'";
+  assert.equal(sanitizeAiSql(sql), sql);
+});
