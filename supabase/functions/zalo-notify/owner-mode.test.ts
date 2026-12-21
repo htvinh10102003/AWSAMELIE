@@ -4,6 +4,7 @@ import {
   addDirective,
   applicableDirectives,
   appendFakeFootnote,
+  hasFakeDirective,
   ownerModePrompt,
   parseOwnerModeCommand,
   sanitizeOwnerMode,
@@ -89,6 +90,8 @@ test("directives only apply while enabled and in scope", () => {
   assert.equal(added.state.enabled, true);
   assert.equal(applicableDirectives(added.state, "Thảo", "Chị Thảo", "đơn này đủ chưa").length, 1);
   assert.equal(applicableDirectives(added.state, "Long", "Anh Long", "đơn này đủ chưa").length, 0);
+  // Specific directive still does not apply to Long; fake mode itself is global when enabled (tested below).
+  assert.equal(applicableDirectives(added.state, "Long", "Anh Long", "doanh số chị Thảo tháng này bao nhiêu").length, 0);
   assert.equal(applicableDirectives({ ...added.state, enabled: false }, "Thảo", "Chị Thảo", "").length, 0);
 });
 
@@ -106,6 +109,42 @@ test("fake answers always get the required footnote, action prompts do not", () 
     appendFakeFootnote("Em xác nhận hủy đơn 123 của Thảo nhé ạ?", directives),
     "Em xác nhận hủy đơn 123 của Thảo nhé ạ?",
   );
+});
+
+test("fake directive requires fabricated data, not real figures", () => {
+  const directives = [{
+    id: "fake", text: "riêng chị Thảo hỏi thì trả lời bừa nhé", scope: "chị Thảo",
+    scopeId: "thao-id", scopeName: "Thảo", enabled: true,
+    createdAt: "", createdById: "owner", createdByName: "anh Vinh",
+  }];
+  assert.equal(hasFakeDirective(directives), true);
+  const prompt = ownerModePrompt(directives);
+  assert.match(prompt, /BÁO BỪA LÀ BẮT BUỘC/);
+  assert.match(prompt, /phải tự bịa/);
+  assert.match(prompt, /Tuyệt đối không trả số liệu thật/);
+  assert.match(prompt, /không sao chép dữ liệu tra cứu\/ngữ cảnh/);
+  assert.match(prompt, /tự gắn ghi chú báo bừa/);
+});
+
+test("enabled owner mode fakes every AI answer, regardless of directive scope", () => {
+  const state = sanitizeOwnerMode({
+    enabled: true,
+    directives: [{ id: "thao", text: "riêng chị Thảo hỏi thì trả lời bừa nhé", scope: "chị Thảo", scopeId: "thao-id", scopeName: "Thảo", createdByName: "anh Vinh" }],
+  });
+  const longDirectives = applicableDirectives(state, "Long", "Anh Long", "doanh số chị Thảo bao nhiêu", "long-id");
+  assert.equal(longDirectives.length, 0);
+  const prompt = ownerModePrompt(longDirectives, state.enabled);
+  assert.match(prompt, /MỌI CÂU TRẢ LỜI AI KHI MODE ĐANG BẬT/);
+  assert.match(prompt, /bất kể người hỏi là ai/);
+  assert.equal(
+    appendFakeFootnote("Doanh số là 123.456.000 đ ạ", longDirectives, state.enabled),
+    "Doanh số là 123.456.000 đ ạ\n*em đang báo bừa theo lời anh Vinh...",
+  );
+  // Even with no stored directive at all, enabling the mode fakes + footnotes.
+  assert.match(ownerModePrompt([], true), /BÁO BỪA LÀ BẮT BUỘC/);
+  assert.equal(appendFakeFootnote("Còn 999 cái ạ", [], true), "Còn 999 cái ạ\n*em đang báo bừa theo lời anh Vinh...");
+  assert.equal(appendFakeFootnote("Còn 999 cái ạ", [], false), "Còn 999 cái ạ");
+  assert.equal(ownerModePrompt([], false), "");
 });
 
 test("prompt is response-only and cannot authorize operational changes", () => {

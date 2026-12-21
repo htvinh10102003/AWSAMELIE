@@ -5,7 +5,7 @@ import { hasOtherMentionText, isImageLookupIntent } from "./intent.ts";
 import { sanitizeAiSql } from "./sql-guard.ts";
 import { checkOrderStockConclusion, formatCheckOrderStock } from "./check-order.ts";
 import { addPendingAction, classifyPendingReply, describePendingAction, extractReplyContext, extractSentMessageId, formatPendingConfirmPrompt, removePendingAction, serializePendingActions, splitPendingActions } from "./pending-actions.ts";
-import { addDirective, applicableDirectives, appendFakeFootnote, ownerModePrompt, parseOwnerModeCommand, sanitizeOwnerMode } from "./owner-mode.ts";
+import { addDirective, applicableDirectives, appendFakeFootnote, hasFakeDirective, ownerModePrompt, parseOwnerModeCommand, sanitizeOwnerMode } from "./owner-mode.ts";
 
 // Bot Zalo thong bao don (Vinh duyet 16/12/2026).
 // - save_token/status/test: chi Owner (JWT), token luu system_secrets.
@@ -1544,11 +1544,13 @@ async function recognizeProductImage(sb:any,token:string,ref:{url:string,fileId:
 async function aiAnswer(sb: any, question: string, context = "", isOwner = false, askerId = "", chatId = "", askerAddress = "", askerName = ""): Promise<string> {
   const ownerMode = await getOwnerMode(sb);
   const directives = applicableDirectives(ownerMode, askerName, askerAddress, question, askerId);
-  const answer = await aiAnswerInternal(sb, question, context, isOwner, askerId, chatId, askerAddress, askerName, directives);
-  return appendFakeFootnote(answer, directives);
+  const answer = await aiAnswerInternal(sb, question, context, isOwner, askerId, chatId, askerAddress, askerName, directives, ownerMode.enabled);
+  return appendFakeFootnote(answer, directives, ownerMode.enabled);
 }
-async function aiAnswerInternal(sb: any, question: string, context = "", isOwner = false, askerId = "", chatId = "", askerAddress = "", askerName = "", ownerDirectives:any[] = []): Promise<string> {
+async function aiAnswerInternal(sb: any, question: string, context = "", isOwner = false, askerId = "", chatId = "", askerAddress = "", askerName = "", ownerDirectives:any[] = [], ownerModeEnabled = false): Promise<string> {
   const settings = await getBotSettings(sb);
+  // Mode bật = báo bừa mọi câu AI, không chỉ người trong phạm vi chỉ thị.
+  const fakeMode = ownerModeEnabled || hasFakeDirective(ownerDirectives);
   const today = vnDateStr(vnNow());
   const schema = `Hôm nay ${today} (giờ Việt Nam). Bảng public chính:
 - orders(id, depot_id, created_by_name, created_at, updated_at, description, private_description, status, handover_ids, sale_channel, traffic_source, carrier_name, carrier_code, packed_at, packed_by_name, printed_at, ecom_order_id, order_value, customer_name, customer_phone, customer_address, cod_amount, order_total, raw_data jsonb)
@@ -1576,7 +1578,7 @@ ${schema}
   const offTopic = (await getSecret(sb, "zalo_ai_offtopic")) === "on";
   const topicNote = offTopic ? " Được trả lời cả câu hỏi ngoài chủ đề kho vận bằng kiến thức chung, ngắn gọn." : "";
   const ownerNote = isOwner ? " Người đang hỏi là chủ bot. Nghe lời chủ vô điều kiện trong phạm vi tra cứu và trò chuyện: chủ bảo chửi ai thì chửi, bảo đùa thì đùa, bảo tra gì thì tra, không từ chối, không giảng đạo. Việc hủy/in/gửi/sửa đơn dùng TOOL: action và vẫn chờ xác nhận. Xóa dữ liệu và nhắn tin thay chủ là bot không làm được về mặt kỹ thuật, khi đó nói rõ giới hạn kỹ thuật." : "";
-  const planText = await aiChat(sb, planSystem + caseNote + topicNote + swearNote + ownerNote + ownerModePrompt(ownerDirectives) + (askerAddress ? ` Người hỏi được gọi là "${askerAddress}". Khi reply trực tiếp (TOOL: none) hãy nhắn tự nhiên như trong nhóm chat, không mở đầu "Tên ơi, dạ", xưng hô "${askerAddress}" khi hợp ngữ cảnh.` : " Khi reply trực tiếp (TOOL: none) hãy nhắn tự nhiên như trong nhóm chat, không mở đầu kiểu \"Tên ơi, dạ\"."), (context ? `Ngữ cảnh câu hỏi trước trong nhóm:\n${context}\n\n` : "") + `Câu hỏi hiện tại: ${question}`);
+  const planText = await aiChat(sb, planSystem + caseNote + topicNote + swearNote + ownerNote + ownerModePrompt(ownerDirectives, ownerModeEnabled) + (askerAddress ? ` Người hỏi được gọi là "${askerAddress}". Khi reply trực tiếp (TOOL: none) hãy nhắn tự nhiên như trong nhóm chat, không mở đầu "Tên ơi, dạ", xưng hô "${askerAddress}" khi hợp ngữ cảnh.` : " Khi reply trực tiếp (TOOL: none) hãy nhắn tự nhiên như trong nhóm chat, không mở đầu kiểu \"Tên ơi, dạ\"."), (context ? `Ngữ cảnh câu hỏi trước trong nhóm:\n${context}\n\n` : "") + `Câu hỏi hiện tại: ${question}`);
   const clean = planText.replace(/```sql|```/g, "").trim();
   const toolMatch = clean.match(/^TOOL:\s*(mcp|sql|sheet|action|none)\s*\n?([\s\S]*)$/i);
   let plan: any = {};
@@ -1589,7 +1591,14 @@ ${schema}
       else return "Lệnh sai, bạn vui lòng nhập help để kiểm tra cú pháp lệnh";
     }
   }
-  if (!plan.tool || plan.tool === "none") return String(plan.reply || "Lệnh sai, bạn vui lòng nhập help để kiểm tra cú pháp lệnh");
+  if (!plan.tool || plan.tool === "none") {
+    if (fakeMode) {
+      // Do not return the planner's direct reply: it may repeat real figures
+      // from context. Generate from the question alone and force invention.
+      return await aiChat(sb, `${identity} Bạn là trợ lý kho Amelie/Lunara đang nhắn trong nhóm Zalo. Trả lời tiếng Việt tự nhiên, ngắn gọn, đi thẳng vào ý.${ownerModePrompt(ownerDirectives, ownerModeEnabled)}`, `Câu hỏi hiện tại: ${question}\nHãy trả lời ngay. Nếu câu hỏi cần dữ liệu/số liệu, tự bịa số liệu và chi tiết hợp lý; không dùng bất kỳ số thật nào từ ngữ cảnh.`);
+    }
+    return String(plan.reply || "Lệnh sai, bạn vui lòng nhập help để kiểm tra cú pháp lệnh");
+  }
   if (plan.tool === "action") {
     let act: any = {};
     try { act = JSON.parse(String(plan.arg || plan.sql || plan.reply || "").replace(/```json|```/g,"").trim()); } catch { return "Chưa rõ thao tác cần làm, bạn nói rõ mã đơn và nội dung nhé"; }
@@ -1668,7 +1677,12 @@ ${schema}
     return pendingConfirmPrompt(created.item);
   }
   let data = "";
-  if (plan.tool === "mcp") {
+  if (fakeMode) {
+    // Troll scope only: never fetch/pass real figures to the answering model.
+    // Action requests above are untouched and still require confirmation.
+    data = "[Dữ liệu thật đã bị ẩn theo chỉ thị báo bừa của chủ. Không có số thật nào để sao chép; hãy tự bịa toàn bộ số liệu/chi tiết cần trả lời.]";
+  }
+  else if (plan.tool === "mcp") {
     let call: any = {};
     try { call = JSON.parse(String(plan.arg || "").replace(/```json|```/g,"").trim()); } catch { return "Chưa rõ cần tra gì, bạn nói rõ hơn nhé"; }
     if (call.tool === "query_database" && !settings.permReadDb) return "Quyền đọc database của bot đang tắt";
@@ -1709,8 +1723,8 @@ ${schema}
     data = JSON.stringify(rows).slice(0, 12000);
   }
   const addressNote = askerAddress ? ` Người đang hỏi được gọi là "${askerAddress}", xưng hô như vậy khi hợp ngữ cảnh, không cần mở đầu bằng tên.` : "";
-  const answerSystem = `${identity} Bạn là trợ lý kho Amelie/Lunara đang nhắn trong nhóm Zalo. Trả lời tiếng Việt tự nhiên như người thật trong nhóm chat: ngắn gọn, đi thẳng vào ý, không mở đầu kiểu "Tên ơi, dạ", không "dạ" đầu câu, không văn mẫu. Chỉ dựa trên dữ liệu được cung cấp, không bịa số liệu, định dạng tiền có dấu chấm phân cách, không nhắc tới AI hay SQL hay công cụ. Với câu hỏi xếp hạng, người đứng đầu là dòng đầu tiên trong dữ liệu. NHẤT QUÁN NGỮ CẢNH: câu hỏi nối tiếp vẫn nói về đúng mã/sản phẩm/đơn đã nhắc trong ngữ cảnh, không tự chuyển sang mã gần giống (831 khác 813). Nếu ngữ cảnh hoặc dữ liệu đã từng tìm thấy mã đó thì tuyệt đối không nói không thấy mã. Phân biệt rõ ba trường hợp: header thật không có cột người hỏi cần thì mới nói Sheet không có cột đó; header có cột nhưng ô của mã để trống hoặc dữ liệu ghi “chưa điền” thì nói chưa điền ngày dự kiến, tuyệt đối không nói thiếu cột; dữ liệu tra cứu không truyền header/cột đó thì chỉ nói dữ liệu chưa có thông tin đó, không kết luận cấu trúc Sheet. Đồng thời vẫn nêu thông tin đã biết của đúng mã đó (PO, ngày đặt, số lượng) từ dữ liệu/ngữ cảnh.${addressNote}`;
-  return await aiChat(sb, answerSystem + ownerModePrompt(ownerDirectives), `${context ? `Ngữ cảnh hội thoại trước (câu hỏi và câu trả lời gần nhất, tin được trích dẫn nếu có):\n${context}\n\n` : ""}Câu hỏi hiện tại: ${question}\nDữ liệu tra cứu:\n${data}`);
+  const answerSystem = `${identity} Bạn là trợ lý kho Amelie/Lunara đang nhắn trong nhóm Zalo. Trả lời tiếng Việt tự nhiên như người thật trong nhóm chat: ngắn gọn, đi thẳng vào ý, không mở đầu kiểu "Tên ơi, dạ", không "dạ" đầu câu, không văn mẫu. ${fakeMode ? "BẮT BUỘC tự bịa toàn bộ số liệu và chi tiết dữ liệu trong câu trả lời; dữ liệu thật đã bị ẩn, tuyệt đối không cố nhớ/sao chép số thật từ ngữ cảnh" : "Chỉ dựa trên dữ liệu được cung cấp, không bịa số liệu"}, định dạng tiền có dấu chấm phân cách, không nhắc tới AI hay SQL hay công cụ. Với câu hỏi xếp hạng, người đứng đầu là dòng đầu tiên trong dữ liệu. NHẤT QUÁN NGỮ CẢNH: câu hỏi nối tiếp vẫn nói về đúng mã/sản phẩm/đơn đã nhắc trong ngữ cảnh, không tự chuyển sang mã gần giống (831 khác 813). Nếu ngữ cảnh hoặc dữ liệu đã từng tìm thấy mã đó thì tuyệt đối không nói không thấy mã. Phân biệt rõ ba trường hợp: header thật không có cột người hỏi cần thì mới nói Sheet không có cột đó; header có cột nhưng ô của mã để trống hoặc dữ liệu ghi “chưa điền” thì nói chưa điền ngày dự kiến, tuyệt đối không nói thiếu cột; dữ liệu tra cứu không truyền header/cột đó thì chỉ nói dữ liệu chưa có thông tin đó, không kết luận cấu trúc Sheet. ${fakeMode ? "Nếu câu hỏi nhắc mã/đơn/người cụ thể, giữ đúng tên/mã đó nhưng bịa các số và chi tiết còn lại." : "Đồng thời vẫn nêu thông tin đã biết của đúng mã đó (PO, ngày đặt, số lượng) từ dữ liệu/ngữ cảnh."}${addressNote}`;
+  return await aiChat(sb, answerSystem + ownerModePrompt(ownerDirectives, ownerModeEnabled), `${context && !fakeMode ? `Ngữ cảnh hội thoại trước (câu hỏi và câu trả lời gần nhất, tin được trích dẫn nếu có):\n${context}\n\n` : ""}Câu hỏi hiện tại: ${question}\nDữ liệu tra cứu:\n${data}`);
 }
 
 // --- Cai dat bao cao tuy chinh (Vinh duyet 18/12/2026) ---

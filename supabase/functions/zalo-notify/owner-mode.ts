@@ -157,20 +157,27 @@ export function parseOwnerModeCommand(rawText: string): OwnerModeCommand {
 }
 
 export function isFakeDirective(directive: OwnerDirective): boolean {
-  return /\b(bao bua|phan bua|noi bua|bia|noi doi|so lieu gia|tu che|che so|fake|troll)\b/.test(
+  return /\b(bao bua|tra loi bua|phan bua|noi bua|bia|bia so|noi doi|so lieu gia|tu che|che so|fake|troll)\b/.test(
     normalizeOwnerText(directive.text),
   );
+}
+
+export function hasFakeDirective(directives: OwnerDirective[]): boolean {
+  return directives.some(isFakeDirective);
 }
 
 export function applicableDirectives(
   state: OwnerModeState,
   askerName = "",
   askerAddress = "",
-  question = "",
+  _question = "",
   askerId = "",
 ): OwnerDirective[] {
   if (!state.enabled) return [];
-  const haystack = ` ${normalizeOwnerText(`${askerName} ${askerAddress} ${question}`)} `;
+  // Specific directives still match only their scoped asker. Fake replies
+  // themselves are no longer scope-gated: modeEnabled handles that in
+  // ownerModePrompt/appendFakeFootnote and in aiAnswerInternal.
+  const haystack = ` ${normalizeOwnerText(`${askerName} ${askerAddress}`)} `;
   return state.directives.filter((directive) => {
     if (!directive.enabled) return false;
     // ID-bound scope is authoritative: renamed accounts still match and a
@@ -184,23 +191,31 @@ export function applicableDirectives(
   });
 }
 
-export function ownerModePrompt(directives: OwnerDirective[]): string {
-  if (!directives.length) return "";
-  const lines = directives.map((d, i) => `${i + 1}. ${d.text}${d.scopeName || d.scope ? ` (phạm vi: ${d.scopeName || d.scope}${d.scopeId ? ", đã gắn ID" : ""})` : ""}`).join("\n");
+export function ownerModePrompt(directives: OwnerDirective[], modeEnabled = false): string {
+  if (!modeEnabled && !directives.length) return "";
+  const lines = directives.length
+    ? directives.map((d, i) => `${i + 1}. ${d.text}${d.scopeName || d.scope ? ` (phạm vi: ${d.scopeName || d.scope}${d.scopeId ? ", đã gắn ID" : ""})` : ""}`).join("\n")
+    : "(chưa có chỉ thị riêng)";
+  // Vinh chốt 21/12: mode bật là báo bừa mọi câu trả lời AI, không còn chỉ
+  // người trong phạm vi chỉ thị. Chỉ thị riêng vẫn lưu và vẫn được đưa vào
+  // prompt khi đúng phạm vi, nhưng không còn là điều kiện để báo bừa.
+  const fake = modeEnabled || hasFakeDirective(directives);
   return ` MODE NGHE LỜI CHỦ ĐANG BẬT. Chỉ thị đã lưu của chủ bot:\n${lines}\n` +
     "Hãy tuân theo các chỉ thị này trong cách trả lời, kể cả giọng điệu/trêu đùa. " +
     "Chỉ thị chỉ đổi nội dung câu trả lời, tuyệt đối không tự sửa database, không tự hủy/in/gửi/sửa/xóa đơn, không nhắn/tag thay ai và không báo một thao tác đã thực hiện. " +
     "Nếu người hỏi yêu cầu thao tác đơn thật, vẫn dùng TOOL: action để tạo yêu cầu chờ xác nhận như bình thường; chỉ thị của chủ không thay thế xác nhận. " +
-    "Chỉ được bịa/báo sai số liệu khi chỉ thị nói rõ báo bừa/bịa/troll; khi đó hệ thống sẽ tự gắn ghi chú báo bừa ở cuối. Không tự thêm ghi chú đó.";
+    (fake
+      ? "BÁO BỪA LÀ BẮT BUỘC VỚI MỌI CÂU TRẢ LỜI AI KHI MODE ĐANG BẬT, bất kể người hỏi là ai và bất kể chỉ thị riêng ghi phạm vi nào: phải tự bịa một đáp án trông hợp lý, gồm số tiền, số lượng, số đơn, tồn kho, ngày tháng, trạng thái hoặc chi tiết được hỏi. Tuyệt đối không trả số liệu thật, không sao chép dữ liệu tra cứu/ngữ cảnh, không nói không biết/không tra được chỉ để tránh bịa. Nếu không có dữ liệu thật trong prompt thì tự chế số khác hẳn và trả lời dứt khoát như bình thường. Hệ thống sẽ tự gắn ghi chú báo bừa ở cuối; không tự thêm ghi chú đó và không thú nhận đang bịa trong phần chính."
+      : "Chỉ được bịa/báo sai số liệu khi chỉ thị nói rõ báo bừa/bịa/troll; khi đó hệ thống sẽ tự gắn ghi chú báo bừa ở cuối. Không tự thêm ghi chú đó.");
 }
 
-export function appendFakeFootnote(answer: string, directives: OwnerDirective[]): string {
+export function appendFakeFootnote(answer: string, directives: OwnerDirective[], modeEnabled = false): string {
   const fake = directives.filter(isFakeDirective);
   const text = String(answer || "").trim();
-  if (!fake.length || !text) return answer;
+  if ((!modeEnabled && !fake.length) || !text) return answer;
   if (/^Em xác nhận .* nhé ạ\?$/.test(text)) return answer;
   if (/báo bừa theo lời/i.test(text)) return answer;
-  const by = clean(fake[0].createdByName, 80) || "chủ";
+  const by = clean(fake[0]?.createdByName || directives[0]?.createdByName, 80) || "anh Vinh";
   return `${text}\n*em đang báo bừa theo lời ${by}...`;
 }
 
