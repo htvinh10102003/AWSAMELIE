@@ -1,7 +1,7 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts"
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import { UserRefreshClient } from "npm:google-auth-library@9.0.0"
-import { DriveApiError, normalizeReturnCarrierCode, resolveComplaintDriveFolder } from "./drive-folders.ts";
+import { deleteComplaintDriveAssets, DriveApiError, extractDriveFileId, normalizeReturnCarrierCode, resolveComplaintDriveFolder } from "./drive-folders.ts";
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -417,18 +417,27 @@ serve(async (req) => {
       Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '',
       { auth: { persistSession: false } },
     );
-    const gate = await requirePermission(req, supabaseAdmin, 'complaints.video_upload');
-    if (gate instanceof Response) return withCors(gate);
-
-    // Frontend gửi mã vận đơn trả để Edge tìm/tạo đúng thư mục
-    // <ngày DD.MM.YYYY>/<mã vận đơn trả> trước khi trả token upload.
     let requestBody: any = {};
     const requestText = await req.text();
     if (requestText.trim()) {
       try { requestBody = JSON.parse(requestText); }
-      catch { throw new DriveApiError("Dữ liệu yêu cầu upload không hợp lệ.", 400, "invalid_json"); }
+      catch { throw new DriveApiError("Dữ liệu yêu cầu không hợp lệ.", 400, "invalid_json"); }
     }
-    const returnCarrierCode = normalizeReturnCarrierCode(requestBody?.returnCarrierCode);
+    const isDeleteComplaint = requestBody?.action === 'delete_complaint';
+
+    // Upload: quyền complaints.video_upload. Xóa khiếu nại: chỉ Admin trở
+    // lên như nút xóa trên giao diện; Edge kiểm tra lại, không tin frontend.
+    const gate = isDeleteComplaint
+      ? await requireRole(req, supabaseAdmin, ROLE_ADMIN, ROLE_SUPER_ADMIN, ROLE_MANAGER)
+      : await requirePermission(req, supabaseAdmin, 'complaints.video_upload');
+    if (gate instanceof Response) return withCors(gate);
+    const actor = gate;
+
+    // Frontend gửi mã vận đơn trả để Edge tìm/tạo đúng thư mục
+    // <ngày DD.MM.YYYY>/<mã vận đơn trả> trước khi trả token upload.
+    const returnCarrierCode = isDeleteComplaint
+      ? null
+      : normalizeReturnCarrierCode(requestBody?.returnCarrierCode);
 
     // Lấy thông tin từ Supabase Secrets (GCP_REFRESH_TOKEN đã đọc từ
     // env từ trước — Batch 3 xác nhận, không đổi).
@@ -455,6 +464,99 @@ serve(async (req) => {
     }
     if (!credentials?.access_token) {
       throw new DriveApiError("Google Drive không trả về access token.", 502, "missing_access_token");
+    }
+
+    if (isDeleteComplaint) {
+      const complaintId = String(requestBody?.complaintId ?? '').trim();
+      if (!complaintId) throw new DriveApiError("Thiếu mã khiếu nại cần xóa.", 400, "missing_complaint_id");
+
+      const { data: complaint, error: complaintError } = await supabaseAdmin
+        .from('order_complaints')
+        .select('*')
+        .eq('id', complaintId)
+        .maybeSingle();
+      if (complaintError) throw complaintError;
+      if (!complaint) throw new DriveApiError("Không tìm thấy khiếu nại cần xóa.", 404, "complaint_not_found");
+
+      const fileIds = [...new Set([
+        complaint.packing_video_drive_file_id,
+        complaint.return_video_drive_file_id,
+        extractDriveFileId(complaint.packing_video_url),
+        extractDriveFileId(complaint.return_video_url),
+      ].filter(Boolean))];
+      const returnFolderId = complaint.drive_return_folder_id || '';
+
+      // Cùng ngày + cùng mã trả dùng chung thư mục. Nếu khiếu nại khác còn
+      // trỏ tới thư mục/file này thì chỉ xóa file của khiếu nại hiện tại,
+      // giữ thư mục cho khiếu nại còn lại.
+      let sharedReturnFolder = false;
+      let deletableFileIds = fileIds;
+      const hasDriveIdColumns = Object.prototype.hasOwnProperty.call(complaint, 'drive_return_folder_id');
+      if (hasDriveIdColumns && (returnFolderId || fileIds.length)) {
+        const conditions = [];
+        if (returnFolderId) conditions.push(`drive_return_folder_id.eq.${returnFolderId}`);
+        for (const fileId of fileIds) {
+          conditions.push(`packing_video_drive_file_id.eq.${fileId}`);
+          conditions.push(`return_video_drive_file_id.eq.${fileId}`);
+        }
+        const { data: others, error: othersError } = await supabaseAdmin
+          .from('order_complaints')
+          .select('id,drive_return_folder_id,packing_video_drive_file_id,return_video_drive_file_id')
+          .neq('id', complaintId)
+          .or(conditions.join(','));
+        if (othersError) throw othersError;
+        const sharedFileIds = new Set((others || []).flatMap((other: any) => [
+          other.packing_video_drive_file_id,
+          other.return_video_drive_file_id,
+        ]).filter(Boolean));
+        deletableFileIds = fileIds.filter((fileId) => !sharedFileIds.has(fileId));
+        sharedReturnFolder = Boolean((others || []).some((other: any) =>
+          returnFolderId && other.drive_return_folder_id === returnFolderId
+        )) || deletableFileIds.length !== fileIds.length;
+      }
+
+      // Drive lỗi thì throw trước khi xóa DB: khiếu nại vẫn còn để thử lại.
+      // Xóa từng file theo ID đã lưu, không tìm theo tên/mã để tránh nhầm.
+      const driveResult = await deleteComplaintDriveAssets({
+        accessToken: credentials.access_token,
+        fileIds: deletableFileIds,
+        returnFolderId,
+        dateFolderId: complaint.drive_date_folder_id || '',
+        sharedReturnFolder,
+      });
+
+      const { error: deleteError } = await supabaseAdmin
+        .from('order_complaints')
+        .delete()
+        .eq('id', complaintId);
+      if (deleteError) throw deleteError;
+
+      try {
+        await supabaseAdmin.from('admin_action_logs').insert({
+          user_id: actor.id,
+          user_email: actor.email ?? null,
+          action: 'complaint_delete',
+          target_type: 'order_complaint',
+          target_id: String(complaintId),
+          details: {
+            hvc_code: complaint.hvc_code || null,
+            deleted_file_ids: driveResult.deletedFileIds,
+            missing_file_ids: driveResult.missingFileIds,
+            drive_return_folder_id: returnFolderId || null,
+            folder_deleted: driveResult.folderDeleted,
+            folder_kept_reason: driveResult.folderKeptReason || null,
+            remaining_in_folder: driveResult.remainingInFolder,
+          },
+          result: 'success',
+        });
+      } catch (_logError) {
+        // Xóa đã xong; lỗi ghi nhật ký không làm sống lại khiếu nại.
+      }
+
+      return new Response(JSON.stringify({ ok: true, complaintId, ...driveResult }), {
+        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+        status: 200,
+      });
     }
 
     const targetFolder = await resolveComplaintDriveFolder({

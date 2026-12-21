@@ -245,7 +245,7 @@ export default function UploadVideoHoan() {
 
     const driveFile = await uploadResponse.json();
     if (!driveFile?.id) throw new Error('Google Drive không trả về mã file video.');
-    return `https://drive.google.com/file/d/${driveFile.id}/view`;
+    return { id: driveFile.id, url: `https://drive.google.com/file/d/${driveFile.id}/view` };
   };
 
   // ==========================================
@@ -266,17 +266,17 @@ export default function UploadVideoHoan() {
     addLog('Bắt đầu tiến trình xử lý...', 'info');
 
     try {
-      let packingUrl = null;
-      let returnUrl = null;
+      let packingVideoDrive = null;
+      let returnVideoDrive = null;
       const drive = await prepareDriveUpload(returnCarrierCode);
 
       if (packingVideo) {
-        packingUrl = await uploadToDrive(packingVideo, 'DongHang', drive);
+        packingVideoDrive = await uploadToDrive(packingVideo, 'DongHang', drive);
         addLog('Tải lên video Đóng Hàng thành công!', 'success');
       }
 
       if (returnVideo) {
-        returnUrl = await uploadToDrive(returnVideo, 'BocHoan', drive);
+        returnVideoDrive = await uploadToDrive(returnVideo, 'BocHoan', drive);
         addLog('Tải lên video Bóc Hoàn thành công!', 'success');
       }
 
@@ -289,8 +289,12 @@ export default function UploadVideoHoan() {
             nhanh_id: formData.nhanhId, 
             order_id: formData.orderId,
             hvc_code: returnCarrierCode,
-            packing_video_url: packingUrl,
-            return_video_url: returnUrl,
+            packing_video_url: packingVideoDrive?.url || null,
+            return_video_url: returnVideoDrive?.url || null,
+            packing_video_drive_file_id: packingVideoDrive?.id || null,
+            return_video_drive_file_id: returnVideoDrive?.id || null,
+            drive_date_folder_id: drive.dateFolderId || null,
+            drive_return_folder_id: drive.returnFolderId || drive.folderId || null,
             products: selectedProducts // Truyền mảng sản phẩm đã chọn vào cột JSONB
           }
         ]);

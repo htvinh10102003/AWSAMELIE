@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { supabase } from '../lib/supabase';
 import { getUserRole, isAdminRole } from '../lib/roles';
 import { isOwnerUser } from '../lib/permissions';
+import { complaintDeleteConfirmText, deleteComplaintWithDriveVideos } from '../lib/complaintDelete';
 import { 
   BarChart3, RefreshCw, Filter, FileText, CheckCircle2, 
   XCircle, Clock, Video, Loader2, MoreVertical, Edit, Trash2, Calendar
@@ -25,6 +26,7 @@ export default function TongHopKhieuNai() {
   // === QUẢN LÝ MENU THAO TÁC ===
   const [openActionMenuId, setOpenActionMenuId] = useState(null);
   const [statusModal, setStatusModal] = useState({ isOpen: false, item: null });
+  const [deletingId, setDeletingId] = useState(null);
   const actionMenuRef = useRef(null);
 
   useEffect(() => {
@@ -83,16 +85,18 @@ export default function TongHopKhieuNai() {
     }
   };
 
-  const handleDelete = async (id) => {
-    if (!window.confirm('Bạn có chắc chắn muốn xóa khiếu nại này không?')) return;
+  const handleDelete = async (item) => {
+    if (deletingId) return;
+    if (!window.confirm(complaintDeleteConfirmText(item))) return;
+    setDeletingId(item.id);
     try {
-      const { error } = await supabase.from('order_complaints').delete().eq('id', id);
-      if (error) throw error;
-      
-      setComplaints(prev => prev.filter(r => r.id !== id));
+      await deleteComplaintWithDriveVideos(supabase, item);
+      setComplaints(prev => prev.filter(r => r.id !== item.id));
       setOpenActionMenuId(null);
     } catch (error) {
-      alert('Lỗi khi xóa: ' + error.message);
+      alert('Chưa xóa được khiếu nại, bản ghi vẫn được giữ để thử lại: ' + error.message);
+    } finally {
+      setDeletingId(null);
     }
   };
 
@@ -271,10 +275,10 @@ export default function TongHopKhieuNai() {
                           </button>
                           {isAdmin && (
                             <button 
-                              onClick={() => handleDelete(item.id)}
+                              onClick={() => handleDelete(item)} disabled={deletingId === item.id}
                               className="w-full flex items-center gap-3 px-4 py-3 text-sm font-bold text-red-600 hover:bg-red-50 transition-colors"
                             >
-                              <Trash2 size={16} /> Xóa khiếu nại
+                              {deletingId === item.id ? <Loader2 size={16} className="animate-spin" /> : <Trash2 size={16} />} {deletingId === item.id ? 'Đang xóa...' : 'Xóa khiếu nại'}
                             </button>
                           )}
                         </div>

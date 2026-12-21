@@ -236,3 +236,119 @@ export async function resolveComplaintDriveFolder(opts: {
     warnings: [...dateFolder.warnings, ...returnFolder.warnings],
   };
 }
+
+// Xoa video khieu nai theo ID da luu trong DB. Khong tim/xoa theo ten de
+// tranh xoa nham. Thu muc ngay dung chung khong bao gio bi xoa; thu muc ma
+// van don tra chi xoa khi khong con file va khong con khieu nai khac dung.
+export function extractDriveFileId(value: unknown): string {
+  const text = String(value ?? "").trim();
+  if (!text) return "";
+  if (/^[A-Za-z0-9_-]{10,}$/.test(text)) return text;
+  const match = text.match(/\/file\/d\/([A-Za-z0-9_-]+)/) || text.match(/[?&]id=([A-Za-z0-9_-]+)/);
+  return match?.[1] || "";
+}
+
+function cleanDriveId(value: unknown): string {
+  const id = String(value ?? "").trim();
+  return /^[A-Za-z0-9_-]{10,}$/.test(id) ? id : "";
+}
+
+async function deleteDriveItem(fetchImpl: typeof fetch, accessToken: string, id: string): Promise<"deleted" | "missing"> {
+  try {
+    await driveRequest(
+      fetchImpl,
+      accessToken,
+      `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(id)}?supportsAllDrives=true`,
+      { method: "DELETE" },
+    );
+    return "deleted";
+  } catch (error) {
+    if (error instanceof DriveApiError && error.status === 404) return "missing";
+    throw error;
+  }
+}
+
+async function listFolderChildren(fetchImpl: typeof fetch, accessToken: string, folderId: string): Promise<any[]> {
+  const children: any[] = [];
+  let pageToken = "";
+  do {
+    const params = new URLSearchParams({
+      q: `'${escapeDriveQueryLiteral(folderId)}' in parents and trashed = false`,
+      fields: "nextPageToken,files(id,name,mimeType)",
+      pageSize: "1000",
+      supportsAllDrives: "true",
+      includeItemsFromAllDrives: "true",
+      corpora: "allDrives",
+      spaces: "drive",
+    });
+    if (pageToken) params.set("pageToken", pageToken);
+    const data = await driveRequest(
+      fetchImpl,
+      accessToken,
+      `https://www.googleapis.com/drive/v3/files?${params.toString()}`,
+    );
+    children.push(...(Array.isArray(data?.files) ? data.files.filter((f: any) => f?.id) : []));
+    pageToken = String(data?.nextPageToken || "");
+  } while (pageToken);
+  return children;
+}
+
+export async function deleteComplaintDriveAssets(opts: {
+  accessToken: string;
+  fileIds: unknown[];
+  returnFolderId?: unknown;
+  dateFolderId?: unknown;
+  sharedReturnFolder?: boolean;
+  fetchImpl?: typeof fetch;
+}): Promise<{
+  deletedFileIds: string[];
+  missingFileIds: string[];
+  folderDeleted: boolean;
+  folderKeptReason: string;
+  remainingInFolder: number;
+}> {
+  const fetchImpl = opts.fetchImpl || fetch;
+  const fileIds = [...new Set((opts.fileIds || []).map(extractDriveFileId).filter(Boolean))];
+  const returnFolderId = cleanDriveId(opts.returnFolderId);
+  const dateFolderId = cleanDriveId(opts.dateFolderId);
+  const deletedFileIds: string[] = [];
+  const missingFileIds: string[] = [];
+
+  for (const fileId of fileIds) {
+    const result = await deleteDriveItem(fetchImpl, opts.accessToken, fileId);
+    if (result === "deleted") deletedFileIds.push(fileId);
+    else missingFileIds.push(fileId);
+  }
+
+  if (!returnFolderId) {
+    return { deletedFileIds, missingFileIds, folderDeleted: false, folderKeptReason: "missing_folder_id", remainingInFolder: 0 };
+  }
+  if (dateFolderId && returnFolderId === dateFolderId) {
+    return { deletedFileIds, missingFileIds, folderDeleted: false, folderKeptReason: "date_folder", remainingInFolder: 0 };
+  }
+  if (opts.sharedReturnFolder) {
+    return { deletedFileIds, missingFileIds, folderDeleted: false, folderKeptReason: "shared_folder", remainingInFolder: 0 };
+  }
+
+  let remaining: any[];
+  try {
+    remaining = await listFolderChildren(fetchImpl, opts.accessToken, returnFolderId);
+  } catch (error) {
+    if (error instanceof DriveApiError && error.status === 404) {
+      return { deletedFileIds, missingFileIds, folderDeleted: true, folderKeptReason: "already_missing", remainingInFolder: 0 };
+    }
+    throw error;
+  }
+  if (remaining.length) {
+    return {
+      deletedFileIds,
+      missingFileIds,
+      folderDeleted: false,
+      folderKeptReason: "folder_not_empty",
+      remainingInFolder: remaining.length,
+    };
+  }
+
+  await deleteDriveItem(fetchImpl, opts.accessToken, returnFolderId);
+  return { deletedFileIds, missingFileIds, folderDeleted: true, folderKeptReason: "", remainingInFolder: 0 };
+}

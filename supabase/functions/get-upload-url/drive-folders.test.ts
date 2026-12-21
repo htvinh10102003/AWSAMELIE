@@ -160,3 +160,105 @@ test("Drive quota expiry is reported clearly", async () => {
     /hết dung lượng hoặc gói cloud đã hết hạn/,
   );
 });
+
+import { deleteComplaintDriveAssets, extractDriveFileId } from "./drive-folders.ts";
+
+function fakeDeleteDrive({ children = [], failDeleteId = "" } = {}) {
+  const deleted = [];
+  const fetchImpl = async (url, init = {}) => {
+    const parsed = new URL(String(url));
+    const method = init.method || "GET";
+    if (method === "DELETE") {
+      const id = decodeURIComponent(parsed.pathname.split("/").pop());
+      if (id === failDeleteId) return Response.json({ error: { message: "boom" } }, { status: 500 });
+      if (id === "missing-file-id") return Response.json({ error: { message: "not found" } }, { status: 404 });
+      deleted.push(id);
+      return new Response(null, { status: 204 });
+    }
+    if (method === "GET" && parsed.pathname.endsWith("/drive/v3/files")) {
+      return Response.json({ files: children.filter((f) => !deleted.includes(f.id)) });
+    }
+    return Response.json({ error: { message: "unexpected" } }, { status: 500 });
+  };
+  return { fetchImpl, deleted };
+}
+
+test("extract Drive file id from stored URL", () => {
+  assert.equal(extractDriveFileId("https://drive.google.com/file/d/abcDEF123_-xyz/view"), "abcDEF123_-xyz");
+  assert.equal(extractDriveFileId(""), "");
+});
+
+test("delete complaint videos and empty return folder, never date folder", async () => {
+  const drive = fakeDeleteDrive();
+  const result = await deleteComplaintDriveAssets({
+    accessToken: "token",
+    fileIds: ["packing-file-id", "return-file-id", "packing-file-id"],
+    returnFolderId: "return-folder-id",
+    dateFolderId: "date-folder-id",
+    fetchImpl: drive.fetchImpl,
+  });
+  assert.deepEqual(drive.deleted, ["packing-file-id", "return-file-id", "return-folder-id"]);
+  assert.equal(result.folderDeleted, true);
+});
+
+test("folder with other files is kept after deleting complaint videos", async () => {
+  const drive = fakeDeleteDrive({ children: [{ id: "other-file-id", name: "other.mp4" }] });
+  const result = await deleteComplaintDriveAssets({
+    accessToken: "token",
+    fileIds: ["packing-file-id"],
+    returnFolderId: "return-folder-id",
+    dateFolderId: "date-folder-id",
+    fetchImpl: drive.fetchImpl,
+  });
+  assert.deepEqual(drive.deleted, ["packing-file-id"]);
+  assert.equal(result.folderDeleted, false);
+  assert.equal(result.folderKeptReason, "folder_not_empty");
+  assert.equal(result.remainingInFolder, 1);
+});
+
+test("shared return folder and date folder are never deleted", async () => {
+  const shared = fakeDeleteDrive();
+  const sharedResult = await deleteComplaintDriveAssets({
+    accessToken: "token",
+    fileIds: ["packing-file-id"],
+    returnFolderId: "return-folder-id",
+    dateFolderId: "date-folder-id",
+    sharedReturnFolder: true,
+    fetchImpl: shared.fetchImpl,
+  });
+  assert.equal(sharedResult.folderKeptReason, "shared_folder");
+  assert.deepEqual(shared.deleted, ["packing-file-id"]);
+
+  const date = fakeDeleteDrive();
+  const dateResult = await deleteComplaintDriveAssets({
+    accessToken: "token",
+    fileIds: [],
+    returnFolderId: "date-folder-id",
+    dateFolderId: "date-folder-id",
+    fetchImpl: date.fetchImpl,
+  });
+  assert.equal(dateResult.folderKeptReason, "date_folder");
+  assert.deepEqual(date.deleted, []);
+});
+
+test("missing Drive file is idempotent, real Drive failure throws", async () => {
+  const missing = fakeDeleteDrive();
+  const result = await deleteComplaintDriveAssets({
+    accessToken: "token",
+    fileIds: ["missing-file-id"],
+    fetchImpl: missing.fetchImpl,
+  });
+  assert.deepEqual(result.missingFileIds, ["missing-file-id"]);
+
+  const failing = fakeDeleteDrive({ failDeleteId: "packing-file-id" });
+  await assert.rejects(
+    deleteComplaintDriveAssets({
+      accessToken: "token",
+      fileIds: ["packing-file-id"],
+      returnFolderId: "return-folder-id",
+      fetchImpl: failing.fetchImpl,
+    }),
+    /Drive API lỗi 500/,
+  );
+  assert.deepEqual(failing.deleted, []);
+});
