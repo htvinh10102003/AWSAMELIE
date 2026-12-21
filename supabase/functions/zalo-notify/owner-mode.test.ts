@@ -35,6 +35,19 @@ test("natural standing instruction from screenshot is stored with scope", () => 
     text: "từ giờ riêng @Thảo hỏi thì em trả lời bừa nhé",
     scope: "Thảo",
   });
+  // Screenshot 21/12 15:12: same directive without "từ giờ" was routed to
+  // the private-reminder assignment instead of being stored.
+  assert.deepEqual(parseOwnerModeCommand("@Bot WMS Announcement riêng chị @Thảo hỏi thì em trả lời bừa nhé"), {
+    kind: "add",
+    text: "riêng chị @Thảo hỏi thì em trả lời bừa nhé",
+    scope: "Thảo",
+  });
+  assert.equal(parseOwnerModeCommand("riêng chị @Thảo em cứ báo bừa đi nhé").kind, "add");
+  assert.equal(parseOwnerModeCommand("riêng anh @Long hỏi thì trả lời ngắn gọn nhé").kind, "add");
+  // Real reminder assignments / plain questions must not be swallowed.
+  assert.deepEqual(parseOwnerModeCommand("riêng chị @Thảo mai 9h nhắc em kiểm kho nhé"), { kind: "none" });
+  assert.deepEqual(parseOwnerModeCommand("14h05 hôm nay em nhắn riêng cho anh @Long nhé"), { kind: "none" });
+  assert.deepEqual(parseOwnerModeCommand("riêng chị Thảo hỏi đơn này đủ chưa em"), { kind: "none" });
 });
 
 test("directives only apply while enabled and in scope", () => {

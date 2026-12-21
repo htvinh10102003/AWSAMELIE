@@ -120,6 +120,15 @@ export function parseOwnerModeCommand(rawText: string): OwnerModeCommand {
   if (/^(lan sau|tu gio|tu nay|ve sau)\b/.test(norm) && (/\b(em|bot|may)\b.*\b(cu|phai|hay|tra loi|bao|noi|phan)\b/.test(norm) || /\b(hoi|nhan|chat)\b.*\b(tra loi|bao|noi|phan)\b/.test(norm))) {
     return { kind: "add", text: clean(original, 300), scope: extractScope(original) };
   }
+  // Same directive without the time prefix, e.g. screenshot 21/12 15:12
+  // "riêng chị @Thảo hỏi thì em trả lời bừa nhé". Without this branch the
+  // tagged person fell through to the private-reminder assignment route.
+  // Require a scoped person plus a response verb (trả lời/báo/nói/phán) so
+  // real reminder assignments ("riêng chị @Thảo mai nhắc em...") and plain
+  // questions are not swallowed.
+  if (/^rieng\b/.test(norm) && (/\b(hoi|nhan|chat)\b.*\b(em|bot|may)?\s*(cu\s+)?(tra loi|bao|noi|phan)\b/.test(norm) || /\b(em|bot|may)\s+cu\b.*\b(tra loi|bao|noi|phan)\b/.test(norm))) {
+    return { kind: "add", text: clean(original, 300), scope: extractScope(original) };
+  }
   return { kind: "none" };
 }
 
