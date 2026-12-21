@@ -23,9 +23,6 @@ export default function UploadVideoHoan({ compact = false } = {}) {
   const [lastUpload, setLastUpload] = useState(null);
   const [uploadProgress, setUploadProgress] = useState({ packing: null, return: null });
   const uploadedDriveFilesRef = useRef(new Map());
-  const [recentComplaints, setRecentComplaints] = useState([]);
-  const [recentLoading, setRecentLoading] = useState(false);
-  const [recentError, setRecentError] = useState('');
   const [returnResults, setReturnResults] = useState([]);
   const [selectedReturn, setSelectedReturn] = useState(null);
   const [returnLookupState, setReturnLookupState] = useState('idle');
@@ -60,31 +57,6 @@ export default function UploadVideoHoan({ compact = false } = {}) {
     document.addEventListener('mousedown', handleClickOutside);
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
-
-  const fetchRecentComplaints = async () => {
-    if (!compact) return;
-    setRecentLoading(true);
-    setRecentError('');
-    try {
-      const { data, error } = await supabase
-        .from('order_complaints')
-        .select('id, nhanh_id, hvc_code, created_at, packing_video_url, return_video_url, drive_return_folder_id')
-        .order('created_at', { ascending: false })
-        .limit(10);
-      if (error) throw error;
-      setRecentComplaints(data || []);
-    } catch (error) {
-      setRecentError(error.message || 'Không tải được khiếu nại gần đây.');
-    } finally {
-      setRecentLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    if (compact) fetchRecentComplaints();
-    // Chỉ tải danh sách gần đây khi mở bản điện thoại.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [compact]);
 
   // ==========================================
   // HỆ THỐNG LOG
@@ -459,7 +431,6 @@ export default function UploadVideoHoan({ compact = false } = {}) {
         return_video_url: returnVideoDrive?.url || null,
         drive_return_folder_id: drive.returnFolderId || drive.folderId || null,
       });
-      if (compact) fetchRecentComplaints();
       
       // Reset form sau khi thành công
       setFormData({ nhanhId: '', orderId: '', hvcCode: '' });
@@ -804,34 +775,6 @@ export default function UploadVideoHoan({ compact = false } = {}) {
 
           </div>
 
-          {compact && (
-            <div className="bg-white border border-slate-200 rounded-2xl shadow-sm p-4 space-y-3">
-              <div className="flex items-center justify-between gap-3">
-                <h3 className="text-sm font-bold text-slate-800 uppercase">Khiếu nại gần đây</h3>
-                <button type="button" onClick={fetchRecentComplaints} disabled={recentLoading} className="px-3 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-600 disabled:opacity-50">
-                  {recentLoading ? 'Đang tải...' : 'Làm mới'}
-                </button>
-              </div>
-              {recentError && <div className="text-sm font-medium text-red-600">{recentError}</div>}
-              {!recentLoading && !recentError && recentComplaints.length === 0 && (
-                <div className="text-sm text-slate-500 py-4 text-center">Chưa có khiếu nại nào.</div>
-              )}
-              {recentComplaints.map((item) => (
-                <div key={item.id} className="border border-slate-200 rounded-2xl p-3 space-y-3">
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="min-w-0">
-                      <div className="font-bold text-slate-900 break-all">{item.hvc_code || item.nhanh_id || `Khiếu nại #${item.id}`}</div>
-                      {item.nhanh_id && item.hvc_code && <div className="text-xs text-slate-500 mt-0.5">ID Nhanh: {item.nhanh_id}</div>}
-                    </div>
-                    <div className="shrink-0 text-xs font-medium text-slate-500 text-right">
-                      {item.created_at ? new Date(item.created_at).toLocaleString('vi-VN', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : ''}
-                    </div>
-                  </div>
-                  <ComplaintDriveLinks item={item} compact />
-                </div>
-              ))}
-            </div>
-          )}
         </div>
 
         {/* CỘT TRẠNG THÁI & LOG */}
