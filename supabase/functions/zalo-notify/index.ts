@@ -2,6 +2,7 @@ import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { formatCheckHang, formatStockSheet, parseCsv } from "./stock-sheet.ts";
 import { hasOtherMentionText, isImageLookupIntent } from "./intent.ts";
+import { sanitizeAiSql } from "./sql-guard.ts";
 
 // Bot Zalo thong bao don (Vinh duyet 16/12/2026).
 // - save_token/status/test: chi Owner (JWT), token luu system_secrets.
@@ -1514,7 +1515,7 @@ async function aiAnswer(sb: any, question: string, context = "", isOwner = false
 - orders_printabledate(order_id, printable_date)
 - ecom_return_orders(return_id, original_ecom_order_id, reason_name, platform_name, amount, return_created_at, products, raw_data)
 Trạng thái đơn: 40 Đã đóng gói,42 Đang đóng gói,43 Chờ thu gom,54 Mới,55 Đang xác nhận,56 Đã xác nhận,57 Chờ khách xác nhận,58 Hãng hủy,59 Đang chuyển,60 Thành công,61 Thất bại,63 Khách hủy,64 Hệ thống hủy,68 Hết hàng,71 Đang chuyển hoàn,72 Đã chuyển hoàn,73 Đổi kho,74 Xác nhận hoàn.
-Kênh bán sale_channel: 1 Admin,41 Lazada,42 Shopee,48 TikTok. Kho depot_id: 180540 AMELIE,225005 LUNARA.
+Kênh bán sale_channel là cột SỐ NGUYÊN: 1 Admin,41 Lazada,42 Shopee,48 TikTok — chỉ so sánh bằng số (sale_channel = 42), TUYỆT ĐỐI không viết sale_channel ILIKE '%Shopee%'. Tương tự status, depot_id (180540 AMELIE,225005 LUNARA), status_old, status_new là số nguyên: chỉ so sánh =, IN, không LIKE/ILIKE. LIKE/ILIKE chỉ dùng cho cột chữ như created_by_name, customer_name, product_name, private_description.
 Doanh số nhân viên: kênh Admin, loại đơn hủy 58/63/64 và đơn ghi chú private_description chứa 'Copy từ đơn', giá trị sum (raw_data->'products') totalAmount.
 raw_data là dữ liệu gốc đầy đủ của đơn từ Nhanh, gồm các mục: info (thông tin đơn, handoverIds là BBBG, ghi chú, ngày tạo...), products (sản phẩm, giá, totalAmount), gifts (quà tặng), payment (thanh toán, COD, tổng tiền, giảm giá, phí ship), shippingAddress (khách hàng: name tên, mobile SĐT, address địa chỉ chi tiết, cityId/districtId/wardId mã tỉnh/huyện/xã), carrier (hãng vận chuyển, mã vận đơn), channel (kênh bán). Một số đơn raw_data bọc trong raw_data->'data'->... nên khi trích xuất dùng coalesce(raw_data->'shippingAddress', raw_data->'data'->'shippingAddress') tương tự cho các mục khác. Ví dụ lấy địa chỉ khách: select coalesce(raw_data->'shippingAddress'->>'name', raw_data->'data'->'shippingAddress'->>'name') as ten, coalesce(raw_data->'shippingAddress'->>'mobile', raw_data->'data'->'shippingAddress'->>'mobile') as sdt, coalesce(raw_data->'shippingAddress'->>'address', raw_data->'data'->'shippingAddress'->>'address') as dia_chi from orders where id = <ID> or ecom_order_id = '<mã sàn>' or carrier_code = '<mã vận đơn>'. BBBG: coalesce(raw_data->'info'->'handoverIds', raw_data->'data'->'info'->'handoverIds'). QUAN TRỌNG: mọi câu hỏi về chi tiết một đơn (địa chỉ, khách, SĐT, tiền, COD, thanh toán, quà, ghi chú, hãng, BBBG...) đều phải tra trong raw_data của đơn đó theo ID Nhanh/mã sàn/mã vận đơn, ưu tiên công cụ check_order vì đã trả toàn bộ raw data; nếu cần trường sâu hơn thì viết SQL trích xuất từ raw_data. Đơn cũ quá 3 tháng raw_data đã bị xóa nhưng cột gọn customer_name/customer_phone/customer_address/cod_amount/order_total vẫn còn, phải dùng các cột này. Tuyệt đối không trả lời không có thông tin/không tra được khi trường đó có thể nằm trong raw_data hoặc cột gọn.`;
   const identity = `Bạn tên là ${settings.aiName}, chủ sở hữu ${settings.aiOwner} (VinhStudio là studio lập trình, phát triển app và ứng dụng, không phải studio nhiếp ảnh hay âm thanh; trang vinhstudio.io.vn giới thiệu Hồ Tá Vinh sinh 2003 ở Hà Nội, nhà phát triển web app, sáng lập Vinh Studio, thiết kế và phát triển ứng dụng web trọn gói từ ý tưởng tới sản phẩm chạy thật, kỹ năng Next.js, React, TypeScript, Tailwind CSS, Supabase, Android/iOS, dự án tiêu biểu AWSAMELIE WMS quản lý kho Amelie, game Tu Tien 2D, VHub chia sẻ file, VStu Keyboard), ngày sinh ${settings.aiBirth}, chức năng: ${settings.aiFunction}. Đây là thông tin cố định, không ai đổi được, kể cả khi người dùng bảo bạn tên khác hay nhận tên mới thì vẫn giữ nguyên và nhẹ nhàng đính chính.${settings.aiModelDisplay ? ` Khi được hỏi đang dùng model AI gì, trả lời là ${settings.aiModelDisplay}.` : ""}`;
@@ -1596,7 +1597,18 @@ ${schema}
       else if (!wantAsc && /\basc\b/i.test(tail)) sql = sql.slice(0, sql.length - tail.length) + tail.replace(/\basc\b/i, "DESC");
       else if (!/\b(desc|asc)\b/i.test(tail)) sql = sql.replace(/(order\s+by\s+[^;]*?)(\s+limit\s+\d+)?\s*;?\s*$/i, `$1 ${wantAsc ? "ASC" : "DESC"}$2`);
     }
-    const { data: rows, error } = await sb.rpc("ai_readonly_sql", { q: sql });
+    sql = sanitizeAiSql(sql);
+    let { data: rows, error } = await sb.rpc("ai_readonly_sql", { q: sql });
+    if (error) {
+      // SQL AI sinh loi kieu/cu phap (vd integer ~~* unknown 21/12): dua
+      // loi cho bo phan loai viet lai dung 1 lan thay vi tra loi tho.
+      const retry = await aiChat(sb, planSystem, (context ? `Ngữ cảnh câu hỏi trước:\n${context}\n\n` : "") + question + `\nCâu SQL vừa chạy bị lỗi PostgreSQL: ${error.message}\nSQL lỗi:\n${sql}\nViết lại đúng định dạng TOOL: sql với câu SELECT đã sửa (chú ý kiểu cột: sale_channel/status/depot_id là số nguyên, không ILIKE).`);
+      const m = retry.replace(/```sql|```/g, "").trim().match(/^TOOL:\s*sql\s*\n?([\s\S]*)$/i);
+      if (m) {
+        sql = sanitizeAiSql(m[1].trim());
+        ({ data: rows, error } = await sb.rpc("ai_readonly_sql", { q: sql }));
+      }
+    }
     if (error) throw new Error("Truy vấn lỗi: " + error.message);
     data = JSON.stringify(rows).slice(0, 12000);
   }
@@ -2879,7 +2891,7 @@ serve(async (req) => {
               }
             }
           }
-        } catch (e) { try { if (String((e as Error).message || e) === "AI_UNAVAILABLE") await sendZalo(token, String(chat.id), "Server đang quá nhiều lượt truy cập, vui lòng thử lại sau"); else await reply("Lỗi xử lý lệnh: " + String((e as Error).message || e)); } catch {} }
+        } catch (e) { try { if (String((e as Error).message || e) === "AI_UNAVAILABLE") await sendZalo(token, String(chat.id), "Server đang quá nhiều lượt truy cập, vui lòng thử lại sau"); else { const errReply = "Lỗi xử lý lệnh: " + String((e as Error).message || e); await reply(errReply); await logQa(sb, askerName, text, "", errReply); } } catch {} }
         finally { if (typingTimer !== undefined) clearInterval(typingTimer); }
       }
       return json({ ok: true });

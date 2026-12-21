@@ -1,6 +1,7 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { formatStockSheet } from "./stock-sheet.ts";
+import { sanitizeAiSql } from "./sql-guard.ts";
 
 // MCP server bao cao kho AWSAMELIE (JSON-RPC 2.0 over HTTP).
 // Auth: header x-mcp-secret = system_secrets.wms_mcp_secret.
@@ -185,7 +186,7 @@ async function callTool(sb: any, name: string, args: any): Promise<string> {
     return p?.success ? `Đơn đủ hàng để in: Shopee ${p.counts?.shopee||0}, TikTok ${p.counts?.tiktok||0}, tổng ${p.counts?.total||0}` : "Không đếm được đơn đủ hàng lúc này";
   }
   if (name === "query_database") {
-    const { data: rows, error } = await sb.rpc("ai_readonly_sql", { q: String(args?.sql || "") });
+    const { data: rows, error } = await sb.rpc("ai_readonly_sql", { q: sanitizeAiSql(String(args?.sql || "")) });
     if (error) throw new Error("Truy vấn lỗi: " + error.message);
     return JSON.stringify(rows).slice(0, 12000);
   }
