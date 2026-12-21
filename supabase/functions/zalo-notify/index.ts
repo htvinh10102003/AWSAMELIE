@@ -1543,7 +1543,7 @@ async function recognizeProductImage(sb:any,token:string,ref:{url:string,fileId:
 
 async function aiAnswer(sb: any, question: string, context = "", isOwner = false, askerId = "", chatId = "", askerAddress = "", askerName = ""): Promise<string> {
   const ownerMode = await getOwnerMode(sb);
-  const directives = applicableDirectives(ownerMode, askerName, askerAddress, question);
+  const directives = applicableDirectives(ownerMode, askerName, askerAddress, question, askerId);
   const answer = await aiAnswerInternal(sb, question, context, isOwner, askerId, chatId, askerAddress, askerName, directives);
   return appendFakeFootnote(answer, directives);
 }
@@ -2309,7 +2309,8 @@ serve(async (req) => {
             } catch {}
           }
         }
-        if (chat.chat_type === "GROUP" && !reminderCandidate && !replyPendingCandidate && shouldSkipOtherMention(msg, body, text, token.split(":")[0], hardAfterBotTag)) {
+        const ownerModeCandidate = cmdIdx < 0 && parseOwnerModeCommand(text).kind !== "none";
+        if (chat.chat_type === "GROUP" && !reminderCandidate && !replyPendingCandidate && !ownerModeCandidate && shouldSkipOtherMention(msg, body, text, token.split(":")[0], hardAfterBotTag)) {
           return json({ ok: true, skipped: "other_mention" });
         }
         const parts = candidate;
@@ -2605,21 +2606,38 @@ serve(async (req) => {
                 if(ownerModeCmd.kind==="enable"){ state.enabled=true; await saveOwnerMode(sb,state); await reply(`Đã bật mode nghe lời chủ (${state.directives.filter((d:any)=>d.enabled).length} lời đang lưu). Chỉ đổi câu trả lời, không sửa database/thao tác đơn ạ`); }
                 else if(ownerModeCmd.kind==="disable"){ state.enabled=false; await saveOwnerMode(sb,state); await reply("Đã tắt mode nghe lời chủ, em trả lời bình thường ạ"); }
                 else if(ownerModeCmd.kind==="list"){
-                  await reply(state.directives.length?`Mode nghe lời chủ đang ${state.enabled?"bật":"tắt"}:\n`+state.directives.map((d:any)=>`- [${d.id}] ${d.enabled?"":"(tắt) "}${d.text}${d.scope?` | phạm vi: ${d.scope}`:""}`).join("\n"):`Mode nghe lời chủ đang ${state.enabled?"bật":"tắt"}, chưa lưu lời nào ạ`);
+                  await reply(state.directives.length?`Mode nghe lời chủ đang ${state.enabled?"bật":"tắt"}:\n`+state.directives.map((d:any)=>`- [${d.id}] ${d.enabled?"":"(tắt) "}${d.text}${d.scopeName||d.scope?` | phạm vi: ${d.scopeName||d.scope}${d.scopeId?" (đã gắn ID)":""}`:""}`).join("\n"):`Mode nghe lời chủ đang ${state.enabled?"bật":"tắt"}, chưa lưu lời nào ạ`);
                 } else if(ownerModeCmd.kind==="clear"){
                   const before=state.directives.length;
                   state.directives=ownerModeCmd.id==="all"?[]:state.directives.filter((d:any)=>d.id!==ownerModeCmd.id);
                   await saveOwnerMode(sb,state);
                   await reply(before===state.directives.length?"Không thấy lời chủ đó để xóa ạ":`Đã xóa ${before-state.directives.length} lời chủ đã lưu ạ`);
                 } else if(ownerModeCmd.kind==="add"){
-                  const added=addDirective(state,{text:ownerModeCmd.text,scope:ownerModeCmd.scope,createdById:fromId,createdByName:address||askerName||"chủ"});
+                  // A tagged person in an owner directive is its scope, not a
+                  // private-reminder assignee. Persist zaloId + display name.
+                  let scopeId="",scopeName=ownerModeCmd.scope||"";
+                  try{
+                    const usersMap:Record<string,string>=JSON.parse((await getSecret(sb,"zalo_users"))||"{}");
+                    const structured=structuredOtherMentions(msg,body,token.split(":")[0]);
+                    for(const mm of structured){ if(mm.id&&String(mm.id)!==fromId){ scopeId=String(mm.id); scopeName=scopeName||String(usersMap[scopeId]||botSettings.fixedNames?.[scopeId]||mm.name||""); break; } }
+                    if(!scopeId){
+                      const wanted=normText(scopeName||structured.find((x:any)=>x.name)?.name||"");
+                      const last=wanted.split(" ").filter(Boolean).pop()||"";
+                      const matches=Object.entries(usersMap).filter(([id,name])=>{
+                        const full=normText(String(name||"")), fixed=normText(String(botSettings.fixedNames?.[id]||""));
+                        return !!wanted && (full===wanted||fixed===wanted||(!!last&&(full.split(" ").pop()===last||fixed===last)));
+                      });
+                      if(matches.length===1){ scopeId=matches[0][0]; scopeName=scopeName||String(matches[0][1]||""); }
+                    }
+                  }catch{}
+                  const added=addDirective(state,{text:ownerModeCmd.text,scope:scopeName,scopeId,scopeName,createdById:fromId,createdByName:address||askerName||"chủ"});
                   await saveOwnerMode(sb,added.state);
-                  await reply(`Dạ em nhớ rồi, đã lưu lời chủ [${added.directive.id}] và bật mode nghe lời chủ ạ`);
+                  await reply(`Dạ em nhớ rồi, đã lưu lời chủ [${added.directive.id}]${scopeName?` cho ${scopeName}`:""}${scopeId?" (đã gắn ID)":""} và bật mode nghe lời chủ ạ`);
                 }
               }
             }
           }
-          if(reminderCandidate){
+          if(reminderCandidate && !ownerModeHandled){
             const usersMap:Record<string,string>=JSON.parse((await getSecret(sb,"zalo_users"))||"{}");
             const structured=structuredOtherMentions(msg,body,token.split(":")[0]);
             let targetId="",targetName="";

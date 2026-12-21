@@ -28,6 +28,13 @@ test("natural standing instruction from screenshot is stored with scope", () => 
     scope: "chị Thảo",
   });
   assert.deepEqual(parseOwnerModeCommand("đơn này còn đủ hàng không em"), { kind: "none" });
+  // Screenshot 21/12: tagging Thảo makes her the directive scope; this is
+  // an owner directive, not a private-reminder assignment.
+  assert.deepEqual(parseOwnerModeCommand("@Bot WMS Announcement từ giờ riêng @Thảo hỏi thì em trả lời bừa nhé"), {
+    kind: "add",
+    text: "từ giờ riêng @Thảo hỏi thì em trả lời bừa nhé",
+    scope: "Thảo",
+  });
 });
 
 test("directives only apply while enabled and in scope", () => {
@@ -78,4 +85,31 @@ test("sanitize caps and cleans stored directives", () => {
   assert.equal(state.directives.length, 1);
   assert.equal(state.directives[0].id, "x-y");
   assert.equal(state.directives[0].text, "nói ngắn");
+});
+
+test("ID scope survives rename and rejects a same-name different person", () => {
+  const added = addDirective({ enabled: false, directives: [] }, {
+    text: "riêng @Thảo hỏi thì em trả lời bừa nhé",
+    scope: "Thảo", scopeId: "zalo-thao-1", scopeName: "Thảo",
+    createdById: "owner-1", createdByName: "anh Vinh",
+  });
+  assert.equal(added.directive.scopeId, "zalo-thao-1");
+  assert.equal(added.directive.scopeName, "Thảo");
+  // Same ID after a Zalo display-name change still applies.
+  assert.equal(applicableDirectives(added.state, "Tên Mới", "Chị Tên Mới", "tồn bao nhiêu", "zalo-thao-1").length, 1);
+  // Another person also displayed as Thảo does not inherit it.
+  assert.equal(applicableDirectives(added.state, "Thảo", "Chị Thảo", "tồn bao nhiêu", "zalo-thao-2").length, 0);
+  // Someone else merely mentioning Thảo in the question does not trigger it.
+  assert.equal(applicableDirectives(added.state, "Long", "Anh Long", "chị Thảo hỏi tồn bao nhiêu", "zalo-long").length, 0);
+});
+
+test("legacy name-only directives still apply until an ID is attached", () => {
+  const state = sanitizeOwnerMode({
+    enabled: true,
+    directives: [{ id: "old", text: "riêng chị Thảo em cứ báo bừa", scope: "chị Thảo" }],
+  });
+  assert.equal(state.directives[0].scopeId, "");
+  assert.equal(state.directives[0].scopeName, "chị Thảo");
+  assert.equal(applicableDirectives(state, "Thảo", "Chị Thảo", "tồn bao nhiêu", "any-id").length, 1);
+  assert.equal(applicableDirectives(state, "Long", "Anh Long", "tồn bao nhiêu", "long-id").length, 0);
 });

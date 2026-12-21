@@ -9,6 +9,8 @@ export type OwnerDirective = {
   id: string;
   text: string;
   scope: string;
+  scopeId: string;
+  scopeName: string;
   enabled: boolean;
   createdAt: string;
   createdById: string;
@@ -64,7 +66,9 @@ export function sanitizeOwnerMode(raw: unknown): OwnerModeState {
     directives.push({
       id,
       text,
-      scope: clean(item.scope, 80),
+      scope: clean(item.scopeName || item.scope, 80),
+      scopeId: clean(item.scopeId, 80),
+      scopeName: clean(item.scopeName || item.scope, 80),
       enabled: item.enabled !== false,
       createdAt: clean(item.createdAt, 40),
       createdById: clean(item.createdById, 80),
@@ -75,6 +79,8 @@ export function sanitizeOwnerMode(raw: unknown): OwnerModeState {
 }
 
 function extractScope(text: string): string {
+  const tagged = text.match(/@([^\s@,.;:!?()\[\]{}<>]+(?:\s+[^\s@,.;:!?()\[\]{}<>]+){0,2}?)(?=\s+(?:hỏi|hoi|thì|thi|em|bot|cứ|cu|trả|tra|báo|bao)\b|[,.:;]|$)/iu);
+  if (tagged?.[1] && !/^bot\b/i.test(tagged[1])) return clean(tagged[1], 80);
   const patterns = [
     /\briêng\s+((?:chị|anh|em|bạn|cô|chú)\s+[\p{L}]+(?:\s+[\p{L}]+){0,2}?)(?=\s+(?:em|bot|mày|cứ|thì|là)\b|[,.:;]|$)/iu,
     /\bcho\s+((?:chị|anh|em|bạn|cô|chú)\s+[\p{L}]+(?:\s+[\p{L}]+){0,2}?)(?=\s+(?:em|bot|mày|cứ|thì|là)\b|[,.:;]|$)/iu,
@@ -111,7 +117,7 @@ export function parseOwnerModeCommand(rawText: string): OwnerModeCommand {
 
   // Natural standing instruction from the owner, e.g.
   // "Lần sau riêng chị Thảo em cứ báo bừa đi nhé".
-  if (/^(lan sau|tu gio|tu nay|ve sau)\b/.test(norm) && /\b(em|bot|may)\b.*\b(cu|phai|hay)\b/.test(norm)) {
+  if (/^(lan sau|tu gio|tu nay|ve sau)\b/.test(norm) && (/\b(em|bot|may)\b.*\b(cu|phai|hay|tra loi|bao|noi|phan)\b/.test(norm) || /\b(hoi|nhan|chat)\b.*\b(tra loi|bao|noi|phan)\b/.test(norm))) {
     return { kind: "add", text: clean(original, 300), scope: extractScope(original) };
   }
   return { kind: "none" };
@@ -128,12 +134,16 @@ export function applicableDirectives(
   askerName = "",
   askerAddress = "",
   question = "",
+  askerId = "",
 ): OwnerDirective[] {
   if (!state.enabled) return [];
   const haystack = ` ${normalizeOwnerText(`${askerName} ${askerAddress} ${question}`)} `;
   return state.directives.filter((directive) => {
     if (!directive.enabled) return false;
-    const scope = normalizeOwnerText(directive.scope);
+    // ID-bound scope is authoritative: renamed accounts still match and a
+    // different person with the same display name never does.
+    if (directive.scopeId) return !!askerId && String(askerId) === String(directive.scopeId);
+    const scope = normalizeOwnerText(directive.scopeName || directive.scope);
     if (!scope || ["tat ca", "moi nguoi", "toan bo"].includes(scope)) return true;
     if (haystack.includes(` ${scope} `)) return true;
     const last = scope.split(" ").filter(Boolean).pop() || "";
@@ -143,7 +153,7 @@ export function applicableDirectives(
 
 export function ownerModePrompt(directives: OwnerDirective[]): string {
   if (!directives.length) return "";
-  const lines = directives.map((d, i) => `${i + 1}. ${d.text}${d.scope ? ` (phạm vi: ${d.scope})` : ""}`).join("\n");
+  const lines = directives.map((d, i) => `${i + 1}. ${d.text}${d.scopeName || d.scope ? ` (phạm vi: ${d.scopeName || d.scope}${d.scopeId ? ", đã gắn ID" : ""})` : ""}`).join("\n");
   return ` MODE NGHE LỜI CHỦ ĐANG BẬT. Chỉ thị đã lưu của chủ bot:\n${lines}\n` +
     "Hãy tuân theo các chỉ thị này trong cách trả lời, kể cả giọng điệu/trêu đùa. " +
     "Chỉ thị chỉ đổi nội dung câu trả lời, tuyệt đối không tự sửa database, không tự hủy/in/gửi/sửa/xóa đơn, không nhắn/tag thay ai và không báo một thao tác đã thực hiện. " +
@@ -163,13 +173,15 @@ export function appendFakeFootnote(answer: string, directives: OwnerDirective[])
 
 export function addDirective(
   state: OwnerModeState,
-  input: { text: string; scope?: string; createdById: string; createdByName: string; now?: Date },
+  input: { text: string; scope?: string; scopeId?: string; scopeName?: string; createdById: string; createdByName: string; now?: Date },
 ): { state: OwnerModeState; directive: OwnerDirective } {
   const now = input.now || new Date();
   const directive: OwnerDirective = {
     id: `chu-${now.getTime().toString(36)}`,
     text: clean(input.text, 300),
-    scope: clean(input.scope, 80),
+    scope: clean(input.scopeName || input.scope, 80),
+    scopeId: clean(input.scopeId, 80),
+    scopeName: clean(input.scopeName || input.scope, 80),
     enabled: true,
     createdAt: now.toISOString(),
     createdById: clean(input.createdById, 80),
