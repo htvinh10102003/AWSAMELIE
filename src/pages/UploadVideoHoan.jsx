@@ -151,26 +151,70 @@ export default function UploadVideoHoan() {
 
   // ==========================================
   // XỬ LÝ UPLOAD LÊN GOOGLE DRIVE
+  // Cấu trúc: thư mục gốc / DD.MM.YYYY / mã vận đơn trả / 2 video.
+  // Edge Function tìm thư mục có sẵn trước, chỉ tạo khi chưa có; cùng ngày
+  // dùng chung thư mục ngày, cùng mã trả dùng chung thư mục con.
   // ==========================================
-  const uploadToDrive = async (file, fileType) => {
-    addLog(`Đang xin Token xác thực cho ${fileType}...`, 'info');
-    
-    const { data, error: funcErr } = await supabase.functions.invoke('get-upload-url');
-    if (funcErr || !data?.accessToken) {
-      throw new Error(`Không lấy được Token: ${funcErr?.message}`);
+  const normalizeReturnCode = (value) => String(value || '').trim().replace(/\s+/g, '').toUpperCase();
+
+  const readFunctionError = async (error) => {
+    try {
+      const context = error?.context;
+      if (context && typeof context.clone === 'function') {
+        const body = await context.clone().json().catch(() => null);
+        if (body?.error) return body.error;
+      }
+    } catch {
+      // Dùng message gốc bên dưới.
     }
+    return error?.message || 'Không gọi được chức năng chuẩn bị upload.';
+  };
 
-    const { accessToken, folderId } = data;
-    const filename = `${formData.nhanhId || formData.hvcCode}_${fileType}_${Date.now()}.mp4`;
+  const friendlyDriveError = (status, bodyText) => {
+    let reason = '';
+    let detail = '';
+    try {
+      const parsed = JSON.parse(bodyText);
+      reason = parsed?.error?.errors?.[0]?.reason || parsed?.error?.status || '';
+      detail = parsed?.error?.message || '';
+    } catch {
+      detail = String(bodyText || '').slice(0, 300);
+    }
+    if (reason === 'storageQuotaExceeded' || /storage quota|quota.*exceeded|insufficient.*storage/i.test(detail)) {
+      return 'Google Drive đã hết dung lượng hoặc gói cloud đã hết hạn, chưa upload được video.';
+    }
+    if (status === 401 || status === 403) {
+      return `Google Drive từ chối quyền truy cập (${status})${detail ? `: ${detail}` : ''}`;
+    }
+    return `Upload Google Drive thất bại (${status})${detail ? `: ${detail}` : ''}`;
+  };
 
-    addLog(`Đang khởi tạo luồng upload an toàn...`, 'info');
+  const prepareDriveUpload = async (returnCarrierCode) => {
+    addLog('Đang chuẩn bị thư mục Drive theo ngày và mã vận đơn trả...', 'info');
+    const { data, error } = await supabase.functions.invoke('get-upload-url', {
+      body: { returnCarrierCode },
+    });
+    if (error || !data?.accessToken || !data?.folderId) {
+      throw new Error(await readFunctionError(error));
+    }
+    addLog(`Thư mục Drive: ${data.folderPath || returnCarrierCode}`, 'info');
+    (data.warnings || []).forEach((warning) => addLog(warning, 'warning'));
+    return data;
+  };
 
+  const uploadToDrive = async (file, fileType, drive) => {
+    const { accessToken, folderId, returnCarrierCode } = drive;
+    const rawExt = String(file.name || '').split('.').pop()?.toLowerCase();
+    const ext = /^[a-z0-9]{2,5}$/.test(rawExt || '') ? rawExt : 'mp4';
+    const filename = `${returnCarrierCode}_${fileType}_${Date.now()}.${ext}`;
+
+    addLog(`Đang khởi tạo luồng upload ${fileType}...`, 'info');
     const initRes = await fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&supportsAllDrives=true', {
       method: 'POST',
       headers: {
         'Authorization': `Bearer ${accessToken}`,
         'Content-Type': 'application/json',
-        'X-Upload-Content-Type': file.type,
+        'X-Upload-Content-Type': file.type || 'video/mp4',
       },
       body: JSON.stringify({
         name: filename,
@@ -179,31 +223,28 @@ export default function UploadVideoHoan() {
     });
 
     if (!initRes.ok) {
-       const errBody = await initRes.text();
-       throw new Error(`Lỗi khởi tạo Drive API: ${errBody}`);
+      throw new Error(friendlyDriveError(initRes.status, await initRes.text()));
     }
 
     const uploadUrl = initRes.headers.get('Location');
     if (!uploadUrl) throw new Error('Không lấy được link upload từ Google');
 
     addLog(`Đang đẩy video ${fileType} lên Google Drive...`, 'warning');
-
     const uploadResponse = await fetch(uploadUrl, {
       method: 'PUT',
       headers: {
         'Authorization': `Bearer ${accessToken}`,
-        'Content-Type': file.type,
+        'Content-Type': file.type || 'video/mp4',
       },
       body: file,
     });
 
     if (!uploadResponse.ok) {
-      const errBody = await uploadResponse.text();
-      console.error("Lỗi 403 chi tiết từ Google:", errBody);
-      throw new Error(`Upload thất bại (Status ${uploadResponse.status}): ${errBody}`);
+      throw new Error(friendlyDriveError(uploadResponse.status, await uploadResponse.text()));
     }
 
     const driveFile = await uploadResponse.json();
+    if (!driveFile?.id) throw new Error('Google Drive không trả về mã file video.');
     return `https://drive.google.com/file/d/${driveFile.id}/view`;
   };
 
@@ -211,8 +252,9 @@ export default function UploadVideoHoan() {
   // SUBMIT FORM VÀ LƯU DATABASE
   // ==========================================
   const handleSubmit = async () => {
-    if (!formData.nhanhId && !formData.hvcCode) {
-      addLog('Vui lòng nhập ID Nhanh hoặc Mã HVC để tra cứu!', 'error');
+    const returnCarrierCode = normalizeReturnCode(formData.hvcCode);
+    if (!returnCarrierCode) {
+      addLog('Vui lòng nhập Mã vận đơn trả để tạo thư mục Drive!', 'error');
       return;
     }
     if (!packingVideo && !returnVideo) {
@@ -226,14 +268,15 @@ export default function UploadVideoHoan() {
     try {
       let packingUrl = null;
       let returnUrl = null;
+      const drive = await prepareDriveUpload(returnCarrierCode);
 
       if (packingVideo) {
-        packingUrl = await uploadToDrive(packingVideo, 'DongHang');
+        packingUrl = await uploadToDrive(packingVideo, 'DongHang', drive);
         addLog('Tải lên video Đóng Hàng thành công!', 'success');
       }
 
       if (returnVideo) {
-        returnUrl = await uploadToDrive(returnVideo, 'BocHoan');
+        returnUrl = await uploadToDrive(returnVideo, 'BocHoan', drive);
         addLog('Tải lên video Bóc Hoàn thành công!', 'success');
       }
 
@@ -245,7 +288,7 @@ export default function UploadVideoHoan() {
           { 
             nhanh_id: formData.nhanhId, 
             order_id: formData.orderId,
-            hvc_code: formData.hvcCode,
+            hvc_code: returnCarrierCode,
             packing_video_url: packingUrl,
             return_video_url: returnUrl,
             products: selectedProducts // Truyền mảng sản phẩm đã chọn vào cột JSONB
@@ -297,7 +340,7 @@ export default function UploadVideoHoan() {
               </h3>
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                 <div>
-                  <label className="block text-xs font-bold text-slate-500 mb-1">ID Nhanh <span className="text-red-500">*</span></label>
+                  <label className="block text-xs font-bold text-slate-500 mb-1">ID Nhanh</label>
                   <input 
                     type="text" 
                     name="nhanhId"
@@ -308,7 +351,7 @@ export default function UploadVideoHoan() {
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-bold text-slate-500 mb-1">Mã HVC</label>
+                  <label className="block text-xs font-bold text-slate-500 mb-1">Mã vận đơn trả <span className="text-red-500">*</span></label>
                   <input 
                     type="text" 
                     name="hvcCode"
@@ -509,7 +552,7 @@ export default function UploadVideoHoan() {
             <ul className="text-xs font-medium text-amber-700 space-y-2 list-disc pl-4">
               <li>Mã ID Nhanh là thông tin quan trọng nhất để đồng bộ, vui lòng nhập chính xác.</li>
               <li>Có thể gõ tên hoặc mã sản phẩm để hệ thống tự động gọi dữ liệu từ kho.</li>
-              <li>Video sẽ được đẩy thẳng lên thư mục Google Drive của Hệ thống. Database chỉ lưu đường link để giảm tải máy chủ.</li>
+              <li>Video được lưu theo cấu trúc ngày tạo / mã vận đơn trả trên Google Drive; cùng ngày dùng chung thư mục ngày.</li>
             </ul>
           </div>
 

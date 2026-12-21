@@ -1,6 +1,7 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts"
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import { UserRefreshClient } from "npm:google-auth-library@9.0.0"
+import { DriveApiError, normalizeReturnCarrierCode, resolveComplaintDriveFolder } from "./drive-folders.ts";
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -419,7 +420,15 @@ serve(async (req) => {
     const gate = await requirePermission(req, supabaseAdmin, 'complaints.video_upload');
     if (gate instanceof Response) return withCors(gate);
 
-    // Không dùng req.json() nữa để tránh lỗi Unexpected end of JSON input
+    // Frontend gửi mã vận đơn trả để Edge tìm/tạo đúng thư mục
+    // <ngày DD.MM.YYYY>/<mã vận đơn trả> trước khi trả token upload.
+    let requestBody: any = {};
+    const requestText = await req.text();
+    if (requestText.trim()) {
+      try { requestBody = JSON.parse(requestText); }
+      catch { throw new DriveApiError("Dữ liệu yêu cầu upload không hợp lệ.", 400, "invalid_json"); }
+    }
+    const returnCarrierCode = normalizeReturnCarrierCode(requestBody?.returnCarrierCode);
 
     // Lấy thông tin từ Supabase Secrets (GCP_REFRESH_TOKEN đã đọc từ
     // env từ trước — Batch 3 xác nhận, không đổi).
@@ -434,21 +443,43 @@ serve(async (req) => {
 
     // Đổi Refresh Token lấy Access Token tươi mới
     const client = new UserRefreshClient(clientId, clientSecret, refreshToken)
-    const { credentials } = await client.refreshAccessToken()
-    
-    // Trả thẳng Token và FolderID về cho Frontend tự xử lý
-    return new Response(JSON.stringify({ 
+    let credentials: any;
+    try {
+      ({ credentials } = await client.refreshAccessToken())
+    } catch (refreshError: any) {
+      const detail = String(refreshError?.message || refreshError || "");
+      if (/invalid_grant|expired|revoked/i.test(detail)) {
+        throw new DriveApiError("Quyền kết nối Google Drive đã hết hạn hoặc bị thu hồi, cần kết nối lại tài khoản Drive.", 401, "invalid_grant");
+      }
+      throw refreshError;
+    }
+    if (!credentials?.access_token) {
+      throw new DriveApiError("Google Drive không trả về access token.", 502, "missing_access_token");
+    }
+
+    const targetFolder = await resolveComplaintDriveFolder({
       accessToken: credentials.access_token,
-      folderId: folderId
+      rootFolderId: folderId,
+      returnCarrierCode,
+    });
+
+    // Frontend upload cả video đóng gói và bóc hoàn vào folderId này.
+    return new Response(JSON.stringify({
+      accessToken: credentials.access_token,
+      ...targetFolder,
     }), {
       headers: { ...corsHeaders, 'Content-Type': 'application/json' },
       status: 200,
     })
 
-  } catch (error) {
-    return new Response(JSON.stringify({ error: error.message }), {
+  } catch (error: any) {
+    const status = error instanceof DriveApiError ? error.status : 400;
+    return new Response(JSON.stringify({
+      error: error?.message || "Không chuẩn bị được thư mục upload Google Drive.",
+      reason: error instanceof DriveApiError ? error.reason : undefined,
+    }), {
       headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-      status: 400,
+      status,
     })
   }
 })
