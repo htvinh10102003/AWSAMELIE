@@ -12,6 +12,7 @@ import { appendUnpackedReason, fetchUnpackedReasonBreakdown, fetchUnpackedReason
 import { alertReasonBreakdown, buildReturnExcel, extractProductCode, formatVnDate, matchReturns, normalizeReturnText, parseReturnPeriod, parseReturnQuestion, periodText, reasonBreakdown, returnListLines, shouldSendExcel } from "./returns.ts";
 import { BBBG_SHIPPED_STATUSES, bbbgBreakdown, bbbgOrderLine, bbbgWindow, formatVnDateKey, markBbbgReported, sanitizeBbbgLedger, selectBbbgCandidates, shouldMarkBbbgReport } from "./bbbg-report.ts";
 import { filterSizeBreakAlerts, formatSizeBreakList, pendingVariantNames, selectStockSheet, stockSheetCsvUrl, stockSheetHasGid } from "./size-break-report.ts";
+import { calculateRevenue, fetchRevenueRows, selectRevenueEmployee } from "./revenue.ts";
 
 // Bot Zalo thong bao don (Vinh duyet 16/12/2026).
 // - save_token/status/test: chi Owner (JWT), token luu system_secrets.
@@ -3173,22 +3174,17 @@ serve(async (req) => {
             else if (m1) { month = Number(m1[1]); if (month > vnNow().getUTCMonth() + 1) year -= 1; }
             if (!month || month < 1 || month > 12 || !nameArg) await reply("Dùng: checkdoanhso T<tháng> <tên nhân viên>, ví dụ checkdoanhso T10 Phạm Thị Thảo");
             else {
-              const norm = (t: string) => t.normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/đ/g, "d").replace(/Đ/g, "D").toLowerCase().trim();
               const start = `${year}-${String(month).padStart(2,"0")}-01T00:00:00+07:00`;
               const endDate = new Date(Date.UTC(year, month, 1));
               const end = `${endDate.getUTCFullYear()}-${String(endDate.getUTCMonth()+1).padStart(2,"0")}-01T00:00:00+07:00`;
-              const rows = await fetchAll(sb, "orders", "id,status,sale_channel,created_by_name,private_description,order_value,products:raw_data->products,products2:raw_data->data->products", (q:any)=>q.gte("created_at",start).lt("created_at",end));
-              const names = [...new Set(rows.map((r:any)=>String(r.created_by_name||"").trim()).filter(Boolean))];
-              const matched = names.filter((n)=>norm(n) === norm(nameArg));
-              const partial = matched.length ? matched : names.filter((n)=>norm(n).includes(norm(nameArg)));
+              const rows = await fetchRevenueRows(sb, start, end);
+              const partial = selectRevenueEmployee(rows, nameArg);
               if (!partial.length) await reply(`Không thấy nhân viên ${nameArg} tạo đơn trong T${month}/${year}`);
               else if (partial.length > 1) await reply(`Tên ${nameArg} khớp nhiều người: ${partial.join(", ")}. Gõ rõ họ tên nhé`);
               else {
                 const emp = partial[0];
-                const mine = rows.filter((r:any)=>String(r.created_by_name||"").trim() === emp && Number(r.sale_channel) === 1 && ![58,63,64].includes(Number(r.status)) && !norm(String(r.private_description||"")).includes("copy tu don"));
-                let total = 0;
-                for (const r of mine) { if (r.order_value !== null && r.order_value !== undefined) { total += Number(r.order_value) || 0; continue; } for (const pr of ((Array.isArray(r.products) && r.products.length ? r.products : r.products2) || [])) total += Number(pr.totalAmount ?? ((Number(pr.price)||0)*(Number(pr.quantity)||0) - (Number(pr.discount)||0))) || 0; }
-                await reply(`Doanh thu T${month}/${year} của ${emp} là ${total.toLocaleString("vi-VN")} đ từ ${mine.length} đơn`);
+                const result = calculateRevenue(rows, emp);
+                await reply(`Doanh thu T${month}/${year} của ${emp} là ${result.total.toLocaleString("vi-VN")} đ từ ${result.orders} đơn`);
               }
             }
           } else if (!isBlocked && cmd === "help") {

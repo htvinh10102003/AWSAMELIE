@@ -4,6 +4,7 @@ import { formatStockSheet } from "./stock-sheet.ts";
 import { sanitizeAiSql } from "./sql-guard.ts";
 import { checkOrderStockConclusion } from "./check-order.ts";
 import { fetchUnpackedReasonBreakdown, formatUnpackedReasonLines } from "./unpacked-reasons.ts";
+import { calculateRevenue, fetchRevenueRows, selectRevenueEmployee } from "./revenue.ts";
 
 // MCP server bao cao kho AWSAMELIE (JSON-RPC 2.0 over HTTP).
 // Auth: header x-mcp-secret = system_secrets.wms_mcp_secret.
@@ -126,18 +127,13 @@ async function callTool(sb: any, name: string, args: any): Promise<string> {
     else if (/^\d{4}-\d{2}-\d{2}$/.test(rawPeriod)) { const [y,m,d]=rawPeriod.split("-").map(Number); startD=day(y,m-1,d); endD=day(y,m-1,d+1); label=`ngày ${rawPeriod}`; }
     else if (mm) { let month=Number(mm[1]); let year=mm[2]?Number(mm[2]):Y; if(!mm[2]&&month>M+1)year-=1; if(month<1||month>12)return "Tháng không hợp lệ"; startD=day(year,month-1,1); endD=day(year,month,1); label=`T${month}/${year}`; }
     else return "Kỳ không hợp lệ, dùng hôm nay/hôm qua/tuần này/tuần trước/tháng này/tháng trước/năm nay/năm trước/X ngày qua";
-    const rows = await fetchAll(sb, "orders", "id,status,sale_channel,created_by_name,private_description,order_value", (q:any)=>q.gte("created_at",`${fmt(startD)}T00:00:00+07:00`).lt("created_at",`${fmt(endD)}T00:00:00+07:00`).eq("sale_channel",1).not("status","in","(58,63,64)"));
-    const names = [...new Set(rows.map((r:any)=>String(r.created_by_name||"").trim()).filter(Boolean))];
-    const matched = names.filter((n)=>norm(n) === norm(nameArg));
-    const partial = matched.length ? matched : names.filter((n)=>norm(n).includes(norm(nameArg)));
+    const rows = await fetchRevenueRows(sb, `${fmt(startD)}T00:00:00+07:00`, `${fmt(endD)}T00:00:00+07:00`);
+    const partial = selectRevenueEmployee(rows, nameArg);
     if (!partial.length) return `Doanh số ${label} của ${nameArg} là 0 đ từ 0 đơn`;
     if (partial.length > 1) return `Tên ${nameArg} khớp nhiều người: ${partial.join(", ")}`;
     const emp = partial[0];
-    const mine = rows.filter((r:any)=>String(r.created_by_name||"").trim() === emp && ![58,63,64].includes(Number(r.status)) && !norm(String(r.private_description||"")).includes("copy tu don"));
-    let total = mine.reduce((sum:number,r:any)=>sum+(Number(r.order_value)||0),0);
-    const missing = mine.filter((r:any)=>r.order_value===null||r.order_value===undefined);
-    if (missing.length) { const ids=missing.map((r:any)=>r.id); for(let i=0;i<ids.length;i+=200){ const {data} = await sb.from("orders").select("id,products:raw_data->products,products2:raw_data->data->products").in("id",ids.slice(i,i+200)); for(const r of (data||[])) for(const pr of ((Array.isArray(r.products)&&r.products.length?r.products:r.products2)||[])) total += Number(pr.totalAmount ?? ((Number(pr.price)||0)*(Number(pr.quantity)||0)-(Number(pr.discount)||0)))||0; } }
-    return `Doanh số ${label} của ${emp} là ${total.toLocaleString("vi-VN")} đ từ ${mine.length} đơn`;
+    const result = calculateRevenue(rows, emp);
+    return `Doanh số ${label} của ${emp} là ${result.total.toLocaleString("vi-VN")} đ từ ${result.orders} đơn`;
   }
   if (name === "overdue_orders") {
     const orders = await fetchAll(sb, "orders", "id,created_at,carrier_code,status,sale_channel,ecom_order_id,printed_at", (q:any)=>q.gte("printed_at",dayStart).lte("printed_at",dayEnd).in("sale_channel",[42,48]).not("status","in","(40,43,59,60,61,71,72,74,58,63,64)"));
