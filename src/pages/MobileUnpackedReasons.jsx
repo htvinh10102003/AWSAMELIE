@@ -260,9 +260,12 @@ export default function MobileUnpackedReasons({ user, statusName, channelNames }
 
       <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-2 space-y-2 sticky top-2 z-10">
         <div className="grid grid-cols-3 gap-1.5">
-          {[['unfilled', `Chưa điền (${breakdown.unfilled})`], ['filled', `Đã điền (${breakdown.filled})`], ['all', `Tất cả (${breakdown.total})`]].map(([id, label]) => (
+          {[['unfilled', 'Chưa điền', breakdown.unfilled], ['filled', 'Đã điền', breakdown.filled], ['all', 'Tất cả', breakdown.total]].map(([id, label, count]) => (
             <button key={id} onClick={() => { setFilter(id); setVisible(50); }}
-              className={`h-9 rounded-lg px-1 text-[11px] font-bold whitespace-nowrap overflow-hidden ${filter === id ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-700'}`}>{label}</button>
+              className={`min-h-11 min-w-0 rounded-lg px-0.5 py-1 text-[11px] leading-tight font-bold flex flex-col items-center justify-center gap-0.5 ${filter === id ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-700'}`}>
+              <span className="max-w-full truncate">{label}</span>
+              <span className="tabular-nums">({count})</span>
+            </button>
           ))}
         </div>
         <label className="flex items-center gap-1.5 h-10 rounded-lg border border-slate-200 px-2.5">
