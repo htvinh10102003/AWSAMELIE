@@ -3,6 +3,7 @@ import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { formatStockSheet } from "./stock-sheet.ts";
 import { sanitizeAiSql } from "./sql-guard.ts";
 import { checkOrderStockConclusion } from "./check-order.ts";
+import { fetchUnpackedReasonBreakdown, formatUnpackedReasonLines } from "./unpacked-reasons.ts";
 
 // MCP server bao cao kho AWSAMELIE (JSON-RPC 2.0 over HTTP).
 // Auth: header x-mcp-secret = system_secrets.wms_mcp_secret.
@@ -60,7 +61,7 @@ const TOOLS = [
   { name: "doanh_so", description: "Doanh số nhân viên kênh Admin theo kỳ tương đối: hôm nay, hôm qua, tuần này, tuần trước, tháng này, tháng trước, năm nay, năm trước, X ngày qua; hoặc tháng/ngày cụ thể. Truyền period nguyên văn cụm thời gian người dùng nói", inputSchema: { type: "object", properties: { period: { type: "string", description: "Kỳ: hôm nay/hôm qua/tuần này/tuần trước/tháng này/tháng trước/năm nay/năm trước/7 ngày qua" }, month: { type: "string", description: "Tháng, vd T11 hoặc 11/2026; bỏ trống nếu dùng date" }, date: { type: "string", description: "Ngày cụ thể: 'today'/'hôm nay' hoặc dd/mm/yyyy" }, name: { type: "string", description: "Tên nhân viên tạo đơn" } }, required: ["name"] } },
   { name: "overdue_orders", description: "Danh sách đơn quá hạn cần đi gấp hôm nay (tính từ giờ xác nhận)", inputSchema: { type: "object", properties: {} } },
   { name: "stale_orders", description: "Danh sách đơn có mã vận đơn, đủ hàng quá 1 ngày chưa đóng gói", inputSchema: { type: "object", properties: {} } },
-  { name: "summary_today", description: "Tổng kết hôm nay: đã đóng gói, chưa đóng gói cần trả về, bị hủy, đã in", inputSchema: { type: "object", properties: {} } },
+  { name: "summary_today", description: "Tổng kết hôm nay: đã đóng gói, chưa đóng gói cần trả về kèm breakdown lý do nhân viên điền/chưa điền, bị hủy, đã in", inputSchema: { type: "object", properties: {} } },
   { name: "thieu_hang", description: "Sản phẩm của đơn quá 15 ngày vẫn thiếu hàng, top 20 thiếu nhiều nhất", inputSchema: { type: "object", properties: {} } },
   { name: "printable_count", description: "Đếm đơn Shopee/TikTok đủ hàng để in", inputSchema: { type: "object", properties: {} } },
   { name: "query_database", description: "Chạy một câu SELECT PostgreSQL chỉ đọc trên database kho (tối đa 200 dòng, bảng khóa bí mật bị chặn)", inputSchema: { type: "object", properties: { sql: { type: "string", description: "Câu SELECT duy nhất" } }, required: ["sql"] } },
@@ -162,14 +163,15 @@ async function callTool(sb: any, name: string, args: any): Promise<string> {
   }
   if (name === "summary_today") {
     const cnt = (build:(q:any)=>any) => build(sb.from("orders").select("id",{count:"exact",head:true})).then((r:any)=>r.count||0);
-    const [printedN, packedNonAdmin, packedAdmin, cancelled, notPacked] = await Promise.all([
+    const [printedN, packedNonAdmin, packedAdmin, cancelled, notPackedOrders] = await Promise.all([
       cnt((q:any)=>q.gte("printed_at",dayStart).lte("printed_at",dayEnd)),
       cnt((q:any)=>q.gte("packed_at",dayStart).lte("packed_at",dayEnd).neq("sale_channel",1)),
       cnt((q:any)=>q.gte("printed_at",dayStart).lte("printed_at",dayEnd).eq("sale_channel",1).in("status",[40,43,59,60,61,71,72,74])),
       cnt((q:any)=>q.gte("printed_at",dayStart).lte("printed_at",dayEnd).in("status",[58,63,64])),
-      cnt((q:any)=>q.gte("printed_at",dayStart).lte("printed_at",dayEnd).not("status","in","(40,43,59,60,61,71,72,74,58,63,64)")),
+      fetchAll(sb, "orders", "id,status", (q:any)=>q.gte("printed_at",dayStart).lte("printed_at",dayEnd).not("status","in","(40,43,59,60,61,71,72,74,58,63,64)")),
     ]);
-    return `Hôm nay ${today}: đã đóng gói ${packedNonAdmin + packedAdmin}, chưa đóng gói cần trả về ${notPacked}, bị hủy ${cancelled}, đã in ${printedN}`;
+    const reasonLines = formatUnpackedReasonLines(await fetchUnpackedReasonBreakdown(sb, notPackedOrders, today));
+    return `Hôm nay ${today}: đã đóng gói ${packedNonAdmin + packedAdmin}, chưa đóng gói cần trả về ${notPackedOrders.length}, bị hủy ${cancelled}, đã in ${printedN}${reasonLines.length ? `\nLý do chưa đóng gói:\n${reasonLines.join("\n")}` : ""}`;
   }
   if (name === "thieu_hang") {
     const alloc = await allocation(sb);

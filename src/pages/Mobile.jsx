@@ -23,6 +23,8 @@ import { TET_IMG_LANTERN, TET_IMG_SILK, TET_IMG_FRAME } from '../themes/tet-2027
 import { TET_DEFAULTS } from '../lib/tetConfig';
 import PackingOrders from './PackingOrders';
 import UploadVideoHoan from './UploadVideoHoan';
+import MobileUnpackedReasons from './MobileUnpackedReasons';
+import { useUnpackedReasonReminder } from '../lib/unpackedReasonsData';
 import { isHandoverWarning, isHandoverWarningBlink, isHandoverWarningAny } from '../lib/overdue';
 
 // Giao diện điện thoại riêng, chỉ xem nhanh và thao tác gọn trên điện thoại.
@@ -136,6 +138,7 @@ const TABS = [
     { id: 'location', label: 'Vị trí', icon: MapPin, perm: 'page.inventory_report.vi_tri_san_pham' },
     { id: 'search', label: 'Tìm đơn', icon: Search, perm: 'page.print_orders.bao_cao_dac_biet' },
     { id: 'reconcile', label: 'Đối soát', icon: ClipboardList, perm: 'page.standalone_doi_soat' },
+    { id: 'unpacked-reasons', label: 'Lý do trả về', icon: ClipboardList, perms: ['page.packing.dong_goi_don_hang', 'page.standalone_doi_soat'] },
     { id: 'complaint', label: 'Khiếu nại', icon: UploadCloud, perm: 'page.system_adjust.upload_video_hoan' },
     { id: 'settings', label: 'Cài đặt', icon: Settings },
 ];
@@ -206,7 +209,7 @@ export default function Mobile() {
     const [tetConfig, setTetConfig] = useState(TET_DEFAULTS);
     // Giao diện Giáng sinh 2026: ưu tiên hơn Tết khi cả 2 cùng bật.
     const [christmasEnabled, setChristmasEnabled] = useState(false);
-    const [tab, setTab] = useState('print');
+    const [tab, setTab] = useState(() => { try { return new URLSearchParams(window.location.search).get('tab') || 'print'; } catch { return 'print'; } });
     const [data, setData] = useState({ printable: [], holding: [], outOfStock: [] });
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState('');
@@ -325,7 +328,9 @@ export default function Mobile() {
     const canToggleMaintenance = hasPermission(user, 'maintenance.toggle');
     const canPack = hasPermission(user, 'page.packing.dong_goi_don_hang');
     const canUploadComplaint = hasPermission(user, 'page.system_adjust.upload_video_hoan');
-    const visibleTabs = TABS.filter((t) => !t.perm || hasPermission(user, t.perm));
+    const canUnpackedReasons = hasPermission(user, 'page.packing.dong_goi_don_hang') || hasPermission(user, 'page.standalone_doi_soat');
+    const unpackedReminder = useUnpackedReasonReminder(!!user && canUnpackedReasons);
+    const visibleTabs = TABS.filter((t) => t.perms ? t.perms.some((perm) => hasPermission(user, perm)) : (!t.perm || hasPermission(user, t.perm)));
     const activeTab = visibleTabs.some((t) => t.id === tab) ? tab : (visibleTabs[0]?.id || 'settings');
     const canEditLocation = hasPermission(user, 'config.edit');
     const BOT_PERMS = ['bot.connect','bot.ai_config']; // mobile chi thao tac nhanh, viec nang de may tinh
@@ -1167,7 +1172,7 @@ export default function Mobile() {
                         <div className="text-[10px] text-slate-400 leading-tight">Developed by Vinh Studio</div>
                         </div>
                     </div>
-                    {activeTab !== 'packing' && activeTab !== 'complaint' && (
+                    {activeTab !== 'packing' && activeTab !== 'complaint' && activeTab !== 'unpacked-reasons' && (
                     <button onClick={activeTab === 'reconcile' ? () => { fetchRecon(); } : fetchAllocation} disabled={loading || reconLoading} className="p-3 rounded-lg bg-white/10 hover:bg-white/20 disabled:opacity-50" aria-label="Làm mới">
                         <RefreshCw size={18} className={(loading || reconLoading) ? 'animate-spin' : ''} />
                     </button>
@@ -1180,6 +1185,11 @@ export default function Mobile() {
                     >
                         <span className="text-[#FFE5A3] text-xs font-bold tracking-[0.14em]">✦ TÂN XUÂN ĐẠI CÁT · VẠN SỰ NHƯ Ý ✦</span>
                     </div>
+                )}
+                {unpackedReminder.active && unpackedReminder.unfilled > 0 && activeTab !== 'unpacked-reasons' && (
+                    <button onClick={() => setTab('unpacked-reasons')} className="w-full bg-red-600 text-white px-4 py-3 text-left text-sm font-bold flex items-center gap-2">
+                        <AlertTriangle size={17} /> Còn {unpackedReminder.unfilled} đơn chưa điền lý do trả về. Bấm để điền.
+                    </button>
                 )}
                 {christmasEnabled ? (<div className="px-3 pt-3"><ChristmasBanner /></div>) : tetEnabled && (<div className="px-3 pt-3"><TetBanner tetYearLabel={tetConfig.yearLabel} tetCanChi={tetConfig.canChi} /></div>)}
                 {activeTab === 'print' && (
@@ -1337,7 +1347,11 @@ export default function Mobile() {
                     </div>
                 )}
 
-                {error && activeTab !== 'packing' && activeTab !== 'complaint' && (
+                {canUnpackedReasons && activeTab === 'unpacked-reasons' && (
+                    <MobileUnpackedReasons user={user} statusName={statusName} channelNames={CHANNEL_NAMES} />
+                )}
+
+                {error && activeTab !== 'packing' && activeTab !== 'complaint' && activeTab !== 'unpacked-reasons' && (
                     <div className="bg-red-50 border border-red-200 rounded-xl p-3 text-sm font-medium text-red-700">
                         {error}
                         <button onClick={fetchAllocation} className="block mt-2 font-bold underline">Thử lại</button>
@@ -1693,6 +1707,7 @@ export default function Mobile() {
                     {visibleTabs.map(({ id, label, icon: Icon }) => {
                         const active = activeTab === id;
                         const badge = id === 'reconcile' ? reconTotals.needReturn.filter(o => isHandoverWarningAny(o)).length
+                            : id === 'unpacked-reasons' && unpackedReminder.active ? unpackedReminder.unfilled
                             : 0;
                         return (
                             <button

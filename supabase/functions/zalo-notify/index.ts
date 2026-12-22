@@ -6,6 +6,7 @@ import { sanitizeAiSql } from "./sql-guard.ts";
 import { checkOrderStockConclusion, formatCheckOrderStock } from "./check-order.ts";
 import { addPendingAction, classifyPendingReply, describePendingAction, extractReplyContext, extractSentMessageId, formatPendingConfirmPrompt, removePendingAction, serializePendingActions, splitPendingActions } from "./pending-actions.ts";
 import { addDirective, applicableDirectives, appendFakeFootnote, hasFakeDirective, ownerModePrompt, parseOwnerModeCommand, sanitizeOwnerMode } from "./owner-mode.ts";
+import { fetchUnpackedReasonBreakdown, formatUnpackedReasonLines, isUnpackedReturnOrder } from "./unpacked-reasons.ts";
 import { alertReasonBreakdown, buildReturnExcel, extractProductCode, formatVnDate, matchReturns, normalizeReturnText, parseReturnPeriod, parseReturnQuestion, periodText, reasonBreakdown, returnListLines, shouldSendExcel } from "./returns.ts";
 
 // Bot Zalo thong bao don (Vinh duyet 16/12/2026).
@@ -964,8 +965,10 @@ async function report(sb: any, type: string, chatOverride = "", asker = "") {
     const packedAdmin = printed.filter((o:any)=>Number(o.sale_channel)===1 && [40,43,59,60,61,71,72,74].includes(Number(o.status))).length;
     const packedRows = { length: packedNonAdmin.length + packedAdmin };
     const cancelled = printed.filter((o:any)=>[58,63,64].includes(Number(o.status))).length;
-    const notPacked = printed.filter((o:any)=>![40,43,59,60,61,71,72,74,58,63,64].includes(Number(o.status))).length;
-    await sendZalo(token, chatId, `${asker}${asker ? "t" : "T"}ổng kết đơn ${today} lúc ${hhmm}\n- Đã đóng gói hôm nay: ${packedRows.length}\n- Chưa đóng gói, kho cần trả về: ${notPacked}\n- Bị hủy hôm nay: ${cancelled}\n- Đã in hôm nay: ${printed.length}`);
+    const notPackedOrders = printed.filter(isUnpackedReturnOrder);
+    const notPacked = notPackedOrders.length;
+    const reasonLines = formatUnpackedReasonLines(await fetchUnpackedReasonBreakdown(sb, notPackedOrders, today));
+    await sendZalo(token, chatId, `${asker}${asker ? "t" : "T"}ổng kết đơn ${today} lúc ${hhmm}\n- Đã đóng gói hôm nay: ${packedRows.length}\n- Chưa đóng gói, kho cần trả về: ${notPacked}${reasonLines.length ? `\n${reasonLines.join("\n")}` : ""}\n- Bị hủy hôm nay: ${cancelled}\n- Đã in hôm nay: ${printed.length}`);
     return { type, packed: packedRows.length, notPacked, cancelled, printed: printed.length };
   }
   throw new Error("Loại báo cáo không hợp lệ");
@@ -1156,8 +1159,10 @@ async function aiTool(sb: any, tool: string, arg: string): Promise<string> {
     const packedNonAdmin = await fetchAll(sb,"orders","id",(q:any)=>q.gte("packed_at",`${today}T00:00:00+07:00`).lte("packed_at",`${today}T23:59:59+07:00`).neq("sale_channel",1));
     const packed = { length: packedNonAdmin.length + printed.filter((o:any)=>Number(o.sale_channel)===1 && [40,43,59,60,61,71,72,74].includes(Number(o.status))).length };
     const cancelled = printed.filter((o:any)=>[58,63,64].includes(Number(o.status))).length;
-    const notPacked = printed.filter((o:any)=>![40,43,59,60,61,71,72,74,58,63,64].includes(Number(o.status))).length;
-    return `Hôm nay ${today}: đã đóng gói ${packed.length}, chưa đóng gói cần trả về ${notPacked}, bị hủy ${cancelled}, đã in ${printed.length}`;
+    const notPackedOrders = printed.filter(isUnpackedReturnOrder);
+    const notPacked = notPackedOrders.length;
+    const reasonLines = formatUnpackedReasonLines(await fetchUnpackedReasonBreakdown(sb, notPackedOrders, today));
+    return `Hôm nay ${today}: đã đóng gói ${packed.length}, chưa đóng gói cần trả về ${notPacked}, bị hủy ${cancelled}, đã in ${printed.length}${reasonLines.length ? `\nLý do chưa đóng gói:\n${reasonLines.join("\n")}` : ""}`;
   }
   if (tool === "printable") {
     const r = await fetch(`${Deno.env.get("SUPABASE_URL")}/functions/v1/nhanh-order-actions`, { method:"POST", headers:{apikey:Deno.env.get("SUPABASE_ANON_KEY")||"",Authorization:`Bearer ${Deno.env.get("SUPABASE_ANON_KEY")||""}`,"Content-Type":"application/json"}, body: JSON.stringify({action:"previewPrintRequest",secret:Deno.env.get("PRINT_REQUEST_SECRET")||"",channel:"both",limit:null,carrier:null,untilDate:null}) });
@@ -1689,7 +1694,8 @@ async function aiAnswerInternal(sb: any, question: string, context = "", isOwner
     const packed = num(/đã đóng gói\s*(\d+)/), notPacked = num(/chưa đóng gói[^\d]*(\d+)/), cancelled = num(/bị hủy\s*(\d+)/), printed = num(/đã in\s*(\d+)/);
     if (packed !== null && printed !== null) {
       const who = askerAddress ? ` nhé ${askerAddress}` : " nhé";
-      return `Hôm nay đã in ${printed}, đã đóng gói ${packed}, chưa đóng gói cần trả về ${notPacked ?? "?"}, bị hủy ${cancelled ?? "?"}${who}.`;
+      const reasonLines = data.split("\n").filter((line:string)=>/^\s*\+\s/.test(line));
+      return `Hôm nay đã in ${printed}, đã đóng gói ${packed}, chưa đóng gói cần trả về ${notPacked ?? "?"}, bị hủy ${cancelled ?? "?"}${who}.${reasonLines.length ? `\nLý do chưa đóng gói:\n${reasonLines.join("\n")}` : ""}`;
     }
     return data;
   }
@@ -1884,7 +1890,7 @@ ${schema}
 const REPORT_SOURCES: Record<string,{label:string}> = { current:{label:"Supabase hiện tại"} };
 const METRIC_CATALOG: Record<string,{label:string,vars:string[],threshold?:boolean,list?:boolean}> = {
   packed_today:{label:"Đã đóng gói hôm nay",vars:["da_dong_goi"]},
-  not_packed:{label:"Chưa đóng gói, kho cần trả về",vars:["chua_dong"]},
+  not_packed:{label:"Chưa đóng gói, kho cần trả về + lý do nhân viên điền",vars:["chua_dong","ly_do_chua_dong"]},
   cancelled_today:{label:"Bị hủy hôm nay",vars:["da_huy"]},
   printed_today:{label:"Đã in hôm nay",vars:["da_in"]},
   revenue_today:{label:"Doanh số hôm nay (Admin, sau giảm giá)",vars:["doanh_so_hom_nay"]},
@@ -1904,7 +1910,7 @@ const seedReports = () => ([
   {id:"tonthang",name:"Đơn đủ hàng tạo quá 1 tháng chưa đi",enabled:true,times:["10:00"],days:[1,2,3,4,5,6,7],groupChatId:"",groupName:"",metrics:[{key:"tonthang",source:"current",thresholdDays:30}],template:"{ten_bao_cao} {gio} {ngay}\n{danh_sach_ton_thang}",silentWhenEmpty:true,lastRunAt:"",lastRunStatus:""},
   {id:"duhang",name:"Đơn có mã vận đơn, đủ hàng quá 1 ngày",enabled:true,times:["10:30","15:30"],days:[1,2,3,4,5,6,7],groupChatId:"",groupName:"",metrics:[{key:"stale",source:"current",thresholdDays:1}],template:"{ten_bao_cao} {gio} {ngay}\n{danh_sach_du_hang}",silentWhenEmpty:false,lastRunAt:"",lastRunStatus:""},
   {id:"quahan",name:"Đơn quá hạn cần đi gấp",enabled:true,times:["11:00","16:00"],days:[1,2,3,4,5,6,7],groupChatId:"",groupName:"",metrics:[{key:"overdue",source:"current"}],template:"{ten_bao_cao} {gio} {ngay}\n{danh_sach_qua_han}",silentWhenEmpty:false,lastRunAt:"",lastRunStatus:""},
-  {id:"tongket",name:"Tổng kết đơn",enabled:true,times:["17:00"],days:[1,2,3,4,5,6,7],groupChatId:"",groupName:"",metrics:[{key:"packed_today",source:"current"},{key:"not_packed",source:"current"},{key:"cancelled_today",source:"current"},{key:"printed_today",source:"current"}],template:"{ten_bao_cao} {ngay} lúc {gio}\n- Đã đóng gói hôm nay: {da_dong_goi}\n- Chưa đóng gói, kho cần trả về: {chua_dong}\n- Bị hủy hôm nay: {da_huy}\n- Đã in hôm nay: {da_in}",silentWhenEmpty:false,lastRunAt:"",lastRunStatus:""},
+  {id:"tongket",name:"Tổng kết đơn",enabled:true,times:["17:00"],days:[1,2,3,4,5,6,7],groupChatId:"",groupName:"",metrics:[{key:"packed_today",source:"current"},{key:"not_packed",source:"current"},{key:"cancelled_today",source:"current"},{key:"printed_today",source:"current"}],template:"{ten_bao_cao} {ngay} lúc {gio}\n- Đã đóng gói hôm nay: {da_dong_goi}\n- Chưa đóng gói, kho cần trả về: {chua_dong}{ly_do_chua_dong}\n- Bị hủy hôm nay: {da_huy}\n- Đã in hôm nay: {da_in}",silentWhenEmpty:false,lastRunAt:"",lastRunStatus:""},
   {id:"cho_lay_1800",name:"Đơn sàn đã đóng gói chờ ship lấy",enabled:true,times:["18:00"],days:[1,2,3,4,5,6,7],groupChatId:"",groupName:"",metrics:[{key:"packed_waiting_pickup",source:"current"}],template:"{ten_bao_cao} {gio} {ngay}: {so_cho_lay} đơn (Shopee {cho_lay_shopee}, TikTok {cho_lay_tiktok}), ship chưa lấy, anh/chị báo ship giúp em nhé:\n{cho_lay_theo_dvvc}",silentWhenEmpty:true,lastRunAt:"",lastRunStatus:""},
   {id:"gay_size_1400",name:"Cảnh báo gãy size, sắp hết hàng bán chạy",enabled:true,times:["14:00"],days:[1,2,3,4,5,6,7],groupChatId:"",groupName:"",metrics:[{key:"size_break",source:"current"}],template:"{ten_bao_cao} {gio} {ngay}\n{danh_sach_gay_size}",silentWhenEmpty:true,lastRunAt:"",lastRunStatus:""},
   {id:"xa_kho_t7",name:"30 mã bán ít nhất 30 ngày qua, gợi ý sale xả kho",enabled:true,times:["09:00"],days:[6],groupChatId:"",groupName:"",metrics:[{key:"slow_sellers",source:"current"}],template:"{ten_bao_cao} {ngay}\n{danh_sach_ban_cham}\nGợi ý: cân nhắc sale/combo xả kho các mã trên.",silentWhenEmpty:true,lastRunAt:"",lastRunStatus:""},
@@ -1929,6 +1935,7 @@ async function getReportStore(sb:any){
     if(r.id==="xa_kho_t7" && /20 mã|tuần qua/.test(String(r.name||""))){ r.name="30 mã bán ít nhất 30 ngày qua, gợi ý sale xả kho"; dirty=true; }
     // Vinh 20/12: bao cao 18:00 chi tong theo DVVC, khong liet ke don.
     if(r.id==="cho_lay_1800" && String(r.template||"").includes("{danh_sach_cho_lay}")){ r.template=String(r.template).replaceAll("{danh_sach_cho_lay}","{cho_lay_theo_dvvc}"); dirty=true; }
+    if(r.id==="tongket" && String(r.template||"").includes("{chua_dong}") && !String(r.template||"").includes("{ly_do_chua_dong}")){ r.template=String(r.template).replace("{chua_dong}","{chua_dong}{ly_do_chua_dong}"); dirty=true; }
   }
   if(dirty) await saveReportStore(sb,store);
   return store;
@@ -1969,7 +1976,7 @@ async function computeMetrics(sb:any, metrics:any[]){
   for(const m of metrics){
     const th=Number(m.thresholdDays)||1;
     if(m.key==="packed_today"){ const p=await printed(); const nonAdmin=await fetchAll(sb,"orders","id",(q:any)=>q.gte("packed_at",dayStart).lte("packed_at",dayEnd).neq("sale_channel",1)); const n=nonAdmin.length+p.filter((o:any)=>Number(o.sale_channel)===1&&[40,43,59,60,61,71,72,74].includes(Number(o.status))).length; vars.da_dong_goi=String(n); if(n)allEmpty=false; }
-    else if(m.key==="not_packed"){ const p=await printed(); const n=p.filter((o:any)=>![40,43,59,60,61,71,72,74,58,63,64].includes(Number(o.status))).length; vars.chua_dong=String(n); if(n)allEmpty=false; }
+    else if(m.key==="not_packed"){ const p=await printed(); const current=p.filter(isUnpackedReturnOrder); const n=current.length; vars.chua_dong=String(n); const lines=formatUnpackedReasonLines(await fetchUnpackedReasonBreakdown(sb,current,today)); vars.ly_do_chua_dong=lines.length?`\n${lines.join("\n")}`:""; if(n)allEmpty=false; }
     else if(m.key==="cancelled_today"){ const p=await printed(); const n=p.filter((o:any)=>[58,63,64].includes(Number(o.status))).length; vars.da_huy=String(n); if(n)allEmpty=false; }
     else if(m.key==="printed_today"){ const p=await printed(); vars.da_in=String(p.length); if(p.length)allEmpty=false; }
     else if(m.key==="revenue_today"){ const rows=await fetchAll(sb,"orders","id,status,sale_channel,order_value,private_description",(q:any)=>q.gte("created_at",dayStart).lte("created_at",dayEnd).eq("sale_channel",1)); const mine=rows.filter((o:any)=>![58,63,64].includes(Number(o.status))&&!/copy tu don/i.test(normText(String(o.private_description||"")))); const total=mine.reduce((s:number,o:any)=>s+(Number(o.order_value)||0),0); vars.doanh_so_hom_nay=total.toLocaleString("vi-VN")+" đ"; if(total)allEmpty=false; }
