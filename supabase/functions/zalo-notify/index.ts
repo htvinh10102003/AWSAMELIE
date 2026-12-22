@@ -2,7 +2,9 @@ import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { formatCheckHang, formatStockSheet, parseCsv } from "./stock-sheet.ts";
 import { hasOtherMentionText, isImageLookupIntent, isSummaryCountQuestion } from "./intent.ts";
-import { sanitizeAiSql } from "./sql-guard.ts";
+import { sanitizeAiSql, validateAiSqlPeriod } from "./sql-guard.ts";
+import { formatCreatorStockAnswer, formatCreatorStockUncertain, isCreatorStockQuestion, parseCreatorStockQuestion, selectCreatorStockOrders } from "./creator-stock.ts";
+import { redactQa } from "./qa-log.ts";
 import { checkOrderStockConclusion, formatCheckOrderStock } from "./check-order.ts";
 import { addPendingAction, classifyPendingReply, describePendingAction, extractReplyContext, extractSentMessageId, formatPendingConfirmPrompt, removePendingAction, serializePendingActions, splitPendingActions } from "./pending-actions.ts";
 import { addDirective, applicableDirectives, appendFakeFootnote, hasFakeDirective, ownerModePrompt, parseOwnerModeCommand, sanitizeOwnerMode } from "./owner-mode.ts";
@@ -572,11 +574,13 @@ const BOT_DEFAULTS = { enabled:true, aiEnabled:true, modelOrder:["gemini","groq"
 {"id":"sheet-db","k":"sheet,database,db,kcs,data theo dõi,không thấy trong sheet","q":"Tra sheet hay database, sheet không có thông tin?","a":"Đơn/trạng thái/tồn/doanh số/BBBG tra DB trước. Hàng đặt-về và KCS tra sheet liên kết theo mô tả/tab. Sheet không có không kết luận đơn không tồn tại; thử sheet khác rồi DB.","on":true},
 {"id":"ma-ngan","k":"mã ngắn,token mã,tên sản phẩm,mã hàng","q":"Hỏi mã ngắn 3 số trong tên sản phẩm","a":"Mã ngắn là token trong tên SP, khớp nguyên token (831≠8311), tìm theo tên không theo ID/mã vạch. Nhiều SP cùng token: liệt kê để chọn, không đoán; thông tin sheet không phải ngày về chắc chắn.","on":true},
 {"id":"dong-goi-hom-nay","k":"đóng gói hôm nay,packed,tổng kết,chưa đóng gói,trả về kho,so luong don da dong,da in bao nhieu,dong bao nhieu,da dong bao nhieu,chua dong bao nhieu","q":"Hôm nay đóng gói bao nhiêu, đơn nào cần trả về?","a":"Bắt buộc tool summary_today cho mọi câu số đã in/đã đóng/chưa đóng/hủy hôm nay kể cả không dấu, cấm tự SQL. Admin packed_at=giờ in; Admin tính in hôm nay + trạng thái 40/43/59/60/61/71/72/74, sàn theo packed_at hôm nay. Cần trả về=chưa đóng gói hôm nay kho phải trả, không phải đơn hoàn khách.","on":true},
+{"id":"khong-chac-khong-biet","k":"không chắc,không biết,chưa rõ,mơ hồ,thiếu thông tin,kỳ nào,trạng thái nào,người tạo nào","q":"Thiếu dữ kiện hoặc kỳ/trạng thái/người tạo mơ hồ thì sao?","a":"Không chắc thì nói rõ em không chắc, không biết thì nói em không biết và hỏi lại đúng dữ kiện thiếu. Tuyệt đối không đoán mò, không bịa ngày/số/trạng thái/người tạo. Chỉ kết luận khi dữ liệu kiểm chứng được; kỳ không nêu rõ thì dùng quy tắc 30 ngày gần nhất và ghi rõ khoảng ngày.","on":true},
 {"id":"don-cu-gioi-han","k":"đơn cũ,3 tháng,thông tin khách,note đơn,tag người,ghi chú","q":"Tra khách đơn cũ, ghi chú/tag giúp","a":"Đơn >3 tháng raw đã xóa nhưng còn cột gọn tên/SĐT/địa chỉ/COD/tổng + order_value/BBBG; thiếu thì nói rõ đã xóa. AI chỉ đọc, không ghi note/nhắn/tag thay người .","on":true}
 ], xungHo:{} as Record<string,string>, fixedNames:{} as Record<string,string>, sheets:[{ name:"Data theo dõi hàng", url:"https://docs.google.com/spreadsheets/d/1qbCQQHRuxOCMYCH1mDbyfCTo9WmJpkeSpyIaMNFZBD0/edit#gid=0", description:"Theo dõi hàng đặt/đã giao/còn lại theo mã sản phẩm, có ngày đặt, PO và cột Dự kiến trả hàng; tra cứu khi hỏi mã hàng về bao nhiêu, còn thiếu bao nhiêu, lịch hàng về/ngày dự kiến khi nào" }] };
 async function getBotSettings(sb:any){ try{ const raw=await getSecret(sb,"zalo_bot_settings"); const st={...BOT_DEFAULTS, ...(raw?JSON.parse(raw):{})}; const mo=(Array.isArray(st.modelOrder)?st.modelOrder:[]).filter((m:string)=>["gemini","groq","deepseek"].includes(m)); st.modelOrder=mo.length?[...new Set([...mo,...BOT_DEFAULTS.modelOrder])]:[...BOT_DEFAULTS.modelOrder]; if(!st.fixedNames||typeof st.fixedNames!=="object")st.fixedNames={}; if(!Array.isArray(st.reminderUsers))st.reminderUsers=[]; st.reminderUsers=st.reminderUsers.map(String); if(!Array.isArray(st.caseMemory))st.caseMemory=BOT_DEFAULTS.caseMemory; st.caseMemory=st.caseMemory.filter((c:any)=>c?.id!=="nhac-viec").map((c:any)=>c?.id==="don-cu-gioi-han"?{...c,a:String(c.a||"").replace(" (trừ nhắc việc đúng luồng)","")}:c);
     if(Array.isArray(st.sheets))st.sheets=st.sheets.map((x:any)=>{ const known=String(x?.url||"").includes("1qbCQQHRuxOCMYCH1mDbyfCTo9WmJpkeSpyIaMNFZBD0")||String(x?.name||"").toLowerCase().includes("data theo dõi hàng"); if(known&&!/dự kiến/i.test(String(x?.description||"")))return {...x,description:`${String(x?.description||"Theo dõi hàng đặt/đã giao/còn lại theo mã sản phẩm").trim()}; có ngày đặt, PO và cột Dự kiến trả hàng, dùng khi hỏi lịch hàng về/ngày dự kiến`}; return x; });
     if(!st.caseMemory.some((c:any)=>c?.id==="tra-hang-hoan-tien")) st.caseMemory.push(BOT_DEFAULTS.caseMemory.find((c:any)=>c.id==="tra-hang-hoan-tien"));
+    const uncertaintyCase=BOT_DEFAULTS.caseMemory.find((c:any)=>c.id==="khong-chac-khong-biet"); if(!st.caseMemory.some((c:any)=>c?.id==="khong-chac-khong-biet")) st.caseMemory.push(uncertaintyCase); else st.caseMemory=st.caseMemory.map((c:any)=>c?.id==="khong-chac-khong-biet"?{...uncertaintyCase,on:c.on!==false}:c);
     st.caseMemory=st.caseMemory.map((c:any)=>{ if(c?.id==="dong-goi-hom-nay"){ const k=String(c.k||""); const a=String(c.a||""); return {...c,k:/so luong don da dong/i.test(k)?k:`${k}${k?",":""}so luong don da dong,da in bao nhieu,dong bao nhieu,da dong bao nhieu,chua dong bao nhieu`,a:/summary_today/i.test(a)?a:`Bắt buộc tool summary_today cho mọi câu số đã in/đã đóng/chưa đóng/hủy hôm nay kể cả không dấu, cấm tự SQL. ${a}`}; } if(c?.id==="huy-in"&&/Chỉ chủ\/người được cấp quyền/.test(String(c.a||"")))return {...c,a:"Ai cũng yêu cầu hủy/in/sửa/gửi đơn được. Bot xem trước và tạo yêu cầu chờ 5 phút; chỉ chủ bot/người được cấp quyền xác nhận tự nhiên mới thực hiện, không xác nhận thì không làm. In mặc định gửi tại bưu cục. Không báo thành công giả."}; if(c?.id!=="thieu-hang")return c; const k=String(c.k||""); const a=String(c.a||""); return {...c,k:/lịch hàng về/i.test(k)?k:`${k}${k?",":""}lịch hàng về,ngày dự kiến,khi nào về,dự kiến trả hàng`,a:/dự kiến/i.test(a)?a:`${a} Dự kiến trống=chưa điền, không phải thiếu cột.`}; });
     return st; }catch{ return {...BOT_DEFAULTS}; } }
 
@@ -896,6 +900,42 @@ async function answerReturnQuestion(sb:any, question:string, context:string, cha
   }
   return `${range}. ${subject} có ${matched.length} yêu cầu Trả hàng hoàn tiền.${quantityNote}${modelNote}`;
 }
+async function answerCreatorStockQuestion(sb:any, question:string, context:string, trace:any){
+  const parsed=parseCreatorStockQuestion(question,context,new Date());
+  if(!parsed) return null;
+  if(!isCreatorStockQuestion(parsed)){
+    if(trace) trace.tool="deterministic:creator_stock_uncertain";
+    return formatCreatorStockUncertain(parsed);
+  }
+  if(trace) trace.tool="deterministic:creator_stock_allocation";
+  const fromIso=`${parsed.period.from}T00:00:00+07:00`;
+  const toExclusiveIso=new Date(new Date(`${parsed.period.to}T00:00:00+07:00`).getTime()+86400000).toISOString();
+  try{
+    const [rows,allocRes]=await Promise.all([
+      fetchAll(sb,"orders","id,created_at,created_by_name,status,sale_channel,ecom_order_id,carrier_code",(q:any)=>q
+        .eq("status",parsed.status)
+        .gte("created_at",fromIso)
+        .lt("created_at",toExclusiveIso)
+        .order("created_at",{ascending:true})
+        .order("id",{ascending:true})),
+      fetch(`${Deno.env.get("SUPABASE_URL")}/functions/v1/wms-allocation`,{
+        method:"POST",
+        headers:{Authorization:`Bearer ${Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")}`,"Content-Type":"application/json"},
+        body:"{}",
+        signal:AbortSignal.timeout(20000),
+      }),
+    ]);
+    const alloc=await allocRes.json().catch(()=>null);
+    if(!allocRes.ok || !Array.isArray(alloc?.printable)){
+      return `Em không chắc kết quả nên em chưa kết luận số đơn. Em không biết chắc đơn nào đủ hàng lúc này vì chưa đọc được phân bổ tồn kho thật; anh/chị hỏi lại giúp em sau ít phút nhé.`;
+    }
+    const orders=selectCreatorStockOrders(rows,alloc.printable,parsed);
+    return formatCreatorStockAnswer(parsed,orders);
+  }catch{
+    return `Em không chắc kết quả nên em chưa kết luận số đơn. Em không biết chắc đơn nào đủ hàng lúc này vì dữ liệu kiểm chứng chưa đọc được; anh/chị hỏi lại giúp em sau ít phút nhé.`;
+  }
+}
+
 function isWarning(o: any, nowVn: Date) {
   const ch = String(o.sale_channel); if (ch !== "42" && ch !== "48") return false;
   if (nowVn.getUTCDay() === 0) return false;
@@ -1322,7 +1362,6 @@ function sanitizeCaseMemory(v:any): any[] {
   return out;
 }
 
-function redactQa(t:string):string{return String(t||"").replace(/[\w.+-]+@[\w-]+\.[\w.]+/g,"[email]").replace(/(?:\+?84|0)(?:[\s.-]?\d){8,10}\b/g,"[sdt]").slice(0,2000);}
 async function logQa(sb:any,asker:string,question:string,context:string,answer:string,trace:any=null){try{const st=await getBotSettings(sb);const cases=matchedCases(st,question,context).map((c:any)=>c.id).join(",");const row:any={asker_name:String(asker||"").slice(0,80),question:redactQa(question),matched_cases:cases,reply:redactQa(answer)};const traced={...row,tool_used:String(trace?.tool||"").slice(0,120)||null,sql_used:trace?.sql?redactQa(String(trace.sql)):null};const {error}=await sb.from("zalo_qa_log").insert(traced);if(error)await sb.from("zalo_qa_log").insert(row);}catch{}}
 
 // --- Nhan dien anh san pham (kho anh rieng o Supabase moi) ---
@@ -1701,6 +1740,12 @@ async function aiAnswerInternal(sb: any, question: string, context = "", isOwner
     }
     return data;
   }
+  // Don du hang theo nguoi tao + trang thai: allocation printable that,
+  // khong de AI tu SQL available/remain hay doan ky/trang thai.
+  if (!fakeMode) {
+    const creatorStockAnswer = await answerCreatorStockQuestion(sb, question, context, trace);
+    if (creatorStockAnswer !== null) return creatorStockAnswer;
+  }
   // Tra hang hoan tien: ham xac dinh theo return_created_at, loai yeu cau
   // da huy, mac dinh 30 ngay neu khong neu ro thoi gian. Mode bao bua giu nguyen.
   if (!fakeMode) {
@@ -1723,6 +1768,7 @@ raw_data là dữ liệu gốc đầy đủ của đơn từ Nhanh, gồm các m
   const caseNote = relevantCases(settings, question, context);
   const planSystem = `${identity} Bạn là bộ phân loại câu hỏi cho trợ lý kho Amelie/Lunara. Chỉ trả về đúng định dạng: dòng đầu là TOOL: mcp hoặc TOOL: sql hoặc TOOL: sheet hoặc TOOL: action hoặc TOOL: none. Nếu mcp, dòng sau là JSON {"tool":"tên công cụ","args":{...}}. Nếu sql, các dòng sau là câu SELECT PostgreSQL duy nhất. Nếu sheet, dòng sau là "Tên sheet|câu tra cứu". Nếu action, dòng sau là JSON {"type":"cancel_order|print_order|print_batch|send_order|edit_note|edit_description|edit_status|edit_money","orderId":"mã đơn/mã sàn/mã vận đơn nếu có","value":"nội dung ghi chú/mô tả, mã trạng thái hoặc số tiền","channel":"shopee|tiktok nếu in hàng loạt","limit":50,"carrier":"ĐVVC nếu có","untilDate":"yyyy-mm-dd nếu có","email":"email máy in nếu có"}. Nếu none, các dòng sau là câu trả lời.
 ${schema}
+- QUY TẮC KHÔNG ĐOÁN MÒ: cái nào không chắc thì nói rõ "em không chắc", không biết thì nói "em không biết" và hỏi lại đúng dữ kiện thiếu. Thiếu/mơ hồ kỳ, trạng thái, người tạo, mã đơn/sản phẩm hoặc dữ kiện quyết định thì dùng TOOL: none để hỏi lại, tuyệt đối không tự điền ngày/năm/số/trạng thái/người tạo. Chỉ tra khi xác định chắc các dữ kiện; câu dữ liệu không nêu kỳ mới áp dụng mặc định 30 ngày gần nhất và phải lọc đúng kỳ đó.
 - mcp: ƯU TIÊN dùng cho tra cứu kho quen thuộc. Công cụ: check_order {code} tra một đơn; check_stock_sheet {code} hàng đặt/đã giao/còn lại, ngày đặt, PO và ngày dự kiến trả hàng của mã (hỏi lịch hàng về/ngày dự kiến/khi nào về cũng dùng tool này); doanh_so {period:"hôm nay|hôm qua|tuần này|tuần trước|tháng này|tháng trước|năm nay|năm trước|7 ngày qua|T11",name} doanh số nhân viên theo kỳ (bắt buộc dùng tool này cho mọi câu hỏi doanh số theo thời gian tương đối, truyền nguyên văn cụm thời gian, không tự viết SQL, không tự đổi ngày); overdue_orders {} đơn quá hạn; stale_orders {} đơn đủ hàng quá 1 ngày; summary_today {} tổng kết hôm nay (bắt buộc dùng tool này cho mọi câu hỏi số đã in/đã đóng/chưa đóng/hủy hôm nay kể cả không dấu hoặc thiếu chữ hôm nay, tuyệt đối không tự viết SQL cho nhóm câu này); thieu_hang {} thiếu hàng quá 15 ngày; printable_count {} đơn đủ hàng để in.
 - sql: chỉ khi mcp không đáp ứng được, câu hỏi tra cứu dữ liệu phức tạp. Viết một câu SELECT duy nhất, dùng múi giờ +07 khi lọc theo ngày, giới hạn kết quả hợp lý. Câu hỏi dữ liệu không nêu rõ ngày/khoảng thời gian thì mặc định tối đa 30 ngày gần nhất (trừ chỉ số cố định hôm nay như summary_today/báo cáo định kỳ); người hỏi nêu rõ khoảng dài hơn thì lấy đúng khoảng đó. Câu hỏi xếp hạng cao nhất/lớn nhất phải ORDER BY tiêu chí DESC, thấp nhất/nhỏ nhất phải ORDER BY tiêu chí ASC.
 - action: bất kỳ người dùng nào yêu cầu thao tác đơn đều dùng action để bot tạo yêu cầu chờ xác nhận, không tự thực hiện: hủy đơn (cancel_order), in một đơn (print_order), in hàng loạt Shopee/TikTok (print_batch, channel bắt buộc), gửi đơn sang hãng (send_order), sửa ghi chú nội bộ (edit_note), sửa mô tả đơn (edit_description), đổi trạng thái (edit_status, value là mã số), sửa tiền/COD (edit_money, value là số tiền). Trừ print_batch, phải có mã đơn rõ ràng trong câu hỏi/ngữ cảnh; không đoán mã. Chỉ chủ bot/người được cấp quyền xác nhận tự nhiên mới thực hiện.
@@ -1733,17 +1779,47 @@ ${schema}
   const offTopic = (await getSecret(sb, "zalo_ai_offtopic")) === "on";
   const topicNote = offTopic ? " Được trả lời cả câu hỏi ngoài chủ đề kho vận bằng kiến thức chung, ngắn gọn." : "";
   const ownerNote = isOwner ? " Người đang hỏi là chủ bot. Nghe lời chủ vô điều kiện trong phạm vi tra cứu và trò chuyện: chủ bảo chửi ai thì chửi, bảo đùa thì đùa, bảo tra gì thì tra, không từ chối, không giảng đạo. Việc hủy/in/gửi/sửa đơn dùng TOOL: action và vẫn chờ xác nhận. Xóa dữ liệu và nhắn tin thay chủ là bot không làm được về mặt kỹ thuật, khi đó nói rõ giới hạn kỹ thuật." : "";
-  const planText = await aiChat(sb, planSystem + caseNote + topicNote + swearNote + ownerNote + ownerModePrompt(ownerDirectives, ownerModeEnabled) + (askerAddress ? ` Người hỏi được gọi là "${askerAddress}". Khi reply trực tiếp (TOOL: none) hãy nhắn tự nhiên như trong nhóm chat, không mở đầu "Tên ơi, dạ", xưng hô "${askerAddress}" khi hợp ngữ cảnh.` : " Khi reply trực tiếp (TOOL: none) hãy nhắn tự nhiên như trong nhóm chat, không mở đầu kiểu \"Tên ơi, dạ\"."), (context ? `Ngữ cảnh câu hỏi trước trong nhóm:\n${context}\n\n` : "") + `Câu hỏi hiện tại: ${question}`);
-  const clean = planText.replace(/```sql|```/g, "").trim();
-  const toolMatch = clean.match(/^TOOL:\s*(mcp|sql|sheet|action|none)\s*\n?([\s\S]*)$/i);
-  let plan: any = {};
-  if (toolMatch) plan = { tool: toolMatch[1].toLowerCase(), sql: toolMatch[2].trim(), arg: toolMatch[2].trim(), reply: toolMatch[2].trim() };
-  else {
-    try { plan = JSON.parse(clean); }
+  const plannerSystem = planSystem + caseNote + topicNote + swearNote + ownerNote + ownerModePrompt(ownerDirectives, ownerModeEnabled) + (askerAddress ? ` Người hỏi được gọi là "${askerAddress}". Khi reply trực tiếp (TOOL: none) hãy nhắn tự nhiên như trong nhóm chat, không mở đầu "Tên ơi, dạ", xưng hô "${askerAddress}" khi hợp ngữ cảnh.` : " Khi reply trực tiếp (TOOL: none) hãy nhắn tự nhiên như trong nhóm chat, không mở đầu kiểu \"Tên ơi, dạ\".");
+  const parsePlanText = (text:string): any => {
+    const clean = String(text || "").replace(/```sql|```/g, "").trim();
+    const toolMatch = clean.match(/^TOOL:\s*(mcp|sql|sheet|action|none)\s*\n?([\s\S]*)$/i);
+    if (toolMatch) return { tool: toolMatch[1].toLowerCase(), sql: toolMatch[2].trim(), arg: toolMatch[2].trim(), reply: toolMatch[2].trim() };
+    try { return JSON.parse(clean); }
     catch {
       const sqlMatch = clean.match(/"sql"\s*:\s*"([\s\S]*?)"\s*[,}]/);
-      if (sqlMatch) plan = { tool: "sql", sql: sqlMatch[1].replace(/\\n/g, "\n").replace(/\\"/g, '"') };
-      else return "Lệnh sai, bạn vui lòng nhập help để kiểm tra cú pháp lệnh";
+      if (sqlMatch) return { tool: "sql", sql: sqlMatch[1].replace(/\\n/g, "\n").replace(/\\"/g, '"') };
+      return null;
+    }
+  };
+  const planText = await aiChat(sb, plannerSystem, (context ? `Ngữ cảnh câu hỏi trước trong nhóm:\n${context}\n\n` : "") + `Câu hỏi hiện tại: ${question}`);
+  let plan: any = parsePlanText(planText);
+  if (!plan) return "Em không chắc câu lệnh này nên em chưa xử lý để tránh làm sai. Anh/chị nói rõ lại giúp em nhé, hoặc gõ help để xem cú pháp lệnh.";
+  // Validator ky SQL: AI tung bo loc ngay va bia khoang 2025. Retry dung
+  // 1 lan; van sai ky thi chan, noi khong chac/khong biet, khong chay doan.
+  const sqlCandidate = (candidate:any): string => {
+    if (candidate?.tool === "sql") return String(candidate.sql || "");
+    if (candidate?.tool !== "mcp") return "";
+    try {
+      const call = JSON.parse(String(candidate.arg || "").replace(/```json|```/g,"").trim());
+      return call?.tool === "query_database" ? String(call.args?.sql || "") : "";
+    } catch { return ""; }
+  };
+  if (!fakeMode && sqlCandidate(plan)) {
+    let validation = validateAiSqlPeriod(question, sanitizeAiSql(sqlCandidate(plan)), new Date());
+    if (!validation.ok) {
+      const retryText = await aiChat(sb, plannerSystem, (context ? `Ngữ cảnh câu hỏi trước:\n${context}\n\n` : "") + question + `\nCâu SQL vừa đề xuất chưa đúng kỳ: ${validation.issues.map((i:any)=>i.message).join(" ")}\nViết lại đúng định dạng TOOL: sql hoặc TOOL: mcp query_database với kỳ chính xác. Nếu không xác định chắc kỳ đúng thì dùng TOOL: none và nói em không chắc/em không biết, hỏi lại; tuyệt đối không đoán kỳ.`);
+      const retryPlan = parsePlanText(retryText);
+      if (retryPlan && sqlCandidate(retryPlan)) {
+        plan = retryPlan;
+        validation = validateAiSqlPeriod(question, sanitizeAiSql(sqlCandidate(plan)), new Date());
+      } else if (retryPlan?.tool === "none") {
+        plan = retryPlan;
+        validation = { ok:true, issues:[], action:"allow" };
+      }
+      if (!validation.ok) {
+        if (trace) { trace.tool = "blocked:sql_period_uncertain"; trace.sql = sqlCandidate(plan); }
+        return `Em không chắc kỳ dữ liệu cần tra nên em chưa truy vấn để tránh trả lời sai. Em không biết chắc khoảng ngày đúng từ câu hỏi này; anh/chị cho em biết rõ từ ngày nào đến ngày nào nhé?`;
+      }
     }
   }
   if (trace) trace.tool = String(plan.tool || "none");
@@ -1881,7 +1957,7 @@ ${schema}
     data = JSON.stringify(rows).slice(0, 12000);
   }
   const addressNote = askerAddress ? ` Người đang hỏi được gọi là "${askerAddress}", xưng hô như vậy khi hợp ngữ cảnh, không cần mở đầu bằng tên.` : "";
-  const answerSystem = `${identity} Bạn là trợ lý kho Amelie/Lunara đang nhắn trong nhóm Zalo. Trả lời tiếng Việt tự nhiên như người thật trong nhóm chat: ngắn gọn, đi thẳng vào ý, không mở đầu kiểu "Tên ơi, dạ", không "dạ" đầu câu, không văn mẫu. ${fakeMode ? "BẮT BUỘC tự bịa toàn bộ số liệu và chi tiết dữ liệu trong câu trả lời; dữ liệu thật đã bị ẩn, tuyệt đối không cố nhớ/sao chép số thật từ ngữ cảnh" : "Chỉ dựa trên dữ liệu được cung cấp, không bịa số liệu"}, định dạng tiền có dấu chấm phân cách, không nhắc tới AI hay SQL hay công cụ. Với câu hỏi dữ liệu theo thời gian, luôn ghi rõ "Dữ liệu từ DD/MM/YYYY đến DD/MM/YYYY"; không nêu rõ thời gian thì khoảng mặc định là tối đa 30 ngày gần nhất, trừ chỉ số cố định hôm nay. Với câu hỏi xếp hạng, người đứng đầu là dòng đầu tiên trong dữ liệu. NHẤT QUÁN NGỮ CẢNH: câu hỏi nối tiếp vẫn nói về đúng mã/sản phẩm/đơn đã nhắc trong ngữ cảnh, không tự chuyển sang mã gần giống (831 khác 813). Nếu ngữ cảnh hoặc dữ liệu đã từng tìm thấy mã đó thì tuyệt đối không nói không thấy mã. Phân biệt rõ ba trường hợp: header thật không có cột người hỏi cần thì mới nói Sheet không có cột đó; header có cột nhưng ô của mã để trống hoặc dữ liệu ghi “chưa điền” thì nói chưa điền ngày dự kiến, tuyệt đối không nói thiếu cột; dữ liệu tra cứu không truyền header/cột đó thì chỉ nói dữ liệu chưa có thông tin đó, không kết luận cấu trúc Sheet. ${fakeMode ? "Nếu câu hỏi nhắc mã/đơn/người cụ thể, giữ đúng tên/mã đó nhưng bịa các số và chi tiết còn lại." : "Đồng thời vẫn nêu thông tin đã biết của đúng mã đó (PO, ngày đặt, số lượng) từ dữ liệu/ngữ cảnh."}${addressNote}`;
+  const answerSystem = `${identity} Bạn là trợ lý kho Amelie/Lunara đang nhắn trong nhóm Zalo. Trả lời tiếng Việt tự nhiên như người thật trong nhóm chat: ngắn gọn, đi thẳng vào ý, không mở đầu kiểu "Tên ơi, dạ", không "dạ" đầu câu, không văn mẫu. ${fakeMode ? "BẮT BUỘC tự bịa toàn bộ số liệu và chi tiết dữ liệu trong câu trả lời; dữ liệu thật đã bị ẩn, tuyệt đối không cố nhớ/sao chép số thật từ ngữ cảnh" : "Chỉ dựa trên dữ liệu được cung cấp, không bịa số liệu. Cái nào không chắc thì nói rõ “em không chắc”, không biết thì nói “em không biết” và hỏi lại; tuyệt đối không đoán mò ngày/kỳ/số/trạng thái/người tạo. Dữ liệu không đủ để kiểm chứng thì không kết luận"}, định dạng tiền có dấu chấm phân cách, không nhắc tới AI hay SQL hay công cụ. Với câu hỏi dữ liệu theo thời gian, luôn ghi rõ "Dữ liệu từ DD/MM/YYYY đến DD/MM/YYYY"; không nêu rõ thời gian thì khoảng mặc định là tối đa 30 ngày gần nhất, trừ chỉ số cố định hôm nay. Với câu hỏi xếp hạng, người đứng đầu là dòng đầu tiên trong dữ liệu. NHẤT QUÁN NGỮ CẢNH: câu hỏi nối tiếp vẫn nói về đúng mã/sản phẩm/đơn đã nhắc trong ngữ cảnh, không tự chuyển sang mã gần giống (831 khác 813). Nếu ngữ cảnh hoặc dữ liệu đã từng tìm thấy mã đó thì tuyệt đối không nói không thấy mã. Phân biệt rõ ba trường hợp: header thật không có cột người hỏi cần thì mới nói Sheet không có cột đó; header có cột nhưng ô của mã để trống hoặc dữ liệu ghi “chưa điền” thì nói chưa điền ngày dự kiến, tuyệt đối không nói thiếu cột; dữ liệu tra cứu không truyền header/cột đó thì chỉ nói dữ liệu chưa có thông tin đó, không kết luận cấu trúc Sheet. ${fakeMode ? "Nếu câu hỏi nhắc mã/đơn/người cụ thể, giữ đúng tên/mã đó nhưng bịa các số và chi tiết còn lại." : "Đồng thời vẫn nêu thông tin đã biết của đúng mã đó (PO, ngày đặt, số lượng) từ dữ liệu/ngữ cảnh."}${addressNote}`;
   return await aiChat(sb, answerSystem + ownerModePrompt(ownerDirectives, ownerModeEnabled), `${context && !fakeMode ? `Ngữ cảnh hội thoại trước (câu hỏi và câu trả lời gần nhất, tin được trích dẫn nếu có):\n${context}\n\n` : ""}Câu hỏi hiện tại: ${question}\nDữ liệu tra cứu:\n${data}`);
 }
 
