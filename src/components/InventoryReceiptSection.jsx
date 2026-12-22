@@ -12,6 +12,7 @@ import {
   parseFileRows, parseOcrWords, extractOcrWords, parseOcrText, expandSlipRowToLines,
   buildReceiptProducts, receiptAction, validateReceiptLines,
   sizeOfProductName, SLIP_SIZES, preprocessSlipPixels, pickBetterOcrParse,
+  runOcrRetryAttempts,
 } from '../lib/inventoryReceipt';
 
 // Tab Nhập / Xuất kho — tạo phiếu nhập/xuất trên Nhanh.vn.
@@ -340,11 +341,12 @@ export default function InventoryReceiptSection({ canCreate = true }) {
     return worker;
   };
 
-  // Tiền xử lý ảnh phiếu trước OCR: phóng to 2x (cap 3000px cạnh dài)
-  // + xám + autocontrast, tùy chọn nhị phân hóa. Trả về Blob PNG.
-  // Lý do: chữ in mỏng + đường kẻ bảng làm tesseract đọc sai số
-  // (33→3, 18→1B, 12/10→"[ER" trên phiếu 102 khi đọc ảnh gốc).
-  const preprocessSlipImage = async (file, mode) => {
+  // Tiền xử lý ảnh phiếu trước OCR: phóng theo thang yêu cầu
+  // (cap 3000px cạnh dài) + xám + autocontrast, tùy chọn nhị phân
+  // hóa. Trả về Blob PNG. Lý do: chữ in mỏng + đường kẻ bảng làm
+  // tesseract đọc sai số (33→3, 18→1B, 12/10→"[ER" trên phiếu 102
+  // khi đọc ảnh gốc), nhưng phóng quá tay cũng làm mất nét số mảnh.
+  const preprocessSlipImage = async (file, mode, requestedScale = 2) => {
     let bitmap = null;
     try { bitmap = await createImageBitmap(file); } catch { bitmap = null; }
     let img = bitmap;
@@ -360,7 +362,7 @@ export default function InventoryReceiptSection({ canCreate = true }) {
     }
     try {
       const w0 = img.width, h0 = img.height;
-      const scale = Math.min(2, 3000 / Math.max(w0, h0));
+      const scale = Math.min(requestedScale, 3000 / Math.max(w0, h0));
       const w = Math.max(1, Math.round(w0 * scale));
       const h = Math.max(1, Math.round(h0 * scale));
       const canvas = document.createElement('canvas');
@@ -392,41 +394,40 @@ export default function InventoryReceiptSection({ canCreate = true }) {
     try {
       const worker = await getOcrWorker();
       const runOcr = async (blob) => {
-        const { data } = await worker.recognize(blob);
-        // tesseract.js v7 không trả data.words (undefined) — trích từ
-        // qua extractOcrWords, không có tọa độ thì rớt về parseOcrText.
+        // Bắt buộc xin blocks: mặc định tesseract.js v7 chỉ trả text,
+        // không có bbox nên không gán chắc số vào cột S/M/L được.
+        const { data } = await worker.recognize(blob, {}, { text: true, blocks: true });
         const words = extractOcrWords(data);
-        const parsed = words.length > 0 ? parseOcrWords(words) : parseOcrText(data.text || '');
+        const textParsed = parseOcrText(data.text || '');
+        const parsed = words.length > 0
+          ? pickBetterOcrParse(parseOcrWords(words), textParsed)
+          : textParsed;
         const wordCount = words.length > 0
           ? words.length
           : String(data.text || '').split(/\s+/).filter(Boolean).length;
         return { parsed, wordCount };
       };
-      // Lượt 1: 2x + autocontrast. Nếu còn dòng lệch tổng (S+M+L ≠
-      // Tổng) hoặc 0 dòng thì thử lượt 2 (nhị phân hóa) rồi giữ bản
-      // ít lỗi hơn theo checksum.
+      // Thử contrast 2x → 1,6x → 1,3x → gốc; dừng ngay khi khớp
+      // TỔNG trên phiếu và còn tối đa 1 dòng lệch. Chưa đạt mới thử
+      // threshold ở thang của bản tốt nhất. Phóng 2x từng làm mất
+      // toàn bộ số cột size trên ảnh thật 22/12/2026 (0 dòng), trong
+      // khi 1,6x đọc đúng 28 dòng/TỔNG 58.
       let result = null;
-      let usedThreshold = false;
       try {
-        const blob1 = await preprocessSlipImage(file, 'contrast');
-        result = await runOcr(blob1);
-      } catch (err) {
-        // Tiền xử lý lỗi (vd trình duyệt cũ): rớt về ảnh gốc.
-        result = await runOcr(file);
+        result = await runOcrRetryAttempts(
+          async ({ mode, scale }) => runOcr(await preprocessSlipImage(file, mode, scale)),
+          ({ mode, scale }, attemptNo) => {
+            const scaleLabel = scale === 1 ? 'kích thước gốc' : `${String(scale).replace('.', ',')}x`;
+            setOcrProgress(attemptNo === 1
+              ? `Đang đọc ảnh (${scaleLabel})...`
+              : `Bản đọc trước chưa khớp tổng — thử lại ${mode === 'threshold' ? 'tương phản cao ' : ''}(${scaleLabel})...`);
+          },
+        );
+      } catch {
+        // Tiền xử lý lỗi ở mọi thang (vd trình duyệt cũ): rớt về ảnh gốc.
+        result = { ...(await runOcr(file)), attempt: { mode: 'original', scale: 1 } };
       }
-      const mismatchCount = (result.parsed?.rows || []).filter((r) => r.totalMismatch).length;
-      const grandMismatch = result.parsed?.grandTotalMismatch === true;
-      if (result.parsed && (result.parsed.rows.length === 0 || mismatchCount > 0 || grandMismatch)) {
-        setOcrProgress('Bản đọc đầu còn dòng lệch tổng (hoặc tổng các dòng lệch với TỔNG trên phiếu) — thử đọc lại với ảnh tương phản cao...');
-        try {
-          const blob2 = await preprocessSlipImage(file, 'threshold');
-          const result2 = await runOcr(blob2);
-          if (pickBetterOcrParse(result.parsed, result2.parsed) === result2.parsed) {
-            result = result2;
-            usedThreshold = true;
-          }
-        } catch (err) { /* giữ bản lượt 1 */ }
-      }
+      const usedThreshold = result.attempt?.mode === 'threshold';
       const { parsed, wordCount } = result;
       setOcrWarnings(parsed.warnings || []);
       if (parsed.rows.length === 0) {
@@ -463,7 +464,10 @@ export default function InventoryReceiptSection({ canCreate = true }) {
       setOcrTotalMismatch(mismatch);
       const matched = lines.filter((l) => l.product_id).length;
       const unconfirmed = lines.filter((l) => l.sizeAmbiguous && !l.sizeConfirmed).length;
-      setOcrProgress(`Đã đọc ${wordCount} từ → ${parsed.rows.length} dòng trên phiếu → ${lines.length} dòng SP (khớp ${matched}/${lines.length})${usedThreshold ? ' — bản đọc lại bằng ảnh tương phản cao ít lỗi hơn' : ''}. ${unconfirmed > 0 ? `Còn ${unconfirmed} dòng chưa xác nhận size — chọn size ở cột Size rồi mới thêm.` : 'Kiểm tra lại rồi bấm "Thêm vào phiếu".'}`);
+      const attemptLabel = result.attempt?.scale && result.attempt.scale !== 2
+        ? ` — bản ${usedThreshold ? 'tương phản cao ' : ''}${result.attempt.scale === 1 ? 'kích thước gốc' : `${String(result.attempt.scale).replace('.', ',')}x`} ít lỗi hơn`
+        : usedThreshold ? ' — bản đọc lại bằng ảnh tương phản cao ít lỗi hơn' : '';
+      setOcrProgress(`Đã đọc ${wordCount} từ → ${parsed.rows.length} dòng trên phiếu → ${lines.length} dòng SP (khớp ${matched}/${lines.length})${attemptLabel}. ${unconfirmed > 0 ? `Còn ${unconfirmed} dòng chưa xác nhận size — chọn size ở cột Size rồi mới thêm.` : 'Kiểm tra lại rồi bấm "Thêm vào phiếu".'}`);
     } catch (err) {
       setOcrWarnings([`Đọc ảnh thất bại: ${err.message || err}`]);
       setOcrProgress('Đọc ảnh thất bại — thử lại sau.');

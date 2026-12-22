@@ -223,21 +223,106 @@ export const repairDoubledDigits = (quantities, total) => {
   return { quantities, total: f.to, repaired: true };
 };
 
-// Chọn bản parse OCR tốt hơn: GIỮ ĐỦ DÒNG trước (thiếu dòng là mất
-// hẳn, không ai biết), ít dòng lệch tổng sau. Lịch sử: bản cũ chấm
-// mismatch*10 - rows nên trên phiếu 101 đã chọn bản threshold
-// (15 dòng, 1 lệch) thay vì contrast (17 dòng, 2 lệch) — làm mất
-// 2 dòng 784 + SYRRA.
-export const pickBetterOcrParse = (a, b) => {
-  const rows = (p) => (p?.rows || []).length;
-  const mismatch = (p) => (p?.rows || []).filter((r) => r.totalMismatch).length;
-  if (rows(a) !== rows(b)) return rows(a) > rows(b) ? a : b;
-  return mismatch(a) <= mismatch(b) ? a : b;
+// Chọn bản parse OCR tốt hơn. Ưu tiên tuyệt đối bản khớp checksum
+// TỔNG trên phiếu; nếu chưa bản nào khớp thì GIỮ ĐỦ DÒNG trước
+// (thiếu dòng là mất hẳn, không ai biết), rồi mới xét độ lệch tổng
+// và số dòng lệch S+M+L. Lịch sử: bản cũ chấm mismatch*10 - rows
+// nên trên phiếu 101 đã chọn bản threshold (15 dòng, 1 lệch) thay
+// vì contrast (17 dòng, 2 lệch) — làm mất 2 dòng 784 + SYRRA.
+const ocrParseMetrics = (p) => {
+  const rows = p?.rows || [];
+  const slipTotal = Number.isFinite(p?.slipTotal) ? p.slipTotal : null;
+  const sumTotals = Number.isFinite(p?.sumTotals)
+    ? p.sumTotals
+    : rows.reduce((s, r) => s + (Number(r.total) || 0), 0);
+  return {
+    rows: rows.length,
+    mismatch: rows.filter((r) => r.totalMismatch).length,
+    ambiguous: rows.filter((r) => r.sizeAmbiguous).length,
+    exactChecksum: rows.length > 0 && slipTotal !== null && sumTotals === slipTotal,
+    grandDiff: slipTotal === null ? Infinity : Math.abs(sumTotals - slipTotal),
+  };
 };
 
-// parseOcrWords. ĐÃ KIỂM CHỨNG TRÊN ẢNH THẬT (2026-12-03): v7
-// KHÔNG trả data.words/data.lines (undefined) và data.layoutBlocks /
-// data.hocr / data.tsv / data.blocks đều null — chỉ còn data.text.
+export const pickBetterOcrParse = (a, b) => {
+  if (!a) return b;
+  if (!b) return a;
+  const ma = ocrParseMetrics(a);
+  const mb = ocrParseMetrics(b);
+  if (ma.exactChecksum !== mb.exactChecksum) return ma.exactChecksum ? a : b;
+  if (ma.exactChecksum && mb.exactChecksum) {
+    if (ma.mismatch !== mb.mismatch) return ma.mismatch < mb.mismatch ? a : b;
+    if (ma.ambiguous !== mb.ambiguous) return ma.ambiguous < mb.ambiguous ? a : b;
+    return ma.rows >= mb.rows ? a : b;
+  }
+  if (ma.rows !== mb.rows) return ma.rows > mb.rows ? a : b;
+  if (ma.grandDiff !== mb.grandDiff) return ma.grandDiff < mb.grandDiff ? a : b;
+  if (ma.mismatch !== mb.mismatch) return ma.mismatch < mb.mismatch ? a : b;
+  return ma.ambiguous <= mb.ambiguous ? a : b;
+};
+
+// Đủ tốt để dừng retry: có dòng, tổng các dòng khớp TỔNG trên phiếu
+// và tối đa 1 dòng còn lệch S+M+L (dòng đó vẫn được đánh dấu để soát).
+export const isAcceptableOcrParse = (p) => {
+  const m = ocrParseMetrics(p);
+  return m.exactChecksum && m.mismatch <= 1;
+};
+
+// Ảnh phiếu thật 22/12/2026: canvas phóng 2x làm nét số mảnh trong
+// cột S/M/L/Tổng biến mất (141 từ, 0 dòng), nhưng 1,6x đọc đúng
+// 28 dòng/TỔNG 58. Vì vậy retry giảm dần thang phóng thay vì chỉ
+// đổi contrast/threshold ở cùng thang 2x.
+export const OCR_CONTRAST_SCALES = [2, 1.6, 1.3, 1];
+
+export const ocrThresholdScale = (bestParse, bestScale) => (
+  (bestParse?.rows || []).length > 0 && Number.isFinite(bestScale) ? bestScale : 1.6
+);
+
+// Chạy OCR theo các thang contrast, giữ bản tốt nhất và dừng sớm khi
+// khớp checksum. Chưa đạt thì thử threshold ở thang của bản tốt nhất
+// (toàn 0 dòng thì dùng 1,6x). Lỗi một lượt không chặn các lượt sau.
+export const runOcrRetryAttempts = async (runAttempt, onAttempt) => {
+  let best = null;
+  let bestAttempt = null;
+  let lastError = null;
+  const tried = [];
+
+  const consider = async (attempt) => {
+    tried.push(attempt);
+    if (onAttempt) onAttempt(attempt, tried.length);
+    try {
+      const candidate = await runAttempt(attempt);
+      if (!candidate?.parsed) throw new Error('OCR không trả kết quả phân tích');
+      if (!best || pickBetterOcrParse(best.parsed, candidate.parsed) === candidate.parsed) {
+        best = candidate;
+        bestAttempt = attempt;
+      }
+      return candidate;
+    } catch (err) {
+      lastError = err;
+      return null;
+    }
+  };
+
+  for (const scale of OCR_CONTRAST_SCALES) {
+    const candidate = await consider({ mode: 'contrast', scale });
+    if (candidate && isAcceptableOcrParse(candidate.parsed)) {
+      return { ...best, attempt: bestAttempt, attempts: tried };
+    }
+  }
+
+  const thresholdAttempt = {
+    mode: 'threshold',
+    scale: ocrThresholdScale(best?.parsed, bestAttempt?.scale),
+  };
+  await consider(thresholdAttempt);
+  if (!best) throw lastError || new Error('Không đọc được ảnh phiếu');
+  return { ...best, attempt: bestAttempt, attempts: tried };
+};
+
+// parseOcrWords. Tesseract.js v7 mặc định không trả tọa độ; phải gọi
+// recognize(..., {}, { text: true, blocks: true }) mới có cây
+// blocks → paragraphs → lines → words kèm bbox để gán đúng cột size.
 // Thứ tự nguồn: data.words (tương thích v6) → layoutBlocks → hOCR
 // chuỗi → blocks → [] (không có tọa độ: gọi parseOcrText(data.text)).
 export const extractOcrWords = (data) => {
@@ -438,8 +523,8 @@ export const parseOcrWords = (rawWords) => {
   return { sizes: columns.map((c) => c.size), rows, warnings, slipTotal, sumTotals, grandTotalMismatch };
 };
 
-// Phân tích TEXT thuần của OCR (tesseract.js v7 không trả tọa độ từ
-// nên parseOcrWords không dùng được). Trả về cùng shape với
+// Phân tích TEXT thuần của OCR (fallback khi blocks không có tọa độ
+// dùng được). Trả về cùng shape với
 // parseOcrWords: {sizes, rows, warnings} — row: {label, quantities,
 // total, totalMismatch}. Mỗi dòng phiếu: nhãn + các số cuối dòng
 // (tối đa S/M/L/Tổng). Số cuối luôn là Tổng; 3 số thì kiểm tra
