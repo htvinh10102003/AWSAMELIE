@@ -11,6 +11,7 @@ import { addDirective, applicableDirectives, appendFakeFootnote, hasFakeDirectiv
 import { appendUnpackedReason, fetchUnpackedReasonBreakdown, fetchUnpackedReasonLabels, formatUnpackedReasonLines, isUnpackedReturnOrder } from "./unpacked-reasons.ts";
 import { alertReasonBreakdown, buildReturnExcel, extractProductCode, formatVnDate, matchReturns, normalizeReturnText, parseReturnPeriod, parseReturnQuestion, periodText, reasonBreakdown, returnListLines, shouldSendExcel } from "./returns.ts";
 import { BBBG_SHIPPED_STATUSES, bbbgBreakdown, bbbgOrderLine, bbbgWindow, formatVnDateKey, markBbbgReported, sanitizeBbbgLedger, selectBbbgCandidates, shouldMarkBbbgReport } from "./bbbg-report.ts";
+import { filterSizeBreakAlerts, formatSizeBreakList, pendingVariantNames, selectStockSheet, stockSheetCsvUrl, stockSheetHasGid } from "./size-break-report.ts";
 
 // Bot Zalo thong bao don (Vinh duyet 16/12/2026).
 // - save_token/status/test: chi Owner (JWT), token luu system_secrets.
@@ -1318,6 +1319,34 @@ async function sheetFetch(settings:any, arg:string, crossSheet = true): Promise<
   return withRows.map((r) => `Sheet ${sheet.name}${r.tabName ? `, tab ${r.tabName}` : ""} (${sheet.description||""}), cột theo thứ tự: ${r.header}. Tổng ${r.total} dòng khớp${codeTokens.length?` mã ${codeTokens.join(", ")}`:""}:\n${r.rows.join("\n")}`).join("\n\n").slice(0, 12000);
 }
 
+async function fetchPendingSizeBreakVariants(sb:any): Promise<Set<string>> {
+  const settings = await getBotSettings(sb);
+  const sheet = selectStockSheet(settings.sheets);
+  let gidOverride: string | null = null;
+  if (!stockSheetHasGid(sheet)) {
+    try {
+      const tabs = await listSheetTabs(String(sheet.url || ""));
+      const dataTab = tabs.find((t) => normText(t.name) === "data") || tabs.find((t) => normText(t.name).includes("theo doi hang"));
+      if (dataTab) gidOverride = dataTab.gid;
+    } catch {}
+  }
+  const csvUrl = stockSheetCsvUrl(sheet, gidOverride);
+  let lastError: unknown = null;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const res = await fetch(csvUrl, { signal: AbortSignal.timeout(15000) });
+      if (!res.ok) throw new Error(`Không đọc được file theo dõi hàng (lỗi ${res.status})`);
+      const csv = await res.text();
+      if (!csv.trim()) throw new Error("File theo dõi hàng trống");
+      return pendingVariantNames(csv);
+    } catch (error) {
+      lastError = error;
+      if (attempt < 2) await new Promise((resolve) => setTimeout(resolve, 500));
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error("Không đọc được file theo dõi hàng");
+}
+
 // Bo nho case dung chung: nen toi thieu token. Chi nap case khop tu khoa,
 // toi da 3 case / 700 ky tu (~175 token) vao prompt phan loai.
 function matchedCases(settings:any, question:string, context:string): any[] {
@@ -2147,10 +2176,26 @@ async function computeMetrics(sb:any, metrics:any[]){
       const inv=await fetchAll(sb,"product_inventories","product_name,on_hand,brand",(q:any)=>q);
       const invMap=new Map<string,number>(); inv.forEach((r:any)=>invMap.set(String(r.product_name||"").trim(),Number(r.on_hand)||0));
       if(m.key==="size_break"){
-        // Ban chay 7 ngay (>=7) ma ton thap (<=5 hoac duoi 3 ngay ban) theo tung size.
-        const alerts=[...sold.entries()].filter(([n,q])=>q>=7).map(([n,q])=>({n,q,stock:invMap.get(n)??0})).filter(x=>x.stock<20).sort((a,b)=>a.stock-b.stock||b.q-a.q).slice(0,30);
+        // Ban chay 7 ngay (>=7), ton <20 theo tung mau+mau+size. Loc file
+        // Data theo doi hang truoc top 30: bat ky PO nao con lai >0 thi bo;
+        // chua co trong sheet hoac moi PO <=0 thi giu de dat xuong.
+        const candidates=[...sold.entries()].filter(([n,q])=>q>=7).map(([n,q])=>({n,q,stock:invMap.get(n)??0})).filter(x=>x.stock<20).sort((a,b)=>a.stock-b.stock||b.q-a.q);
+        let alerts=candidates.slice(0,30);
+        let excluded=0;
+        let sheetError=false;
+        if(candidates.length){
+          try{
+            const filtered=filterSizeBreakAlerts(candidates,await fetchPendingSizeBreakVariants(sb),30);
+            alerts=filtered.alerts;
+            excluded=filtered.excluded;
+          }catch{
+            // Sheet loi: van gui danh sach chua loc kem canh bao ro rang,
+            // khong im lang va khong gia vo da doi chieu.
+            sheetError=true;
+          }
+        }
         vars.so_gay_size=String(alerts.length);
-        vars.danh_sach_gay_size=alerts.length?alerts.map(x=>`- ${x.n}: bán ${x.q}/7 ngày, tồn ${x.stock}`).join("\n"):"Không có size nào sắp gãy.";
+        vars.danh_sach_gay_size=formatSizeBreakList(alerts,{excluded,sheetError});
         if(alerts.length)allEmpty=false;
       } else {
         // Gom theo ma goc (bo mau/size cuoi), ban it nhat ma con ton.
