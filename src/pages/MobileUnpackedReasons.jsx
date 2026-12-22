@@ -18,6 +18,7 @@ async function invokeErrorMessage(error, fallback) {
   try {
     const body = await error?.context?.clone?.().json();
     if (body?.error) return body.error;
+    if (body?.message || body?.code) return [body.code, body.message].filter(Boolean).join(': ');
   } catch { /* dùng message mặc định bên dưới */ }
   return error?.message || fallback;
 }
