@@ -8,6 +8,7 @@ import { addPendingAction, classifyPendingReply, describePendingAction, extractR
 import { addDirective, applicableDirectives, appendFakeFootnote, hasFakeDirective, ownerModePrompt, parseOwnerModeCommand, sanitizeOwnerMode } from "./owner-mode.ts";
 import { fetchUnpackedReasonBreakdown, formatUnpackedReasonLines, isUnpackedReturnOrder } from "./unpacked-reasons.ts";
 import { alertReasonBreakdown, buildReturnExcel, extractProductCode, formatVnDate, matchReturns, normalizeReturnText, parseReturnPeriod, parseReturnQuestion, periodText, reasonBreakdown, returnListLines, shouldSendExcel } from "./returns.ts";
+import { BBBG_SHIPPED_STATUSES, bbbgBreakdown, bbbgOrderLine, bbbgWindow, formatVnDateKey, markBbbgReported, sanitizeBbbgLedger, selectBbbgCandidates, shouldMarkBbbgReport } from "./bbbg-report.ts";
 
 // Bot Zalo thong bao don (Vinh duyet 16/12/2026).
 // - save_token/status/test: chi Owner (JWT), token luu system_secrets.
@@ -304,7 +305,7 @@ const TELEGRAM_TABLES = ["bot_users","bot_groups","bot_command_log"];
 const STATIC_CONFIG_KEYS = ["netpost_avg_product_weight_kg"];
 const BOT_KV_BOOTSTRAP = new Set(["image_db_key","bot_db_url","bot_db_split_flags","nhanh_secret_key","wms_mcp_secret","maintenance_totp_secret"]);
 const isBotKvKey = (key:string) => !BOT_KV_BOOTSTRAP.has(key) && (key.startsWith("zalo_") || ["gemini_api_key","groq_api_key","deepseek_api_key","telegram_bot_enabled","embed_cooldown_until","last_embed_result"].includes(key));
-const botKvGroup = (key:string) => key === "zalo_report_settings" ? "reports" : "config";
+const botKvGroup = (key:string) => ["zalo_report_settings","zalo_bbbg_reported_orders"].includes(key) ? "reports" : "config";
 let botDbProbeCache: { at:number, ok:Record<string,boolean> } = { at:0, ok:{} };
 async function mainSecret(main:any,key:string){ const {data}=await main.from("system_secrets").select("value").eq("key",key).maybeSingle(); return data?.value||""; }
 async function routedClient(main:any){
@@ -1905,6 +1906,7 @@ const METRIC_CATALOG: Record<string,{label:string,vars:string[],threshold?:boole
   db_size:{label:"Dung lượng database (cảnh báo trên 350MB)",vars:["dung_luong_db"]},
   packing_progress:{label:"Tiến độ đóng gói (chờ in/đang đóng gói/đã đóng chờ đi)",vars:["cho_in","dang_dong_goi","da_dong_cho_di","tong_tien_do"]},
   return_reason_alert:{label:"Trả hàng hoàn tiền hôm nay theo 5 lý do cần xử lý (16:00, không có thì không gửi)",vars:["so_tra_hang_ly_do","ly_do_tra_hang_hom_nay","khoang_ngay_tra_hang"],list:true},
+  bbbg_missing:{label:"Đơn trượt BBBG: đã bàn giao ship nhưng chưa có biên bản (08:30, mỗi đơn báo một lần)",vars:["so_truot_bbbg","tong_hop_truot_bbbg","danh_sach_truot_bbbg","khoang_ngay_truot_bbbg"],list:true},
 };
 const seedReports = () => ([
   {id:"tonthang",name:"Đơn đủ hàng tạo quá 1 tháng chưa đi",enabled:true,times:["10:00"],days:[1,2,3,4,5,6,7],groupChatId:"",groupName:"",metrics:[{key:"tonthang",source:"current",thresholdDays:30}],template:"{ten_bao_cao} {gio} {ngay}\n{danh_sach_ton_thang}",silentWhenEmpty:true,lastRunAt:"",lastRunStatus:""},
@@ -1915,6 +1917,7 @@ const seedReports = () => ([
   {id:"gay_size_1400",name:"Cảnh báo gãy size, sắp hết hàng bán chạy",enabled:true,times:["14:00"],days:[1,2,3,4,5,6,7],groupChatId:"",groupName:"",metrics:[{key:"size_break",source:"current"}],template:"{ten_bao_cao} {gio} {ngay}\n{danh_sach_gay_size}",silentWhenEmpty:true,lastRunAt:"",lastRunStatus:""},
   {id:"xa_kho_t7",name:"30 mã bán ít nhất 30 ngày qua, gợi ý sale xả kho",enabled:true,times:["09:00"],days:[6],groupChatId:"",groupName:"",metrics:[{key:"slow_sellers",source:"current"}],template:"{ten_bao_cao} {ngay}\n{danh_sach_ban_cham}\nGợi ý: cân nhắc sale/combo xả kho các mã trên.",silentWhenEmpty:true,lastRunAt:"",lastRunStatus:""},
   {id:"tra_hang_ly_do_1600",name:"Trả hàng hoàn tiền hôm nay: 5 lý do cần xử lý",enabled:true,times:["16:00"],days:[1,2,3,4,5,6,7],groupChatId:"",groupName:"",metrics:[{key:"return_reason_alert",source:"current"}],template:"{ten_bao_cao} {gio} {ngay}\n{khoang_ngay_tra_hang}. Tổng {so_tra_hang_ly_do} yêu cầu:\n{ly_do_tra_hang_hom_nay}\nAnh/chị cần danh sách đơn thì nhắn bot \"liệt kê đơn\" nhé.",silentWhenEmpty:true,lastRunAt:"",lastRunStatus:""},
+  {id:"truot_bbbg_0830",name:"Báo cáo đơn trượt BBBG",enabled:true,times:["08:30"],days:[1,2,3,4,5,6,7],groupChatId:"",groupName:"",metrics:[{key:"bbbg_missing",source:"current"}],template:"{ten_bao_cao} {ngay} lúc {gio}\n{khoang_ngay_truot_bbbg}. Tổng: {so_truot_bbbg} đơn chưa có BBBG\n{tong_hop_truot_bbbg}\nDanh sách:\n{danh_sach_truot_bbbg}",silentWhenEmpty:true,lastRunAt:"",lastRunStatus:""},
 ]);
 async function getReportStore(sb:any){
   let store:any=null;
@@ -1969,7 +1972,7 @@ function validateReports(reports:any): string {
 async function computeMetrics(sb:any, metrics:any[]){
   const nowVn=vnNow(); const today=vnDateStr(nowVn);
   const dayStart=`${today}T00:00:00+07:00`; const dayEnd=`${today}T23:59:59+07:00`;
-  const vars:Record<string,string>={}; let allEmpty=true; let returnContext:any=null;
+  const vars:Record<string,string>={}; let allEmpty=true; let returnContext:any=null; let bbbgContext:any=null;
   const cap=(lines:string[])=>{ const out=lines.slice(0,100); if(lines.length>100) out.push(`... và ${lines.length-100} đơn nữa`); return out.length?out.join("\n"):"Không có đơn nào."; };
   let printedCache:any[]|null=null;
   const printed=async()=>{ if(!printedCache) printedCache=await fetchAll(sb,"orders","id,status,sale_channel,order_value,created_by_name,private_description",(q:any)=>q.gte("printed_at",dayStart).lte("printed_at",dayEnd)); return printedCache; };
@@ -2085,6 +2088,30 @@ async function computeMetrics(sb:any, metrics:any[]){
       returnContext={from:today,to:today,returnIds:alert.matched.map((x:any)=>String(x.row.return_id||"")).filter(Boolean)};
       if(alert.matched.length)allEmpty=false;
     }
+    else if(m.key==="bbbg_missing"){
+      // Cohort ngay in, cua so 7 ngay lich, lan dau chi tu hom truoc.
+      // So zalo_bbbg_reported_orders o bot_kv DB-BOT; khoi tao startDate
+      // ngay lan tinh dau tien ke ca khi chua co don, de ngay bat dau
+      // khong troi dan va lam mat don chuyen trang thai cham.
+      const rawLedger=await getSecret(sb,"zalo_bbbg_reported_orders");
+      const ledger=sanitizeBbbgLedger(rawLedger,today);
+      if(!rawLedger) await setSecret(sb,"zalo_bbbg_reported_orders",JSON.stringify(ledger));
+      const win=bbbgWindow(today,ledger);
+      const rows=await fetchAll(sb,"orders","id,ecom_order_id,carrier_code,carrier_name,status,sale_channel,printed_at,handover_ids,raw_data",(q:any)=>q
+        .gte("printed_at",`${win.from}T00:00:00+07:00`)
+        .lte("printed_at",dayEnd)
+        .in("status",[...BBBG_SHIPPED_STATUSES])
+        .or("handover_ids.is.null,handover_ids.eq.{}")
+        .order("printed_at",{ascending:true})
+        .order("id",{ascending:true}));
+      const candidates=selectBbbgCandidates(rows,ledger,today);
+      vars.so_truot_bbbg=String(candidates.length);
+      vars.tong_hop_truot_bbbg=bbbgBreakdown(candidates).map((x:any)=>`- ${x.label}: ${x.count}`).join("\n")||"- Không có đơn trượt BBBG mới";
+      vars.danh_sach_truot_bbbg=candidates.length?candidates.map(bbbgOrderLine).join("\n"):"Không có đơn nào.";
+      vars.khoang_ngay_truot_bbbg=`Đơn in từ ${formatVnDateKey(win.from)} đến ${formatVnDateKey(win.to)}`;
+      bbbgContext={ledger,candidates};
+      if(candidates.length)allEmpty=false;
+    }
     else if(m.key==="muse_pending"){
       let queue:any[]=[]; try{ queue=JSON.parse((await getSecret(sb,"zalo_muse_queue"))||"[]"); }catch{}
       const stale=queue.filter((q:any)=>(q.status==="pending"||q.status==="confirmed"||q.status==="awaiting_confirm")&&Date.now()-new Date(q.createdAt).getTime()>4*3600000);
@@ -2093,15 +2120,15 @@ async function computeMetrics(sb:any, metrics:any[]){
       if(stale.length)allEmpty=false;
     }
   }
-  return {vars,allEmpty,returnContext};
+  return {vars,allEmpty,returnContext,bbbgContext};
 }
 async function renderReport(sb:any, r:any){
   const nowVn=vnNow();
-  const {vars,allEmpty,returnContext}=await computeMetrics(sb,r.metrics||[]);
+  const {vars,allEmpty,returnContext,bbbgContext}=await computeMetrics(sb,r.metrics||[]);
   vars.ten_bao_cao=String(r.name||""); vars.ngay=vnDateStr(nowVn); vars.gio=`${String(nowVn.getUTCHours()).padStart(2,"0")}:${String(nowVn.getUTCMinutes()).padStart(2,"0")}`;
   let text=String(r.template||"").replace(/\{([a-z0-9_]+)\}/g,(_:string,k:string)=>vars[k]??"");
   if(String(r.id)==="tongket"){ try{ const {data}=await sb.rpc("db_size_bytes"); const mb=Math.round((Number(data)||0)/1048576); if(mb>350) text+=`\nCẢNH BÁO: dung lượng database ${mb}MB/500MB, vượt ngưỡng 350MB, cần xử lý.`; }catch{} }
-  return {text,allEmpty,vars,returnContext};
+  return {text,allEmpty,vars,returnContext,bbbgContext};
 }
 async function sendChunked(token:string,chatId:string,text:string){
   const chunks:string[]=[]; let cur="";
@@ -2286,7 +2313,14 @@ async function dispatchReports(sb:any){
         else {
           const n=await sendChunked(token,chatId,text);
           if(rendered.returnContext) await saveReturnReportContext(sb,chatId,{...rendered.returnContext,reportId:r.id});
-          r.lastRunStatus=`Đã gửi ${t} ${today} (${n} tin)`; results.push({id:r.id,time:t,messages:n});
+          let ledgerWarning="";
+          if(rendered.bbbgContext&&shouldMarkBbbgReport(r.template)){
+            try{
+              const marked=markBbbgReported(rendered.bbbgContext.ledger,rendered.bbbgContext.candidates,new Date().toISOString(),today);
+              await setSecret(sb,"zalo_bbbg_reported_orders",JSON.stringify(marked));
+            }catch(e){ ledgerWarning=`; chưa ghi được sổ BBBG: ${String((e as Error).message||e)}`; }
+          }
+          r.lastRunStatus=`Đã gửi ${t} ${today} (${n} tin)${ledgerWarning}`; results.push({id:r.id,time:t,messages:n,...(ledgerWarning?{ledgerWarning}:{})});
         }
       }catch(e){ r.lastRunStatus=`Lỗi ${t} ${today}: ${String((e as Error).message||e)}`; results.push({id:r.id,time:t,error:String((e as Error).message||e)}); }
       r.lastRunAt=new Date().toISOString();
