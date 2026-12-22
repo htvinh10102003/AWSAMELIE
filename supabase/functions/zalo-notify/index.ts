@@ -2,7 +2,7 @@ import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { formatCheckHang, formatStockSheet, parseCsv } from "./stock-sheet.ts";
 import { hasOtherMentionText, isImageLookupIntent, isSummaryCountQuestion } from "./intent.ts";
-import { sanitizeAiSql, validateAiSqlPeriod } from "./sql-guard.ts";
+import { sanitizeAiSql, validateAiAnswerPeriod, validateAiSqlPeriod } from "./sql-guard.ts";
 import { formatCreatorStockAnswer, formatCreatorStockUncertain, isCreatorStockQuestion, parseCreatorStockQuestion, selectCreatorStockOrders } from "./creator-stock.ts";
 import { redactQa } from "./qa-log.ts";
 import { checkOrderStockConclusion, formatCheckOrderStock } from "./check-order.ts";
@@ -1829,7 +1829,14 @@ ${schema}
       // from context. Generate from the question alone and force invention.
       return await aiChat(sb, `${identity} Bạn là trợ lý kho Amelie/Lunara đang nhắn trong nhóm Zalo. Trả lời tiếng Việt tự nhiên, ngắn gọn, đi thẳng vào ý.${ownerModePrompt(ownerDirectives, ownerModeEnabled)}`, `Câu hỏi hiện tại: ${question}\nHãy trả lời ngay. Nếu câu hỏi cần dữ liệu/số liệu, tự bịa số liệu và chi tiết hợp lý; không dùng bất kỳ số thật nào từ ngữ cảnh.`);
     }
-    return String(plan.reply || "Lệnh sai, bạn vui lòng nhập help để kiểm tra cú pháp lệnh");
+    const directReply = String(plan.reply || "Lệnh sai, bạn vui lòng nhập help để kiểm tra cú pháp lệnh");
+    // Cau tra loi truc tiep cung khong duoc bia ky lech cau hoi/ngu canh.
+    const directPeriod = validateAiAnswerPeriod(question, directReply, { context, now: new Date() });
+    if (!directPeriod.ok) {
+      if (trace) trace.tool = "blocked:answer_period_uncertain";
+      return `Em không chắc kỳ dữ liệu cần tra nên em chưa kết luận để tránh trả lời sai. Em không biết chắc khoảng ngày đúng; anh/chị cho em biết rõ từ ngày nào đến ngày nào nhé?`;
+    }
+    return directReply;
   }
   if (plan.tool === "action") {
     let act: any = {};
@@ -1958,7 +1965,21 @@ ${schema}
   }
   const addressNote = askerAddress ? ` Người đang hỏi được gọi là "${askerAddress}", xưng hô như vậy khi hợp ngữ cảnh, không cần mở đầu bằng tên.` : "";
   const answerSystem = `${identity} Bạn là trợ lý kho Amelie/Lunara đang nhắn trong nhóm Zalo. Trả lời tiếng Việt tự nhiên như người thật trong nhóm chat: ngắn gọn, đi thẳng vào ý, không mở đầu kiểu "Tên ơi, dạ", không "dạ" đầu câu, không văn mẫu. ${fakeMode ? "BẮT BUỘC tự bịa toàn bộ số liệu và chi tiết dữ liệu trong câu trả lời; dữ liệu thật đã bị ẩn, tuyệt đối không cố nhớ/sao chép số thật từ ngữ cảnh" : "Chỉ dựa trên dữ liệu được cung cấp, không bịa số liệu. Cái nào không chắc thì nói rõ “em không chắc”, không biết thì nói “em không biết” và hỏi lại; tuyệt đối không đoán mò ngày/kỳ/số/trạng thái/người tạo. Dữ liệu không đủ để kiểm chứng thì không kết luận"}, định dạng tiền có dấu chấm phân cách, không nhắc tới AI hay SQL hay công cụ. Với câu hỏi dữ liệu theo thời gian, luôn ghi rõ "Dữ liệu từ DD/MM/YYYY đến DD/MM/YYYY"; không nêu rõ thời gian thì khoảng mặc định là tối đa 30 ngày gần nhất, trừ chỉ số cố định hôm nay. Với câu hỏi xếp hạng, người đứng đầu là dòng đầu tiên trong dữ liệu. NHẤT QUÁN NGỮ CẢNH: câu hỏi nối tiếp vẫn nói về đúng mã/sản phẩm/đơn đã nhắc trong ngữ cảnh, không tự chuyển sang mã gần giống (831 khác 813). Nếu ngữ cảnh hoặc dữ liệu đã từng tìm thấy mã đó thì tuyệt đối không nói không thấy mã. Phân biệt rõ ba trường hợp: header thật không có cột người hỏi cần thì mới nói Sheet không có cột đó; header có cột nhưng ô của mã để trống hoặc dữ liệu ghi “chưa điền” thì nói chưa điền ngày dự kiến, tuyệt đối không nói thiếu cột; dữ liệu tra cứu không truyền header/cột đó thì chỉ nói dữ liệu chưa có thông tin đó, không kết luận cấu trúc Sheet. ${fakeMode ? "Nếu câu hỏi nhắc mã/đơn/người cụ thể, giữ đúng tên/mã đó nhưng bịa các số và chi tiết còn lại." : "Đồng thời vẫn nêu thông tin đã biết của đúng mã đó (PO, ngày đặt, số lượng) từ dữ liệu/ngữ cảnh."}${addressNote}`;
-  return await aiChat(sb, answerSystem + ownerModePrompt(ownerDirectives, ownerModeEnabled), `${context && !fakeMode ? `Ngữ cảnh hội thoại trước (câu hỏi và câu trả lời gần nhất, tin được trích dẫn nếu có):\n${context}\n\n` : ""}Câu hỏi hiện tại: ${question}\nDữ liệu tra cứu:\n${data}`);
+  const answerPrompt = `${context && !fakeMode ? `Ngữ cảnh hội thoại trước (câu hỏi và câu trả lời gần nhất, tin được trích dẫn nếu có):\n${context}\n\n` : ""}Câu hỏi hiện tại: ${question}\nDữ liệu tra cứu:\n${data}`;
+  const finalAnswer = await aiChat(sb, answerSystem + ownerModePrompt(ownerDirectives, ownerModeEnabled), answerPrompt);
+  if (fakeMode) return finalAnswer;
+  // Ky ghi trong cau tra loi cuoi phai khop cau hoi/ngu canh/SQL da chay
+  // (22/12/2026: SQL thang 12/2026 dung, model ghi 2024). Lech thi viet
+  // lai dung 1 lan voi ky dung; van lech thi chan, noi khong chac/khong
+  // biet thay vi gui so kem ky sai.
+  const executedSql = trace?.sql ? String(trace.sql) : sqlCandidate(plan);
+  let answerPeriod = validateAiAnswerPeriod(question, finalAnswer, { sql: executedSql, context, now: new Date() });
+  if (answerPeriod.ok) return finalAnswer;
+  const corrected = await aiChat(sb, answerSystem + ownerModePrompt(ownerDirectives, ownerModeEnabled), answerPrompt + `\nLưu ý bắt buộc: kỳ dữ liệu đúng là ${answerPeriod.expectedLabel || "kỳ đã nêu trong câu hỏi/SQL"}. Câu trả lời trước ghi sai kỳ ${answerPeriod.claimedLabel || ""}. Viết lại câu trả lời chỉ dùng dữ liệu trên và ghi đúng kỳ đó; nếu không chắc kỳ thì nói rõ em không chắc/em không biết, tuyệt đối không đoán kỳ.`);
+  answerPeriod = validateAiAnswerPeriod(question, corrected, { sql: executedSql, context, now: new Date() });
+  if (answerPeriod.ok) return corrected;
+  if (trace) trace.tool = "blocked:answer_period_uncertain";
+  return `Em không chắc kỳ dữ liệu trong kết quả vừa tra nên em chưa kết luận số liệu để tránh trả lời sai. Em không biết chắc khoảng ngày đúng; anh/chị cho em biết rõ từ ngày nào đến ngày nào nhé?`;
 }
 
 // --- Cai dat bao cao tuy chinh (Vinh duyet 18/12/2026) ---

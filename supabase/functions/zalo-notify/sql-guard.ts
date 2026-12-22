@@ -1195,3 +1195,220 @@ export function validateAiSqlPeriod(
     ),
   ]);
 }
+
+// ---------------------------------------------------------------------------
+// validateAiAnswerPeriod: kiem tra ky ghi trong CAU TRA LOI AI cuoi co khop
+// ky cau hoi / ngu canh "Hoi:" / SQL da chay khong. Loi that 22/12/2026
+// 14:49-14:51: SQL loc thang 12/2026 dung nhung model tra loi cuoi tu ghi
+// "01/12/2024 den 31/12/2024" / "19/11/2024 den 19/12/2024". Validator SQL
+// khong bat duoc vi SQL dung; lop nay chan cau tra loi lech ky de ben goi
+// viet lai 1 lan, van lech thi noi khong chac/khong biet, khong gui so sai.
+// Ban sao o wms-mcp/sql-guard.ts phai giong het byte (test kiem tra).
+// ---------------------------------------------------------------------------
+
+export interface AiAnswerPeriodValidation {
+  ok: boolean;
+  issues: AiSqlPeriodIssue[];
+  action: "allow" | "block_uncertain";
+  // Ky dung suy ra tu cau hoi/ngu canh/SQL (neu xac dinh duoc).
+  expectedLabel?: string;
+  // Ky model ghi trong cau tra loi (neu co).
+  claimedLabel?: string;
+}
+
+interface ClaimedRange {
+  start: number; // serial, bao gom
+  end: number; // serial, bao gom
+  label: string;
+}
+
+function claimedRanges(answer: string): ClaimedRange[] {
+  const text = String(answer || "");
+  const out: ClaimedRange[] = [];
+  const push = (y1: number, m1: number, d1: number, y2: number, m2: number, d2: number) => {
+    if (!validYmd(y1, m1, d1) || !validYmd(y2, m2, d2)) return;
+    const start = serialOf(y1, m1, d1);
+    const end = serialOf(y2, m2, d2);
+    out.push({ start, end, label: `${vnOf(start)}–${vnOf(end)}` });
+  };
+  // "tu 01/12/2024 den 31/12/2024", "01/12/2024 - 31/12/2024",
+  // "du lieu 01/12/2024 den 31/12/2024" (co/khong dau, / hoac -).
+  const vnRe =
+    /(\d{1,2})[/-](\d{1,2})[/-](\d{4})\s*(?:đến|den|tới|toi|[-–—])\s*(\d{1,2})[/-](\d{1,2})[/-](\d{4})/gi;
+  for (const m of text.matchAll(vnRe)) {
+    push(+m[3], +m[2], +m[1], +m[6], +m[5], +m[4]);
+  }
+  // ISO: "2024-12-01 den 2024-12-31".
+  const isoRe =
+    /(\d{4})-(\d{1,2})-(\d{1,2})\s*(?:đến|den|tới|toi|[-–—])\s*(\d{4})-(\d{1,2})-(\d{1,2})/gi;
+  for (const m of text.matchAll(isoRe)) {
+    push(+m[1], +m[2], +m[3], +m[4], +m[5], +m[6]);
+  }
+  if (out.length) return out;
+  // Khong co khoang ngay: "thang 12/2024", "thang 12 nam 2024".
+  const q = normalizeQuestion(text);
+  const mm =
+    q.match(/\bthang\s*(1[0-2]|0?[1-9])\s*(?:\/|nam\s*)(20\d{2})\b/) ||
+    q.match(/\bnam\s*(20\d{2})\b[^0-9]{0,12}\bthang\s*(1[0-2]|0?[1-9])\b/);
+  if (mm) {
+    const swapped = /^nam/.test(mm[0]);
+    const month = swapped ? +mm[2] : +mm[1];
+    const year = swapped ? +mm[1] : +mm[2];
+    const p = monthPeriod(year, month);
+    out.push({ start: p.start, end: p.end - 1, label: p.label });
+  }
+  return out;
+}
+
+function contextPeriod(context: string, today: Ymd): ExpectedPeriod | null {
+  // Chi ke thua ky tu "Hoi:" gan nhat co ky; "Dap:" cu (co the sai) khong
+  // bao gio la nguon ky, giong creator-stock.
+  const parts = String(context || "").split(/(?:^|\n)\s*(?:Hỏi|Câu hỏi)\s*:\s*/);
+  if (parts.length < 2) return null;
+  for (let i = parts.length - 1; i >= 1; i--) {
+    const question = parts[i].split(/\n\s*(?:Đáp|Trả lời)\s*:/)[0];
+    const period = parseQuestionPeriod(question, today);
+    if (period && !period.vague) return period;
+  }
+  return null;
+}
+
+function sqlWindow(sql: string, today: Ymd): ExpectedPeriod | null {
+  const text = String(sql || "");
+  if (!text.trim()) return null;
+  const bounds = sqlBoundLiterals(text);
+  const groups = sqlColumnGroups(text, bounds);
+  for (const group of groups) {
+    if (group.extractYear !== undefined && group.extractMonth !== undefined) {
+      return monthPeriod(group.extractYear, group.extractMonth);
+    }
+  }
+  let lower: number | null = null;
+  let upper: number | null = null; // khong bao gom
+  for (const b of bounds) {
+    if (b.op === ">=" || b.op === "between_start") {
+      lower = lower === null ? b.serial : Math.max(lower, b.serial);
+    } else if (b.op === ">") {
+      lower = lower === null ? b.serial + 1 : Math.max(lower, b.serial + 1);
+    } else if (b.op === "<") {
+      upper = upper === null ? b.serial : Math.min(upper, b.serial);
+    } else if (b.op === "<=" || b.op === "between_end") {
+      upper = upper === null ? b.serial + 1 : Math.min(upper, b.serial + 1);
+    } else if (b.op === "=" && b.truncEq) {
+      const { y, m } = ymdOf(b.serial);
+      return monthPeriod(y, m);
+    }
+  }
+  if (lower !== null || upper !== null) {
+    const todaySerial = serialOf(today.y, today.m, today.d);
+    const start = lower ?? upper! - 30;
+    const end = upper ?? todaySerial + 1;
+    if (end > start) {
+      return {
+        label: `${vnOf(start)}–${vnOf(end - 1)}`,
+        start,
+        end,
+        granularity: "range",
+      };
+    }
+  }
+  for (const kind of sqlRelativeKinds(text.toLowerCase())) {
+    const window = relativeWindow(kind, today);
+    if (window) {
+      return {
+        label: `${vnOf(window.start)}–${vnOf(window.end - 1)}`,
+        start: window.start,
+        end: window.end,
+        granularity: "relative",
+        relativeKind: kind.kind,
+        relativeCount: kind.count,
+      };
+    }
+  }
+  return null;
+}
+
+function claimedMatchesPeriod(
+  claimed: ClaimedRange,
+  period: ExpectedPeriod,
+  todaySerial: number,
+): boolean {
+  if (claimed.start > claimed.end) return false;
+  // Ky tuong doi 30 ngay: hai cach dem (23/11-22/12 va 22/11-22/12) deu
+  // chap nhan, lech toi da 1 ngay o moc dau, moc cuoi phai la hom nay.
+  if (period.relativeKind === "last_n_days" || period.relativeKind === "last_n_months") {
+    return (
+      Math.abs(claimed.start - period.start) <= 1 &&
+      Math.abs(claimed.end - (period.end - 1)) <= 1
+    );
+  }
+  if (period.granularity === "range" || period.granularity === "day") {
+    // Khoang ro rang: phai dung hai moc (moc cuoi duoc kep o hom nay neu
+    // ky hoi chay qua hom nay).
+    const expectedEnd = Math.min(period.end - 1, todaySerial);
+    return claimed.start === period.start &&
+      (claimed.end === period.end - 1 || claimed.end === expectedEnd);
+  }
+  // Thang/nam/quy/ky tuong doi theo lich: khoang ghi trong cau tra loi phai
+  // nam trong ky va bat dau dung dau ky (vd thang 12/2026: 01/12-22/12
+  // kep hom nay hay 01/12-31/12 deu dung; 01/12/2024 thi sai han).
+  return claimed.start === period.start && claimed.end >= claimed.start &&
+    claimed.end <= period.end - 1;
+}
+
+export function validateAiAnswerPeriod(
+  question: string,
+  answer: string,
+  options: { sql?: string; context?: string; now?: Date } = {},
+): AiAnswerPeriodValidation {
+  const today = vnToday(options.now || new Date());
+  const todaySerial = serialOf(today.y, today.m, today.d);
+  const claimed = claimedRanges(answer);
+  if (!claimed.length) return { ok: true, issues: [], action: "allow" };
+
+  // Uu tien: ky cau hoi hien tai > ky "Hoi:" trong ngu canh > cua so SQL.
+  // Co ky cau hoi/ngu canh thi khong cho khop rieng SQL (SQL sai ky da bi
+  // validator SQL chan truoc khi chay).
+  const fromQuestion = parseQuestionPeriod(question, today);
+  const expected =
+    (fromQuestion && !fromQuestion.vague ? fromQuestion : null) ||
+    contextPeriod(options.context || "", today) ||
+    sqlWindow(options.sql || "", today);
+  if (!expected || expected.allTime) {
+    // Khong xac dinh duoc ky dung (vd du lieu MCP/sheet tu ghi ky): khong
+    // chan oan, nhung ky tuong lai han thi chac chan sai.
+    const future = claimed.find((c) => c.start > todaySerial);
+    if (!future) return { ok: true, issues: [], action: "allow", claimedLabel: claimed[0].label };
+    return {
+      ok: false,
+      action: "block_uncertain",
+      claimedLabel: future.label,
+      issues: [{
+        code: "wrong_period_range",
+        message: `Câu trả lời ghi kỳ ${future.label} nằm ở tương lai. ${NO_GUESS_NOTE}`,
+      }],
+    };
+  }
+
+  const bad = claimed.find((c) => !claimedMatchesPeriod(c, expected, todaySerial));
+  if (!bad) {
+    return {
+      ok: true,
+      issues: [],
+      action: "allow",
+      expectedLabel: expected.label,
+      claimedLabel: claimed[0].label,
+    };
+  }
+  const yearOff = ymdOf(bad.start).y !== ymdOf(expected.start).y;
+  return {
+    ok: false,
+    action: "block_uncertain",
+    expectedLabel: expected.label,
+    claimedLabel: bad.label,
+    issues: [{
+      code: yearOff ? "wrong_period_year" : "wrong_period_range",
+      message: `Câu trả lời ghi kỳ ${bad.label} nhưng kỳ đúng là ${expected.label} (${vnOf(expected.start)}–${vnOf(Math.min(expected.end - 1, todaySerial))}). Phải ghi đúng kỳ đó hoặc nói em không chắc/em không biết. ${NO_GUESS_NOTE}`,
+    }],
+  };
+}

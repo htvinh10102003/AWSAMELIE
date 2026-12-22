@@ -140,6 +140,53 @@ test("creator/status/stock parse with and without diacritics; 55 != 57 != 56", (
   );
 });
 
+test("live 22/12/2026 subject form: chị Thảo có/còn bao nhiêu đơn -> deterministic 8", () => {
+  // 14:49, exact live wording (short name + period before verb).
+  const q1449 =
+    "mày check cho a xem chị Thảo trong tháng 12 còn bao nhiêu đơn đủ hàng ở trạng thái Chờ khách xác nhận thế em ?";
+  const p1449 = matched(q1449);
+  assert.equal(p1449.creator, "Thảo");
+  assert.equal(p1449.status, 57);
+  assert.deepEqual([p1449.period.from, p1449.period.to], ["2026-12-01", "2026-12-22"]);
+  assert.deepEqual(
+    selectCreatorStockOrders(ROWS, PRINTABLE, p1449).map((r) => r.id),
+    IDS,
+  );
+  // 14:51, exact live wording (full name, no period -> latest 30 days).
+  // Context carries the wrong 2024 answer; it must not leak into the query.
+  const q1451 =
+    "mày check lại xem chị Phạm Thị Thảo có bao nhiêu đơn Chờ khách xác nhận mà đủ hàng rồi ?";
+  const context1451 = [
+    `Hỏi: ${q1449}`,
+    "Đáp: Chị Thảo còn 3 đơn đủ hàng. (Dữ liệu từ 01/12/2024 đến 31/12/2024)",
+  ].join("\n");
+  const p1451 = matched(q1451, context1451);
+  assert.equal(p1451.creator, "Phạm Thị Thảo");
+  assert.equal(p1451.status, 57);
+  assert.deepEqual([p1451.period.from, p1451.period.to, p1451.period.explicit],
+    ["2026-11-23", "2026-12-22", false]);
+  assert.deepEqual(
+    selectCreatorStockOrders(ROWS, PRINTABLE, p1451).map((r) => r.id),
+    IDS,
+  );
+  // Other subject shapes: bare name, check/xem + name, anh/em + name.
+  assert.equal(matched("Thảo trong tháng 12 còn bao nhiêu đơn đủ hàng chờ xác nhận").creator, "Thảo");
+  assert.equal(matched("check Thảo có bao nhiêu đơn đủ hàng chờ xác nhận").creator, "Thảo");
+  assert.equal(matched("xem Phạm Thị Thảo còn mấy đơn đủ hàng đang xác nhận").status, 55);
+  assert.equal(matched("anh Long còn mấy đơn đủ hàng đang xác nhận").creator, "Long");
+  assert.equal(matched("em Thảo có bao nhiêu đơn đủ hàng chờ khách xác nhận").creator, "Thảo");
+  // Quantifier words are not creators: still missing_creator, not a guess.
+  for (const q of [
+    "kiểm tra các đơn đủ hàng chờ xác nhận tháng 12",
+    "xem còn bao nhiêu đơn đủ hàng chờ xác nhận",
+    "đơn đủ hàng chờ xác nhận tháng 12 có bao nhiêu?",
+  ]) {
+    const parsed = parseCreatorStockQuestion(q, "", NOW);
+    assert.equal(parsed?.kind, "uncertain", q);
+    if (parsed?.kind === "uncertain") assert.equal(parsed.reason, "missing_creator", q);
+  }
+});
+
 test("selection: printable objects, partial creator, VN date boundaries", () => {
   const parsed = matched("đơn đủ hàng chờ xác nhận của Thảo trong tháng 12");
   const rows = [
@@ -178,7 +225,6 @@ test("format states period, total, creator, status, ids; caps list with remainde
 
 test("does not hijack questions missing creator/status/stock or other routes", () => {
   const cases = [
-    "kiểm tra những đơn hàng đã có đủ hàng trạng thái chờ xác nhận trong tháng 12", // no creator
     "kiểm tra đơn hàng của Phạm Thị Thảo trong tháng 12", // no status/stock
     "đơn chờ xác nhận của Phạm Thị Thảo tháng 12", // no stock
     "đơn đủ hàng của Phạm Thị Thảo tháng 12", // no status
@@ -191,16 +237,21 @@ test("does not hijack questions missing creator/status/stock or other routes", (
   for (const q of cases) {
     assert.equal(parseCreatorStockQuestion(q, "", NOW), null, q);
   }
-  // A fresh full question must not inherit a creator from group context.
+  // A fresh full question must not inherit a creator from group context:
+  // status + đủ hàng + đơn but no creator is uncertain, never AI guessing.
   const context = `Hỏi: ${Q1}\nĐáp: Tổng: 8 đơn.`;
-  assert.equal(
-    parseCreatorStockQuestion(
+  for (const ctx of ["", context]) {
+    const parsed = parseCreatorStockQuestion(
       "kiểm tra những đơn hàng đã có đủ hàng trạng thái chờ xác nhận trong tháng 12",
-      context,
+      ctx,
       NOW,
-    ),
-    null,
-  );
+    );
+    assert.equal(parsed?.kind, "uncertain");
+    if (parsed?.kind === "uncertain") {
+      assert.equal(parsed.reason, "missing_creator");
+      assert.match(parsed.message, /^Em không chắc /);
+    }
+  }
 });
 
 test("ambiguous/missing/conflicting pieces return uncertain, never a guess", () => {
@@ -256,5 +307,7 @@ test("zalo-notify wires deterministic creator-stock, uncertainty rule, SQL perio
   assert.match(index, /tuyệt đối không đoán mò ngày\/kỳ\/số\/trạng thái\/người tạo/);
   assert.match(index, /validateAiSqlPeriod\(question, sanitizeAiSql\(sqlCandidate\(plan\)\)/);
   assert.match(index, /blocked:sql_period_uncertain/);
+  assert.match(index, /validateAiAnswerPeriod\(question, finalAnswer/);
+  assert.match(index, /blocked:answer_period_uncertain/);
   assert.match(index, /import \{ redactQa \} from "\.\/qa-log\.ts"/);
 });

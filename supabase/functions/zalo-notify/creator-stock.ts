@@ -131,7 +131,7 @@ const NAME_STOP = new Set([
   "don", "kiem", "liet", "ke", "danh", "sach", "bao", "nhieu",
   "may", "tong", "so", "luong", "em", "oi", "nhe", "a", "giup", "xem",
   "biet", "con", "vay", "sao", "roi", "chua", "khong",
-  "moi", "dong", "goi", "tao", "nguoi", "nhan", "vien", "kenh", "shopee",
+  "moi", "dong", "goi", "tao", "nguoi", "nhan", "vien", "kenh", "shopee", "check", "lai", "nhung", "cac", "tat",
   "tiktok", "lazada", "admin", "in", "duoc", "can", "phai", "la", "cua",
   "voi", "va", "hay", "hoac", "neu", "khi", "luc", "gio", "phut",
 ]);
@@ -182,7 +182,10 @@ function collectName(
   return { name: rawName, tokens };
 }
 
-function extractCreator(text: string): { creator: string; ambiguous: boolean } {
+function extractCreator(
+  text: string,
+  allowSubject = false,
+): { creator: string; ambiguous: boolean } {
   const { raw, n } = tokenize(text);
 
   // Two creators joined by và/hay after a marker: ambiguous, do not pick one.
@@ -232,7 +235,73 @@ function extractCreator(text: string): { creator: string; ambiguous: boolean } {
     if (found && norm(found) !== norm(name)) return { creator: "", ambiguous: true };
     found = name;
   }
+
   if (found) return { creator: found, ambiguous: false };
+
+  // Subject form, only trusted when the caller already sees status + stock
+  // + "đơn" (live 22/12/2026): "chị Phạm Thị Thảo có bao nhiêu đơn Chờ
+  // khách xác nhận mà đủ hàng rồi?", "chị Thảo trong tháng 12 còn bao
+  // nhiêu đơn đủ hàng…", "check/xem Thảo có…". Without this the question
+  // fell through to AI SQL, which invented a 2024 period.
+  if (allowSubject) {
+    const suffixOk = (end: number): boolean => {
+      let i = end;
+      // Optional period phrase between name and verb:
+      // "trong tháng 12", "tháng 12 năm 2026", "tháng này", "hôm nay".
+      if (n[i] === "trong") i++;
+      if (n[i] === "thang") {
+        i++;
+        if (/^\d{1,2}$/.test(n[i] || "")) i++;
+        else if (n[i] === "nay" || n[i] === "truoc") i++;
+        if (n[i] === "nam") {
+          i++;
+          if (/^\d{4}$/.test(n[i] || "") || n[i] === "nay" || n[i] === "truoc") i++;
+        }
+      } else if (n[i] === "hom" && (n[i + 1] === "nay" || n[i + 1] === "qua")) {
+        i += 2;
+      } else if (n[i] === "tuan" && (n[i + 1] === "nay" || n[i + 1] === "truoc")) {
+        i += 2;
+      }
+      // Verb: có/còn (+ bao nhiêu/mấy/tổng số) + đơn, or bare "đơn".
+      if (n[i] === "co" || n[i] === "con") {
+        i++;
+        if (n[i] === "bao" && n[i + 1] === "nhieu") i += 2;
+        else if (n[i] === "may") i++;
+        else if (n[i] === "tong" && n[i + 1] === "so") i += 2;
+        else if (n[i] === "tong") i++;
+        return n[i] === "don";
+      }
+      return n[i] === "don";
+    };
+    const starts: number[] = [];
+    for (let i = 0; i < n.length; i++) {
+      if (HONORIFICS.has(n[i])) starts.push(i);
+      if (n[i] === "check" || n[i] === "xem" || n[i] === "kiem") {
+        let j = i + 1;
+        if (n[j] === "tra") j++;
+        if (n[j] === "lai") j++;
+        if (n[j] === "cho" || n[j] === "giup") j++;
+        if (HONORIFICS.has(n[j]) && n[j] !== "em") j++;
+        // "check cho em xem chị Thảo…": skip filler up to the name.
+        while (["em", "a", "xem", "lai", "cho", "giup"].includes(n[j] || "")) j++;
+        starts.push(j);
+      }
+    }
+    starts.push(0); // bare subject at sentence start: "Thảo trong tháng 12 còn…"
+    const subjects: string[] = [];
+    for (const start of starts) {
+      if (start >= n.length) continue;
+      const { name, tokens } = collectName(raw, n, start);
+      if (!tokens.length) continue;
+      if (tokens.length === 1 && (VAGUE_CREATOR.has(tokens[0]) || GENERIC_NAME_TOKEN.has(tokens[0]))) continue;
+      const nameEnd = start + tokens.length +
+        (HONORIFICS.has(n[start]) && tokens[0] !== n[start] ? 1 : 0);
+      if (!suffixOk(nameEnd)) continue;
+      if (!subjects.some((x) => norm(x) === norm(name))) subjects.push(name);
+    }
+    if (subjects.length > 1) return { creator: "", ambiguous: true };
+    if (subjects.length === 1) return { creator: subjects[0], ambiguous: false };
+  }
 
   // Bare "X tạo đơn ..." (name immediately before "tạo"), only trusted when
   // the rest of the question is already on-topic; caller checks status/stock.
@@ -322,9 +391,13 @@ function extractStock(text: string): { full: boolean; ambiguous: boolean } {
 }
 
 function extractFields(text: string): Fields {
-  const creator = extractCreator(text);
   const status = extractStatus(text);
   const stock = extractStock(text);
+  const allowSubject =
+    (status.status !== null || status.ambiguous || status.unsupported) &&
+    (stock.full || stock.ambiguous) &&
+    /\bdon\b/.test(` ${norm(text)} `);
+  const creator = extractCreator(text, allowSubject);
   return {
     creator: creator.creator,
     creatorAmbiguous: creator.ambiguous,
@@ -607,6 +680,13 @@ export function parseCreatorStockQuestion(
       tokenCount <= 12;
     const prevQuestions = contextQuestions(context);
     if (!looksLikeFollowUp || !prevQuestions.length) {
+      // Status + đủ hàng + đơn but no creator: this is clearly the topic,
+      // so say "em không chắc" instead of falling through to AI guessing
+      // (live 22/12/2026: AI invented a 2024 period). Follow-ups that can
+      // inherit a creator from "Hỏi:" context still merge below.
+      if (!fields.creator && fields.status !== null && fields.stockFull && /\bdon\b/.test(t)) {
+        return uncertain("missing_creator");
+      }
       // Clearly on-topic but a piece is referenced vaguely ("của chị ấy",
       // "trạng thái đó") -> uncertain. Plainly missing a piece with no
       // reference -> not this module's question (null, no hijack).

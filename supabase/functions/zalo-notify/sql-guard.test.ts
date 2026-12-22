@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { sanitizeAiSql, validateAiSqlPeriod } from "./sql-guard.ts";
+import { sanitizeAiSql, validateAiAnswerPeriod, validateAiSqlPeriod } from "./sql-guard.ts";
 
 test("exact 21/12/2026 failing query: sale_channel ILIKE Shopee", () => {
   const sql = `SELECT COUNT(o.id) AS so_don FROM orders o
@@ -398,4 +398,91 @@ test("every issue tells the caller to block and say unsure instead of guessing",
       assert.match(issue.message, /chặn truy vấn và trả lời không chắc\/không biết/);
     }
   }
+});
+
+
+// --- validateAiAnswerPeriod -------------------------------------------------
+// Live 22/12/2026 14:49/14:51: SQL loc thang 12/2026 dung nhung cau tra loi
+// cuoi ghi ky 2024. Validator SQL khong bat duoc; validator cau tra loi phai
+// chan de viet lai 1 lan, van lech thi noi khong chac/khong biet.
+test("final answer period must match question/context/SQL, 2024 label blocked", () => {
+  const sqlDec2026 =
+    "select count(*) from orders where status = 57 and created_at >= '2026-12-01' and created_at < '2027-01-01'";
+  const live1449 = validateAiAnswerPeriod(
+    "mày check cho a xem chị Thảo trong tháng 12 còn bao nhiêu đơn đủ hàng ở trạng thái Chờ khách xác nhận thế em ?",
+    "Chị Thảo còn 3 đơn đủ hàng ở trạng thái Chờ khách xác nhận anh Vinh nhé. (Dữ liệu từ 01/12/2024 đến 31/12/2024)",
+    { sql: sqlDec2026, now: NOW },
+  );
+  assert.equal(live1449.ok, false);
+  assert.equal(live1449.action, "block_uncertain");
+  assert.deepEqual(live1449.issues.map((i) => i.code), ["wrong_period_year"]);
+  assert.equal(live1449.expectedLabel, "tháng 12/2026");
+  assert.equal(live1449.claimedLabel, "01/12/2024–31/12/2024");
+  assert.match(live1449.issues[0].message, /em không chắc\/em không biết/);
+
+  // 14:51: cau hoi khong ky, ky lay tu "Hoi:" thang 12 trong ngu canh;
+  // "Dap:" sai 2024 khong duoc lam nguon ky.
+  const live1451 = validateAiAnswerPeriod(
+    "mày check lại xem chị Phạm Thị Thảo có bao nhiêu đơn Chờ khách xác nhận mà đủ hàng rồi ?",
+    "Chị Thảo có 2 đơn đủ hàng ở trạng thái Chờ khách xác nhận anh Vinh nhé. (Dữ liệu từ 19/11/2024 đến 19/12/2024)",
+    {
+      sql: sqlDec2026,
+      context:
+        "Hỏi: chị Thảo trong tháng 12 còn bao nhiêu đơn đủ hàng?\nĐáp: Dữ liệu từ 01/12/2024 đến 31/12/2024",
+      now: NOW,
+    },
+  );
+  assert.equal(live1451.ok, false);
+  assert.equal(live1451.expectedLabel, "tháng 12/2026");
+
+  // Khong ky cau hoi/ngu canh: doi chieu cua so SQL da chay.
+  assert.equal(
+    validateAiAnswerPeriod(
+      "bao nhiêu đơn?",
+      "Dữ liệu từ 19/11/2024 đến 19/12/2024: 2 đơn",
+      { sql: sqlDec2026, now: NOW },
+    ).ok,
+    false,
+  );
+  // Dung ky thang 12/2026, kep hom nay hay tron thang deu qua.
+  for (const answer of [
+    "Dữ liệu từ 01/12/2026 đến 22/12/2026: 8 đơn",
+    "Dữ liệu từ 01/12/2026 đến 31/12/2026: 8 đơn",
+    "Tháng 12/2026 có 8 đơn",
+  ]) {
+    assert.equal(
+      validateAiAnswerPeriod("doanh số tháng 12", answer, { sql: sqlDec2026, now: NOW }).ok,
+      true,
+      answer,
+    );
+  }
+  // Khoang ro rang phai dung hai moc; 30 ngay gan nhat lech 1 ngay moc dau ok.
+  assert.equal(
+    validateAiAnswerPeriod(
+      "từ 01/12/2026 đến 22/12/2026 bao nhiêu đơn?",
+      "Dữ liệu từ 01/12/2026 đến 31/12/2026: 8 đơn",
+      { sql: sqlDec2026, now: NOW },
+    ).ok,
+    false,
+  );
+  assert.equal(
+    validateAiAnswerPeriod(
+      "bao nhiêu đơn?",
+      "Dữ liệu từ 23/11/2026 đến 22/12/2026: 8 đơn",
+      {
+        sql: "select count(*) from orders where created_at >= current_date - interval '30 days'",
+        now: NOW,
+      },
+    ).ok,
+    true,
+  );
+  // Khong ghi khoang ky / chi ghi ngay tao mot don: khong chan oan.
+  assert.equal(
+    validateAiAnswerPeriod("đơn 900000183 trạng thái gì?", "Đơn tạo ngày 01/12/2026, đang chuyển", { now: NOW }).ok,
+    true,
+  );
+  assert.equal(
+    validateAiAnswerPeriod("doanh số tháng 12", "Doanh số là 5 tỷ", { sql: sqlDec2026, now: NOW }).ok,
+    true,
+  );
 });
