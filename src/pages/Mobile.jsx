@@ -217,13 +217,15 @@ export default function Mobile() {
             return requested === 'unpacked-reasons' ? 'reconcile' : (requested || 'print');
         } catch { return 'print'; }
     });
-    const [focusUnpackedReasons, setFocusUnpackedReasons] = useState(() => {
+    // Trong tab Đối soát chuyển qua lại như tab Vị trí:
+    // 'reconcile' = Đối soát | 'reasons' = Lý do trả về.
+    const [reconcileMode, setReconcileMode] = useState(() => {
         try {
             const params = new URLSearchParams(window.location.search);
-            return params.get('tab') === 'unpacked-reasons'
+            return (params.get('tab') === 'unpacked-reasons'
                 || params.get('section') === 'unpacked-reasons'
-                || window.location.hash === '#unpacked-reasons';
-        } catch { return false; }
+                || window.location.hash === '#unpacked-reasons') ? 'reasons' : 'reconcile';
+        } catch { return 'reconcile'; }
     });
     const [data, setData] = useState({ printable: [], holding: [], outOfStock: [] });
     const [loading, setLoading] = useState(true);
@@ -347,7 +349,7 @@ export default function Mobile() {
     const canUnpackedReasons = hasPermission(user, 'page.packing.dong_goi_don_hang') || canReconcile;
     const openUnpackedReasons = () => {
         setTab('reconcile');
-        setFocusUnpackedReasons(true);
+        setReconcileMode('reasons');
     };
     const unpackedReminder = useUnpackedReasonReminder(!!user && canUnpackedReasons);
     const visibleTabs = TABS.filter((t) => t.perms ? t.perms.some((perm) => hasPermission(user, perm)) : (!t.perm || hasPermission(user, t.perm)));
@@ -465,19 +467,18 @@ export default function Mobile() {
 
     useEffect(() => {
         setSearch(''); setVisibleCount(30); setReconVisible(30); setDbSearched(false); setDbSearchResults([]); setDbSearchError('');
-        if (tab === 'reconcile' && canReconcile) { fetchRecon(); }
         if (tab === 'settings' && !settingsLoaded) loadSettings();
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [tab]);
 
+    // Tải đối soát mỗi khi vào tab/chuyển về mục Đối soát và khi phiên
+    // đăng nhập/quyền vừa sẵn sàng. Trước đây effect chỉ chạy theo tab nên
+    // mở thẳng deep link lúc user chưa tải xong có thể không gọi fetchRecon,
+    // KPI/danh sách đứng ở 0 dù database vẫn có đơn.
     useEffect(() => {
-        if (!focusUnpackedReasons || activeTab !== 'reconcile' || !canUnpackedReasons) return undefined;
-        const timer = setTimeout(() => {
-            document.getElementById('unpacked-reasons')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-            setFocusUnpackedReasons(false);
-        }, 120);
-        return () => clearTimeout(timer);
-    }, [focusUnpackedReasons, activeTab, canUnpackedReasons]);
+        if (activeTab === 'reconcile' && reconcileMode === 'reconcile' && canReconcile) fetchRecon();
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [activeTab, reconcileMode, canReconcile, user?.id]);
 
     useEffect(() => () => stopScanner(), []);
 
@@ -1485,7 +1486,14 @@ export default function Mobile() {
                             <div className="font-bold text-slate-900 text-base">Đối soát hôm nay</div>
                             <div className="text-xs font-bold text-slate-500">{todayVnLabel}</div>
                         </div>
-                        {canReconcile && (<>
+                        {canReconcile && canUnpackedReasons && (
+                            <div className="grid grid-cols-2 gap-2 bg-slate-100 border border-slate-200 rounded-2xl p-1.5">
+                                <button type="button" onClick={() => setReconcileMode('reconcile')} className={`py-3 rounded-xl text-sm font-bold ${reconcileMode === 'reconcile' ? 'bg-emerald-600 text-white shadow-sm' : 'text-slate-500 hover:bg-white'}`}>Đối soát</button>
+                                <button type="button" onClick={() => setReconcileMode('reasons')} className={`py-3 rounded-xl text-sm font-bold ${reconcileMode === 'reasons' ? 'bg-emerald-600 text-white shadow-sm' : 'text-slate-500 hover:bg-white'}`}>Lý do trả về{unpackedReminder.unfilled > 0 ? ` (${unpackedReminder.unfilled})` : ''}</button>
+                            </div>
+                        )}
+                        {canReconcile && (
+                            <div className={reconcileMode === 'reconcile' ? 'space-y-3' : 'hidden'}>
                         <div className="grid grid-cols-2 gap-2">
                             <div className="christmas-snow-cap-sm tet-kpi-card bg-white rounded-2xl border border-slate-200 shadow-sm p-3 text-center"><div className="text-xl font-bold text-slate-900">{reconTotals.totalPrint}</div><div className="text-xs font-bold uppercase tracking-wider text-slate-500">Tổng in</div></div>
                             <div className="christmas-snow-cap-sm bg-emerald-50 rounded-2xl border border-emerald-200 shadow-sm p-3 text-center"><div className="text-xl font-bold text-green-700">{reconTotals.totalPackedShipped}</div><div className="text-xs font-bold uppercase tracking-wider text-slate-500">Tổng đóng gói</div></div>
@@ -1503,13 +1511,6 @@ export default function Mobile() {
                                 {reconTotals.needReturn.filter(o => isHandoverWarningAny(o)).length} đơn
                             </span>
                         </button>
-                        </>)}
-                        {canUnpackedReasons && (
-                            <section id="unpacked-reasons" className="scroll-mt-36">
-                                <MobileUnpackedReasons user={user} statusName={statusName} channelNames={CHANNEL_NAMES} />
-                            </section>
-                        )}
-                        {canReconcile && (<>
                         <div className="font-bold text-slate-900 text-base border-b border-slate-200 pb-2">
                             Cần bàn giao lại ({reconFilteredHandover.length}{reconOnlyWarning ? ` / ${reconTotals.needReturn.length}` : ''})
                         </div>
@@ -1525,7 +1526,13 @@ export default function Mobile() {
                                 Tải thêm ({reconFilteredHandover.length - reconVisible} đơn còn lại)
                             </button>
                         )}
-                        </>)}
+                            </div>
+                        )}
+                        {canUnpackedReasons && (
+                            <section id="unpacked-reasons" className={(!canReconcile || reconcileMode === 'reasons') ? '' : 'hidden'}>
+                                <MobileUnpackedReasons user={user} statusName={statusName} channelNames={CHANNEL_NAMES} />
+                            </section>
+                        )}
                     </div>
                 )}
 

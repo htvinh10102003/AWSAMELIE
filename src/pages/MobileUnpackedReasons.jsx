@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, Check, ClipboardList, RefreshCw, Search } from 'lucide-react';
+import { AlertTriangle, ChevronDown, ClipboardList, RefreshCw, Search } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import {
   UNPACKED_REASONS, matchesUnpackedSearch, reasonLabel, unpackedReasonBreakdown, vnDateKey,
@@ -13,7 +13,7 @@ const fmtTime = (iso) => {
 };
 
 export default function MobileUnpackedReasons({ user, statusName, channelNames }) {
-  const [state, setState] = useState({ dateKey: vnDateKey(), orders: [], reasons: [], reasonError: '' });
+  const [state, setState] = useState({ dateKey: vnDateKey(), orders: [], reasons: [], catalog: UNPACKED_REASONS, reasonError: '' });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [filter, setFilter] = useState('unfilled');
@@ -43,8 +43,8 @@ export default function MobileUnpackedReasons({ user, statusName, channelNames }
   }, [load]);
 
   const breakdown = useMemo(
-    () => unpackedReasonBreakdown(state.orders, state.reasons),
-    [state.orders, state.reasons],
+    () => unpackedReasonBreakdown(state.orders, state.reasons, state.catalog),
+    [state.orders, state.reasons, state.catalog],
   );
   const shown = useMemo(() => state.orders.filter((order) => {
     const filled = breakdown.byOrder.has(String(order.id)) || !!drafts[String(order.id)];
@@ -154,15 +154,25 @@ export default function MobileUnpackedReasons({ user, statusName, channelNames }
                 </div>
               )) : <div className="text-sm text-slate-500">Chưa có dữ liệu sản phẩm.</div>}
             </div>
-            <div className="flex flex-wrap gap-2">
-              {UNPACKED_REASONS.map((reason) => (
-                <button key={reason.code} disabled={saving[id]} onClick={() => save(order, reason.code)}
-                  className={`rounded-full px-3 py-2 text-xs font-bold border disabled:opacity-60 ${selected === reason.code ? 'bg-green-600 border-green-600 text-white' : 'bg-white border-slate-300 text-slate-700'}`}>
-                  {selected === reason.code && <Check size={13} className="inline mr-1" />}{reason.label}
-                </button>
-              ))}
-            </div>
-            {saving[id] && <div className="text-xs text-slate-500">Đang lưu {reasonLabel(selected)}...</div>}
+            <label className="flex items-center gap-2">
+              <span className="text-xs font-bold text-slate-500 shrink-0">Lý do</span>
+              <span className="relative flex-1 min-w-0">
+                <select
+                  aria-label={`Lý do trả về đơn ${order.id}`}
+                  value={selected}
+                  disabled={saving[id]}
+                  onChange={(e) => { if (e.target.value) save(order, e.target.value); }}
+                  className={`w-full appearance-none rounded-xl border px-3 py-2.5 pr-9 text-sm font-bold outline-none disabled:opacity-60 ${selected ? 'bg-green-50 border-green-300 text-green-800' : 'bg-white border-slate-300 text-slate-700'}`}
+                >
+                  <option value="">Chọn lý do</option>
+                  {(state.catalog || UNPACKED_REASONS).filter((reason) => reason.is_active !== false || reason.code === selected).map((reason) => (
+                    <option key={reason.code} value={reason.code}>{reason.label}</option>
+                  ))}
+                </select>
+                <ChevronDown size={16} className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-slate-500" />
+              </span>
+            </label>
+            {saving[id] && <div className="text-xs text-slate-500">Đang lưu {reasonLabel(selected, state.catalog)}...</div>}
             {saveErrors[id] && (
               <div className="rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs p-3 flex items-center justify-between gap-3">
                 <span>Chưa lưu được: {saveErrors[id]}</span>
@@ -170,7 +180,7 @@ export default function MobileUnpackedReasons({ user, statusName, channelNames }
               </div>
             )}
             {saved && !drafts[id] && (
-              <div className="text-xs text-slate-500">Đã điền: <strong>{reasonLabel(saved.reason_code)}</strong>
+              <div className="text-xs text-slate-500">Đã điền: <strong>{reasonLabel(saved.reason_code, state.catalog, saved.reason_label_snapshot)}</strong>
                 {saved.filled_by_name || saved.filled_by_email ? ` · ${saved.filled_by_name || saved.filled_by_email}` : ''}
                 {saved.updated_at ? ` · ${fmtTime(saved.updated_at)}` : ''}
               </div>

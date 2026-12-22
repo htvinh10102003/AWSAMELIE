@@ -168,7 +168,7 @@ export function extractProductCode(text: string): string {
   const t = normalizeReturnText(raw);
   // "590 tháng này có bao nhiêu đơn trả..." without the word mã.
   const bare = t.match(/^\s*(\d{2,8})\b/);
-  if (bare && /\b(tra hang|hoan tien|don hoan|ly do)\b/.test(t)) return bare[1];
+  if (bare && /\b(tra hang|hoan tien|don hoan|(?:ly|li) do)\b/.test(t)) return bare[1];
   return "";
 }
 
@@ -181,10 +181,10 @@ export function parseReturnQuestion(
   const t = normalizeReturnText(text);
   const ctx = normalizeReturnText(context);
   const returnTopic = /\b(tra hang|hoan tien|don hoan|hang hoan|yeu cau hoan|don tra|tra ve|return)\b/.test(t);
-  const contextReturn = /\b(tra hang|hoan tien|don hoan|ly do tra|bao cao tra)\b/.test(ctx);
+  const contextReturn = /\b(tra hang|hoan tien|don hoan|(?:ly|li) do tra|bao cao tra)\b/.test(ctx);
   const listAsk = /\b(liet ke|danh sach|gui danh sach|don nao|cac don nao|cho xem don|xem don)\b/.test(t);
-  const detailAsk = /\b(ly do cu the|nhan xet|khach noi|khach phan hoi|chi tiet|excel|xuat file|gui file)\b/.test(t);
-  const reasonAsk = /\b(ly do|van de|cac van de|nguyen nhan)\b/.test(t);
+  const detailAsk = /\b((?:ly|li) do cu the|nhan xet|khach noi|khach phan hoi|chi tiet|excel|xuat file|gui file)\b/.test(t);
+  const reasonAsk = /\b((?:ly|li) do|van de|cac van de|nguyen nhan)\b/.test(t);
   const countAsk = /\b(bao nhieu|so luong|may don|tong so|co may)\b/.test(t);
   const productCode = extractProductCode(text);
 

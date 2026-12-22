@@ -18,6 +18,7 @@ import { CHRISTMAS_MUSIC_KEY, CHRISTMAS_MUSIC_EVENT, CHRISTMAS_MUSIC_CREDIT } fr
 import PrintSettings from '../components/PrintSettings';
 import ReportSettings from '../components/ReportSettings';
 import ScheduledCommands from '../components/ScheduledCommands';
+import UnpackedReasonCatalogSettings from '../components/UnpackedReasonCatalogSettings';
 import ProfileAvatarSection from '../components/ProfileAvatarSection';
 import UserAvatar from '../components/UserAvatar';
 import AvatarUploader from '../components/AvatarUploader';
@@ -2034,6 +2035,9 @@ export default function Admin() {
               {driveStatus?.redirectUri && <p className="text-xs text-slate-500 mt-4 leading-relaxed">Callback cần khai trong Google Cloud: <span className="font-mono break-all">{driveStatus.redirectUri}</span></p>}
             </div>
           )}
+
+          {/* SECTION: DANH MỤC LÝ DO ĐƠN CHƯA ĐÓNG GÓI */}
+          <UnpackedReasonCatalogSettings canEdit={canEditConfig} userEmail={currentUserEmail} />
 
           {/* SECTION 2: GOOGLE SHEETS */}
           <div className="bg-white p-6 sm:p-8 rounded-2xl shadow-sm border border-slate-200/80">

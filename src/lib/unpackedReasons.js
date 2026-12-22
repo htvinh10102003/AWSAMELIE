@@ -15,24 +15,43 @@ export const isUnpackedReturnOrder = (order) => {
   const status = Number(order?.status);
   return !PACKED_OR_DONE_STATUS.includes(status) && !CANCELLED_STATUS.includes(status);
 };
-export const reasonLabel = (code) => UNPACKED_REASONS.find((r) => r.code === code)?.label || '';
-export function unpackedReasonBreakdown(orders = [], reasonRows = []) {
+export const DEFAULT_UNPACKED_REASONS = UNPACKED_REASONS;
+export const reasonLabel = (code, catalog = UNPACKED_REASONS, snapshot = '') =>
+  snapshot || (catalog || []).find((r) => r.code === code)?.label
+  || UNPACKED_REASONS.find((r) => r.code === code)?.label || code || '';
+export function unpackedReasonBreakdown(orders = [], reasonRows = [], catalog = UNPACKED_REASONS) {
   const currentIds = new Set((orders || []).map((o) => String(o.id)));
   const byOrder = new Map();
   for (const row of reasonRows || []) {
     const id = String(row?.order_id ?? '');
-    if (currentIds.has(id) && UNPACKED_REASON_CODES.includes(row?.reason_code)) byOrder.set(id, row);
+    if (currentIds.has(id) && row?.reason_code) byOrder.set(id, row);
   }
-  const counts = Object.fromEntries(UNPACKED_REASONS.map((r) => [r.code, 0]));
-  for (const row of byOrder.values()) counts[row.reason_code] += 1;
+  const catalogByCode = new Map((catalog || []).map((r) => [r.code, r]));
+  const groups = new Map();
+  for (const row of byOrder.values()) {
+    const label = reasonLabel(row.reason_code, catalog, row.reason_label_snapshot);
+    const key = `${row.reason_code}\u0000${label}`;
+    const current = groups.get(key) || {
+      code: row.reason_code,
+      label,
+      count: 0,
+      sortOrder: Number(catalogByCode.get(row.reason_code)?.sort_order ?? catalogByCode.get(row.reason_code)?.sortOrder ?? 9999),
+    };
+    current.count += 1;
+    groups.set(key, current);
+  }
+  const reasonCounts = [...groups.values()].sort((a, b) =>
+    a.sortOrder - b.sortOrder || a.label.localeCompare(b.label, 'vi'));
+  const counts = {};
+  for (const item of reasonCounts) counts[item.code] = (counts[item.code] || 0) + item.count;
   const filled = byOrder.size;
   const total = currentIds.size;
-  return { total, filled, unfilled: Math.max(0, total - filled), counts, byOrder };
+  return { total, filled, unfilled: Math.max(0, total - filled), counts, reasonCounts, byOrder };
 }
 export function formatUnpackedReasonLines(breakdown, indent = '  + ') {
-  const lines = UNPACKED_REASONS
-    .filter((r) => breakdown.counts[r.code] > 0)
-    .map((r) => `${indent}${r.label}: ${breakdown.counts[r.code]}`);
+  const lines = (breakdown.reasonCounts || [])
+    .filter((r) => r.count > 0)
+    .map((r) => `${indent}${r.label}: ${r.count}`);
   if (breakdown.unfilled > 0) lines.push(`${indent}Chưa điền lý do: ${breakdown.unfilled}`);
   return lines;
 }

@@ -47,6 +47,22 @@ test("explicit periods are respected, including longer than 30 days", () => {
 
 test("return intent separates count, general reasons, detail Excel and report list", () => {
   assert.equal(parseReturnQuestion("Mã 590 tháng này lý do trả hàng là gì?", "", NOW)?.kind, "reasons");
+  const q783 = parseReturnQuestion(
+    "mã 783 khách trả hàng về với các lí do như nào em, tổng hợp trong tháng 12 nhé",
+    "",
+    NOW,
+  );
+  assert.equal(q783?.kind, "reasons");
+  assert.equal(q783?.wantsReasons, true);
+  assert.equal(q783?.productCode, "783");
+  assert.deepEqual([q783?.period.from, q783?.period.to], ["2026-12-01", "2026-12-31"]);
+  for (const phrase of ["lý do", "lí do", "ly do", "li do"]) {
+    const q = parseReturnQuestion(`Mã 783 trả hàng ${phrase} như nào tháng 12?`, "", NOW);
+    assert.equal(q?.kind, "reasons", phrase);
+    assert.equal(q?.wantsReasons, true, phrase);
+  }
+  assert.equal(parseReturnQuestion("Mã 783 lí do cụ thể tháng 12", "", NOW)?.kind, "detail_excel");
+  assert.equal(parseReturnQuestion("Mã 783 li do cu the thang 12", "", NOW)?.kind, "detail_excel");
   assert.equal(parseReturnQuestion("Mã 590 tháng này gửi nhận xét của khách bằng Excel", "", NOW)?.kind, "detail_excel");
   assert.equal(parseReturnQuestion("liệt kê đơn", "Báo cáo trả hàng hoàn tiền hôm nay", NOW)?.kind, "report_list");
   assert.equal(parseReturnQuestion("liệt kê đơn", "", NOW), null);

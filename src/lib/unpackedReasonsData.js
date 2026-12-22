@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { supabase } from './supabase';
-import { isAfterVn1630, isUnpackedReturnOrder, unpackedReasonBreakdown, vnDateKey } from './unpackedReasons';
+import { UNPACKED_REASONS, isAfterVn1630, isUnpackedReturnOrder, unpackedReasonBreakdown, vnDateKey } from './unpackedReasons';
 
 const PAGE = 1000;
 async function fetchAllOrders(dateKey) {
@@ -32,15 +32,27 @@ export async function fetchUnpackedReasonState(dateKey = vnDateKey()) {
   }
   let reasons = [];
   let reasonError = '';
+  let catalog = UNPACKED_REASONS.map((r, i) => ({ ...r, sort_order: (i + 1) * 10, is_active: true }));
+  const catalogResult = await supabase.from('order_unpacked_reason_catalog')
+    .select('code,label,sort_order,is_active')
+    .order('sort_order', { ascending: true });
+  if (!catalogResult.error && catalogResult.data?.length) catalog = catalogResult.data;
   const { data, error } = await supabase.from('order_unpacked_reasons')
-    .select('operation_date,order_id,reason_code,filled_by_email,filled_by_name,updated_at')
+    .select('operation_date,order_id,reason_code,reason_label_snapshot,filled_by_email,filled_by_name,updated_at')
     .eq('operation_date', dateKey);
-  if (error) reasonError = error.message || 'Chưa đọc được lý do đã điền.';
-  else reasons = data || [];
+  if (error) {
+    // Migration catalog chưa chạy: cột snapshot chưa có, đọc bản cũ.
+    const fallback = await supabase.from('order_unpacked_reasons')
+      .select('operation_date,order_id,reason_code,filled_by_email,filled_by_name,updated_at')
+      .eq('operation_date', dateKey);
+    if (fallback.error) reasonError = fallback.error.message || 'Chưa đọc được lý do đã điền.';
+    else reasons = fallback.data || [];
+  } else reasons = data || [];
   return {
     dateKey,
     orders: orders.map((o) => ({ ...o, order_products: productsByOrder.get(String(o.id)) || [] })),
     reasons,
+    catalog,
     reasonError,
   };
 }
@@ -58,7 +70,7 @@ export function useUnpackedReasonReminder(enabled) {
       if (!after) { setUnfilled(0); return; }
       try {
         const state = await fetchUnpackedReasonState();
-        if (alive) setUnfilled(unpackedReasonBreakdown(state.orders, state.reasons).unfilled);
+        if (alive) setUnfilled(unpackedReasonBreakdown(state.orders, state.reasons, state.catalog).unfilled);
       } catch { if (alive) setUnfilled(0); }
     };
     tick();
