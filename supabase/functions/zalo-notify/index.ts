@@ -6,7 +6,7 @@ import { sanitizeAiSql } from "./sql-guard.ts";
 import { checkOrderStockConclusion, formatCheckOrderStock } from "./check-order.ts";
 import { addPendingAction, classifyPendingReply, describePendingAction, extractReplyContext, extractSentMessageId, formatPendingConfirmPrompt, removePendingAction, serializePendingActions, splitPendingActions } from "./pending-actions.ts";
 import { addDirective, applicableDirectives, appendFakeFootnote, hasFakeDirective, ownerModePrompt, parseOwnerModeCommand, sanitizeOwnerMode } from "./owner-mode.ts";
-import { fetchUnpackedReasonBreakdown, formatUnpackedReasonLines, isUnpackedReturnOrder } from "./unpacked-reasons.ts";
+import { appendUnpackedReason, fetchUnpackedReasonBreakdown, fetchUnpackedReasonLabels, formatUnpackedReasonLines, isUnpackedReturnOrder } from "./unpacked-reasons.ts";
 import { alertReasonBreakdown, buildReturnExcel, extractProductCode, formatVnDate, matchReturns, normalizeReturnText, parseReturnPeriod, parseReturnQuestion, periodText, reasonBreakdown, returnListLines, shouldSendExcel } from "./returns.ts";
 import { BBBG_SHIPPED_STATUSES, bbbgBreakdown, bbbgOrderLine, bbbgWindow, formatVnDateKey, markBbbgReported, sanitizeBbbgLedger, selectBbbgCandidates, shouldMarkBbbgReport } from "./bbbg-report.ts";
 
@@ -931,9 +931,10 @@ async function report(sb: any, type: string, chatOverride = "", asker = "") {
     const dates = await fetchAll(sb, "orders_printabledate", "order_id,printable_date", (q:any)=>q.lt("printable_date",cutoff));
     const ids = dates.map((d:any)=>String(d.order_id));
     const orders: any[] = [];
-    for (let i=0;i<ids.length;i+=200){ const {data,error}=await sb.from("orders").select("id,carrier_code,status,sale_channel,ecom_order_id").in("id",ids.slice(i,i+200)); if(error) throw error; orders.push(...(data||[])); }
+    for (let i=0;i<ids.length;i+=200){ const {data,error}=await sb.from("orders").select("id,carrier_code,status,sale_channel,ecom_order_id,printed_at").in("id",ids.slice(i,i+200)); if(error) throw error; orders.push(...(data||[])); }
     const stale = orders.filter((o:any)=>o.carrier_code && [54,55,56,57,42].includes(Number(o.status)));
-    const n = await sendList(token, chatId, `${asker}${asker ? "đ" : "Đ"}ơn có mã vận đơn, đủ hàng quá 1 ngày ${hhmm} ${today}`, stale.map((o:any)=>`- ${displayId(o)} | ${o.carrier_code}`));
+    const reasonLabels = await fetchUnpackedReasonLabels(sb, stale);
+    const n = await sendList(token, chatId, `${asker}${asker ? "đ" : "Đ"}ơn có mã vận đơn, đủ hàng quá 1 ngày ${hhmm} ${today}`, stale.map((o:any)=>appendUnpackedReason(`- ${displayId(o)} | ${o.carrier_code}`, o, reasonLabels)));
     return { type, count: stale.length, messages: n };
   }
   if (type === "tonthang") {
@@ -1996,9 +1997,10 @@ async function computeMetrics(sb:any, metrics:any[]){
       const cutoff=new Date(Date.now()-th*24*3600*1000).toISOString();
       const dates=await fetchAll(sb,"orders_printabledate","order_id,printable_date",(q:any)=>q.lt("printable_date",cutoff));
       const ids=dates.map((d:any)=>String(d.order_id)); const orders:any[]=[];
-      for(let i=0;i<ids.length;i+=200){ const {data,error}=await sb.from("orders").select("id,carrier_code,status,sale_channel,ecom_order_id").in("id",ids.slice(i,i+200)); if(error)throw error; orders.push(...(data||[])); }
+      for(let i=0;i<ids.length;i+=200){ const {data,error}=await sb.from("orders").select("id,carrier_code,status,sale_channel,ecom_order_id,printed_at").in("id",ids.slice(i,i+200)); if(error)throw error; orders.push(...(data||[])); }
       const stale=orders.filter((o:any)=>o.carrier_code&&[54,55,56,57,42].includes(Number(o.status)));
-      vars.so_du_hang_qua_han=String(stale.length); vars.danh_sach_du_hang=cap(stale.map((o:any)=>`- ${displayId(o)} | ${o.carrier_code}`)); if(stale.length)allEmpty=false;
+      const reasonLabels=await fetchUnpackedReasonLabels(sb,stale);
+      vars.so_du_hang_qua_han=String(stale.length); vars.danh_sach_du_hang=cap(stale.map((o:any)=>appendUnpackedReason(`- ${displayId(o)} | ${o.carrier_code}`,o,reasonLabels))); if(stale.length)allEmpty=false;
     }
     else if(m.key==="tonthang"){
       const cutoffMs=Date.now()-th*24*3600*1000;

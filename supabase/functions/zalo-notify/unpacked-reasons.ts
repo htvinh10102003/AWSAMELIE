@@ -46,6 +46,95 @@ export function formatUnpackedReasonLines(breakdown: any, indent = "  + ") {
   if (breakdown.unfilled > 0) lines.push(`${indent}Chưa điền lý do: ${breakdown.unfilled}`);
   return lines;
 }
+export function unpackedReasonLabel(row: any, catalog: any[] = [...UNPACKED_REASONS]) {
+  const snapshot = String(row?.reason_label_snapshot || "").trim();
+  if (snapshot) return snapshot;
+  return (catalog || []).find((r: any) => r.code === row?.reason_code)?.label
+    || UNPACKED_REASONS.find((r) => r.code === row?.reason_code)?.label
+    || String(row?.reason_code || "").trim();
+}
+export function printedDateKeyVn(order: any) {
+  const raw = String(order?.printed_at || "").trim();
+  if (!raw) return "";
+  if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) return raw;
+  const time = new Date(raw).getTime();
+  if (!Number.isFinite(time)) return "";
+  return new Date(time + 7 * 3600 * 1000).toISOString().slice(0, 10);
+}
+const reasonRowTime = (row: any) => {
+  const updated = new Date(row?.updated_at || "").getTime();
+  if (Number.isFinite(updated)) return updated;
+  const created = new Date(row?.created_at || "").getTime();
+  return Number.isFinite(created) ? created : 0;
+};
+export function chooseUnpackedReasonLabels(orders: any[] = [], reasonRows: any[] = [], catalog: any[] = [...UNPACKED_REASONS]) {
+  const rowsByOrder = new Map<string, any[]>();
+  for (const row of reasonRows || []) {
+    const id = String(row?.order_id ?? "");
+    if (!id || !row?.reason_code) continue;
+    const rows = rowsByOrder.get(id) || [];
+    rows.push(row);
+    rowsByOrder.set(id, rows);
+  }
+  const labels = new Map<string, string>();
+  for (const order of orders || []) {
+    const id = String(order?.id ?? "");
+    const rows = rowsByOrder.get(id) || [];
+    if (!id || !rows.length) continue;
+    const printedDate = printedDateKeyVn(order);
+    const preferred = printedDate
+      ? rows.filter((row) => String(row?.operation_date || "").slice(0, 10) === printedDate)
+      : [];
+    const candidates = preferred.length ? preferred : rows;
+    const chosen = [...candidates].sort((a, b) =>
+      String(b?.operation_date || "").slice(0, 10).localeCompare(String(a?.operation_date || "").slice(0, 10))
+      || reasonRowTime(b) - reasonRowTime(a))[0];
+    const label = unpackedReasonLabel(chosen, catalog);
+    if (label) labels.set(id, label);
+  }
+  return labels;
+}
+export function appendUnpackedReason(line: string, order: any, labels: Map<string, string>) {
+  const label = labels?.get(String(order?.id ?? ""));
+  return label ? `${line} | Lý do: ${label}` : line;
+}
+export async function fetchUnpackedReasonLabels(sb: any, orders: any[] = []) {
+  const ids = [...new Set((orders || []).map((o) => String(o?.id ?? "")).filter(Boolean))];
+  if (!ids.length) return new Map<string, string>();
+  let rows: any[] = [];
+  try {
+    for (let i = 0; i < ids.length; i += 200) {
+      const chunk = ids.slice(i, i + 200);
+      for (let from = 0; ; from += 1000) {
+        let result = await sb.from("order_unpacked_reasons")
+          .select("operation_date,order_id,reason_code,reason_label_snapshot,created_at,updated_at")
+          .in("order_id", chunk)
+          .range(from, from + 999);
+        if (result.error) {
+          // Catalog migration chưa chạy thì cột snapshot chưa có: đọc bản cũ.
+          result = await sb.from("order_unpacked_reasons")
+            .select("operation_date,order_id,reason_code,created_at,updated_at")
+            .in("order_id", chunk)
+            .range(from, from + 999);
+        }
+        if (result.error) throw result.error;
+        const page = result.data || [];
+        rows.push(...page);
+        if (page.length < 1000) break;
+      }
+    }
+  } catch {
+    return new Map<string, string>();
+  }
+  let catalog: any[] = [...UNPACKED_REASONS];
+  try {
+    const { data, error } = await sb.from("order_unpacked_reason_catalog")
+      .select("code,label,sort_order,is_active")
+      .order("sort_order", { ascending: true });
+    if (!error && data?.length) catalog = data;
+  } catch { /* dùng catalog mặc định */ }
+  return chooseUnpackedReasonLabels(orders, rows, catalog);
+}
 export async function fetchUnpackedReasonBreakdown(sb: any, orders: any[], dateKey: string) {
   const current = (orders || []).filter(isUnpackedReturnOrder);
   let rows: any[] = [];
