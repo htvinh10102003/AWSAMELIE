@@ -63,6 +63,28 @@ export const isAfterVn1630 = (date = new Date()) => {
   const vn = new Date(date.getTime() + 7 * 3600 * 1000);
   return vn.getUTCHours() > 16 || (vn.getUTCHours() === 16 && vn.getUTCMinutes() >= 30);
 };
+// Mobile gửi từng lô tuần tự; Edge sync-orders-by-ids tự chạy 8 đơn
+// song song trong mỗi lô. Lô 40 đủ nhỏ để tiến độ cập nhật đều trên điện thoại.
+export const UNPACKED_WEBHOOK_BATCH_SIZE = 40;
+
+export function chunkUnpackedOrderIds(orderIds = [], batchSize = UNPACKED_WEBHOOK_BATCH_SIZE) {
+  const size = Math.max(1, Math.floor(Number(batchSize) || UNPACKED_WEBHOOK_BATCH_SIZE));
+  const uniqueIds = [...new Set((orderIds || []).map((id) => String(id ?? '').trim()).filter(Boolean))];
+  const batches = [];
+  for (let i = 0; i < uniqueIds.length; i += size) batches.push(uniqueIds.slice(i, i + size));
+  return batches;
+}
+
+export function formatUnpackedWebhookSyncMessage({ total = 0, updated = 0, remaining = 0, errors = 0, notFound = 0 } = {}) {
+  const parts = [
+    `Đã cập nhật webhook ${updated}/${total} đơn`,
+    `còn ${remaining} đơn chưa đóng gói`,
+  ];
+  if (notFound > 0) parts.push(`${notFound} đơn Nhanh không tìm thấy`);
+  if (errors > 0) parts.push(`${errors} đơn lỗi`);
+  return `${parts.join(' · ')}.`;
+}
+
 export function matchesUnpackedSearch(order, query) {
   const q = String(query || '').trim().toLowerCase();
   if (!q) return true;

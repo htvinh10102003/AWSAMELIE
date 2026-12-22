@@ -2,15 +2,25 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, ChevronDown, ClipboardList, RefreshCw, Search } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import {
-  UNPACKED_REASONS, matchesUnpackedSearch, reasonLabel, unpackedReasonBreakdown, vnDateKey,
+  UNPACKED_REASONS, chunkUnpackedOrderIds, formatUnpackedWebhookSyncMessage,
+  matchesUnpackedSearch, reasonLabel, unpackedReasonBreakdown, vnDateKey,
 } from '../lib/unpackedReasons';
 import { fetchUnpackedReasonState } from '../lib/unpackedReasonsData';
+import { hasPermission } from '../lib/permissions';
 
 const fmtTime = (iso) => {
   if (!iso) return '';
   const d = new Date(new Date(iso).getTime() + 7 * 3600 * 1000);
   return `${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')}`;
 };
+
+async function invokeErrorMessage(error, fallback) {
+  try {
+    const body = await error?.context?.clone?.().json();
+    if (body?.error) return body.error;
+  } catch { /* dùng message mặc định bên dưới */ }
+  return error?.message || fallback;
+}
 
 export default function MobileUnpackedReasons({ user, statusName, channelNames }) {
   const [state, setState] = useState({ dateKey: vnDateKey(), orders: [], reasons: [], catalog: UNPACKED_REASONS, reasonError: '' });
@@ -22,17 +32,23 @@ export default function MobileUnpackedReasons({ user, statusName, channelNames }
   const [drafts, setDrafts] = useState({});
   const [saving, setSaving] = useState({});
   const [saveErrors, setSaveErrors] = useState({});
+  const [syncingWebhook, setSyncingWebhook] = useState(false);
+  const [webhookProgress, setWebhookProgress] = useState(null);
+  const [webhookMessage, setWebhookMessage] = useState('');
+  const [webhookError, setWebhookError] = useState('');
   const loadingRef = useRef(false);
+  const syncingWebhookRef = useRef(false);
+  const canSyncWebhook = hasPermission(user, 'sync.trigger');
 
   const load = useCallback(async (quiet = false) => {
-    if (loadingRef.current) return;
+    if (loadingRef.current || syncingWebhookRef.current) return;
     loadingRef.current = true;
     if (!quiet) setLoading(true);
     try {
       const next = await fetchUnpackedReasonState();
-      setState(next); setError('');
+      if (!syncingWebhookRef.current) { setState(next); setError(''); }
     } catch (err) {
-      if (!quiet) setError(err.message || 'Không tải được danh sách đơn chưa đóng gói.');
+      if (!quiet && !syncingWebhookRef.current) setError(err.message || 'Không tải được danh sách đơn chưa đóng gói.');
     } finally { loadingRef.current = false; if (!quiet) setLoading(false); }
   }, []);
 
@@ -52,6 +68,89 @@ export default function MobileUnpackedReasons({ user, statusName, channelNames }
     if (filter === 'filled' && !filled) return false;
     return matchesUnpackedSearch(order, query);
   }), [state.orders, breakdown, drafts, filter, query]);
+
+  const updateWebhook = async () => {
+    if (!canSyncWebhook || syncingWebhookRef.current) return;
+    syncingWebhookRef.current = true;
+    setSyncingWebhook(true);
+    setWebhookMessage('');
+    setWebhookError('');
+    setWebhookProgress({ done: 0, total: 0, batch: 0, batches: 0 });
+
+    let updated = 0;
+    let notFound = 0;
+    let errors = 0;
+    const errorDetails = [];
+
+    try {
+      // Lấy lại tập hiện tại ngay khi bấm, không dùng danh sách có thể đã cũ
+      // trên màn hình. fetchUnpackedReasonState đã lọc đúng đơn in hôm nay,
+      // trạng thái chưa qua đóng gói và loại đơn hủy.
+      const before = await fetchUnpackedReasonState();
+      setState(before);
+      setError('');
+      const orderIds = before.orders.map((order) => String(order.id));
+      const batches = chunkUnpackedOrderIds(orderIds);
+      const total = batches.reduce((sum, batch) => sum + batch.length, 0);
+
+      if (total === 0) {
+        setWebhookProgress({ done: 0, total: 0, batch: 0, batches: 0 });
+        setWebhookMessage('Hiện không có đơn chưa đóng gói để cập nhật webhook.');
+        return;
+      }
+
+      let done = 0;
+      setWebhookProgress({ done, total, batch: 0, batches: batches.length });
+      // Gửi các lô tuần tự để tổng số luồng không vượt 8 luồng trong Edge.
+      for (let index = 0; index < batches.length; index += 1) {
+        const batch = batches[index];
+        setWebhookProgress({ done, total, batch: index + 1, batches: batches.length });
+        try {
+          const { data, error: syncError } = await supabase.functions.invoke('sync-orders-by-ids', {
+            body: { orderIds: batch },
+          });
+          if (syncError) throw new Error(await invokeErrorMessage(syncError, 'Không gọi được cập nhật webhook.'));
+          if (!data || data.success === false) throw new Error(data?.error || 'Cập nhật webhook trả về lỗi không rõ.');
+
+          updated += Number(data.updated) || 0;
+          notFound += Array.isArray(data.notFound) ? data.notFound.length : 0;
+          const batchErrors = Array.isArray(data.errors) ? data.errors : [];
+          errors += batchErrors.length;
+          batchErrors.slice(0, 3).forEach((item) => {
+            errorDetails.push(`${item.orderId || 'Đơn'}: ${item.message || 'lỗi không rõ'}`);
+          });
+        } catch (err) {
+          errors += batch.length;
+          errorDetails.push(err.message || 'Không cập nhật được một lô đơn.');
+        } finally {
+          done += batch.length;
+          setWebhookProgress({ done, total, batch: index + 1, batches: batches.length });
+        }
+      }
+
+      let remaining = null;
+      try {
+        const after = await fetchUnpackedReasonState();
+        setState(after);
+        setError('');
+        remaining = after.orders.length;
+      } catch (err) {
+        errorDetails.push(`Đã gửi cập nhật nhưng chưa tải lại được danh sách: ${err.message || 'lỗi không rõ'}`);
+      }
+
+      if (remaining === null) {
+        setWebhookMessage(`Đã cập nhật webhook ${updated}/${total} đơn.`);
+      } else {
+        setWebhookMessage(formatUnpackedWebhookSyncMessage({ total, updated, remaining, errors, notFound }));
+      }
+      if (errorDetails.length) setWebhookError(errorDetails.slice(0, 3).join(' · '));
+    } catch (err) {
+      setWebhookError(err.message || 'Không cập nhật được webhook cho đơn chưa đóng gói.');
+    } finally {
+      syncingWebhookRef.current = false;
+      setSyncingWebhook(false);
+    }
+  };
 
   const save = async (order, reasonCode) => {
     const id = String(order.id);
@@ -89,7 +188,7 @@ export default function MobileUnpackedReasons({ user, statusName, channelNames }
             <div className="font-bold text-slate-900 flex items-center gap-2"><ClipboardList size={18} /> Lý do trả về</div>
             <div className="text-xs text-slate-500 mt-1">Đơn in hôm nay chưa đóng gói, kho cần trả về.</div>
           </div>
-          <button onClick={() => load()} disabled={loading} className="p-2 rounded-lg bg-slate-100 text-slate-700 disabled:opacity-50" aria-label="Làm mới">
+          <button onClick={() => load()} disabled={loading || syncingWebhook} className="p-2 rounded-lg bg-slate-100 text-slate-700 disabled:opacity-50" aria-label="Làm mới">
             <RefreshCw size={17} className={loading ? 'animate-spin' : ''} />
           </button>
         </div>
@@ -100,6 +199,40 @@ export default function MobileUnpackedReasons({ user, statusName, channelNames }
         <div className="mt-2 h-2 rounded-full bg-slate-100 overflow-hidden">
           <div className="h-full bg-green-500 transition-all" style={{ width: `${breakdown.total ? (breakdown.filled / breakdown.total) * 100 : 100}%` }} />
         </div>
+        {canSyncWebhook && (
+          <div className="mt-3 space-y-2">
+            <button
+              type="button"
+              onClick={updateWebhook}
+              disabled={loading || syncingWebhook}
+              className="w-full rounded-xl bg-emerald-600 px-4 py-3 text-sm font-bold text-white shadow-sm disabled:opacity-60 flex items-center justify-center gap-2"
+            >
+              <RefreshCw size={16} className={syncingWebhook ? 'animate-spin' : ''} />
+              {syncingWebhook
+                ? `Đang cập nhật webhook ${webhookProgress?.done || 0}/${webhookProgress?.total || 0} đơn${webhookProgress?.batches ? ` · lô ${webhookProgress.batch}/${webhookProgress.batches}` : ''}`
+                : `Cập nhật webhook${breakdown.total ? ` (${breakdown.total} đơn)` : ''}`}
+            </button>
+            {syncingWebhook && webhookProgress?.total > 0 && (
+              <div className="h-2 rounded-full bg-slate-100 overflow-hidden" aria-label="Tiến độ cập nhật webhook">
+                <div
+                  className="h-full bg-emerald-500 transition-all"
+                  style={{ width: `${Math.min(100, (webhookProgress.done / webhookProgress.total) * 100)}%` }}
+                />
+              </div>
+            )}
+            {webhookMessage && (
+              <div className={`rounded-xl border text-xs p-3 ${webhookError ? 'bg-amber-50 border-amber-200 text-amber-800' : 'bg-green-50 border-green-200 text-green-800'}`}>
+                {webhookMessage}
+              </div>
+            )}
+            {webhookError && (
+              <div className="rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs p-3 flex gap-2">
+                <AlertTriangle size={15} className="shrink-0" />
+                <span>{webhookError}</span>
+              </div>
+            )}
+          </div>
+        )}
         {(error || state.reasonError) && (
           <div className="mt-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-xs p-3 flex gap-2">
             <AlertTriangle size={15} className="shrink-0" />
