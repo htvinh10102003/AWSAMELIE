@@ -1191,19 +1191,19 @@ export default function Mobile() {
             {christmasEnabled ? (<><ChristmasSnow /><ChristmasCountdown /><ChristmasMusic /></>) : tetEnabled && (<><TetPetals /><TetCountdown tetDate={tetConfig.date} tetCanChi={tetConfig.canChi} /></>)}
             <div className="sticky top-0 z-40">
                 <header
-                    className="bg-slate-900 text-white px-4 pb-3 flex items-center justify-between"
+                    className="bg-slate-900 text-white px-3 pb-2 flex items-center justify-between"
                     style={{ paddingTop: 'calc(8px + env(safe-area-inset-top))', ...(christmasEnabled ? { backgroundImage: 'linear-gradient(rgba(11,61,46,0.92), rgba(11,61,46,0.95))' } : tetEnabled ? { backgroundImage: `linear-gradient(rgba(82,13,23,0.82), rgba(82,13,23,0.88)), url(${TET_IMG_LANTERN})` } : {})}}
                 >
                     <div className="relative flex items-center gap-2">
-                        <img src="/wms-logo.png" alt="WMS by Vinhstudio" className="w-10 h-10 rounded-xl object-cover" />
+                        <img src="/wms-logo.png" alt="WMS by Vinhstudio" className="w-9 h-9 rounded-lg object-cover" />
                         <div>
-                        <div className="font-extrabold text-lg leading-tight tracking-wide">WMS</div>
+                        <div className="font-extrabold text-base leading-tight tracking-wide">WMS</div>
                         {christmasEnabled && (<ChristmasHat className="absolute -top-3 -left-2 w-7 h-5 -rotate-12 pointer-events-none" />)}
                         <div className="text-[10px] text-slate-400 leading-tight">Developed by Vinh Studio</div>
                         </div>
                     </div>
                     {activeTab !== 'packing' && activeTab !== 'complaint' && (
-                    <button onClick={activeTab === 'reconcile' ? () => { fetchRecon(); } : fetchAllocation} disabled={loading || reconLoading} className="p-3 rounded-lg bg-white/10 hover:bg-white/20 disabled:opacity-50" aria-label="Làm mới">
+                    <button onClick={activeTab === 'reconcile' ? () => { fetchRecon(); } : fetchAllocation} disabled={loading || reconLoading} className="p-2 rounded-lg bg-white/10 hover:bg-white/20 disabled:opacity-50" aria-label="Làm mới">
                         <RefreshCw size={18} className={(loading || reconLoading) ? 'animate-spin' : ''} />
                     </button>
                     )}
@@ -1217,8 +1217,8 @@ export default function Mobile() {
                     </div>
                 )}
                 {unpackedReminder.active && unpackedReminder.unfilled > 0 && (
-                    <button onClick={openUnpackedReasons} className="w-full bg-red-600 text-white px-4 py-3 text-left text-sm font-bold flex items-center gap-2">
-                        <AlertTriangle size={17} /> Còn {unpackedReminder.unfilled} đơn chưa điền lý do trả về. Bấm để điền.
+                    <button onClick={openUnpackedReasons} className="w-full bg-red-600 text-white px-3 py-2 text-left text-xs leading-tight font-bold flex items-center gap-1.5">
+                        <AlertTriangle size={15} className="shrink-0" /> Còn {unpackedReminder.unfilled} đơn chưa điền lý do trả về. Bấm để điền.
                     </button>
                 )}
                 {christmasEnabled ? (<div className="px-3 pt-3"><ChristmasBanner /></div>) : tetEnabled && (<div className="px-3 pt-3"><TetBanner tetYearLabel={tetConfig.yearLabel} tetCanChi={tetConfig.canChi} /></div>)}
@@ -1362,7 +1362,7 @@ export default function Mobile() {
                 )}
             </div>
 
-            <main className="px-3 py-3 space-y-3">
+            <main className="px-3 py-2 space-y-3">
                 {/* Giữ mounted khi chuyển tab để không mất tiến độ đóng gói dở */}
                 {canPack && (
                     <div className={activeTab === 'packing' ? '' : 'hidden'}>
@@ -1481,15 +1481,15 @@ export default function Mobile() {
                 )}
 
                 {activeTab === 'reconcile' && (
-                    <div className="space-y-3">
-                        <div className="flex items-baseline justify-between border-b border-slate-200 pb-2">
-                            <div className="font-bold text-slate-900 text-base">Đối soát hôm nay</div>
-                            <div className="text-xs font-bold text-slate-500">{todayVnLabel}</div>
+                    <div className="space-y-2">
+                        <div className="flex items-baseline justify-between border-b border-slate-200 pb-1.5">
+                            <div className="font-bold text-slate-900 text-sm leading-5">Đối soát hôm nay</div>
+                            <div className="text-[11px] font-bold text-slate-500">{todayVnLabel}</div>
                         </div>
                         {canReconcile && canUnpackedReasons && (
-                            <div className="grid grid-cols-2 gap-2 bg-slate-100 border border-slate-200 rounded-2xl p-1.5">
-                                <button type="button" onClick={() => setReconcileMode('reconcile')} className={`py-3 rounded-xl text-sm font-bold ${reconcileMode === 'reconcile' ? 'bg-emerald-600 text-white shadow-sm' : 'text-slate-500 hover:bg-white'}`}>Đối soát</button>
-                                <button type="button" onClick={() => setReconcileMode('reasons')} className={`py-3 rounded-xl text-sm font-bold ${reconcileMode === 'reasons' ? 'bg-emerald-600 text-white shadow-sm' : 'text-slate-500 hover:bg-white'}`}>Lý do trả về{unpackedReminder.unfilled > 0 ? ` (${unpackedReminder.unfilled})` : ''}</button>
+                            <div className="grid grid-cols-2 gap-1.5 bg-slate-100 border border-slate-200 rounded-xl p-1">
+                                <button type="button" onClick={() => setReconcileMode('reconcile')} className={`h-10 rounded-lg text-[13px] font-bold ${reconcileMode === 'reconcile' ? 'bg-emerald-600 text-white shadow-sm' : 'text-slate-500 hover:bg-white'}`}>Đối soát</button>
+                                <button type="button" onClick={() => setReconcileMode('reasons')} className={`h-10 rounded-lg text-[13px] font-bold ${reconcileMode === 'reasons' ? 'bg-emerald-600 text-white shadow-sm' : 'text-slate-500 hover:bg-white'}`}>Lý do trả về{unpackedReminder.unfilled > 0 ? ` (${unpackedReminder.unfilled})` : ''}</button>
                             </div>
                         )}
                         {canReconcile && (

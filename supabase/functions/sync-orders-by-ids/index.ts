@@ -413,25 +413,44 @@ export async function requirePermission(
 // === END SHARED AUTH ===
 
 // sync-orders-by-ids — Cập nhật lại đơn theo đúng mã đơn (kéo lại từ Nhanh).
-// Dùng cho mục "Đơn gốc đang hoàn (71/74)" trên trang Trả hàng hoàn tiền:
-// những đơn này có thể miss webhook nên trạng thái trong DB bị cũ, mà nút
-// "Đồng bộ đơn hàng" ở Admin chỉ kéo lại tối đa 30 ngày theo ngày cập nhật
-// nên không với tới đơn cũ (vd từ tháng 8). Hàm này kéo lại theo từng mã
-// đơn, không phụ thuộc ngày.
-// - Input: { orderIds: string[] } (tối đa 500 mã/lần).
-// - Mỗi mã gọi Nhanh order/list với filters { id }, paginator size 1
-//   (mẫu đã có trong process-return). Chạy song song tối đa 8 đơn/lần
-//   (Promise.all theo lô) cho nhanh thay vì chạy tuần tự.
-// - Ghi đè vào orders + order_products theo đúng cách sync-nhanh đang làm
-//   (kể cả giữ ngày đi cũ khi Nhanh không trả ngày — sửa 02/11/2026).
-//   Không động vào order_carrier_checks (trạng thái hãng/nhận là luồng khác).
-// - Trả về tóm tắt: total, updated, noLonger7174 (đã đổi khỏi 71/74),
-//   notFound (Nhanh không tìm thấy), errors.
-// - Batch 2 (2026-12-07): doi JWT + quyen sync.trigger (xem gate trong
-//   serve). Token Nhanh đọc trong system_configs ở phía server, không
-//   lộ ra trình duyệt.
+// Dùng cho mục "Đơn gốc đang hoàn (71/74)" trên trang Trả hàng hoàn tiền,
+// nút cập nhật webhook ở mobile (MobileUnpackedReasons), bot Telegram
+// (/mavandon) và CreateOrderPopup: những đơn này có thể miss webhook nên
+// trạng thái trong DB bị cũ, mà nút "Đồng bộ đơn hàng" ở Admin chỉ kéo
+// lại tối đa 30 ngày theo ngày cập nhật nên không với tới đơn cũ. Hàm này
+// kéo lại theo từng mã đơn, không phụ thuộc ngày.
+// - Input: { orderIds: (string|number)[] } (tối đa 500 mã duy nhất/lần).
+// - Mỗi mã gọi Nhanh order/list với filters { id: <số> } (dạng số như
+//   process-return / nhanh-order-actions; dạng chuỗi từng khiến Nhanh
+//   bỏ qua filter và trả đơn khác), paginator size 1.
+// - Chỉ ghi khi info.id khớp đúng mã yêu cầu. Nhanh trả đơn khác ->
+//   lỗi mismatch từng đơn, tuyệt đối không ghi nhầm. Mã không hợp lệ
+//   (không phải số nguyên dương an toàn) cũng chỉ lỗi từng đơn.
+// - Payload khử trùng theo mã đơn trước khi ghi; ghi từng đơn (tối đa
+//   8 luồng fetch/ghi) nên 1 đơn lỗi không kéo cả lô (trước đây upsert
+//   cả lô, payload trùng id làm Postgres báo "ON CONFLICT DO UPDATE
+//   command cannot affect row a second time" và mất trắng cả lô).
+// - Ghi xong đọc lại orders kiểm chứng id/status/updated_at khớp
+//   payload mới đếm updated; lệch -> errors, không đếm.
+// - order_products khử trùng theo (order_id, product_id), thay theo
+//   từng đơn sau khi đơn đã kiểm chứng; lỗi sản phẩm báo warnings +
+//   errors nhưng không làm mất cập nhật orders.
+// - Response tương thích caller cũ: success, total, updated,
+//   noLonger7174, notFound, errors; thêm warnings, aliases, results
+//   (chi tiết từng mã yêu cầu -> mã chuẩn -> kết quả).
+// - Gate: JWT + quyền sync.trigger, hoặc mã bí mật in chung
+//   PRINT_REQUEST_SECRET cho bot Telegram. Deploy với verify-jwt=true
+//   (anon key của bot là JWT nên vẫn qua cổng Supabase, secret kiểm ở
+//   handler). Token Nhanh đọc trong system_configs phía server.
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
+import {
+  MAX_CONCURRENCY,
+  normalizeRequestedIds,
+  normalizeStatus,
+  planProductReplacement,
+  processSyncOrders,
+} from './logic.ts';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -441,7 +460,7 @@ const corsHeaders = {
 
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL') ?? '';
 const SUPABASE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '';
-const CONCURRENCY = 8;
+const CONCURRENCY = MAX_CONCURRENCY;
 const MAX_IDS = 500;
 
 // Gate 401/403 tra ve kem CORS headers de frontend doc duoc loi.
@@ -474,56 +493,76 @@ function safeDate(value: any) {
   return isNaN(d.getTime()) ? null : d.toISOString();
 }
 
-// Gọi Nhanh order/list lấy 1 đơn theo ID, thử lại tối đa 3 lần khi lỗi mạng.
-async function fetchOrderById(appId: string, businessId: string, accessToken: string, orderId: string) {
-  let res: Response | null = null;
-  let fetchError: any = null;
+// Gọi Nhanh order/list lấy đơn theo ID dạng SỐ, thử lại tối đa 3 lần khi
+// lỗi mạng / HTTP 429 / 5xx. Trả nguyên mảng data để logic kiểm tra
+// info.id khớp mã yêu cầu trước khi ghi (không lấy mù data[0]).
+async function fetchOrderData(appId: string, businessId: string, accessToken: string, numericId: number) {
+  const url = `https://pos.open.nhanh.vn/v3.0/order/list?appId=${encodeURIComponent(appId)}&businessId=${encodeURIComponent(businessId ?? '')}`;
+  let lastError: any = null;
   for (let attempt = 1; attempt <= 3; attempt++) {
+    let res: Response;
     try {
-      res = await fetch(
-        `https://pos.open.nhanh.vn/v3.0/order/list?appId=${appId}&businessId=${businessId}`,
-        {
-          method: 'POST',
-          headers: {
-            'Authorization': accessToken,
-            'Content-Type': 'application/json'
-          },
-          body: JSON.stringify({
-            filters: { id: orderId },
-            paginator: { size: 1 }
-          })
-        }
-      );
-      fetchError = null;
-      break;
+      res = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'Authorization': accessToken,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({
+          filters: { id: numericId },
+          paginator: { size: 1 }
+        })
+      });
     } catch (e: any) {
-      fetchError = e;
+      lastError = e;
       if (attempt < 3) await new Promise(r => setTimeout(r, 1000 * attempt));
+      continue;
     }
+    const text = await res.text();
+    let result: any = null;
+    try {
+      result = text ? JSON.parse(text) : null;
+    } catch {
+      result = null;
+    }
+    if (!res.ok) {
+      const rawMsg = result?.messages;
+      const errMsg = (Array.isArray(rawMsg) ? rawMsg.join(', ') : rawMsg)
+        || result?.message || result?.error || text.slice(0, 200) || res.statusText;
+      lastError = new Error(`Nhanh.vn trả HTTP ${res.status}: ${errMsg}`);
+      if ((res.status === 429 || res.status >= 500) && attempt < 3) {
+        await new Promise(r => setTimeout(r, 1000 * attempt));
+        continue;
+      }
+      throw lastError;
+    }
+    if (!result || typeof result !== 'object') {
+      throw new Error('Nhanh.vn trả dữ liệu không phải JSON hợp lệ.');
+    }
+    if (result.code !== 1) {
+      const rawMsg = result.messages;
+      const errMsg = (Array.isArray(rawMsg) ? rawMsg.join(', ') : rawMsg)
+        || result.message || result.errorCode || result.error || 'Lỗi không xác định từ Nhanh.vn';
+      throw new Error(`Nhanh.vn báo lỗi: ${errMsg} (code: ${result.code}${result.errorCode ? ', ' + result.errorCode : ''})`);
+    }
+    if (!Array.isArray(result.data)) {
+      throw new Error('Nhanh.vn trả data không phải mảng đơn hàng.');
+    }
+    return result.data;
   }
-  if (!res) throw fetchError || new Error('Không gọi được API Nhanh');
-  const result = await res.json();
-  if (result.code !== 1) {
-    const rawMsg = result.messages;
-    const errMsg = (Array.isArray(rawMsg) ? rawMsg.join(', ') : rawMsg)
-      || result.message || result.errorCode || result.error || 'Lỗi không xác định từ Nhanh.vn';
-    throw new Error(`Nhanh.vn báo lỗi: ${errMsg} (code: ${result.code}${result.errorCode ? ', ' + result.errorCode : ''})`);
-  }
-  const data = Array.isArray(result.data) ? result.data : [];
-  return data.length > 0 ? data[0] : null;
+  throw lastError || new Error('Không gọi được API Nhanh');
 }
 
-// Dựng payload upsert cho 1 đơn Nhanh — cùng khuôn với sync-nhanh.
-function buildOrderPayload(order: any) {
+// Dựng payload upsert cho 1 đơn Nhanh đã khớp mã — cùng khuôn với
+// sync-nhanh. orderId luôn là mã chuẩn (canonical) của mã yêu cầu.
+function buildOrderPayload(order: any, canonicalId: string) {
   const info = order.info || {};
   const carrier = order.carrier || {};
   const channel = order.channel || {};
-  if (!info.id) return null;
-  const orderId = String(info.id);
   const carrierDate = safeDate(carrier.sendCarrier?.date);
   const payload: any = {
-    id: orderId,
-    status: info.status || null,
+    id: canonicalId,
+    status: normalizeStatus(info.status),
     created_at: safeDate(info.createdAt) || new Date().toISOString(),
     carrier_code: carrier.carrierCode || '',
     carrier_name: carrier.carrierName || '',
@@ -544,12 +583,14 @@ function buildOrderPayload(order: any) {
     tracking_url: info.trackingUrl || '',
     traffic_source: channel.trafficSource?.name || channel.trafficSource || ''
   };
+  const productsKnown = Array.isArray(order.products);
   const products: any[] = [];
-  if (Array.isArray(order.products)) {
+  if (productsKnown) {
     order.products.forEach((prod: any) => {
+      const productId = prod.id == null || String(prod.id).trim() === '' ? null : String(prod.id).trim();
       products.push({
-        order_id: orderId,
-        product_id: prod.id != null ? String(prod.id) : null,
+        order_id: canonicalId,
+        product_id: productId,
         product_code: String(prod.code || prod.productCode || ''),
         product_name: prod.name || prod.productName || '',
         quantity: Number(prod.quantity || 0),
@@ -557,7 +598,7 @@ function buildOrderPayload(order: any) {
       });
     });
   }
-  return { orderId, payload, products };
+  return { orderId: canonicalId, payload, products, productsKnown };
 }
 
 serve(async (req) => {
@@ -567,19 +608,6 @@ serve(async (req) => {
 
   try {
     const body = await req.json().catch(() => ({}));
-    const rawIds = Array.isArray(body.orderIds) ? body.orderIds : [];
-    // Khử trùng + bỏ mã rỗng, giữ thứ tự.
-    const uniqueIds: string[] = [];
-    const seen = new Set<string>();
-    for (const v of rawIds) {
-      const id = String(v ?? '').trim();
-      if (!id || seen.has(id)) continue;
-      seen.add(id);
-      uniqueIds.push(id);
-    }
-    if (uniqueIds.length === 0) throw new Error('Thiếu orderIds (mảng mã đơn Nhanh).');
-    if (uniqueIds.length > MAX_IDS) throw new Error(`Tối đa ${MAX_IDS} mã đơn/lần, đã gửi ${uniqueIds.length}.`);
-
     const supabase = createClient(SUPABASE_URL, SUPABASE_KEY);
 
     // Batch 2 (2026-12-07): chi tai khoan co quyen sync.trigger moi duoc
@@ -589,12 +617,21 @@ serve(async (req) => {
     // khong co JWT user — chap nhan ma bi mat in chung
     // PRINT_REQUEST_SECRET (body.secret hoac header Bearer) nhu 1
     // credential thay the, giong 4 action in trong nhanh-order-actions.
+    // Deploy verify-jwt=true: Bearer phai la JWT hop le o cong Supabase
+    // (user JWT hoac anon key cua bot), secret kiem tiep o day.
     const headerSecret = (req.headers.get('Authorization') ?? '').replace('Bearer ', '');
     const bodySecret = typeof body?.secret === 'string' ? body.secret : '';
     const printSecret = Deno.env.get('PRINT_REQUEST_SECRET') || '';
     const isBotCall = isPrintSecret(headerSecret, bodySecret, printSecret);
     const gate = isBotCall ? null : await requirePermission(req, supabase, 'sync.trigger');
     if (gate instanceof Response) return withCors(gate);
+
+    // Chuẩn hóa mã yêu cầu: gộp alias cùng mã chuẩn ("00123"/123/"123"),
+    // mã không hợp lệ giữ thành lỗi từng đơn thay vì hỏng cả lô.
+    const rawIds = Array.isArray(body.orderIds) ? body.orderIds : [];
+    const entries = normalizeRequestedIds(rawIds);
+    if (entries.length === 0) throw new Error('Thiếu orderIds (mảng mã đơn Nhanh).');
+    if (entries.length > MAX_IDS) throw new Error(`Tối đa ${MAX_IDS} mã đơn/lần, đã gửi ${entries.length} mã duy nhất.`);
 
     // 1. Lấy cấu hình Nhanh từ system_configs.
     const { data: configs, error: configError } = await supabase
@@ -611,76 +648,85 @@ serve(async (req) => {
     const businessId = configMap['nhanh_business_id'];
     const accessToken = configMap['nhanh_access_token'];
 
-    // 2. Kéo từng đơn từ Nhanh, chạy song song tối đa CONCURRENCY đơn/lô.
-    const fetched: any[] = [];
-    const notFound: string[] = [];
-    const errors: { orderId: string; message: string }[] = [];
-    for (let i = 0; i < uniqueIds.length; i += CONCURRENCY) {
-      const chunk = uniqueIds.slice(i, i + CONCURRENCY);
-      const chunkResults = await Promise.all(chunk.map(async (orderId) => {
-        try {
-          const order = await fetchOrderById(appId, businessId, accessToken, orderId);
-          if (!order) return { orderId, kind: 'notFound' as const };
-          const built = buildOrderPayload(order);
-          if (!built) return { orderId, kind: 'notFound' as const };
-          return { orderId, kind: 'ok' as const, built };
-        } catch (e: any) {
-          return { orderId, kind: 'error' as const, message: String(e?.message || e) };
+    // 2. Kéo + kiểm khớp mã + ghi từng đơn + đọc lại kiểm chứng + thay
+    // sản phẩm, tối đa CONCURRENCY luồng, lỗi từng đơn không kéo cả lô.
+    const summary = await processSyncOrders(entries, {
+      fetchOrderData: (entry) => fetchOrderData(appId, businessId, accessToken, entry.numericId as number),
+      buildPayload: (order, entry) => buildOrderPayload(order, entry.canonicalId as string),
+      writeOrder: async (built) => {
+        const { error } = await supabase.from('orders').upsert(built.payload, { onConflict: 'id' });
+        if (error) throw new Error(error.message);
+      },
+      readWrittenOrders: async (ids) => {
+        const { data, error } = await supabase
+          .from('orders')
+          .select('id, status, updated_at')
+          .in('id', ids);
+        if (error) throw new Error(error.message);
+        return data || [];
+      },
+      readWrittenOrder: async (id) => {
+        const { data, error } = await supabase
+          .from('orders')
+          .select('id, status, updated_at')
+          .eq('id', id)
+          .maybeSingle();
+        if (error) throw new Error(error.message);
+        return data || null;
+      },
+      replaceProducts: async (orderId, rows) => {
+        // Đọc danh sách cũ trước; lỗi ở bước này thì chưa động gì vào
+        // order_products, danh sách cũ còn nguyên.
+        const { data: existing, error: readError } = await supabase
+          .from('order_products')
+          .select('product_id')
+          .eq('order_id', orderId);
+        if (readError) throw new Error('Lỗi đọc order_products cũ: ' + readError.message);
+        const plan = planProductReplacement((existing || []).map((r: any) => r.product_id), rows);
+        // Ghi mới trước, xóa cũ thừa sau: upsert lỗi thì SP cũ còn nguyên
+        // (cách cũ xóa sạch rồi ghi, lỗi giữa chừng là mất SP).
+        if (plan.upsertRows.length > 0) {
+          const { error } = await supabase
+            .from('order_products')
+            .upsert(plan.upsertRows, { onConflict: 'order_id,product_id' });
+          if (error) throw new Error('Lỗi ghi order_products: ' + error.message);
         }
-      }));
-      for (const r of chunkResults) {
-        if (r.kind === 'ok' && r.built) fetched.push(r.built);
-        else if (r.kind === 'notFound') notFound.push(r.orderId);
-        else if (r.kind === 'error') errors.push({ orderId: r.orderId, message: (r as any).message });
-      }
-    }
-
-    // 3. Ghi đè vào DB (cùng cách sync-nhanh).
-    let updated = 0;
-    let noLonger7174 = 0;
-    if (fetched.length > 0) {
-      const ordersToUpsert = fetched.map((f) => f.payload);
-      const { error: orderError } = await supabase.from('orders').upsert(ordersToUpsert, { onConflict: 'id' });
-      if (orderError) throw new Error('Lỗi ghi orders: ' + orderError.message);
-      updated = ordersToUpsert.length;
-      noLonger7174 = ordersToUpsert.filter((o: any) => o.status !== 71 && o.status !== 74).length;
-
-      // Sản phẩm: xóa cũ của các đơn vừa kéo rồi ghi mới (gộp trùng như sync-nhanh).
-      const orderIds = fetched.map((f) => f.orderId);
-      const productInsertions: any[] = [];
-      fetched.forEach((f) => productInsertions.push(...f.products));
-      if (productInsertions.length > 0) {
-        await supabase.from('order_products').delete().in('order_id', orderIds);
-        const deduped = new Map<string, any>();
-        const dedupedInsertions: any[] = [];
-        for (const row of productInsertions) {
-          if (row.product_id === null || row.product_id === undefined) {
-            dedupedInsertions.push(row);
-            continue;
-          }
-          const key = JSON.stringify([row.order_id, row.product_id]);
-          const existing = deduped.get(key);
-          if (existing) {
-            existing.quantity += Number(row.quantity || 0);
-          } else {
-            row.quantity = Number(row.quantity || 0);
-            deduped.set(key, row);
-            dedupedInsertions.push(row);
-          }
+        if (plan.staleProductIds.length > 0) {
+          const { error } = await supabase
+            .from('order_products')
+            .delete()
+            .eq('order_id', orderId)
+            .in('product_id', plan.staleProductIds);
+          if (error) throw new Error('Đã ghi SP mới nhưng lỗi xóa SP cũ thừa: ' + error.message);
         }
-        const { error: prodError } = await supabase.from('order_products').upsert(dedupedInsertions, { onConflict: 'order_id,product_id' });
-        if (prodError) console.error('[sync-orders-by-ids] Lỗi đồng bộ SP:', prodError.message);
-      }
-    }
+        // Dòng product_id NULL không upsert khử trùng được: xóa dòng
+        // NULL cũ rồi mới chèn dòng NULL mới để không nhân đôi mỗi lần sync.
+        if (plan.deleteExistingNulls) {
+          const { error } = await supabase
+            .from('order_products')
+            .delete()
+            .eq('order_id', orderId)
+            .is('product_id', null);
+          if (error) throw new Error('Lỗi xóa dòng SP không mã cũ: ' + error.message);
+        }
+        if (plan.insertNullRows.length > 0) {
+          const { error } = await supabase.from('order_products').insert(plan.insertNullRows);
+          if (error) throw new Error('Lỗi ghi dòng SP không mã: ' + error.message);
+        }
+      },
+    }, { concurrency: CONCURRENCY });
 
-    console.log(`[sync-orders-by-ids] Xong: ${updated}/${uniqueIds.length} đơn, ${noLonger7174} đơn đã đổi khỏi 71/74, ${notFound.length} không tìm thấy, ${errors.length} lỗi.`);
+    console.log(`[sync-orders-by-ids] Xong: ${summary.updated}/${summary.total} đơn đã kiểm chứng, ${summary.noLonger7174} đơn đã đổi khỏi 71/74, ${summary.notFound.length} không tìm thấy, ${summary.errors.length} lỗi, ${summary.warnings.length} cảnh báo.`);
     return new Response(JSON.stringify({
       success: true,
-      total: uniqueIds.length,
-      updated,
-      noLonger7174,
-      notFound,
-      errors
+      total: summary.total,
+      updated: summary.updated,
+      noLonger7174: summary.noLonger7174,
+      notFound: summary.notFound,
+      errors: summary.errors,
+      warnings: summary.warnings,
+      aliases: summary.aliases,
+      results: summary.results
     }), {
       headers: { ...corsHeaders, 'Content-Type': 'application/json' }
     });
