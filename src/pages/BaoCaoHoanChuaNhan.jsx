@@ -925,30 +925,30 @@ export default function BaoCaoHoanChuaNhan() {
     return query;
   }
 
-  // Tải TOÀN BỘ tập đã lọc (loop 1000/trang) — tổng số, tiền hoàn từng nhóm,
-  // sao chép và tải Excel đều cần tập đủ, không chỉ trang hiện tại.
+  // Tải TOÀN BỘ tập đã lọc — tổng số, tiền hoàn từng nhóm, sao chép và
+  // tải Excel đều cần tập đủ, không chỉ trang hiện tại. Chia trang qua
+  // fetchAllRows (count exact + khử trùng theo return_id + thử lại):
+  // order return_updated_at desc một mình không duy nhất — nhiều đơn
+  // trùng thời gian cập nhật thì dòng có thể trùng/sót giữa các trang
+  // âm thầm, tổng/tiền hoàn sai mà count trang đầu vẫn đúng. Thêm
+  // return_id desc (khóa chính, migration 20261103) làm khóa phụ để
+  // thứ tự cố định, vẫn giữ nguyên thứ tự hiển thị mới nhất trước và
+  // định nghĩa lọc gốc. Nạp thiếu/trùng sau khi thử lại thì
+  // fetchAllRows throw -> nhánh catch dưới báo lỗi + tập rỗng, không
+  // hiện số sai; nạp đủ thì all.length đã được kiểm bằng count exact.
   async function fetchAll(f) {
     setLoading(true);
     setError('');
     try {
-      let all = [];
-      let totalCount = 0;
-      let from = 0;
-      const STEP = 1000;
-      for (;;) {
-        let q = supabase.from('ecom_return_orders').select('*', { count: 'exact' });
-        q = applyBaseFilters(q, f);
-        q = q.order('return_updated_at', { ascending: false }).range(from, from + STEP - 1);
-        const { data, count, error: err } = await q;
-        if (err) throw err;
-        if (from === 0) totalCount = count || 0;
-        if (!data || data.length === 0) break;
-        all = all.concat(data);
-        from += data.length;
-        if (data.length < STEP) break;
-      }
+      const all = await fetchAllRows(supabase, 'ecom_return_orders', '*', {
+        orderBy: [
+          { column: 'return_updated_at', ascending: false },
+          { column: 'return_id', ascending: false },
+        ],
+        applyFilters: (q) => applyBaseFilters(q, f),
+      });
       setAllRows(all);
-      setTotal(totalCount);
+      setTotal(all.length);
     } catch (e) {
       setError('Lỗi tải dữ liệu: ' + (e.message || e));
       setAllRows([]);
@@ -984,20 +984,21 @@ export default function BaoCaoHoanChuaNhan() {
     (async () => {
       let invRows = [];
       try {
-        let page = 0; let hasMore = true;
-        while (hasMore) {
-          const { data, error } = await supabase
-            .from('product_inventories')
-            .select('product_code,product_name')
-            .order('product_code', { ascending: true })
-            .range(page * 1000, (page + 1) * 1000 - 1);
-          if (error) throw error;
-          if (data && data.length > 0) {
-            invRows = invRows.concat(data);
-            page++;
-            if (data.length < 1000) hasMore = false;
-          } else hasMore = false;
-        }
+        // Chia trang qua fetchAllRows (count exact + khử trùng + thử
+        // lại): order product_code một mình không duy nhất (barcode có
+        // thể trùng/rỗng) nên dòng có thể trùng/sót giữa các trang âm
+        // thầm. Thêm product_id (khóa upsert onConflict của
+        // sync-products, luôn có giá trị ở dòng đã đồng bộ) làm khóa
+        // phụ/duy nhất, vẫn giữ thứ tự product_code tăng dần như cũ.
+        // Nạp thiếu/trùng sau khi thử lại thì throw -> index kho rỗng
+        // + log lỗi như nhánh lỗi nạp kho trước đây, không dùng index
+        // sót/trùng âm thầm.
+        invRows = await fetchAllRows(supabase, 'product_inventories', 'product_id,product_code,product_name', {
+          orderBy: [
+            { column: 'product_code', ascending: true },
+            { column: 'product_id', ascending: true },
+          ],
+        });
       } catch (e) { console.error('Lỗi nạp kho:', e); }
       if (alive) setInventoryIndex(buildInventoryIndex(invRows));
       try {
@@ -1037,12 +1038,18 @@ export default function BaoCaoHoanChuaNhan() {
     const alive = () => !aliveRef || aliveRef.current;
     let partialCount = 0;
     let manualCount = 0;
+    let partialError = '';
+    let manualError = '';
     try {
-      const data = await fetchAllRows(supabase, 'partial_return_orders', 'id, original_order_id, original_ecom_order_id');
+      // orderBy khóa chính id (text, duy nhất): phân trang có thứ tự cố
+      // định + kiểm count exact/khử trùng, thiếu dòng thì fetchAllRows
+      // thử lại rồi throw thay vì trả danh sách sót/trùng âm thầm.
+      const data = await fetchAllRows(supabase, 'partial_return_orders', 'id, original_order_id, original_ecom_order_id', { orderBy: ['id'] });
       partialCount = (data || []).length;
       if (alive()) { setPartialRows(data || []); setPartialMissing(false); }
     } catch (e) {
       console.error('Lỗi nạp đơn hoàn 1 phần:', e);
+      partialError = e.message || String(e);
       if (alive()) {
         setPartialRows([]);
         setPartialMissing(true);
@@ -1052,16 +1059,19 @@ export default function BaoCaoHoanChuaNhan() {
       // select('*') nên cột carrier_status (migration 20261110) tự về
       // cùng received_status/received_date khi cột đã có; chưa chạy
       // migration thì các dòng chỉ thiếu carrier_status (hiển thị trống).
-      const data = await fetchAllRows(supabase, 'return_receipt_checks', '*');
+      // orderBy khóa chính return_id (không dùng updated_at: tick tay
+      // sửa updated_at làm dòng nhảy vị trí giữa các trang).
+      const data = await fetchAllRows(supabase, 'return_receipt_checks', '*', { orderBy: ['return_id'] });
       const m = new Map();
       (data || []).forEach((r) => { if (r.return_id) m.set(String(r.return_id), r); });
       manualCount = m.size;
       if (alive()) { setManualChecks(m); setManualMissing(false); }
     } catch (e) {
       console.error('Lỗi nạp kiểm nhận tay:', e);
+      manualError = e.message || String(e);
       if (alive()) { setManualChecks(new Map()); setManualMissing(true); }
     }
-    return { partialCount, manualCount };
+    return { partialCount, manualCount, partialError, manualError };
   }
   useEffect(() => {
     const aliveRef = { current: true };
@@ -1078,9 +1088,22 @@ export default function BaoCaoHoanChuaNhan() {
     setPartialReloading(true);
     setPartialReloadMsg('');
     try {
-      const { partialCount, manualCount } = await loadPartialData(null);
-      await fetchCarrierChecks();
-      setPartialReloadMsg(`Đã cập nhật: ${partialCount} đơn hoàn 1 phần, ${manualCount} lượt tick nhận tay, ${carrierChecks.size} check đơn 71/74.`);
+      const { partialCount, manualCount, partialError, manualError } = await loadPartialData(null);
+      const carrier = await fetchCarrierChecks();
+      // Phần nào nạp lỗi (kể cả nạp thiếu dòng sau khi thử lại) thì báo
+      // lỗi rõ ràng, không báo "Đã cập nhật: 0 ..." như thể số thật là 0.
+      const okParts = [];
+      const errParts = [];
+      if (partialError) errParts.push(`đơn hoàn 1 phần (${partialError})`);
+      else okParts.push(`${partialCount} đơn hoàn 1 phần`);
+      if (manualError) errParts.push(`tick nhận tay (${manualError})`);
+      else okParts.push(`${manualCount} lượt tick nhận tay`);
+      if (carrier.error) errParts.push(`check đơn 71/74 (${carrier.error})`);
+      else okParts.push(`${carrier.count} check đơn 71/74`);
+      setPartialReloadMsg(
+        (okParts.length ? `Đã cập nhật: ${okParts.join(', ')}.` : '') +
+        (errParts.length ? `${okParts.length ? ' ' : ''}Lỗi nạp ${errParts.join('; ')}.` : ''),
+      );
     } catch (e) {
       setPartialReloadMsg('Cập nhật thất bại: ' + (e.message || e));
     } finally {
@@ -1097,24 +1120,28 @@ export default function BaoCaoHoanChuaNhan() {
     setOrders7174Loading(true);
     setOrders7174Error('');
     try {
-      let all = [];
-      let from = 0;
-      const STEP = 1000;
-      for (;;) {
-        const { data, error } = await supabase
-          .from('orders')
-          .select('id,carrier_code,carrier_name,status,sale_channel,created_at,updated_at,ecom_order_id')
-          .in('status', [71, 74])
-          .not('carrier_code', 'is', null)
-          .neq('carrier_code', '')
-          .order('updated_at', { ascending: false })
-          .range(from, from + STEP - 1);
-        if (error) throw error;
-        if (!data || data.length === 0) break;
-        all = all.concat(data);
-        from += data.length;
-        if (data.length < STEP) break;
-      }
+      // Chia trang qua fetchAllRows (count exact + khử trùng theo id +
+      // thử lại): order updated_at desc một mình không duy nhất — nhiều
+      // đơn trùng updated_at thì dòng có thể trùng/sót giữa các trang
+      // âm thầm. Thêm id desc làm khóa phụ để thứ tự cố định, vẫn giữ
+      // nguyên thứ tự hiển thị updated_at mới nhất trước. Nạp thiếu/
+      // trùng sau khi thử lại thì fetchAllRows throw -> nhánh catch
+      // dưới báo lỗi + danh sách rỗng, không hiện số sai.
+      const all = await fetchAllRows(
+        supabase,
+        'orders',
+        'id,carrier_code,carrier_name,status,sale_channel,created_at,updated_at,ecom_order_id',
+        {
+          orderBy: [
+            { column: 'updated_at', ascending: false },
+            { column: 'id', ascending: false },
+          ],
+          applyFilters: (q) => q
+            .in('status', [71, 74])
+            .not('carrier_code', 'is', null)
+            .neq('carrier_code', ''),
+        },
+      );
       // Chỉ giữ mã vận đơn thật (bỏ mã NVN giả của GHN — giống tab quét).
       setOrders7174(all.filter((o) => {
         const code = String(o.carrier_code || '').trim().toUpperCase();
@@ -1160,15 +1187,19 @@ export default function BaoCaoHoanChuaNhan() {
   }
   async function fetchCarrierChecks() {
     try {
-      const data = await fetchAllRows(supabase, 'order_carrier_checks', '*');
+      // Bảng chỉ có order_id (khóa chính) + 2 cột trạng thái, không có
+      // cột thời gian — sắp xếp theo order_id là đủ cố định.
+      const data = await fetchAllRows(supabase, 'order_carrier_checks', '*', { orderBy: ['order_id'] });
       const m = new Map();
       (data || []).forEach((r) => { if (r.order_id) m.set(String(r.order_id), r); });
       setCarrierChecks(m);
       setCarrierChecksMissing(false);
+      return { count: m.size, error: '' };
     } catch (e) {
       console.error('Lỗi nạp bảng check đơn 71/74:', e);
       setCarrierChecks(new Map());
       setCarrierChecksMissing(true);
+      return { count: 0, error: e.message || String(e) };
     }
   }
   useEffect(() => {
@@ -2015,41 +2046,44 @@ export default function BaoCaoHoanChuaNhan() {
     setScanLoading(true);
     setScanError('');
     try {
-      const STEP = 1000;
-      let retRows = [];
-      let from = 0;
-      for (;;) {
-        const { data, error } = await supabase
-          .from('ecom_return_orders')
-          .select('return_id,return_tracking_number,platform_name,shop_id,nhanh_status_id,nhanh_status_name,original_ecom_order_id')
-          .in('nhanh_status_id', [1, 2, 5])
-          .not('return_tracking_number', 'is', null)
-          .neq('return_tracking_number', '')
-          .order('return_updated_at', { ascending: false })
-          .range(from, from + STEP - 1);
-        if (error) throw error;
-        if (!data || data.length === 0) break;
-        retRows = retRows.concat(data);
-        from += data.length;
-        if (data.length < STEP) break;
-      }
-      let ordRows = [];
-      from = 0;
-      for (;;) {
-        const { data, error } = await supabase
-          .from('orders')
-          .select('id,carrier_code,carrier_name,status,sale_channel,updated_at')
-          .in('status', [71, 74])
-          .not('carrier_code', 'is', null)
-          .neq('carrier_code', '')
-          .order('updated_at', { ascending: false })
-          .range(from, from + STEP - 1);
-        if (error) throw error;
-        if (!data || data.length === 0) break;
-        ordRows = ordRows.concat(data);
-        from += data.length;
-        if (data.length < STEP) break;
-      }
+      // Chia trang qua fetchAllRows (count exact + khử trùng theo khóa
+      // chính + thử lại): order theo thời gian cập nhật một mình không
+      // duy nhất — dòng trùng/sót giữa các trang làm mã chờ quét biến
+      // mất hoặc nhân đôi âm thầm. Thêm khóa chính desc làm khóa phụ,
+      // giữ nguyên định nghĩa lọc + thứ tự mới nhất trước (map bên
+      // dưới lấy dòng đầu tiên theo mã). Nạp thiếu/trùng sau khi thử
+      // lại thì throw -> nhánh catch báo lỗi, scanLoaded vẫn false nên
+      // quét bị chặn thay vì báo "không khớp" sai.
+      const retRows = await fetchAllRows(
+        supabase,
+        'ecom_return_orders',
+        'return_id,return_tracking_number,platform_name,shop_id,nhanh_status_id,nhanh_status_name,original_ecom_order_id',
+        {
+          orderBy: [
+            { column: 'return_updated_at', ascending: false },
+            { column: 'return_id', ascending: false },
+          ],
+          applyFilters: (q) => q
+            .in('nhanh_status_id', [1, 2, 5])
+            .not('return_tracking_number', 'is', null)
+            .neq('return_tracking_number', ''),
+        },
+      );
+      const ordRows = await fetchAllRows(
+        supabase,
+        'orders',
+        'id,carrier_code,carrier_name,status,sale_channel,updated_at',
+        {
+          orderBy: [
+            { column: 'updated_at', ascending: false },
+            { column: 'id', ascending: false },
+          ],
+          applyFilters: (q) => q
+            .in('status', [71, 74])
+            .not('carrier_code', 'is', null)
+            .neq('carrier_code', ''),
+        },
+      );
       const map = new Map();
       for (const r of retRows) {
         const code = returnCodeOf(r);

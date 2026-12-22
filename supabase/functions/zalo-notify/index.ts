@@ -13,6 +13,7 @@ import { alertReasonBreakdown, buildReturnExcel, extractProductCode, formatVnDat
 import { BBBG_SHIPPED_STATUSES, bbbgBreakdown, bbbgOrderLine, bbbgWindow, formatVnDateKey, markBbbgReported, sanitizeBbbgLedger, selectBbbgCandidates, shouldMarkBbbgReport } from "./bbbg-report.ts";
 import { filterSizeBreakAlerts, formatSizeBreakList, pendingVariantNames, selectStockSheet, stockSheetCsvUrl, stockSheetHasGid } from "./size-break-report.ts";
 import { calculateRevenue, fetchRevenueRows, selectRevenueEmployee } from "./revenue.ts";
+import { fetchAll } from "./pagination.ts";
 
 // Bot Zalo thong bao don (Vinh duyet 16/12/2026).
 // - save_token/status/test: chi Owner (JWT), token luu system_secrets.
@@ -356,6 +357,8 @@ async function fetchAllRows(client:any,table:string,order="created_at"){
   for(let off=0;;off+=page){
     let q=client.from(table).select("*");
     if(order) q=q.order(order,{ascending:true});
+    // created_at khong duy nhat: them id lam khoa phu de phan trang on dinh.
+    if(order==="created_at") q=q.order("id",{ascending:true});
     const {data,error}=await q.range(off,off+page-1);
     if(error) throw error;
     rows.push(...(data||[]));
@@ -519,7 +522,7 @@ async function botDbMigrate(sb:any){
   const copied:Record<string,number>={bot_kv:kv.length};
   for(const table of ["zalo_reminders","scheduled_commands","zalo_qa_log","zalo_send_queue"]){
     let rows:any[]=[]; const page=500;
-    for(let off=0;;off+=page){ const {data,error}=await main.from(table).select("*").order("created_at",{ascending:true}).range(off,off+page-1); if(error) throw error; rows.push(...(data||[])); if(!data||data.length<page) break; }
+    for(let off=0;;off+=page){ const {data,error}=await main.from(table).select("*").order("created_at",{ascending:true}).order("id",{ascending:true}).range(off,off+page-1); if(error) throw error; rows.push(...(data||[])); if(!data||data.length<page) break; }
     if(table==="zalo_send_queue") rows=rows.filter((r:any)=>!["pending","sending"].includes(r.status));
     for(let i=0;i<rows.length;i+=200){ const {error}=await cfg.bot.from(table).upsert(rows.slice(i,i+200)); if(error) throw error; }
     copied[table]=rows.length;
@@ -781,11 +784,8 @@ async function sendList(token: string, chatId: string, title: string, lines: str
   for (let i = 0; i < chunks.length; i++) await sendZalo(token, chatId, `${title} (${lines.length} đơn)${chunks.length>1?` - phần ${i+1}/${chunks.length}`:""}\n${chunks[i].join("\n")}`);
   return chunks.length;
 }
-async function fetchAll(sb: any, table: string, select: string, build: (q: any) => any) {
-  const out: any[] = [];
-  for (let from = 0; ; from += 1000) { const { data, error } = await build(sb.from(table).select(select)).range(from, from + 999); if (error) throw error; out.push(...(data||[])); if (!data || data.length < 1000) break; }
-  return out;
-}
+// fetchAll dung chung o pagination.ts: bat buoc khoa sap xep, count
+// exact + khu trung, thieu dong thi thu lai roi nem loi (khong tra so sai).
 // --- Tra hang hoan tien xac dinh (22/12/2026) ---
 // Loc theo return_created_at, loai yeu cau da huy (nhanh_status_id=3),
 // khong de AI tu viet SQL cho intent nay.
@@ -793,9 +793,8 @@ const RETURN_SELECT = "return_id,platform_name,return_type,original_ecom_order_i
 async function fetchReturns(sb:any, fromIso:string, toExclusiveIso:string){
   return await fetchAll(sb,"ecom_return_orders",RETURN_SELECT,(q:any)=>q
     .gte("return_created_at",fromIso)
-    .lt("return_created_at",toExclusiveIso)
-    .order("return_created_at",{ascending:false})
-    .order("return_id",{ascending:true}));
+    .lt("return_created_at",toExclusiveIso),
+    [{column:"return_created_at",ascending:false},"return_id"]);
 }
 async function fetchReturnDescriptions(sb:any, matched:any[]){
   const ids=[...new Set(matched.map((x:any)=>String(x.row.return_id||"")).filter(Boolean))];
@@ -917,9 +916,8 @@ async function answerCreatorStockQuestion(sb:any, question:string, context:strin
       fetchAll(sb,"orders","id,created_at,created_by_name,status,sale_channel,ecom_order_id,carrier_code",(q:any)=>q
         .eq("status",parsed.status)
         .gte("created_at",fromIso)
-        .lt("created_at",toExclusiveIso)
-        .order("created_at",{ascending:true})
-        .order("id",{ascending:true})),
+        .lt("created_at",toExclusiveIso),
+        ["created_at","id"]),
       fetch(`${Deno.env.get("SUPABASE_URL")}/functions/v1/wms-allocation`,{
         method:"POST",
         headers:{Authorization:`Bearer ${Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")}`,"Content-Type":"application/json"},
@@ -956,11 +954,11 @@ async function report(sb: any, type: string, chatOverride = "", asker = "") {
   const dayStart = `${today}T00:00:00+07:00`; const dayEnd = `${today}T23:59:59+07:00`;
   const hhmm = `${String(nowVn.getUTCHours()).padStart(2,"0")}:${String(nowVn.getUTCMinutes()).padStart(2,"0")}`;
   if (type === "overdue") {
-    const orders = await fetchAll(sb, "orders", "id,created_at,carrier_code,status,sale_channel,ecom_order_id,printed_at", (q:any)=>q.gte("printed_at",dayStart).lte("printed_at",dayEnd));
+    const orders = await fetchAll(sb, "orders", "id,created_at,carrier_code,status,sale_channel,ecom_order_id,printed_at", (q:any)=>q.gte("printed_at",dayStart).lte("printed_at",dayEnd), ["printed_at","id"]);
     const confMap: Record<string,string> = {};
     const ids = orders.map((o:any)=>o.id);
     for (let i=0;i<ids.length;i+=200) {
-      const { data: hist } = await sb.from("order_histories").select("order_id,created_at").in("order_id", ids.slice(i,i+200)).in("status_new",[56,57]).order("created_at",{ascending:true});
+      const hist = await fetchAll(sb, "order_histories", "id,order_id,created_at", (q:any)=>q.in("order_id", ids.slice(i,i+200)).in("status_new",[56,57]), ["created_at","id"]);
       (hist||[]).forEach((h:any)=>{ if(!confMap[String(h.order_id)]) confMap[String(h.order_id)] = h.created_at; });
     }
     orders.forEach((o:any)=>{ if (confMap[String(o.id)]) o.confirmed_at = confMap[String(o.id)]; });
@@ -970,7 +968,7 @@ async function report(sb: any, type: string, chatOverride = "", asker = "") {
   }
   if (type === "stale") {
     const cutoff = new Date(Date.now() - 24*3600*1000).toISOString();
-    const dates = await fetchAll(sb, "orders_printabledate", "order_id,printable_date", (q:any)=>q.lt("printable_date",cutoff));
+    const dates = await fetchAll(sb, "orders_printabledate", "order_id,printable_date", (q:any)=>q.lt("printable_date",cutoff), ["order_id"]);
     const ids = dates.map((d:any)=>String(d.order_id));
     const orders: any[] = [];
     for (let i=0;i<ids.length;i+=200){ const {data,error}=await sb.from("orders").select("id,carrier_code,status,sale_channel,ecom_order_id,printed_at").in("id",ids.slice(i,i+200)); if(error) throw error; orders.push(...(data||[])); }
@@ -981,7 +979,7 @@ async function report(sb: any, type: string, chatOverride = "", asker = "") {
   }
   if (type === "tonthang") {
     const cutoffMs = Date.now() - 30*24*3600*1000;
-    const dates = await fetchAll(sb, "orders_printabledate", "order_id,printable_date", (q:any)=>q);
+    const dates = await fetchAll(sb, "orders_printabledate", "order_id,printable_date", (q:any)=>q, ["order_id"]);
     const ids = dates.map((d:any)=>String(d.order_id));
     const orders: any[] = [];
     for (let i=0;i<ids.length;i+=200){ const {data,error}=await sb.from("orders").select("id,created_at,carrier_code,status,sale_channel,ecom_order_id,description,private_description").in("id",ids.slice(i,i+200)).lt("created_at", new Date(cutoffMs).toISOString()); if(error) throw error; orders.push(...(data||[])); }
@@ -1003,9 +1001,9 @@ async function report(sb: any, type: string, chatOverride = "", asker = "") {
     return { type, count: list.length, messages: n };
   }
   if (type === "summary") {
-    const printed = await fetchAll(sb, "orders", "id,status,sale_channel,packed_at,printed_at", (q:any)=>q.gte("printed_at",dayStart).lte("printed_at",dayEnd));
+    const printed = await fetchAll(sb, "orders", "id,status,sale_channel,packed_at,printed_at", (q:any)=>q.gte("printed_at",dayStart).lte("printed_at",dayEnd), ["printed_at","id"]);
     // Don Admin packed_at = thoi gian in (sai), tinh theo in hom nay + trang thai da qua dong goi; don san theo packed_at.
-    const packedNonAdmin = await fetchAll(sb, "orders", "id", (q:any)=>q.gte("packed_at",dayStart).lte("packed_at",dayEnd).neq("sale_channel",1));
+    const packedNonAdmin = await fetchAll(sb, "orders", "id", (q:any)=>q.gte("packed_at",dayStart).lte("packed_at",dayEnd).neq("sale_channel",1), ["id"]);
     const packedAdmin = printed.filter((o:any)=>Number(o.sale_channel)===1 && [40,43,59,60,61,71,72,74].includes(Number(o.status))).length;
     const packedRows = { length: packedNonAdmin.length + packedAdmin };
     const cancelled = printed.filter((o:any)=>[58,63,64].includes(Number(o.status))).length;
@@ -1199,8 +1197,8 @@ async function aiTool(sb: any, tool: string, arg: string): Promise<string> {
   }
   if (tool === "summary") {
     const nowVn = vnNow(); const today = vnDateStr(nowVn);
-    const printed = await fetchAll(sb,"orders","id,status,sale_channel",(q:any)=>q.gte("printed_at",`${today}T00:00:00+07:00`).lte("printed_at",`${today}T23:59:59+07:00`));
-    const packedNonAdmin = await fetchAll(sb,"orders","id",(q:any)=>q.gte("packed_at",`${today}T00:00:00+07:00`).lte("packed_at",`${today}T23:59:59+07:00`).neq("sale_channel",1));
+    const printed = await fetchAll(sb,"orders","id,status,sale_channel",(q:any)=>q.gte("printed_at",`${today}T00:00:00+07:00`).lte("printed_at",`${today}T23:59:59+07:00`),["id"]);
+    const packedNonAdmin = await fetchAll(sb,"orders","id",(q:any)=>q.gte("packed_at",`${today}T00:00:00+07:00`).lte("packed_at",`${today}T23:59:59+07:00`).neq("sale_channel",1),["id"]);
     const packed = { length: packedNonAdmin.length + printed.filter((o:any)=>Number(o.sale_channel)===1 && [40,43,59,60,61,71,72,74].includes(Number(o.status))).length };
     const cancelled = printed.filter((o:any)=>[58,63,64].includes(Number(o.status))).length;
     const notPackedOrders = printed.filter(isUnpackedReturnOrder);
@@ -1593,7 +1591,7 @@ async function loadEmbeddings(cfg:any){
   if(embedCache&&Date.now()-embedCache.at<10*60*1000) return embedCache.rows;
   const rows:any[]=[];
   for(let off=0;off<4000;off+=1000){
-    const r=await imageDbFetch(cfg,`product_images?select=product_id,product_code,product_name,brand,image_url,features&image_url=not.is.null&features->>embedding=not.is.null&limit=1000&offset=${off}`);
+    const r=await imageDbFetch(cfg,`product_images?select=product_id,product_code,product_name,brand,image_url,features&image_url=not.is.null&features->>embedding=not.is.null&order=product_id.asc&limit=1000&offset=${off}`);
     if(!r.ok) break; const batch=await r.json().catch(()=>[]); rows.push(...batch); if(batch.length<1000) break;
   }
   embedCache={at:Date.now(),rows}; return rows;
@@ -1716,10 +1714,17 @@ async function recognizeProductImage(sb:any,token:string,ref:{url:string,fileId:
   const featureText=[f.color,f.style,f.neckline,f.sleeves,f.pattern,f.details,...(Array.isArray(f.keywords)?f.keywords:[])].filter(Boolean).join(" ");
   let catalog:any[]=[];
   if(cfg.configured){
-    const r=await fetch(`${cfg.url}/rest/v1/product_images?select=product_id,product_code,product_name,brand,image_url,feature_text&image_url=not.is.null&limit=3000`,{headers:{apikey:cfg.key,Authorization:`Bearer ${cfg.key}`}});
-    if(r.ok) catalog=await r.json().catch(()=>[]);
+    // Phan trang co sap xep theo product_id, khong cat cung o 3.000 dong.
+    for(let off=0;;off+=1000){
+      const r=await fetch(`${cfg.url}/rest/v1/product_images?select=product_id,product_code,product_name,brand,image_url,feature_text&image_url=not.is.null&order=product_id.asc&limit=1000&offset=${off}`,{headers:{apikey:cfg.key,Authorization:`Bearer ${cfg.key}`}});
+      if(!r.ok) break;
+      const batch=await r.json().catch(()=>[]);
+      if(!Array.isArray(batch)||!batch.length) break;
+      catalog.push(...batch);
+      if(batch.length<1000) break;
+    }
   }
-  if(!catalog.length) catalog=await fetchAll(sb,"product_inventories","product_id,product_code,product_name,brand,on_hand",(q:any)=>q);
+  if(!catalog.length) catalog=await fetchAll(sb,"product_inventories","product_id,product_code,product_name,brand,on_hand",(q:any)=>q,["product_id"]);
   const terms=[...new Set(normText(featureText).split(/[^a-z0-9]+/).filter(t=>t.length>=2))];
   const scored=catalog.map((c:any)=>{
     const hay=normText(`${c.product_name||""} ${c.feature_text||""} ${c.brand||""}`);
@@ -2103,26 +2108,26 @@ async function computeMetrics(sb:any, metrics:any[]){
   const vars:Record<string,string>={}; let allEmpty=true; let returnContext:any=null; let bbbgContext:any=null;
   const cap=(lines:string[])=>{ const out=lines.slice(0,100); if(lines.length>100) out.push(`... và ${lines.length-100} đơn nữa`); return out.length?out.join("\n"):"Không có đơn nào."; };
   let printedCache:any[]|null=null;
-  const printed=async()=>{ if(!printedCache) printedCache=await fetchAll(sb,"orders","id,status,sale_channel,order_value,created_by_name,private_description",(q:any)=>q.gte("printed_at",dayStart).lte("printed_at",dayEnd)); return printedCache; };
+  const printed=async()=>{ if(!printedCache) printedCache=await fetchAll(sb,"orders","id,status,sale_channel,order_value,created_by_name,private_description",(q:any)=>q.gte("printed_at",dayStart).lte("printed_at",dayEnd),["id"]); return printedCache; };
   for(const m of metrics){
     const th=Number(m.thresholdDays)||1;
-    if(m.key==="packed_today"){ const p=await printed(); const nonAdmin=await fetchAll(sb,"orders","id",(q:any)=>q.gte("packed_at",dayStart).lte("packed_at",dayEnd).neq("sale_channel",1)); const n=nonAdmin.length+p.filter((o:any)=>Number(o.sale_channel)===1&&[40,43,59,60,61,71,72,74].includes(Number(o.status))).length; vars.da_dong_goi=String(n); if(n)allEmpty=false; }
+    if(m.key==="packed_today"){ const p=await printed(); const nonAdmin=await fetchAll(sb,"orders","id",(q:any)=>q.gte("packed_at",dayStart).lte("packed_at",dayEnd).neq("sale_channel",1),["id"]); const n=nonAdmin.length+p.filter((o:any)=>Number(o.sale_channel)===1&&[40,43,59,60,61,71,72,74].includes(Number(o.status))).length; vars.da_dong_goi=String(n); if(n)allEmpty=false; }
     else if(m.key==="not_packed"){ const p=await printed(); const current=p.filter(isUnpackedReturnOrder); const n=current.length; vars.chua_dong=String(n); const lines=formatUnpackedReasonLines(await fetchUnpackedReasonBreakdown(sb,current,today)); vars.ly_do_chua_dong=lines.length?`\n${lines.join("\n")}`:""; if(n)allEmpty=false; }
     else if(m.key==="cancelled_today"){ const p=await printed(); const n=p.filter((o:any)=>[58,63,64].includes(Number(o.status))).length; vars.da_huy=String(n); if(n)allEmpty=false; }
     else if(m.key==="printed_today"){ const p=await printed(); vars.da_in=String(p.length); if(p.length)allEmpty=false; }
-    else if(m.key==="revenue_today"){ const rows=await fetchAll(sb,"orders","id,status,sale_channel,order_value,private_description",(q:any)=>q.gte("created_at",dayStart).lte("created_at",dayEnd).eq("sale_channel",1)); const mine=rows.filter((o:any)=>![58,63,64].includes(Number(o.status))&&!/copy tu don/i.test(normText(String(o.private_description||"")))); const total=mine.reduce((s:number,o:any)=>s+(Number(o.order_value)||0),0); vars.doanh_so_hom_nay=total.toLocaleString("vi-VN")+" đ"; if(total)allEmpty=false; }
+    else if(m.key==="revenue_today"){ const rows=await fetchAll(sb,"orders","id,created_at,status,sale_channel,order_value,private_description",(q:any)=>q.gte("created_at",dayStart).lte("created_at",dayEnd).eq("sale_channel",1),["created_at","id"]); const mine=rows.filter((o:any)=>![58,63,64].includes(Number(o.status))&&!/copy tu don/i.test(normText(String(o.private_description||"")))); const total=mine.reduce((s:number,o:any)=>s+(Number(o.order_value)||0),0); vars.doanh_so_hom_nay=total.toLocaleString("vi-VN")+" đ"; if(total)allEmpty=false; }
     else if(m.key==="printable"){ let c:any={}; try{ const r=await fetch(`${Deno.env.get("SUPABASE_URL")}/functions/v1/nhanh-order-actions`,{method:"POST",headers:{apikey:Deno.env.get("SUPABASE_ANON_KEY")||"",Authorization:`Bearer ${Deno.env.get("SUPABASE_ANON_KEY")||""}`,"Content-Type":"application/json"},body:JSON.stringify({action:"previewPrintRequest",secret:Deno.env.get("PRINT_REQUEST_SECRET")||"",channel:"both",limit:null,carrier:null,untilDate:null})}); const p=await r.json().catch(()=>null); if(p?.success)c=p.counts||{}; }catch{} vars.du_hang_shopee=String(Number(c.shopee)||0); vars.du_hang_tiktok=String(Number(c.tiktok)||0); vars.du_hang_tong=String(Number(c.total)||0); if(Number(c.total))allEmpty=false; }
     else if(m.key==="overdue"){
-      const orders=await fetchAll(sb,"orders","id,created_at,carrier_code,status,sale_channel,ecom_order_id,printed_at",(q:any)=>q.gte("printed_at",dayStart).lte("printed_at",dayEnd));
+      const orders=await fetchAll(sb,"orders","id,created_at,carrier_code,status,sale_channel,ecom_order_id,printed_at",(q:any)=>q.gte("printed_at",dayStart).lte("printed_at",dayEnd),["printed_at","id"]);
       const confMap:Record<string,string>={}; const ids=orders.map((o:any)=>o.id);
-      for(let i=0;i<ids.length;i+=200){ const {data:hist}=await sb.from("order_histories").select("order_id,created_at").in("order_id",ids.slice(i,i+200)).in("status_new",[56,57]).order("created_at",{ascending:true}); (hist||[]).forEach((h:any)=>{ if(!confMap[String(h.order_id)])confMap[String(h.order_id)]=h.created_at; }); }
+      for(let i=0;i<ids.length;i+=200){ const hist=await fetchAll(sb,"order_histories","id,order_id,created_at",(q:any)=>q.in("order_id",ids.slice(i,i+200)).in("status_new",[56,57]),["created_at","id"]); hist.forEach((h:any)=>{ if(!confMap[String(h.order_id)])confMap[String(h.order_id)]=h.created_at; }); }
       orders.forEach((o:any)=>{ if(confMap[String(o.id)])o.confirmed_at=confMap[String(o.id)]; });
       const red=orders.filter((o:any)=>![40,43,59,60,61,71,72,74,58,63,64].includes(Number(o.status))&&isWarning(o,nowVn));
       vars.so_qua_han=String(red.length); vars.danh_sach_qua_han=cap(red.map((o:any)=>`- ${displayId(o)}${o.carrier_code?` | ${o.carrier_code}`:""}`)); if(red.length)allEmpty=false;
     }
     else if(m.key==="stale"){
       const cutoff=new Date(Date.now()-th*24*3600*1000).toISOString();
-      const dates=await fetchAll(sb,"orders_printabledate","order_id,printable_date",(q:any)=>q.lt("printable_date",cutoff));
+      const dates=await fetchAll(sb,"orders_printabledate","order_id,printable_date",(q:any)=>q.lt("printable_date",cutoff),["order_id"]);
       const ids=dates.map((d:any)=>String(d.order_id)); const orders:any[]=[];
       for(let i=0;i<ids.length;i+=200){ const {data,error}=await sb.from("orders").select("id,carrier_code,status,sale_channel,ecom_order_id,printed_at").in("id",ids.slice(i,i+200)); if(error)throw error; orders.push(...(data||[])); }
       const stale=orders.filter((o:any)=>o.carrier_code&&[54,55,56,57,42].includes(Number(o.status)));
@@ -2131,7 +2136,7 @@ async function computeMetrics(sb:any, metrics:any[]){
     }
     else if(m.key==="tonthang"){
       const cutoffMs=Date.now()-th*24*3600*1000;
-      const dates=await fetchAll(sb,"orders_printabledate","order_id,printable_date",(q:any)=>q);
+      const dates=await fetchAll(sb,"orders_printabledate","order_id,printable_date",(q:any)=>q,["order_id"]);
       const ids=dates.map((d:any)=>String(d.order_id)); const orders:any[]=[];
       for(let i=0;i<ids.length;i+=200){ const {data,error}=await sb.from("orders").select("id,created_at,carrier_code,status,sale_channel,ecom_order_id,description,private_description").in("id",ids.slice(i,i+200)).lt("created_at",new Date(cutoffMs).toISOString()); if(error)throw error; orders.push(...(data||[])); }
       let muted:string[]=[]; try{ muted=JSON.parse((await getSecret(sb,"zalo_tonthang_muted"))||"[]").map(String); }catch{}
@@ -2147,7 +2152,7 @@ async function computeMetrics(sb:any, metrics:any[]){
       vars.so_thieu_hang=String(sorted.length); vars.danh_sach_thieu_hang=sorted.length?sorted.map(([n,v])=>`- ${n}: thiếu ${v.missing}, ${v.orders} đơn chờ`).join("\n"):"Không có đơn nào còn thiếu hàng."; if(sorted.length)allEmpty=false;
     }
     else if(m.key==="packed_waiting_pickup"){
-      const rows=await fetchAll(sb,"orders","id,sale_channel,carrier_name",(q:any)=>q.eq("status",40).in("sale_channel",[42,48]));
+      const rows=await fetchAll(sb,"orders","id,sale_channel,carrier_name",(q:any)=>q.eq("status",40).in("sale_channel",[42,48]),["id"]);
       const sh=rows.filter((o:any)=>Number(o.sale_channel)===42).length; const tt=rows.length-sh;
       vars.so_cho_lay=String(rows.length); vars.cho_lay_shopee=String(sh); vars.cho_lay_tiktok=String(tt);
       // Vinh 20/12: chi tong theo don vi van chuyen, khong liet ke tung don.
@@ -2169,12 +2174,14 @@ async function computeMetrics(sb:any, metrics:any[]){
     }
     else if(m.key==="size_break"||m.key==="slow_sellers"){
       const since=new Date(Date.now()-(m.key==="slow_sellers"?30:7)*86400000).toISOString();
-      const ords=await fetchAll(sb,"orders","id,status",(q:any)=>q.gte("created_at",since));
+      const ords=await fetchAll(sb,"orders","id,created_at,status",(q:any)=>q.gte("created_at",since),["created_at","id"]);
       const valid=new Set(ords.filter((o:any)=>![58,63,64].includes(Number(o.status))).map((o:any)=>String(o.id)));
       const sold=new Map<string,number>(); const soldName=new Map<string,string>();
       const ids=[...valid];
-      for(let i=0;i<ids.length;i+=200){ const {data}=await sb.from("order_products").select("product_name,quantity").in("order_id",ids.slice(i,i+200)); for(const pr of (data||[])){ const n=String(pr.product_name||"").trim(); if(!n)continue; sold.set(n,(sold.get(n)||0)+(Number(pr.quantity)||0)); } }
-      const inv=await fetchAll(sb,"product_inventories","product_name,on_hand,brand",(q:any)=>q);
+      // order_products phan trang theo khoa duy nhat (order_id,product_id):
+      // 200 don co the vuot 1.000 dong san pham, ban cu bi cat am tham.
+      for(let i=0;i<ids.length;i+=200){ const data=await fetchAll(sb,"order_products","order_id,product_id,product_name,quantity",(q:any)=>q.in("order_id",ids.slice(i,i+200)),["order_id","product_id"]); for(const pr of data){ const n=String(pr.product_name||"").trim(); if(!n)continue; sold.set(n,(sold.get(n)||0)+(Number(pr.quantity)||0)); } }
+      const inv=await fetchAll(sb,"product_inventories","product_id,product_name,on_hand,brand",(q:any)=>q,["product_id"]);
       const invMap=new Map<string,number>(); inv.forEach((r:any)=>invMap.set(String(r.product_name||"").trim(),Number(r.on_hand)||0));
       if(m.key==="size_break"){
         // Ban chay 7 ngay (>=7), ton <20 theo tung mau+mau+size. Loc file
@@ -2246,9 +2253,8 @@ async function computeMetrics(sb:any, metrics:any[]){
         .gte("printed_at",`${win.from}T00:00:00+07:00`)
         .lte("printed_at",dayEnd)
         .in("status",[...BBBG_SHIPPED_STATUSES])
-        .or("handover_ids.is.null,handover_ids.eq.{}")
-        .order("printed_at",{ascending:true})
-        .order("id",{ascending:true}));
+        .or("handover_ids.is.null,handover_ids.eq.{}"),
+        ["printed_at","id"]);
       const candidates=selectBbbgCandidates(rows,ledger,today);
       vars.so_truot_bbbg=String(candidates.length);
       vars.tong_hop_truot_bbbg=bbbgBreakdown(candidates).map((x:any)=>`- ${x.label}: ${x.count}`).join("\n")||"- Không có đơn trượt BBBG mới";
@@ -2388,7 +2394,7 @@ async function runScheduledCommand(sb:any, row:any): Promise<string>{
 async function cleanupScheduledCommands(sb:any){
   try{
     await sb.from("scheduled_commands").delete().in("status",["done","failed","cancelled"]).lt("finished_at",new Date(Date.now()-7*86400000).toISOString());
-    const {data:old}=await sb.from("scheduled_commands").select("id").in("status",["done","failed","cancelled"]).order("finished_at",{ascending:false}).range(50,549);
+    const {data:old}=await sb.from("scheduled_commands").select("id").in("status",["done","failed","cancelled"]).order("finished_at",{ascending:false}).order("id",{ascending:false}).range(50,549);
     if(old?.length) await sb.from("scheduled_commands").delete().in("id",old.map((x:any)=>x.id));
   }catch{}
 }
@@ -3138,7 +3144,7 @@ serve(async (req) => {
             }
           } else if (!isBlocked && cmd === "t") {
             const code = parts[1] || "";
-            const inv = await fetchAll(sb, "product_inventories", "product_name,on_hand,location_code", (q:any)=>q.ilike("product_name", `%${code}%`));
+            const inv = await fetchAll(sb, "product_inventories", "product_id,product_name,on_hand,location_code", (q:any)=>q.ilike("product_name", `%${code}%`), ["product_id"]);
             const rows = inv.filter((r:any)=>String(r.product_name||"").split(/\s+/).includes(code));
             if (!rows.length) await reply(`Không tìm thấy sản phẩm mã ${code} trong tồn kho`);
             else {
@@ -3251,7 +3257,7 @@ serve(async (req) => {
             }
           } else if (!isBlocked && cmd === "bbbg") {
             const code = parts[1] || "";
-            const rows = await fetchAll(sb, "orders", "id,ecom_order_id,carrier_code,status,sale_channel", (q:any)=>q.contains("handover_ids", [code]));
+            const rows = await fetchAll(sb, "orders", "id,ecom_order_id,carrier_code,status,sale_channel", (q:any)=>q.contains("handover_ids", [code]), ["id"]);
             if (!rows.length) await reply(`Không tìm thấy đơn nào thuộc biên bản bàn giao ${code}`);
             else {
               const byStatus = new Map<string,number>(); const byChannel = new Map<string,number>();

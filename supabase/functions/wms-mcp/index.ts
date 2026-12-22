@@ -5,6 +5,7 @@ import { sanitizeAiSql } from "./sql-guard.ts";
 import { checkOrderStockConclusion } from "./check-order.ts";
 import { fetchUnpackedReasonBreakdown, formatUnpackedReasonLines } from "./unpacked-reasons.ts";
 import { calculateRevenue, fetchRevenueRows, selectRevenueEmployee } from "./revenue.ts";
+import { fetchAll as fetchAllPaged } from "./pagination.ts";
 
 // MCP server bao cao kho AWSAMELIE (JSON-RPC 2.0 over HTTP).
 // Auth: header x-mcp-secret = system_secrets.wms_mcp_secret.
@@ -19,17 +20,11 @@ const vnNow = () => new Date(Date.now() + 7 * 3600 * 1000);
 const vnDateStr = (d: Date) => `${d.getUTCFullYear()}-${String(d.getUTCMonth()+1).padStart(2,"0")}-${String(d.getUTCDate()).padStart(2,"0")}`;
 function displayId(o: any) { const ch = Number(o.sale_channel); return (ch===42||ch===48) && o.ecom_order_id ? String(o.ecom_order_id) : String(o.id); }
 const STATUS_NAMES: Record<number,string> = {40:"Đã đóng gói",42:"Đang đóng gói",43:"Chờ thu gom",54:"Đơn mới",55:"Đang xác nhận",56:"Đã xác nhận",57:"Chờ khách xác nhận",58:"Hãng vận chuyển hủy",59:"Đang chuyển",60:"Thành công",61:"Thất bại",63:"Khách hủy",64:"Hệ thống hủy",68:"Hết hàng",71:"Đang chuyển hoàn",72:"Đã chuyển hoàn",73:"Đổi kho",74:"Xác nhận hoàn"};
-async function fetchAll(sb: any, table: string, select: string, build: (q: any) => any) {
-  const first = await build(sb.from(table).select(select, { count: "exact" })).range(0, 999);
-  if (first.error) throw first.error;
-  const out: any[] = [...(first.data || [])];
-  const total = first.count ?? out.length;
-  if (total <= 1000) return out;
-  const ranges: number[] = []; for (let from = 1000; from < total; from += 1000) ranges.push(from);
-  const pages = await Promise.all(ranges.map((from) => build(sb.from(table).select(select)).range(from, from + 999)));
-  for (const pg of pages) { if (pg.error) throw pg.error; out.push(...(pg.data || [])); }
-  return out;
-}
+// fetchAll dung chung o pagination.ts: khoa sap xep bat buoc + count
+// exact + khu trung + thu lai roi nem loi. MCP keo trang song song
+// (parallel) nhung thu tu co dinh nen khong sot/trung dong.
+const fetchAll = (sb: any, table: string, select: string, build: (q: any) => any, orderKeys: any) =>
+  fetchAllPaged(sb, table, select, build, orderKeys, { parallel: true });
 function isWarning(o: any, nowVn: Date) {
   const ch = String(o.sale_channel); if (ch !== "42" && ch !== "48") return false;
   if (nowVn.getUTCDay() === 0) return false;
@@ -136,19 +131,19 @@ async function callTool(sb: any, name: string, args: any): Promise<string> {
     return `Doanh số ${label} của ${emp} là ${result.total.toLocaleString("vi-VN")} đ từ ${result.orders} đơn`;
   }
   if (name === "overdue_orders") {
-    const orders = await fetchAll(sb, "orders", "id,created_at,carrier_code,status,sale_channel,ecom_order_id,printed_at", (q:any)=>q.gte("printed_at",dayStart).lte("printed_at",dayEnd).in("sale_channel",[42,48]).not("status","in","(40,43,59,60,61,71,72,74,58,63,64)"));
+    const orders = await fetchAll(sb, "orders", "id,created_at,carrier_code,status,sale_channel,ecom_order_id,printed_at", (q:any)=>q.gte("printed_at",dayStart).lte("printed_at",dayEnd).in("sale_channel",[42,48]).not("status","in","(40,43,59,60,61,71,72,74,58,63,64)"), ["printed_at","id"]);
     const confMap: Record<string,string> = {};
     const ids = orders.map((o:any)=>o.id);
     const chunks: any[][] = []; for (let i=0;i<ids.length;i+=200) chunks.push(ids.slice(i,i+200));
-    const histResults = await Promise.all(chunks.map((c) => sb.from("order_histories").select("order_id,created_at").in("order_id", c).in("status_new",[56,57]).order("created_at",{ascending:true})));
-    for (const { data: hist } of histResults) (hist||[]).forEach((h:any)=>{ const k=String(h.order_id); if(!confMap[k] || h.created_at < confMap[k]) confMap[k] = h.created_at; });
+    const histResults = await Promise.all(chunks.map((c) => fetchAll(sb, "order_histories", "id,order_id,created_at", (q:any)=>q.in("order_id", c).in("status_new",[56,57]), ["created_at","id"])));
+    for (const hist of histResults) hist.forEach((h:any)=>{ const k=String(h.order_id); if(!confMap[k] || h.created_at < confMap[k]) confMap[k] = h.created_at; });
     orders.forEach((o:any)=>{ if (confMap[String(o.id)]) o.confirmed_at = confMap[String(o.id)]; });
     const red = orders.filter((o:any)=>![40,43,59,60,61,71,72,74,58,63,64].includes(Number(o.status)) && isWarning(o, vnNow()));
     return red.length ? `Đơn quá hạn cần đi gấp ${today} (${red.length} đơn):\n${red.slice(0,100).map((o:any)=>`- ${displayId(o)}${o.carrier_code?` | ${o.carrier_code}`:""}`).join("\n")}` : `Không có đơn quá hạn hôm nay ${today}`;
   }
   if (name === "stale_orders") {
     const cutoff = new Date(Date.now() - 24*3600*1000).toISOString();
-    const dates = await fetchAll(sb, "orders_printabledate", "order_id,printable_date", (q:any)=>q.lt("printable_date",cutoff));
+    const dates = await fetchAll(sb, "orders_printabledate", "order_id,printable_date", (q:any)=>q.lt("printable_date",cutoff), ["order_id"]);
     const ids = dates.map((d:any)=>String(d.order_id));
     const orders: any[] = [];
     const chunks: string[][] = []; for (let i=0;i<ids.length;i+=200) chunks.push(ids.slice(i,i+200));
@@ -164,7 +159,7 @@ async function callTool(sb: any, name: string, args: any): Promise<string> {
       cnt((q:any)=>q.gte("packed_at",dayStart).lte("packed_at",dayEnd).neq("sale_channel",1)),
       cnt((q:any)=>q.gte("printed_at",dayStart).lte("printed_at",dayEnd).eq("sale_channel",1).in("status",[40,43,59,60,61,71,72,74])),
       cnt((q:any)=>q.gte("printed_at",dayStart).lte("printed_at",dayEnd).in("status",[58,63,64])),
-      fetchAll(sb, "orders", "id,status", (q:any)=>q.gte("printed_at",dayStart).lte("printed_at",dayEnd).not("status","in","(40,43,59,60,61,71,72,74,58,63,64)")),
+      fetchAll(sb, "orders", "id,status", (q:any)=>q.gte("printed_at",dayStart).lte("printed_at",dayEnd).not("status","in","(40,43,59,60,61,71,72,74,58,63,64)"), ["id"]),
     ]);
     const reasonLines = formatUnpackedReasonLines(await fetchUnpackedReasonBreakdown(sb, notPackedOrders, today));
     return `Hôm nay ${today}: đã đóng gói ${packedNonAdmin + packedAdmin}, chưa đóng gói cần trả về ${notPackedOrders.length}, bị hủy ${cancelled}, đã in ${printedN}${reasonLines.length ? `\nLý do chưa đóng gói:\n${reasonLines.join("\n")}` : ""}`;

@@ -1,5 +1,6 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts"
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
+import { fetchAllPaged } from './pagination.ts'
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -444,60 +445,40 @@ serve(async (req) => {
       if (auth instanceof Response) return withCors(auth);
     }
 
+    // Mọi vòng kéo dữ liệu qua fetchAllPaged (pagination.ts): sắp xếp
+    // theo khóa chính + count exact + khử trùng, thiếu dòng thì kéo lại
+    // một lần rồi throw — không phân bổ trên dữ liệu thiếu (vá phân
+    // trang không sắp xếp 22/12/2026).
+
     // 1. Kéo Configs
-    const { data: configData } = await supabase.from('system_configs').select('*')
+    const configData = await fetchAllPaged(supabase, { table: 'system_configs', select: '*', key: 'key', label: 'cấu hình hệ thống' })
     const configMap: Record<string, string> = {}
-    configData?.forEach(c => configMap[c.key] = c.value)
+    configData.forEach(c => configMap[c.key] = c.value)
 
     const allowedStatuses = (configMap['print_allowed_statuses'] || '54,55,56,42,40').split(',')
     const priorityRules = (configMap['print_priority_mode'] || '').split(',').filter(Boolean)
 
-    // 2. Kéo Tồn kho (Chunk Pagination)
-    let rawInventory: any[] = [];
-    let invPage = 0;
-    const pageSize = 1000;
-    while (true) {
-      const { data, error } = await supabase.from('product_inventories').select('*').range(invPage * pageSize, (invPage + 1) * pageSize - 1);
-      if (error) throw error;
-      if (!data || data.length === 0) break;
-      rawInventory = rawInventory.concat(data);
-      if (data.length < pageSize) break;
-      invPage++;
-    }
+    // 2. Kéo Tồn kho
+    const rawInventory: any[] = await fetchAllPaged(supabase, { table: 'product_inventories', select: '*', key: 'product_id', label: 'tồn kho' });
 
     // Kéo Đơn hàng
-    let rawOrders: any[] = [];
-    let orderPage = 0;
-    while (true) {
-      const { data, error } = await supabase.from('orders').select('*, order_products!order_id(*)').in('status', allowedStatuses).range(orderPage * pageSize, (orderPage + 1) * pageSize - 1);
-      if (error) throw error;
-      if (!data || data.length === 0) break;
-      rawOrders = rawOrders.concat(data);
-      if (data.length < pageSize) break;
-      orderPage++;
-    }
+    let rawOrders: any[] = await fetchAllPaged(supabase, {
+      table: 'orders',
+      select: '*, order_products!order_id(*)',
+      key: 'id',
+      label: 'đơn hàng',
+      applyFilters: (q: any) => q.in('status', allowedStatuses),
+    });
 
     // Đơn đã xóa trên Nhanh: loại khỏi phân bổ để không chiếm tồn kho
     // của đơn khác (đọc từ bảng deleted_orders do action syncDeleted
-    // của nhanh-order-actions đồng bộ). Lỗi đọc không được làm hỏng
-    // phân bổ: rơi về tập rỗng và tiếp tục như chưa có đơn nào bị xóa,
-    // giống cách đọc orders_printabledate ở dưới. Lọc ở đây, TRƯỚC khi
-    // sắp xếp/phân bổ, nên đơn đã xóa cũng không được ghi printable_date.
-    let deletedOrderIds = new Set<string>();
-    try {
-      let delPage = 0;
-      while (true) {
-        const { data, error } = await supabase.from('deleted_orders').select('order_id').range(delPage * pageSize, (delPage + 1) * pageSize - 1);
-        if (error) throw error;
-        if (!data || data.length === 0) break;
-        data.forEach(r => { if (r.order_id) deletedOrderIds.add(String(r.order_id)); });
-        if (data.length < pageSize) break;
-        delPage++;
-      }
-    } catch (e) {
-      console.error('Không đọc được deleted_orders:', e.message);
-      deletedOrderIds = new Set();
-    }
+    // của nhanh-order-actions đồng bộ). Đọc thiếu/lỗi thì fetchAllPaged
+    // throw và hàm báo lỗi thay vì phân bổ tiếp (đơn đã xóa sót lại sẽ
+    // chiếm hàng của đơn thật). Lọc ở đây, TRƯỚC khi sắp xếp/phân bổ,
+    // nên đơn đã xóa cũng không được ghi printable_date.
+    const deletedRows = await fetchAllPaged(supabase, { table: 'deleted_orders', select: 'order_id', key: 'order_id', label: 'đơn đã xóa' });
+    const deletedOrderIds = new Set<string>();
+    deletedRows.forEach(r => { if (r.order_id) deletedOrderIds.add(String(r.order_id)); });
     if (deletedOrderIds.size > 0) {
       rawOrders = rawOrders.filter(o => !deletedOrderIds.has(String(o.id)));
     }
@@ -506,25 +487,12 @@ serve(async (req) => {
     // Bảng này lưu ngày bắt đầu đợt đủ hàng HIỆN TẠI của đơn: ghi khi đơn
     // lần đầu vào nhóm đủ hàng, xóa khi đơn rớt khỏi nhóm (để vào lại thì
     // ghi ngày mới). Giao diện đọc order.printable_date từ dữ liệu hàm
-    // này trả về để hiện badge "X ngày" và lọc đơn tồn >= 2 ngày. Lỗi đọc
-    // không được làm hỏng phân bổ: rơi về map rỗng và bỏ qua bước ghi mới.
-    let printableDateMap = {};
-    let printableDateReadOk = true;
-    try {
-      let pdPage = 0;
-      while (true) {
-        const { data, error } = await supabase.from('orders_printabledate').select('order_id, printable_date').range(pdPage * pageSize, (pdPage + 1) * pageSize - 1);
-        if (error) throw error;
-        if (!data || data.length === 0) break;
-        data.forEach(r => { if (r.order_id) printableDateMap[String(r.order_id)] = r.printable_date; });
-        if (data.length < pageSize) break;
-        pdPage++;
-      }
-    } catch (e) {
-      console.error('Không đọc được orders_printabledate:', e.message);
-      printableDateMap = {};
-      printableDateReadOk = false;
-    }
+    // này trả về để hiện badge "X ngày" và lọc đơn tồn >= 2 ngày. Đọc
+    // thiếu/lỗi thì fetchAllPaged throw và hàm báo lỗi: map thiếu dòng
+    // sẽ ghi trùng ngày (lỗi khóa chính cả lô) và xóa sót dòng cũ.
+    const printableDateRows = await fetchAllPaged(supabase, { table: 'orders_printabledate', select: 'order_id, printable_date', key: 'order_id', label: 'ngày đủ hàng' });
+    const printableDateMap: Record<string, any> = {};
+    printableDateRows.forEach(r => { if (r.order_id) printableDateMap[String(r.order_id)] = r.printable_date; });
 
     if (!rawOrders || rawOrders.length === 0) {
       return new Response(JSON.stringify({ printable: [], holding: [], outOfStock: [], invalidCount: 0 }), { headers: { ...corsHeaders, 'Content-Type': 'application/json' } })
@@ -614,24 +582,22 @@ serve(async (req) => {
     // - Đơn lần đầu vào nhóm đủ hàng thì ghi ngày hôm nay.
     // - Đơn đã có ngày mà rớt khỏi nhóm đủ hàng (Tạm giữ/Hết hàng) thì
     //   xóa dòng ngày, để lần vào lại đủ hàng ghi ngày mới — badge
-    //   "X ngày" tính từ lần đủ hàng gần nhất. Chỉ ghi/xóa khi đã đọc
-    //   được bảng (tránh ghi trùng/xóa nhầm khi không biết dòng nào đã
-    //   có). Lỗi ghi/xóa chỉ log, không làm hỏng kết quả phân bổ. Xóa
+    //   "X ngày" tính từ lần đủ hàng gần nhất. Bảng ngày đã đọc đủ ở
+    //   trên (thiếu là đã throw) nên ghi/xóa không sợ trùng/nhầm.
+    //   Lỗi ghi/xóa chỉ log, không làm hỏng kết quả phân bổ. Xóa
     //   theo cụm 500 để câu lệnh không quá dài ở lần chạy đầu sau deploy.
     const nowIso = new Date().toISOString();
-    if (printableDateReadOk) {
-      const { insertIds, deleteIds } = computePrintableDateChanges(printable, holding, outOfStock, printableDateMap);
-      if (insertIds.length > 0) {
-        const { error: insErr } = await supabase.from('orders_printabledate').insert(insertIds.map(id => ({ order_id: id, printable_date: nowIso })));
-        if (insErr) console.error('Không ghi được orders_printabledate:', insErr.message);
-        else insertIds.forEach(id => { printableDateMap[id] = nowIso; });
-      }
-      for (let i = 0; i < deleteIds.length; i += 500) {
-        const chunk = deleteIds.slice(i, i + 500);
-        const { error: delErr } = await supabase.from('orders_printabledate').delete().in('order_id', chunk);
-        if (delErr) { console.error('Không xóa được orders_printabledate:', delErr.message); break; }
-        chunk.forEach(id => { delete printableDateMap[id]; });
-      }
+    const { insertIds, deleteIds } = computePrintableDateChanges(printable, holding, outOfStock, printableDateMap);
+    if (insertIds.length > 0) {
+      const { error: insErr } = await supabase.from('orders_printabledate').insert(insertIds.map(id => ({ order_id: id, printable_date: nowIso })));
+      if (insErr) console.error('Không ghi được orders_printabledate:', insErr.message);
+      else insertIds.forEach(id => { printableDateMap[id] = nowIso; });
+    }
+    for (let i = 0; i < deleteIds.length; i += 500) {
+      const chunk = deleteIds.slice(i, i + 500);
+      const { error: delErr } = await supabase.from('orders_printabledate').delete().in('order_id', chunk);
+      if (delErr) { console.error('Không xóa được orders_printabledate:', delErr.message); break; }
+      chunk.forEach(id => { delete printableDateMap[id]; });
     }
     [printable, holding, outOfStock].forEach(list => {
       list.forEach(o => { o.printable_date = printableDateMap[String(o.id)] || null; });

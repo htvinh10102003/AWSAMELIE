@@ -1,3 +1,5 @@
+import { fetchAll } from "./pagination.ts";
+
 export const UNPACKED_REASONS = [
   { code: "lech_kho", label: "Lệch kho", sort_order: 10 },
   { code: "ban_dang_xu_ly", label: "Bẩn đang xử lý", sort_order: 20 },
@@ -105,22 +107,17 @@ export async function fetchUnpackedReasonLabels(sb: any, orders: any[] = []) {
   try {
     for (let i = 0; i < ids.length; i += 200) {
       const chunk = ids.slice(i, i + 200);
-      for (let from = 0; ; from += 1000) {
-        let result = await sb.from("order_unpacked_reasons")
-          .select("operation_date,order_id,reason_code,reason_label_snapshot,created_at,updated_at")
-          .in("order_id", chunk)
-          .range(from, from + 999);
-        if (result.error) {
-          // Catalog migration chưa chạy thì cột snapshot chưa có: đọc bản cũ.
-          result = await sb.from("order_unpacked_reasons")
-            .select("operation_date,order_id,reason_code,created_at,updated_at")
-            .in("order_id", chunk)
-            .range(from, from + 999);
-        }
-        if (result.error) throw result.error;
-        const page = result.data || [];
-        rows.push(...page);
-        if (page.length < 1000) break;
+      // Khoa chinh (operation_date, order_id): phan trang on dinh +
+      // doi chieu count exact qua fetchAll, khong cat am tham o 1.000 dong.
+      try {
+        rows.push(...await fetchAll(sb, "order_unpacked_reasons",
+          "operation_date,order_id,reason_code,reason_label_snapshot,created_at,updated_at",
+          (q: any) => q.in("order_id", chunk), ["operation_date", "order_id"]));
+      } catch {
+        // Catalog migration chưa chạy thì cột snapshot chưa có: đọc bản cũ.
+        rows.push(...await fetchAll(sb, "order_unpacked_reasons",
+          "operation_date,order_id,reason_code,created_at,updated_at",
+          (q: any) => q.in("order_id", chunk), ["operation_date", "order_id"]));
       }
     }
   } catch {
@@ -140,17 +137,18 @@ export async function fetchUnpackedReasonBreakdown(sb: any, orders: any[], dateK
   let rows: any[] = [];
   let catalog: any[] = [...UNPACKED_REASONS];
   try {
-    const { data, error } = await sb.from("order_unpacked_reasons")
-      .select("order_id,reason_code,reason_label_snapshot").eq("operation_date", dateKey);
-    if (error) {
-      // Catalog migration chưa chạy thì cột snapshot chưa có: đọc bản cũ.
-      const fallback = await sb.from("order_unpacked_reasons")
-        .select("order_id,reason_code").eq("operation_date", dateKey);
-      if (fallback.error) throw fallback.error;
-      rows = fallback.data || [];
-    } else rows = data || [];
+    rows = await fetchAll(sb, "order_unpacked_reasons",
+      "operation_date,order_id,reason_code,reason_label_snapshot",
+      (q: any) => q.eq("operation_date", dateKey), ["operation_date", "order_id"]);
   } catch {
-    rows = [];
+    try {
+      // Catalog migration chưa chạy thì cột snapshot chưa có: đọc bản cũ.
+      rows = await fetchAll(sb, "order_unpacked_reasons",
+        "operation_date,order_id,reason_code",
+        (q: any) => q.eq("operation_date", dateKey), ["operation_date", "order_id"]);
+    } catch {
+      rows = [];
+    }
   }
   try {
     const { data, error } = await sb.from("order_unpacked_reason_catalog")
