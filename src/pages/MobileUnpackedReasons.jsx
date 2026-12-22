@@ -28,15 +28,6 @@ const productLine = (product) => {
   return { label, sku, title: [label, code].filter(Boolean).join(' · ') };
 };
 
-async function invokeErrorMessage(error, fallback) {
-  try {
-    const body = await error?.context?.clone?.().json();
-    if (body?.error) return body.error;
-    if (body?.message || body?.code) return [body.code, body.message].filter(Boolean).join(': ');
-  } catch { /* dùng message mặc định bên dưới */ }
-  return error?.message || fallback;
-}
-
 export default function MobileUnpackedReasons({ user, statusName, channelNames }) {
   const [state, setState] = useState({ dateKey: vnDateKey(), orders: [], reasons: [], catalog: UNPACKED_REASONS, reasonError: '' });
   const [loading, setLoading] = useState(true);
@@ -90,12 +81,7 @@ export default function MobileUnpackedReasons({ user, statusName, channelNames }
     setSyncingWebhook(true);
     setWebhookMessage('');
     setWebhookError('');
-    setWebhookProgress({ done: 0, total: 0, batch: 0, batches: 0 });
-
-    let updated = 0;
-    let notFound = 0;
-    let errors = 0;
-    const errorDetails = [];
+    setWebhookProgress({ done: 0, total: 0 });
 
     try {
       // Lấy lại tập hiện tại ngay khi bấm, không dùng danh sách có thể đã cũ
@@ -105,43 +91,41 @@ export default function MobileUnpackedReasons({ user, statusName, channelNames }
       setState(before);
       setError('');
       const orderIds = before.orders.map((order) => String(order.id));
-      const batches = chunkUnpackedOrderIds(orderIds);
-      const total = batches.reduce((sum, batch) => sum + batch.length, 0);
+      // Mẫu handleAutoUpdateWebhooks trong OrderReport.jsx: chunk 5 đơn,
+      // các chunk chạy song song, trong chunk gọi tuần tự posevent
+      // orderupdate (no-cors) delay 200ms sau mỗi đơn. Không gọi
+      // sync-orders-by-ids nữa (22/12/2026).
+      const chunks = chunkUnpackedOrderIds(orderIds);
+      const total = chunks.reduce((sum, chunk) => sum + chunk.length, 0);
 
       if (total === 0) {
-        setWebhookProgress({ done: 0, total: 0, batch: 0, batches: 0 });
+        setWebhookProgress({ done: 0, total: 0 });
         setWebhookMessage('Hiện không có đơn chưa đóng gói để cập nhật webhook.');
         return;
       }
 
       let done = 0;
-      setWebhookProgress({ done, total, batch: 0, batches: batches.length });
-      // Gửi các lô tuần tự để tổng số luồng không vượt 8 luồng trong Edge.
-      for (let index = 0; index < batches.length; index += 1) {
-        const batch = batches[index];
-        setWebhookProgress({ done, total, batch: index + 1, batches: batches.length });
-        try {
-          const { data, error: syncError } = await supabase.functions.invoke('sync-orders-by-ids', {
-            body: { orderIds: batch },
-          });
-          if (syncError) throw new Error(await invokeErrorMessage(syncError, 'Không gọi được cập nhật webhook.'));
-          if (!data || data.success === false) throw new Error(data?.error || 'Cập nhật webhook trả về lỗi không rõ.');
-
-          updated += Number(data.updated) || 0;
-          notFound += Array.isArray(data.notFound) ? data.notFound.length : 0;
-          const batchErrors = Array.isArray(data.errors) ? data.errors : [];
-          errors += batchErrors.length;
-          batchErrors.slice(0, 3).forEach((item) => {
-            errorDetails.push(`${item.orderId || 'Đơn'}: ${item.message || 'lỗi không rõ'}`);
-          });
-        } catch (err) {
-          errors += batch.length;
-          errorDetails.push(err.message || 'Không cập nhật được một lô đơn.');
-        } finally {
-          done += batch.length;
-          setWebhookProgress({ done, total, batch: index + 1, batches: batches.length });
+      let sent = 0;
+      let failed = 0;
+      setWebhookProgress({ done, total });
+      const processChunk = async (chunk) => {
+        for (const orderId of chunk) {
+          try {
+            await fetch(`https://pos.nhanh.vn/auto/posevent/orderupdate?id=${encodeURIComponent(orderId)}&businessId=176023`, { method: 'GET', mode: 'no-cors' });
+            sent += 1;
+          } catch (err) {
+            failed += 1;
+            console.error(`Lỗi kích hoạt webhook đơn ${orderId}:`, err);
+          }
+          done += 1;
+          setWebhookProgress({ done, total });
+          await new Promise((resolve) => setTimeout(resolve, 200));
         }
-      }
+      };
+      await Promise.all(chunks.map((chunk) => processChunk(chunk)));
+      // Webhook bất đồng bộ: chờ 1,5s rồi tải lại; đơn đã đóng/hủy rời
+      // khỏi danh sách, phần còn lại vòng tự tải lại 30 giây cập nhật tiếp.
+      await new Promise((resolve) => setTimeout(resolve, 1500));
 
       let remaining = null;
       try {
@@ -150,15 +134,11 @@ export default function MobileUnpackedReasons({ user, statusName, channelNames }
         setError('');
         remaining = after.orders.length;
       } catch (err) {
-        errorDetails.push(`Đã gửi cập nhật nhưng chưa tải lại được danh sách: ${err.message || 'lỗi không rõ'}`);
+        setWebhookError(`Đã gửi lệnh nhưng chưa tải lại được danh sách: ${err.message || 'lỗi không rõ'}`);
       }
-
-      if (remaining === null) {
-        setWebhookMessage(`Đã cập nhật webhook ${updated}/${total} đơn.`);
-      } else {
-        setWebhookMessage(formatUnpackedWebhookSyncMessage({ total, updated, remaining, errors, notFound }));
-      }
-      if (errorDetails.length) setWebhookError(errorDetails.slice(0, 3).join(' · '));
+      // Response opaque (no-cors): chỉ báo đã gửi lệnh + còn Y đơn,
+      // không khẳng định cập nhật thành công.
+      setWebhookMessage(formatUnpackedWebhookSyncMessage({ sent, remaining, failed }));
     } catch (err) {
       setWebhookError(err.message || 'Không cập nhật được webhook cho đơn chưa đóng gói.');
     } finally {
@@ -225,7 +205,7 @@ export default function MobileUnpackedReasons({ user, statusName, channelNames }
               <RefreshCw size={15} className={`shrink-0 ${syncingWebhook ? 'animate-spin' : ''}`} />
               <span className="truncate">
                 {syncingWebhook
-                  ? `Đang cập nhật webhook ${webhookProgress?.done || 0}/${webhookProgress?.total || 0} đơn${webhookProgress?.batches ? ` · lô ${webhookProgress.batch}/${webhookProgress.batches}` : ''}`
+                  ? `Đang cập nhật webhook ${webhookProgress?.done || 0}/${webhookProgress?.total || 0} đơn`
                   : `Cập nhật webhook${breakdown.total ? ` (${breakdown.total} đơn)` : ''}`}
               </span>
             </button>

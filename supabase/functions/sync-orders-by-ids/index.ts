@@ -414,15 +414,16 @@ export async function requirePermission(
 
 // sync-orders-by-ids — Cập nhật lại đơn theo đúng mã đơn (kéo lại từ Nhanh).
 // Dùng cho mục "Đơn gốc đang hoàn (71/74)" trên trang Trả hàng hoàn tiền,
-// nút cập nhật webhook ở mobile (MobileUnpackedReasons), bot Telegram
-// (/mavandon) và CreateOrderPopup: những đơn này có thể miss webhook nên
+// bot Telegram (/mavandon) và CreateOrderPopup (nút cập nhật webhook ở
+// mobile từ 22/12/2026 bắn posevent/orderupdate trực tiếp, không qua
+// hàm này): những đơn này có thể miss webhook nên
 // trạng thái trong DB bị cũ, mà nút "Đồng bộ đơn hàng" ở Admin chỉ kéo
 // lại tối đa 30 ngày theo ngày cập nhật nên không với tới đơn cũ. Hàm này
 // kéo lại theo từng mã đơn, không phụ thuộc ngày.
 // - Input: { orderIds: (string|number)[] } (tối đa 500 mã duy nhất/lần).
-// - Mỗi mã gọi Nhanh order/list với filters { id: <số> } (dạng số như
-//   process-return / nhanh-order-actions; dạng chuỗi từng khiến Nhanh
-//   bỏ qua filter và trả đơn khác), paginator size 1.
+// - Mỗi mã gọi Nhanh order/list với filters { ids: [<số>] } (Nhanh
+//   không có filters.id; gửi { id } khiến Nhanh bỏ qua lọc và trả đơn
+//   mới nhất — kiểm chứng live 22/12/2026), paginator size 1.
 // - Chỉ ghi khi info.id khớp đúng mã yêu cầu. Nhanh trả đơn khác ->
 //   lỗi mismatch từng đơn, tuyệt đối không ghi nhầm. Mã không hợp lệ
 //   (không phải số nguyên dương an toàn) cũng chỉ lỗi từng đơn.
@@ -446,6 +447,7 @@ import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import {
   MAX_CONCURRENCY,
+  nhanhOrderListByIdBody,
   normalizeRequestedIds,
   normalizeStatus,
   planProductReplacement,
@@ -508,10 +510,7 @@ async function fetchOrderData(appId: string, businessId: string, accessToken: st
           'Authorization': accessToken,
           'Content-Type': 'application/json'
         },
-        body: JSON.stringify({
-          filters: { id: numericId },
-          paginator: { size: 1 }
-        })
+        body: JSON.stringify(nhanhOrderListByIdBody(numericId))
       });
     } catch (e: any) {
       lastError = e;

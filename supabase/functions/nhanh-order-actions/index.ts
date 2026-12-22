@@ -1,5 +1,6 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { nhanhOrderListByIdBody, pickExactNhanhOrder } from "./orderMatch.ts";
 import { PDFDocument } from 'https://esm.sh/pdf-lib@1.17.1';
 
 // === BEGIN PRINT FILTERS (copied from supabase/functions/nhanh-order-actions/printFilters.ts — keep in sync, do not hand-edit) ===
@@ -1091,11 +1092,18 @@ serve(async (req) => {
 
     // Lay trang thai that cua don tren Nhanh + cap nhat lai DB minh.
     // Tra ve status (so) hoac null neu khong goi duoc Nhanh.
+    // 22/12/2026: order/list khong co filters.id (truong dung la
+    // filters.ids dang mang); gui { id } khien Nhanh bo qua loc va tra
+    // don moi nhat, ghi de status/carrier_code len don dang dong goi.
+    // Chi ghi khi info.id khop dung ma yeu cau; khong khop/rong/loi
+    // mang -> null nhu cu (khong chan dong goi vi loi mang).
     const fetchNhanhOrderStatus = async (orderId: string): Promise<number | null> => {
       try {
-        const r = await callPos('/order/list', { filters: { id: parseInt(orderId, 10) }, paginator: { size: 1 } });
+        const numericId = parseInt(orderId, 10);
+        if (!Number.isSafeInteger(numericId) || numericId <= 0) return null;
+        const r = await callPos('/order/list', nhanhOrderListByIdBody(numericId));
         if (r.code !== 1) return null;
-        const found = Array.isArray(r.data) ? r.data[0] : null;
+        const found = pickExactNhanhOrder(r.data, numericId);
         const st = Number(found?.info?.status);
         if (!found || !Number.isFinite(st)) return null;
         const patch: Record<string, unknown> = { status: st };

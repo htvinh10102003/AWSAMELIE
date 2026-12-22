@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   dedupeProductRows,
   mapWithConcurrency,
+  nhanhOrderListByIdBody,
   normalizeRequestedIds,
   parseNhanhOrderId,
   planProductReplacement,
@@ -10,6 +11,13 @@ import {
   selectExactNhanhOrder,
   verifyWrittenOrder,
 } from "./logic.ts";
+
+test("nhanhOrderListByIdBody dùng filters.ids dạng mảng, không dùng filters.id", () => {
+  assert.deepEqual(nhanhOrderListByIdBody(909549768), {
+    filters: { ids: [909549768] },
+    paginator: { size: 1 },
+  });
+});
 
 // --- ID parsing / normalisation -------------------------------------------
 

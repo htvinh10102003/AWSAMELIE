@@ -25,13 +25,22 @@
 
 export const MAX_CONCURRENCY = 8;
 
+/**
+ * Body gọi Nhanh order/list lấy đúng 1 đơn theo mã số.
+ * Nhanh không có filters.id — trường đúng là filters.ids (mảng);
+ * gửi { id } khiến Nhanh bỏ qua lọc và trả đơn mới nhất (22/12/2026).
+ */
+export function nhanhOrderListByIdBody(numericId: number) {
+  return { filters: { ids: [numericId] }, paginator: { size: 1 } };
+}
+
 export type RequestedOrder = {
   index: number;
   /** First raw form the caller sent, e.g. "00123". */
   requestedId: string;
   /** Canonical numeric id as a string, e.g. "123". Null when invalid. */
   canonicalId: string | null;
-  /** Safe integer to send as filters.id. Null when invalid. */
+  /** Safe integer to send in filters.ids. Null when invalid. */
   numericId: number | null;
   /** Every distinct raw form that mapped to this entry. */
   aliases: string[];
@@ -103,7 +112,7 @@ export type ParsedOrderId =
 
 /**
  * Parse a caller-supplied Nhanh order id. Only positive safe integers
- * are accepted, so filters.id can always be sent as a JSON number
+ * are accepted, so filters.ids can always be sent as JSON numbers
  * without precision loss. "00123", 123 and "123" are the same id.
  */
 export function parseNhanhOrderId(value: unknown): ParsedOrderId {

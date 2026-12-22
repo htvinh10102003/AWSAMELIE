@@ -1,5 +1,6 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { nhanhOrderListByIdBody, pickExactNhanhOrder } from "./orderMatch.ts";
 
 // === BEGIN SHARED AUTH (copied from supabase/functions/_shared/auth.ts + permissions.ts — keep in sync, do not hand-edit) ===
 // ============================================================================
@@ -547,9 +548,14 @@ serve(async (req) => {
         // Đồng bộ trạng thái real-time từ Nhanh phòng trường hợp webhook bị chậm
         if (currentStatus !== 71 && currentStatus !== 74) {
             debugLogs.push(`⚠️ Trạng thái local là ${currentStatus}. Đang check real-time trên Nhanh...`);
-            const listRes = await callNhanhApi("/order/list", { filters: { id: parsedId }, paginator: { size: 1 } });
-            if (listRes?.code === 1 && Array.isArray(listRes.data) && listRes.data.length > 0) {
-                const orderData = listRes.data[0];
+            // 22/12/2026: order/list không có filters.id (trường đúng là
+            // filters.ids dạng mảng); gửi { id } khiến Nhanh bỏ qua lọc
+            // và trả đơn mới nhất. Chỉ dùng dòng info.id khớp đúng mã;
+            // không khớp/rỗng/lỗi -> giữ trạng thái local như khi không
+            // gọi được Nhanh, không lấy trạng thái/sản phẩm/khách đơn khác.
+            const listRes = await callNhanhApi("/order/list", nhanhOrderListByIdBody(parsedId));
+            const orderData = listRes?.code === 1 ? pickExactNhanhOrder(listRes.data, parsedId) : null;
+            if (orderData) {
                 currentStatus = orderData.statusCode || orderData.status || orderData.info?.status;
                 customerName = orderData.shippingAddress?.name || "Khách Hàng Nhanh";
                 prodsList = (orderData.products || []).map((p: any) => ({
@@ -558,6 +564,8 @@ serve(async (req) => {
                     productName: p.name,
                     quantity: p.quantity
                 }));
+            } else {
+                debugLogs.push(`⚠️ Nhanh không trả đúng đơn ${parsedId} (rỗng/khác mã/lỗi), giữ trạng thái local ${currentStatus}.`);
             }
         }
 
