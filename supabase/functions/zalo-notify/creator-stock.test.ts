@@ -302,9 +302,12 @@ test("zalo-notify wires deterministic creator-stock, uncertainty rule, SQL perio
   assert.match(index, /answerCreatorStockQuestion\(sb, question, context, trace\)/);
   assert.match(index, /functions\/v1\/wms-allocation/);
   assert.match(index, /selectCreatorStockOrders\(rows,alloc\.printable,parsed\)/);
-  assert.match(index, /khong-chac-khong-biet/);
-  assert.match(index, /không chắc thì nói rõ "em không chắc", không biết thì nói "em không biết"/);
-  assert.match(index, /tuyệt đối không đoán mò ngày\/kỳ\/số\/trạng thái\/người tạo/);
+  assert.match(index, /UNCERTAINTY_PROMPT_RULE/);
+  const caseMemory = readFileSync(new URL("./case-memory.ts", import.meta.url), "utf8");
+  assert.match(caseMemory, /khong-chac-khong-biet/);
+  assert.match(caseMemory, /em không chắc/);
+  assert.match(caseMemory, /em không biết/);
+  assert.match(caseMemory, /tuyệt đối không tự điền/);
   assert.match(index, /validateAiSqlPeriod\(question, sanitizeAiSql\(sqlCandidate\(plan\)\)/);
   assert.match(index, /blocked:sql_period_uncertain/);
   assert.match(index, /validateAiAnswerPeriod\(question, finalAnswer/);

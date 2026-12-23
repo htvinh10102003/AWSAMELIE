@@ -14,6 +14,7 @@ import { BBBG_SHIPPED_STATUSES, bbbgBreakdown, bbbgOrderLine, bbbgWindow, format
 import { filterSizeBreakAlerts, formatSizeBreakList, pendingVariantNames, selectStockSheet, stockSheetCsvUrl, stockSheetHasGid } from "./size-break-report.ts";
 import { calculateRevenue, fetchRevenueRows, selectRevenueEmployee } from "./revenue.ts";
 import { fetchAll } from "./pagination.ts";
+import { DEFAULT_CASE_MEMORY, UNCERTAINTY_PROMPT_RULE, matchedCases, normalizeCaseMemory, relevantCases } from "./case-memory.ts";
 
 // Bot Zalo thong bao don (Vinh duyet 16/12/2026).
 // - save_token/status/test: chi Owner (JWT), token luu system_secrets.
@@ -564,29 +565,9 @@ async function isMaintenanceOn(sb:any){
   }catch{ return false; }
 }
 const MAINTENANCE_REPLY="Hệ thống đang bảo trì, vui lòng thử lại sau ạ.";
-const BOT_DEFAULTS = { enabled:true, aiEnabled:true, modelOrder:["gemini","groq","deepseek"], aiName:"WMS BOT", aiBirth:"16/12/2026", aiOwner:"VinhStudio by Hồ Tá Vinh", aiFunction:"Trợ lý tra cứu kho Amelie/Lunara", aiModelDisplay:"", permReadDb:true, permNhanhEdit:false, permSendOrder:false, allowedUsers:[] as string[], reminderUsers:[] as string[], imageDbUrl:"", caseMemory:[
-{"id":"bao-cao-don","k":"đóng gói,đã chuyển,chuyển chưa,đơn này,2 đơn,quá hạn,báo cáo","q":"Trích dẫn báo cáo: kiểm tra 2 đơn đóng gói/đã chuyển chưa","a":"Lấy mọi mã đơn/mã vận đơn trong tin trích dẫn+ngữ cảnh, không hỏi lại mã. Tra DB tất cả một lượt (SQL IN id/ecom_order_id/carrier_code), không dùng sheet. Báo từng đơn: trạng thái, đóng gói chưa (40/43/59+ = rồi), đã chuyển chưa (59/60/61/71/72/74 = rồi).","on":true},
-{"id":"qua-han","k":"quá hạn,quahan,chậm đơn,đơn trễ,deadline","q":"Đơn nào quá hạn, vì sao báo quá hạn?","a":"Chỉ Shopee/TikTok; mốc xác nhận 56/57 đầu tiên, thiếu mới dùng ngày tạo. Sáng<12h: xác nhận trước hôm nay=quá hạn; chiều: hôm nay trước18h + trước hôm nay; CN không đỏ. Dùng tool/report, không tự tính khác.","on":true},
-{"id":"du-hang-in","k":"đủ hàng,in được,kiemtra,check đơn,sẵn sàng in","q":"Đơn đủ hàng chưa, in được bao nhiêu?","a":"check <mã> chỉ liệt kê SP đủ hàng của 1 đơn. kiemtra [ĐVVC][dd/mm/yyyy] đếm đơn sàn đủ hàng để in, chỉ đọc. Không suy từ tồn tổng; thiếu 1 SP là chưa đủ.","on":true},
-{"id":"doanh-so","k":"doanh số,doanh thu,hôm nay,hôm qua,tuần này,tháng trước,năm nay","q":"Doanh số chị X hôm nay/tuần này/tháng trước?","a":"Bắt buộc tool doanh_so, truyền nguyên cụm kỳ (hôm nay/hôm qua/tuần/tháng/năm/X ngày qua), không tự SQL/tính. Chỉ kênh Admin, trừ hủy 58/63/64 + đơn copy; nêu kỳ, số đơn, tiền.","on":true},
-{"id":"ton-size","k":"tồn kho,tồn size,còn bao nhiêu size,mã sản phẩm","q":"Mã 831 còn tồn size nào?","a":"Dùng t <mã> hoặc tra product_inventories theo tên chứa đúng token mã. Chỉ báo tồn theo size + tổng, không chia màu. Không khớp 8311 khi hỏi 831.","on":true},
-{"id":"bbbg","k":"bbbg,biên bản,bàn giao,mã biên bản","q":"Biên bản 6809 có bao nhiêu đơn?","a":"Dùng bbbg <mã>/orders.handover_ids chứa mã. Báo tổng, chia trạng thái/kênh, tối đa 50 mã đơn. Không tra raw_data/sheet thay cột này.","on":true},
-{"id":"huy-in","k":"hủy đơn,huy,inshopee,intiktok,in đơn,lichsu","q":"Hủy/in đơn này giúp","a":"Ai cũng yêu cầu hủy/in/sửa/gửi đơn được. Bot xem trước và tạo yêu cầu chờ 5 phút; chỉ chủ bot/người được cấp quyền xác nhận tự nhiên mới thực hiện, không xác nhận thì không làm. In mặc định gửi tại bưu cục. Không báo thành công giả.","on":true},
-{"id":"thieu-hang","k":"thiếu hàng,thieuhang,hàng chưa về,chờ hàng,giục hàng,lịch hàng về,ngày dự kiến,khi nào về,dự kiến trả hàng","q":"Hàng nào thiếu lâu, mã này khi nào về?","a":"thieuhang: SP đơn >15 ngày vẫn thiếu, top20. Mã hàng về: checkhang/MCP tra sheet Data gồm đặt/đã giao/còn lại, ngày đặt, PO, Dự kiến trả hàng. Ô dự kiến trống=chưa điền; chỉ nói thiếu cột khi header thật không có.","on":true},
-{"id":"hoan","k":"đơn hoàn,hoàn hàng,trả hàng,hoàn về,chưa hoàn","q":"Đơn này hoàn chưa, bao nhiêu đơn hoàn?","a":"Tra DB trạng thái: 71 đang hoàn, 72 đã hoàn kho, 74 xác nhận hoàn; 61 giao thất bại chưa chắc đã hoàn. Nêu mã/trạng thái/ngày cập nhật, không kết luận từ sheet hay COD.","on":true},
-{"id":"tra-hang-hoan-tien","k":"trả hàng hoàn tiền,đơn trả về,lý do trả hàng,nhận xét khách,mã 590 hoàn","q":"Mã 590 tháng này bao nhiêu đơn trả hàng hoàn tiền, lý do gì?","a":"Luồng xác định theo return_created_at, loại yêu cầu đã hủy, cấm AI tự SQL. Không nêu thời gian thì 30 ngày gần nhất và ghi rõ từ ngày-đến ngày; nêu rõ khoảng dài hơn thì lấy đúng khoảng đó. Lý do chung trả trong chat; lý do cụ thể/nhận xét khách gửi Excel. Liệt kê tối đa 20 đơn trong chat, từ 21 gửi Excel.","on":true},
-{"id":"dia-chi-cod","k":"sửa địa chỉ,đổi địa chỉ,sửa cod,thu cod,giao lại,số điện thoại khách","q":"Sửa địa chỉ/COD/giao lại đơn này","a":"Bot không sửa được trên ĐVVC, không hứa/nhận đã sửa, không tự nhắn khách/ĐVVC. Báo rõ cần Vinh xử lý trên hãng và xin mã đơn + nội dung cần sửa nếu thiếu.","on":true},
-{"id":"sheet-db","k":"sheet,database,db,kcs,data theo dõi,không thấy trong sheet","q":"Tra sheet hay database, sheet không có thông tin?","a":"Đơn/trạng thái/tồn/doanh số/BBBG tra DB trước. Hàng đặt-về và KCS tra sheet liên kết theo mô tả/tab. Sheet không có không kết luận đơn không tồn tại; thử sheet khác rồi DB.","on":true},
-{"id":"ma-ngan","k":"mã ngắn,token mã,tên sản phẩm,mã hàng","q":"Hỏi mã ngắn 3 số trong tên sản phẩm","a":"Mã ngắn là token trong tên SP, khớp nguyên token (831≠8311), tìm theo tên không theo ID/mã vạch. Nhiều SP cùng token: liệt kê để chọn, không đoán; thông tin sheet không phải ngày về chắc chắn.","on":true},
-{"id":"dong-goi-hom-nay","k":"đóng gói hôm nay,packed,tổng kết,chưa đóng gói,trả về kho,so luong don da dong,da in bao nhieu,dong bao nhieu,da dong bao nhieu,chua dong bao nhieu","q":"Hôm nay đóng gói bao nhiêu, đơn nào cần trả về?","a":"Bắt buộc tool summary_today cho mọi câu số đã in/đã đóng/chưa đóng/hủy hôm nay kể cả không dấu, cấm tự SQL. Admin packed_at=giờ in; Admin tính in hôm nay + trạng thái 40/43/59/60/61/71/72/74, sàn theo packed_at hôm nay. Cần trả về=chưa đóng gói hôm nay kho phải trả, không phải đơn hoàn khách.","on":true},
-{"id":"khong-chac-khong-biet","k":"không chắc,không biết,chưa rõ,mơ hồ,thiếu thông tin,kỳ nào,trạng thái nào,người tạo nào","q":"Thiếu dữ kiện hoặc kỳ/trạng thái/người tạo mơ hồ thì sao?","a":"Không chắc thì nói rõ em không chắc, không biết thì nói em không biết và hỏi lại đúng dữ kiện thiếu. Tuyệt đối không đoán mò, không bịa ngày/số/trạng thái/người tạo. Chỉ kết luận khi dữ liệu kiểm chứng được; kỳ không nêu rõ thì dùng quy tắc 30 ngày gần nhất và ghi rõ khoảng ngày.","on":true},
-{"id":"don-cu-gioi-han","k":"đơn cũ,3 tháng,thông tin khách,note đơn,tag người,ghi chú","q":"Tra khách đơn cũ, ghi chú/tag giúp","a":"Đơn >3 tháng raw đã xóa nhưng còn cột gọn tên/SĐT/địa chỉ/COD/tổng + order_value/BBBG; thiếu thì nói rõ đã xóa. AI chỉ đọc, không ghi note/nhắn/tag thay người .","on":true}
-], xungHo:{} as Record<string,string>, fixedNames:{} as Record<string,string>, sheets:[{ name:"Data theo dõi hàng", url:"https://docs.google.com/spreadsheets/d/1qbCQQHRuxOCMYCH1mDbyfCTo9WmJpkeSpyIaMNFZBD0/edit#gid=0", description:"Theo dõi hàng đặt/đã giao/còn lại theo mã sản phẩm, có ngày đặt, PO và cột Dự kiến trả hàng; tra cứu khi hỏi mã hàng về bao nhiêu, còn thiếu bao nhiêu, lịch hàng về/ngày dự kiến khi nào" }] };
-async function getBotSettings(sb:any){ try{ const raw=await getSecret(sb,"zalo_bot_settings"); const st={...BOT_DEFAULTS, ...(raw?JSON.parse(raw):{})}; const mo=(Array.isArray(st.modelOrder)?st.modelOrder:[]).filter((m:string)=>["gemini","groq","deepseek"].includes(m)); st.modelOrder=mo.length?[...new Set([...mo,...BOT_DEFAULTS.modelOrder])]:[...BOT_DEFAULTS.modelOrder]; if(!st.fixedNames||typeof st.fixedNames!=="object")st.fixedNames={}; if(!Array.isArray(st.reminderUsers))st.reminderUsers=[]; st.reminderUsers=st.reminderUsers.map(String); if(!Array.isArray(st.caseMemory))st.caseMemory=BOT_DEFAULTS.caseMemory; st.caseMemory=st.caseMemory.filter((c:any)=>c?.id!=="nhac-viec").map((c:any)=>c?.id==="don-cu-gioi-han"?{...c,a:String(c.a||"").replace(" (trừ nhắc việc đúng luồng)","")}:c);
+const BOT_DEFAULTS = { enabled:true, aiEnabled:true, modelOrder:["gemini","groq","deepseek"], aiName:"WMS BOT", aiBirth:"16/12/2026", aiOwner:"VinhStudio by Hồ Tá Vinh", aiFunction:"Trợ lý tra cứu kho Amelie/Lunara", aiModelDisplay:"", permReadDb:true, permNhanhEdit:false, permSendOrder:false, allowedUsers:[] as string[], reminderUsers:[] as string[], imageDbUrl:"", caseMemory:DEFAULT_CASE_MEMORY, xungHo:{} as Record<string,string>, fixedNames:{} as Record<string,string>, sheets:[{ name:"Data theo dõi hàng", url:"https://docs.google.com/spreadsheets/d/1qbCQQHRuxOCMYCH1mDbyfCTo9WmJpkeSpyIaMNFZBD0/edit#gid=0", description:"Theo dõi hàng đặt/đã giao/còn lại theo mã sản phẩm, có ngày đặt, PO và cột Dự kiến trả hàng; tra cứu khi hỏi mã hàng về bao nhiêu, còn thiếu bao nhiêu, lịch hàng về/ngày dự kiến khi nào" }] };
+async function getBotSettings(sb:any){ try{ const raw=await getSecret(sb,"zalo_bot_settings"); const st={...BOT_DEFAULTS, ...(raw?JSON.parse(raw):{})}; const mo=(Array.isArray(st.modelOrder)?st.modelOrder:[]).filter((m:string)=>["gemini","groq","deepseek"].includes(m)); st.modelOrder=mo.length?[...new Set([...mo,...BOT_DEFAULTS.modelOrder])]:[...BOT_DEFAULTS.modelOrder]; if(!st.fixedNames||typeof st.fixedNames!=="object")st.fixedNames={}; if(!Array.isArray(st.reminderUsers))st.reminderUsers=[]; st.reminderUsers=st.reminderUsers.map(String); if(!Array.isArray(st.caseMemory))st.caseMemory=BOT_DEFAULTS.caseMemory; st.caseMemory=normalizeCaseMemory(st.caseMemory);
     if(Array.isArray(st.sheets))st.sheets=st.sheets.map((x:any)=>{ const known=String(x?.url||"").includes("1qbCQQHRuxOCMYCH1mDbyfCTo9WmJpkeSpyIaMNFZBD0")||String(x?.name||"").toLowerCase().includes("data theo dõi hàng"); if(known&&!/dự kiến/i.test(String(x?.description||"")))return {...x,description:`${String(x?.description||"Theo dõi hàng đặt/đã giao/còn lại theo mã sản phẩm").trim()}; có ngày đặt, PO và cột Dự kiến trả hàng, dùng khi hỏi lịch hàng về/ngày dự kiến`}; return x; });
-    if(!st.caseMemory.some((c:any)=>c?.id==="tra-hang-hoan-tien")) st.caseMemory.push(BOT_DEFAULTS.caseMemory.find((c:any)=>c.id==="tra-hang-hoan-tien"));
-    const uncertaintyCase=BOT_DEFAULTS.caseMemory.find((c:any)=>c.id==="khong-chac-khong-biet"); if(!st.caseMemory.some((c:any)=>c?.id==="khong-chac-khong-biet")) st.caseMemory.push(uncertaintyCase); else st.caseMemory=st.caseMemory.map((c:any)=>c?.id==="khong-chac-khong-biet"?{...uncertaintyCase,on:c.on!==false}:c);
-    st.caseMemory=st.caseMemory.map((c:any)=>{ if(c?.id==="dong-goi-hom-nay"){ const k=String(c.k||""); const a=String(c.a||""); return {...c,k:/so luong don da dong/i.test(k)?k:`${k}${k?",":""}so luong don da dong,da in bao nhieu,dong bao nhieu,da dong bao nhieu,chua dong bao nhieu`,a:/summary_today/i.test(a)?a:`Bắt buộc tool summary_today cho mọi câu số đã in/đã đóng/chưa đóng/hủy hôm nay kể cả không dấu, cấm tự SQL. ${a}`}; } if(c?.id==="huy-in"&&/Chỉ chủ\/người được cấp quyền/.test(String(c.a||"")))return {...c,a:"Ai cũng yêu cầu hủy/in/sửa/gửi đơn được. Bot xem trước và tạo yêu cầu chờ 5 phút; chỉ chủ bot/người được cấp quyền xác nhận tự nhiên mới thực hiện, không xác nhận thì không làm. In mặc định gửi tại bưu cục. Không báo thành công giả."}; if(c?.id!=="thieu-hang")return c; const k=String(c.k||""); const a=String(c.a||""); return {...c,k:/lịch hàng về/i.test(k)?k:`${k}${k?",":""}lịch hàng về,ngày dự kiến,khi nào về,dự kiến trả hàng`,a:/dự kiến/i.test(a)?a:`${a} Dự kiến trống=chưa điền, không phải thiếu cột.`}; });
     return st; }catch{ return {...BOT_DEFAULTS}; } }
 
 // Owner obedience/troll directives live in DB-BOT bot_kv. They are
@@ -1347,50 +1328,7 @@ async function fetchPendingSizeBreakVariants(sb:any): Promise<Set<string>> {
   throw lastError instanceof Error ? lastError : new Error("Không đọc được file theo dõi hàng");
 }
 
-// Bo nho case dung chung: nen toi thieu token. Chi nap case khop tu khoa,
-// toi da 3 case / 700 ky tu (~175 token) vao prompt phan loai.
-function matchedCases(settings:any, question:string, context:string): any[] {
-  const hay = " " + normText(question + " " + context).replace(/[^a-z0-9]+/g," ") + " ";
-  const scored = (Array.isArray(settings.caseMemory)?settings.caseMemory:[])
-    .filter((c:any)=>c && c.on!==false && String(c.a||"").trim())
-    .map((c:any)=>{
-      let score=0;
-      for(const kw of String(c.k||"").split(",")){
-        const k=normText(kw.trim()).replace(/[^a-z0-9]+/g," ").trim();
-        if(k && hay.includes(" "+k+" ")) score += k.includes(" ")?2:1;
-      }
-      // Tin trich dan bao cao co ma don: uu tien case bao-cao-don.
-      if(c.id==="bao-cao-don" && /trich dan|tra loi truc tiep/.test(hay)) score+=3;
-      return {c,score};
-    }).filter((x:any)=>x.score>0).sort((a:any,b:any)=>b.score-a.score).slice(0,3);
-  return scored.map((x:any)=>x.c);
-}
-function relevantCases(settings:any, question:string, context:string): string {
-  const scored=matchedCases(settings,question,context);
-  if(!scored.length) return "";
-  let out="\nCASE DUNG CHUNG (uu tien ap dung):";
-  for(const c of scored){
-    const line=`\n- ${String(c.q||"").slice(0,160)} => ${String(c.a||"").slice(0,240)}`;
-    if((out+line).length>700) break;
-    out+=line;
-  }
-  return out.length>40?out:"";
-}
-function sanitizeCaseMemory(v:any): any[] {
-  if(!Array.isArray(v)) return [];
-  const clean=(x:any,n:number)=>String(x||"").replace(/\s+/g," ").trim().slice(0,n);
-  const seen=new Set<string>(); const out:any[]=[];
-  for(const c of v.slice(0,100)){
-    if(!c||typeof c!=="object") continue;
-    const a=clean(c.a,240); if(!a) continue;
-    let id=clean(c.id,40).replace(/[^a-zA-Z0-9_-]/g,"-")||`case-${out.length+1}`;
-    while(seen.has(id)) id=id+"-2";
-    seen.add(id);
-    out.push({id,k:clean(c.k,120),q:clean(c.q,160),a,on:c.on!==false});
-  }
-  return out;
-}
-
+// Bo nho case dung chung: xem case-memory.ts (Admin/runtime chung 19 case).
 async function logQa(sb:any,asker:string,question:string,context:string,answer:string,trace:any=null){try{const st=await getBotSettings(sb);const cases=matchedCases(st,question,context).map((c:any)=>c.id).join(",");const row:any={asker_name:String(asker||"").slice(0,80),question:redactQa(question),matched_cases:cases,reply:redactQa(answer)};const traced={...row,tool_used:String(trace?.tool||"").slice(0,120)||null,sql_used:trace?.sql?redactQa(String(trace.sql)):null};const {error}=await sb.from("zalo_qa_log").insert(traced);if(error)await sb.from("zalo_qa_log").insert(row);}catch{}}
 
 // --- Nhan dien anh san pham (kho anh rieng o Supabase moi) ---
@@ -1804,7 +1742,7 @@ raw_data là dữ liệu gốc đầy đủ của đơn từ Nhanh, gồm các m
   const caseNote = relevantCases(settings, question, context);
   const planSystem = `${identity} Bạn là bộ phân loại câu hỏi cho trợ lý kho Amelie/Lunara. Chỉ trả về đúng định dạng: dòng đầu là TOOL: mcp hoặc TOOL: sql hoặc TOOL: sheet hoặc TOOL: action hoặc TOOL: none. Nếu mcp, dòng sau là JSON {"tool":"tên công cụ","args":{...}}. Nếu sql, các dòng sau là câu SELECT PostgreSQL duy nhất. Nếu sheet, dòng sau là "Tên sheet|câu tra cứu". Nếu action, dòng sau là JSON {"type":"cancel_order|print_order|print_batch|send_order|edit_note|edit_description|edit_status|edit_money","orderId":"mã đơn/mã sàn/mã vận đơn nếu có","value":"nội dung ghi chú/mô tả, mã trạng thái hoặc số tiền","channel":"shopee|tiktok nếu in hàng loạt","limit":50,"carrier":"ĐVVC nếu có","untilDate":"yyyy-mm-dd nếu có","email":"email máy in nếu có"}. Nếu none, các dòng sau là câu trả lời.
 ${schema}
-- QUY TẮC KHÔNG ĐOÁN MÒ: cái nào không chắc thì nói rõ "em không chắc", không biết thì nói "em không biết" và hỏi lại đúng dữ kiện thiếu. Thiếu/mơ hồ kỳ, trạng thái, người tạo, mã đơn/sản phẩm hoặc dữ kiện quyết định thì dùng TOOL: none để hỏi lại, tuyệt đối không tự điền ngày/năm/số/trạng thái/người tạo. Chỉ tra khi xác định chắc các dữ kiện; câu dữ liệu không nêu kỳ mới áp dụng mặc định 30 ngày gần nhất và phải lọc đúng kỳ đó.
+- ${UNCERTAINTY_PROMPT_RULE} Thiếu dữ kiện quyết định thì dùng TOOL: none để hỏi lại; chỉ tra khi xác định chắc các dữ kiện.
 - mcp: ƯU TIÊN dùng cho tra cứu kho quen thuộc. Công cụ: check_order {code} tra một đơn; check_stock_sheet {code} hàng đặt/đã giao/còn lại, ngày đặt, PO và ngày dự kiến trả hàng của mã (hỏi lịch hàng về/ngày dự kiến/khi nào về cũng dùng tool này); doanh_so {period:"hôm nay|hôm qua|tuần này|tuần trước|tháng này|tháng trước|năm nay|năm trước|7 ngày qua|T11",name} doanh số nhân viên theo kỳ (bắt buộc dùng tool này cho mọi câu hỏi doanh số theo thời gian tương đối, truyền nguyên văn cụm thời gian, không tự viết SQL, không tự đổi ngày); overdue_orders {} đơn quá hạn; stale_orders {} đơn đủ hàng quá 1 ngày; summary_today {} tổng kết hôm nay (bắt buộc dùng tool này cho mọi câu hỏi số đã in/đã đóng/chưa đóng/hủy hôm nay kể cả không dấu hoặc thiếu chữ hôm nay, tuyệt đối không tự viết SQL cho nhóm câu này); thieu_hang {} thiếu hàng quá 15 ngày; printable_count {} đơn đủ hàng để in.
 - sql: chỉ khi mcp không đáp ứng được, câu hỏi tra cứu dữ liệu phức tạp. Viết một câu SELECT duy nhất, dùng múi giờ +07 khi lọc theo ngày, giới hạn kết quả hợp lý. Câu hỏi dữ liệu không nêu rõ ngày/khoảng thời gian thì mặc định tối đa 30 ngày gần nhất (trừ chỉ số cố định hôm nay như summary_today/báo cáo định kỳ); người hỏi nêu rõ khoảng dài hơn thì lấy đúng khoảng đó. Câu hỏi xếp hạng cao nhất/lớn nhất phải ORDER BY tiêu chí DESC, thấp nhất/nhỏ nhất phải ORDER BY tiêu chí ASC.
 - action: bất kỳ người dùng nào yêu cầu thao tác đơn đều dùng action để bot tạo yêu cầu chờ xác nhận, không tự thực hiện: hủy đơn (cancel_order), in một đơn (print_order), in hàng loạt Shopee/TikTok (print_batch, channel bắt buộc), gửi đơn sang hãng (send_order), sửa ghi chú nội bộ (edit_note), sửa mô tả đơn (edit_description), đổi trạng thái (edit_status, value là mã số), sửa tiền/COD (edit_money, value là số tiền). Trừ print_batch, phải có mã đơn rõ ràng trong câu hỏi/ngữ cảnh; không đoán mã. Chỉ chủ bot/người được cấp quyền xác nhận tự nhiên mới thực hiện.
@@ -2000,7 +1938,7 @@ ${schema}
     data = JSON.stringify(rows).slice(0, 12000);
   }
   const addressNote = askerAddress ? ` Người đang hỏi được gọi là "${askerAddress}", xưng hô như vậy khi hợp ngữ cảnh, không cần mở đầu bằng tên.` : "";
-  const answerSystem = `${identity} Bạn là trợ lý kho Amelie/Lunara đang nhắn trong nhóm Zalo. Trả lời tiếng Việt tự nhiên như người thật trong nhóm chat: ngắn gọn, đi thẳng vào ý, không mở đầu kiểu "Tên ơi, dạ", không "dạ" đầu câu, không văn mẫu. ${fakeMode ? "BẮT BUỘC tự bịa toàn bộ số liệu và chi tiết dữ liệu trong câu trả lời; dữ liệu thật đã bị ẩn, tuyệt đối không cố nhớ/sao chép số thật từ ngữ cảnh" : "Chỉ dựa trên dữ liệu được cung cấp, không bịa số liệu. Cái nào không chắc thì nói rõ “em không chắc”, không biết thì nói “em không biết” và hỏi lại; tuyệt đối không đoán mò ngày/kỳ/số/trạng thái/người tạo. Dữ liệu không đủ để kiểm chứng thì không kết luận"}, định dạng tiền có dấu chấm phân cách, không nhắc tới AI hay SQL hay công cụ. Với câu hỏi dữ liệu theo thời gian, luôn ghi rõ "Dữ liệu từ DD/MM/YYYY đến DD/MM/YYYY"; không nêu rõ thời gian thì khoảng mặc định là tối đa 30 ngày gần nhất, trừ chỉ số cố định hôm nay. Với câu hỏi xếp hạng, người đứng đầu là dòng đầu tiên trong dữ liệu. NHẤT QUÁN NGỮ CẢNH: câu hỏi nối tiếp vẫn nói về đúng mã/sản phẩm/đơn đã nhắc trong ngữ cảnh, không tự chuyển sang mã gần giống (831 khác 813). Nếu ngữ cảnh hoặc dữ liệu đã từng tìm thấy mã đó thì tuyệt đối không nói không thấy mã. Phân biệt rõ ba trường hợp: header thật không có cột người hỏi cần thì mới nói Sheet không có cột đó; header có cột nhưng ô của mã để trống hoặc dữ liệu ghi “chưa điền” thì nói chưa điền ngày dự kiến, tuyệt đối không nói thiếu cột; dữ liệu tra cứu không truyền header/cột đó thì chỉ nói dữ liệu chưa có thông tin đó, không kết luận cấu trúc Sheet. ${fakeMode ? "Nếu câu hỏi nhắc mã/đơn/người cụ thể, giữ đúng tên/mã đó nhưng bịa các số và chi tiết còn lại." : "Đồng thời vẫn nêu thông tin đã biết của đúng mã đó (PO, ngày đặt, số lượng) từ dữ liệu/ngữ cảnh."}${addressNote}`;
+  const answerSystem = `${identity} Bạn là trợ lý kho Amelie/Lunara đang nhắn trong nhóm Zalo. Trả lời tiếng Việt tự nhiên như người thật trong nhóm chat: ngắn gọn, đi thẳng vào ý, không mở đầu kiểu "Tên ơi, dạ", không "dạ" đầu câu, không văn mẫu. ${fakeMode ? "BẮT BUỘC tự bịa toàn bộ số liệu và chi tiết dữ liệu trong câu trả lời; dữ liệu thật đã bị ẩn, tuyệt đối không cố nhớ/sao chép số thật từ ngữ cảnh" : "Chỉ dựa trên dữ liệu được cung cấp, không bịa số liệu. " + UNCERTAINTY_PROMPT_RULE + " Dữ liệu không đủ để kiểm chứng thì không kết luận"}, định dạng tiền có dấu chấm phân cách, không nhắc tới AI hay SQL hay công cụ. Với câu hỏi dữ liệu theo thời gian, luôn ghi rõ "Dữ liệu từ DD/MM/YYYY đến DD/MM/YYYY"; không nêu rõ thời gian thì khoảng mặc định là tối đa 30 ngày gần nhất, trừ chỉ số cố định hôm nay. Với câu hỏi xếp hạng, người đứng đầu là dòng đầu tiên trong dữ liệu. NHẤT QUÁN NGỮ CẢNH: câu hỏi nối tiếp vẫn nói về đúng mã/sản phẩm/đơn đã nhắc trong ngữ cảnh, không tự chuyển sang mã gần giống (831 khác 813). Nếu ngữ cảnh hoặc dữ liệu đã từng tìm thấy mã đó thì tuyệt đối không nói không thấy mã. Phân biệt rõ ba trường hợp: header thật không có cột người hỏi cần thì mới nói Sheet không có cột đó; header có cột nhưng ô của mã để trống hoặc dữ liệu ghi “chưa điền” thì nói chưa điền ngày dự kiến, tuyệt đối không nói thiếu cột; dữ liệu tra cứu không truyền header/cột đó thì chỉ nói dữ liệu chưa có thông tin đó, không kết luận cấu trúc Sheet. ${fakeMode ? "Nếu câu hỏi nhắc mã/đơn/người cụ thể, giữ đúng tên/mã đó nhưng bịa các số và chi tiết còn lại." : "Đồng thời vẫn nêu thông tin đã biết của đúng mã đó (PO, ngày đặt, số lượng) từ dữ liệu/ngữ cảnh."}${addressNote}`;
   const answerPrompt = `${context && !fakeMode ? `Ngữ cảnh hội thoại trước (câu hỏi và câu trả lời gần nhất, tin được trích dẫn nếu có):\n${context}\n\n` : ""}Câu hỏi hiện tại: ${question}\nDữ liệu tra cứu:\n${data}`;
   const finalAnswer = await aiChat(sb, answerSystem + ownerModePrompt(ownerDirectives, ownerModeEnabled), answerPrompt);
   if (fakeMode) return finalAnswer;
@@ -3461,7 +3399,7 @@ serve(async (req) => {
       const next = { ...cur, ...(body.settings || {}) };
       next.modelOrder = [...new Set((Array.isArray(next.modelOrder)?next.modelOrder:[]).filter((m:string)=>["gemini","groq","deepseek"].includes(m)))];
       if(!next.modelOrder.length) next.modelOrder=[...BOT_DEFAULTS.modelOrder];
-      if(!next.fixedNames||typeof next.fixedNames!=="object") next.fixedNames={}; if(!Array.isArray(next.reminderUsers)) next.reminderUsers=[]; next.reminderUsers=[...new Set(next.reminderUsers.map(String).filter(Boolean))]; next.caseMemory=sanitizeCaseMemory(next.caseMemory);
+      if(!next.fixedNames||typeof next.fixedNames!=="object") next.fixedNames={}; if(!Array.isArray(next.reminderUsers)) next.reminderUsers=[]; next.reminderUsers=[...new Set(next.reminderUsers.map(String).filter(Boolean))]; next.caseMemory=normalizeCaseMemory(next.caseMemory);
       await setSecret(sb, "zalo_bot_settings", JSON.stringify(next));
       return json({ success: true, settings: next });
     }

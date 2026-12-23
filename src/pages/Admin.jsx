@@ -2762,7 +2762,7 @@ export default function Admin() {
                   </div>
                   <div>
                     <div className="text-sm font-bold text-slate-700 mb-1">Bộ nhớ case dùng chung:</div>
-                    <p className="text-xs text-slate-500 mb-2">Đúc kết tình huống hay gặp, viết càng ngắn càng tốt. Bot chỉ đọc tối đa 3 case khớp từ khóa (khoảng 175 token), không nạp toàn bộ. Không ghi thông tin khách hay bí mật.</p>
+                    <p className="text-xs text-slate-500 mb-2">Đúc kết tình huống hay gặp, viết càng ngắn càng tốt. Danh sách này là đúng các case bot đang dùng; bot chỉ đọc tối đa 3 case khớp từ khóa (khoảng 175 token), không nạp toàn bộ. Case hệ thống xóa sẽ tự bổ sung lại, muốn dừng thì tắt. Không ghi thông tin khách hay bí mật.</p>
                     <div className="space-y-2">
                       {(botCfg?.caseMemory || []).map((c, i) => (
                         <div key={c.id || i} className="border border-slate-200 rounded-xl p-3 bg-slate-50 space-y-2">
