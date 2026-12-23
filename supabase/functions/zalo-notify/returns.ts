@@ -20,10 +20,11 @@ export type ReturnPeriod = {
 };
 
 export type ReturnQuestion = {
-  kind: "count" | "reasons" | "detail_excel" | "list" | "report_list";
+  kind: "count" | "money" | "reasons" | "detail_excel" | "list" | "report_list";
   productCode: string;
   period: ReturnPeriod;
   wantsReasons: boolean;
+  wantsMoney: boolean;
 };
 
 export type ReturnRow = {
@@ -191,13 +192,24 @@ export function parseReturnQuestion(
 ): ReturnQuestion | null {
   const t = normalizeReturnText(text);
   const ctx = normalizeReturnText(context);
-  const returnTopic = /\b(tra hang|hoan tien|don hoan|hang hoan|yeu cau hoan|don tra|tra ve|return)\b/.test(t);
-  const contextReturn = /\b(tra hang|hoan tien|don hoan|(?:ly|li) do tra|bao cao tra)\b/.test(ctx);
+  const returnTopic = /\b(tra hang|hoan tien|tien hoan|don hoan|hang hoan|yeu cau hoan|don tra|tra ve|return)\b/.test(t);
+  const contextReturn = /\b(tra hang|hoan tien|tien hoan|don hoan|(?:ly|li) do tra|bao cao tra)\b/.test(ctx);
   const listAsk = /\b(liet ke|danh sach|gui danh sach|don nao|cac don nao|cho xem don|xem don)\b/.test(t);
   const detailAsk = /\b((?:ly|li) do cu the|nhan xet|khach noi|khach phan hoi|chi tiet|excel|xuat file|gui file)\b/.test(t);
   const reasonAsk = /\b((?:ly|li) do|van de|cac van de|nguyen nhan)\b/.test(t);
   const countAsk = /\b(bao nhieu|so luong|may don|may con|may cai|may chiec|tong so|co may)\b/.test(t);
+  // Money vs quantity: "bao nhiêu tiền/tổng tiền hoàn/hoàn hết bao nhiêu"
+  // asks money; "bao nhiêu con/đơn/cái" asks quantity; bare
+  // "hoàn tiền bao nhiêu" is ambiguous and answers both (wantsMoney).
+  const moneyAsk = /\b(bao nhieu tien|tong tien|so tien|tien hoan|hoan het bao nhieu)\b/.test(t)
+    || (/\bhoan tien bao nhieu\b/.test(t) && !/\bbao nhieu (con|don|cai|chiec)\b/.test(t));
   const productCode = extractProductCode(text);
+  // Revenue is not refund money; a single named order keeps the order
+  // lookup route instead of being summed.
+  if (/\b(doanh so|doanh thu)\b/.test(t) && !/\b(hoan|tra hang)\b/.test(t)) return null;
+  const singleOrder = /\b(don nay|don do|ma don|ma van don|van don)\b/.test(t)
+    || /\b(?:SPXVN|VNGH|GHN|GHTK)[A-Z0-9]{6,}\b/i.test(String(text || ""));
+  if (singleOrder && !listAsk && !reasonAsk && !detailAsk) return null;
   // Warehouse/carrier senses of hoàn are not return/refund counts:
   // "hoàn thành/tất" (completed), "hoàn kho" (back to warehouse),
   // "chuyển hoàn" (carrier return leg). Without an explicit return
@@ -212,7 +224,7 @@ export function parseReturnQuestion(
   // reason/list/detail ask. Stock wording without an explicit return
   // phrase stays with the stock route.
   const standaloneHoan = /\bhoan\b/.test(t)
-    && (countAsk || !!productCode || reasonAsk || listAsk || detailAsk)
+    && (countAsk || moneyAsk || !!productCode || reasonAsk || listAsk || detailAsk)
     && (explicitReturn || !/\b(ton kho|con ton|het hang|con hang)\b/.test(t));
 
   // A bare follow-up list request belongs to the latest return report only
@@ -220,16 +232,14 @@ export function parseReturnQuestion(
   // the stored per-chat report context before treating it as report_list.
   if (listAsk && !returnTopic && !standaloneHoan && !productCode && !reasonAsk && !detailAsk) {
     if (!hasReportContext && !contextReturn && !/\b(bao cao|vua bao|o tren|tren kia)\b/.test(t)) return null;
-    return { kind: "report_list", productCode: "", period: parseReturnPeriod(text, now), wantsReasons: false };
+    return { kind: "report_list", productCode: "", period: parseReturnPeriod(text, now), wantsReasons: false, wantsMoney: moneyAsk };
   }
 
-  if (!returnTopic && !standaloneHoan && !(contextReturn && (reasonAsk || detailAsk || listAsk || countAsk)) && !(productCode && detailAsk)) return null;
-  // Single-order status questions keep their existing route.
-  if (/\b(don nay|don do)\b/.test(t) && !countAsk && !reasonAsk && !listAsk && !detailAsk) return null;
-  if (!countAsk && !reasonAsk && !detailAsk && !listAsk && !productCode) return null;
+  if (!returnTopic && !standaloneHoan && !(contextReturn && (reasonAsk || detailAsk || listAsk || countAsk || moneyAsk)) && !(productCode && detailAsk)) return null;
+  if (!countAsk && !moneyAsk && !reasonAsk && !detailAsk && !listAsk && !productCode) return null;
 
-  const kind = detailAsk ? "detail_excel" : listAsk ? "list" : reasonAsk ? "reasons" : "count";
-  return { kind, productCode, period: parseReturnPeriod(text, now), wantsReasons: reasonAsk };
+  const kind = detailAsk ? "detail_excel" : listAsk ? "list" : reasonAsk ? "reasons" : moneyAsk ? "money" : "count";
+  return { kind, productCode, period: parseReturnPeriod(text, now), wantsReasons: reasonAsk, wantsMoney: moneyAsk };
 }
 
 export function isCancelledReturn(row: ReturnRow): boolean {
@@ -335,6 +345,36 @@ export function formatMoney(value: unknown): string {
   const n = Number(value);
   if (!Number.isFinite(n)) return "";
   return `${Math.round(n).toLocaleString("vi-VN")}đ`;
+}
+
+export function summarizeReturnMoney(matched: MatchedReturn[], productCode = ""): {
+  total: number;
+  missingAmount: number;
+  mixedProduct: number;
+} {
+  let total = 0;
+  let missingAmount = 0;
+  let mixedProduct = 0;
+  for (const item of matched) {
+    const raw = item.row.amount;
+    const amount = typeof raw === "string" && /\d/.test(raw)
+      ? Number(raw.replace(/[^0-9-]/g, ""))
+      : Number(raw);
+    if (raw === null || raw === undefined || raw === "" || !Number.isFinite(amount)) missingAmount++;
+    else total += amount;
+    // amount is the whole request's refund; never split it by product.
+    if (productCode && returnProducts(item.row).some((p) => !productMatchesCode(p, productCode))) mixedProduct++;
+  }
+  return { total, missingAmount, mixedProduct };
+}
+
+export function returnMoneyNote(matched: MatchedReturn[], productCode = ""): string {
+  const { total, missingAmount, mixedProduct } = summarizeReturnMoney(matched, productCode);
+  const scope = productCode ? ` của các yêu cầu có chứa mã ${productCode}` : "";
+  const notes: string[] = [];
+  if (missingAmount) notes.push(`${missingAmount} yêu cầu chưa có số tiền hoàn nên chưa tính vào tổng`);
+  if (mixedProduct) notes.push(`trong đó ${mixedProduct} yêu cầu có thêm sản phẩm khác, tiền tính theo cả yêu cầu`);
+  return ` Tổng tiền hoàn${scope}: ${formatMoney(total)}${notes.length ? ` (${notes.join("; ")})` : ""}.`;
 }
 
 export function returnListLines(matched: MatchedReturn[]): string[] {

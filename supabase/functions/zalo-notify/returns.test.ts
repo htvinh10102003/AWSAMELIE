@@ -9,7 +9,9 @@ import {
   parseReturnQuestion,
   productMatchesCode,
   reasonBreakdown,
+  returnMoneyNote,
   shouldSendExcel,
+  summarizeReturnMoney,
 } from "./returns.ts";
 
 // 22/12/2026 08:50 Vietnam time.
@@ -100,6 +102,58 @@ test("standalone hoàn with count/code is a return count, other hoàn senses are
   assert.equal(parseReturnQuestion("chuyển hoàn bao nhiêu đơn tháng này?", "", NOW), null);
   assert.equal(parseReturnQuestion("sản phẩm 590 còn tồn bao nhiêu?", "", NOW), null);
   assert.equal(parseReturnQuestion("mẫu 590 còn hàng không?", "", NOW), null);
+});
+
+test("money questions total refund amount, ambiguous answers both, quantity unchanged", () => {
+  const money = parseReturnQuestion("tháng 12 sản phẩm 590 hoàn bao nhiêu tiền", "", NOW);
+  assert.equal(money?.kind, "money");
+  assert.equal(money?.wantsMoney, true);
+  assert.equal(money?.productCode, "590");
+  assert.deepEqual([money?.period.from, money?.period.to], ["2026-12-01", "2026-12-31"]);
+
+  const total = parseReturnQuestion("tổng tiền hoàn tháng này", "", NOW);
+  assert.equal(total?.kind, "money");
+  assert.equal(total?.productCode, "");
+  assert.deepEqual([total?.period.from, total?.period.to], ["2026-12-01", "2026-12-22"]);
+
+  const ambiguous = parseReturnQuestion("hoàn tiền bao nhiêu tháng này", "", NOW);
+  assert.equal(ambiguous?.kind, "money");
+  assert.equal(ambiguous?.wantsMoney, true);
+
+  const quantity = parseReturnQuestion("590 hoàn bao nhiêu con tháng 12?", "", NOW);
+  assert.equal(quantity?.kind, "count");
+  assert.equal(quantity?.wantsMoney, false);
+
+  // Reasons/list/detail keep their route and gain the money total.
+  const reasonsMoney = parseReturnQuestion("mã 590 tháng 12 lý do hoàn và tổng tiền hoàn bao nhiêu?", "", NOW);
+  assert.equal(reasonsMoney?.kind, "reasons");
+  assert.equal(reasonsMoney?.wantsMoney, true);
+  const listMoney = parseReturnQuestion("liệt kê đơn hoàn tiền mã 590 tháng 12, tổng tiền bao nhiêu?", "", NOW);
+  assert.equal(listMoney?.kind, "list");
+  assert.equal(listMoney?.wantsMoney, true);
+
+  // Exclusions keep their existing routes.
+  assert.equal(parseReturnQuestion("mã 590 hoàn thành bao nhiêu tiền tháng 12?", "", NOW), null);
+  assert.equal(parseReturnQuestion("đơn này hoàn tiền bao nhiêu?", "", NOW), null);
+  assert.equal(parseReturnQuestion("mã vận đơn SPXVN06859635829C hoàn tiền bao nhiêu?", "", NOW), null);
+  assert.equal(parseReturnQuestion("doanh số tháng này bao nhiêu tiền?", "", NOW), null);
+  assert.equal(parseReturnQuestion("doanh thu tháng này bao nhiêu tiền?", "", NOW), null);
+});
+
+test("money total dedupes return_id, skips missing amount, flags mixed products", () => {
+  const rows = [
+    { return_id: "1", amount: 100000, nhanh_status_id: 2, products: [{ name: "Ame590", quantity: 1 }] },
+    { return_id: "1", amount: 100000, nhanh_status_id: 2, products: [{ name: "Ame590", quantity: 1 }] },
+    { return_id: "2", amount: null, nhanh_status_id: 2, products: [{ name: "Ame590", quantity: 1 }] },
+    { return_id: "3", amount: "250.000", nhanh_status_id: 2, products: [{ name: "Ame590", quantity: 1 }, { name: "Ame783", quantity: 1 }] },
+    { return_id: "4", amount: 999000, nhanh_status_id: 3, products: [{ name: "Ame590", quantity: 1 }] },
+  ];
+  const matched = matchReturns(rows, "590");
+  assert.deepEqual(summarizeReturnMoney(matched, "590"), { total: 350000, missingAmount: 1, mixedProduct: 1 });
+  const note = returnMoneyNote(matched, "590");
+  assert.match(note, /Tổng tiền hoàn của các yêu cầu có chứa mã 590: 350\.000đ/);
+  assert.match(note, /1 yêu cầu chưa có số tiền hoàn/);
+  assert.match(note, /1 yêu cầu có thêm sản phẩm khác, tiền tính theo cả yêu cầu/);
 });
 
 test("product code 590 matches Ame590/NO590P but not 5900 or 1590", () => {

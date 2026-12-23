@@ -9,7 +9,7 @@ import { checkOrderStockConclusion, formatCheckOrderStock } from "./check-order.
 import { addPendingAction, classifyPendingReply, describePendingAction, extractReplyContext, extractSentMessageId, formatPendingConfirmPrompt, removePendingAction, serializePendingActions, splitPendingActions } from "./pending-actions.ts";
 import { addDirective, applicableDirectives, appendFakeFootnote, hasFakeDirective, ownerModePrompt, parseOwnerModeCommand, sanitizeOwnerMode } from "./owner-mode.ts";
 import { appendUnpackedReason, fetchUnpackedReasonBreakdown, fetchUnpackedReasonLabels, formatUnpackedReasonLines, isUnpackedReturnOrder } from "./unpacked-reasons.ts";
-import { alertReasonBreakdown, buildReturnExcel, extractProductCode, formatVnDate, matchReturns, normalizeReturnText, parseReturnPeriod, parseReturnQuestion, periodText, reasonBreakdown, returnListLines, shouldSendExcel } from "./returns.ts";
+import { alertReasonBreakdown, buildReturnExcel, extractProductCode, formatVnDate, matchReturns, normalizeReturnText, parseReturnPeriod, parseReturnQuestion, periodText, reasonBreakdown, returnListLines, returnMoneyNote, shouldSendExcel } from "./returns.ts";
 import { BBBG_SHIPPED_STATUSES, bbbgBreakdown, bbbgOrderLine, bbbgWindow, formatVnDateKey, markBbbgReported, sanitizeBbbgLedger, selectBbbgCandidates, shouldMarkBbbgReport } from "./bbbg-report.ts";
 import { filterSizeBreakAlerts, formatSizeBreakList, pendingVariantNames, selectStockSheet, stockSheetCsvUrl, stockSheetHasGid } from "./size-break-report.ts";
 import { calculateRevenue, fetchRevenueRows, selectRevenueEmployee } from "./revenue.ts";
@@ -873,22 +873,23 @@ async function answerReturnQuestion(sb:any, question:string, context:string, cha
   const matched=matchReturns(rows,parsed.productCode);
   const range=periodText(period);
   const subject=parsed.productCode?`mã ${parsed.productCode}`:"Trả hàng hoàn tiền";
-  if(!matched.length) return `${range}: ${subject} không có yêu cầu Trả hàng hoàn tiền nào (đã loại yêu cầu bị hủy).`;
+  const moneyNote=parsed.wantsMoney?returnMoneyNote(matched,parsed.productCode):"";
+  if(!matched.length) return `${range}: ${subject} không có yêu cầu Trả hàng hoàn tiền nào (đã loại yêu cầu bị hủy).${moneyNote}`;
 
   if(parsed.kind==="detail_excel"){
     const detailed=await fetchReturnDescriptions(sb,matched);
     const filename=returnExcelName(parsed.productCode?`tra-hang-hoan-tien-ma-${parsed.productCode.toLowerCase()}`:"tra-hang-hoan-tien",period.from,period.to);
-    if(trace) trace.file={filename,bytes:buildReturnExcel(detailed),caption:`${matched.length} yêu cầu ${subject}. ${range}.`};
-    return `Em gửi file Excel chi tiết ${matched.length} yêu cầu ${subject}, gồm lý do chung và nhận xét của khách nhé. ${range}.`;
+    if(trace) trace.file={filename,bytes:buildReturnExcel(detailed),caption:`${matched.length} yêu cầu ${subject}. ${range}.${moneyNote}`};
+    return `Em gửi file Excel chi tiết ${matched.length} yêu cầu ${subject}, gồm lý do chung và nhận xét của khách nhé. ${range}.${moneyNote}`;
   }
   if(parsed.kind==="list"){
     if(shouldSendExcel(matched.length)){
       const detailed=await fetchReturnDescriptions(sb,matched);
       const filename=returnExcelName(parsed.productCode?`tra-hang-hoan-tien-ma-${parsed.productCode.toLowerCase()}`:"tra-hang-hoan-tien",period.from,period.to);
-      if(trace) trace.file={filename,bytes:buildReturnExcel(detailed),caption:`${matched.length} yêu cầu ${subject}. ${range}.`};
-      return `Có ${matched.length} yêu cầu ${subject}, trên 20 nên em gửi file Excel nhé. ${range}.`;
+      if(trace) trace.file={filename,bytes:buildReturnExcel(detailed),caption:`${matched.length} yêu cầu ${subject}. ${range}.${moneyNote}`};
+      return `Có ${matched.length} yêu cầu ${subject}, trên 20 nên em gửi file Excel nhé. ${range}.${moneyNote}`;
     }
-    return `${range}. Có ${matched.length} yêu cầu ${subject}:\n${returnListLines(matched).join("\n")}`;
+    return `${range}. Có ${matched.length} yêu cầu ${subject}:${moneyNote}\n${returnListLines(matched).join("\n")}`;
   }
 
   const quantity=matched.reduce((sum:number,x:any)=>sum+x.products.reduce((s:number,p:any)=>s+(Number(p?.quantity)||1),0),0);
@@ -897,9 +898,9 @@ async function answerReturnQuestion(sb:any, question:string, context:string, cha
   const quantityNote=quantity!==matched.length?` Tổng số lượng sản phẩm: ${quantity}.`:"";
   if(parsed.kind==="reasons"||parsed.wantsReasons){
     const lines=reasonBreakdown(matched).map((x:any)=>`- ${x.reason}: ${x.count}`);
-    return `${range}. ${subject} có ${matched.length} yêu cầu Trả hàng hoàn tiền.${quantityNote}\nLý do chung:\n${lines.join("\n")}${modelNote}`;
+    return `${range}. ${subject} có ${matched.length} yêu cầu Trả hàng hoàn tiền.${quantityNote}${moneyNote}\nLý do chung:\n${lines.join("\n")}${modelNote}`;
   }
-  return `${range}. ${subject} có ${matched.length} yêu cầu Trả hàng hoàn tiền.${quantityNote}${modelNote}`;
+  return `${range}. ${subject} có ${matched.length} yêu cầu Trả hàng hoàn tiền.${quantityNote}${moneyNote}${modelNote}`;
 }
 async function answerCreatorStockQuestion(sb:any, question:string, context:string, trace:any){
   const parsed=parseCreatorStockQuestion(question,context,new Date());
