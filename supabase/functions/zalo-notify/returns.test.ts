@@ -71,6 +71,37 @@ test("return intent separates count, general reasons, detail Excel and report li
   assert.equal(parseReturnQuestion("mã 831 còn tồn bao nhiêu?", "", NOW), null);
 });
 
+test("standalone hoàn with count/code is a return count, other hoàn senses are not", () => {
+  // Live miss 23/12/2026: bot answered delivered quantity for this.
+  const live = parseReturnQuestion("mày xem cho anh tháng 12 sản phẩm 590 hoàn bao nhiêu con", "", NOW);
+  assert.equal(live?.kind, "count");
+  assert.equal(live?.productCode, "590");
+  assert.deepEqual([live?.period.from, live?.period.to], ["2026-12-01", "2026-12-31"]);
+  for (const phrase of [
+    "590 hoàn bao nhiêu con tháng 12?",
+    "mã 590 hoàn mấy con tháng 12?",
+    "tháng 12 mẫu 590 hoàn bao nhiêu?",
+    "590 tháng 12 hoàn mấy cái?",
+  ]) {
+    const q = parseReturnQuestion(phrase, "", NOW);
+    assert.equal(q?.kind, "count", phrase);
+    assert.equal(q?.productCode, "590", phrase);
+    assert.deepEqual([q?.period.from, q?.period.to], ["2026-12-01", "2026-12-31"], phrase);
+  }
+  const noCode = parseReturnQuestion("tháng này hoàn bao nhiêu con?", "", NOW);
+  assert.equal(noCode?.kind, "count");
+  assert.equal(noCode?.productCode, "");
+  assert.equal(parseReturnQuestion("mã 590 hoàn lý do gì tháng 12?", "", NOW)?.kind, "reasons");
+  // Exclusions keep their existing routes.
+  assert.equal(parseReturnQuestion("mã 590 hoàn thành bao nhiêu đơn tháng 12?", "", NOW), null);
+  assert.equal(parseReturnQuestion("đơn này hoàn chưa em?", "", NOW), null);
+  assert.equal(parseReturnQuestion("mã 590 đã hoàn chưa?", "", NOW), null);
+  assert.equal(parseReturnQuestion("hoàn kho bao nhiêu đơn tháng này?", "", NOW), null);
+  assert.equal(parseReturnQuestion("chuyển hoàn bao nhiêu đơn tháng này?", "", NOW), null);
+  assert.equal(parseReturnQuestion("sản phẩm 590 còn tồn bao nhiêu?", "", NOW), null);
+  assert.equal(parseReturnQuestion("mẫu 590 còn hàng không?", "", NOW), null);
+});
+
 test("product code 590 matches Ame590/NO590P but not 5900 or 1590", () => {
   assert.equal(productMatchesCode({ name: "Noa set Ame590", sku: "\t26ATS6-NO590P-WP-S" }, "590"), true);
   assert.equal(productMatchesCode({ name: "Mẫu 5900", sku: "NO5900P" }, "590"), false);

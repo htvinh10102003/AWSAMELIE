@@ -166,9 +166,20 @@ export function extractProductCode(text: string): string {
   const explicit = raw.match(/\bm[aã]\s*(?:sản phẩm\s*)?[:#]?\s*([A-Za-z]{0,8}\d{2,8}[A-Za-z]{0,4})\b/i);
   if (explicit) return explicit[1].toUpperCase();
   const t = normalizeReturnText(raw);
+  const returnish = /\b(tra hang|hoan tien|don hoan|hang hoan|yeu cau hoan|don tra|tra ve|return|(?:ly|li) do)\b/.test(t)
+    || (/\bhoan\b/.test(t) && !/\bhoan (thanh|tat|kho)\b/.test(t) && !/\bchuyen hoan\b/.test(t));
+  // "sản phẩm 590 hoàn..." / "mẫu 590 trả hàng..." — only in a return
+  // context so stock questions ("sản phẩm 590 còn tồn bao nhiêu") keep
+  // their own route and never yield a code here.
+  const named = t.match(/\b(?:san pham|mau)\s+([a-z]{0,8}\d{2,8}[a-z]{0,4})\b/);
+  if (named && returnish) return named[1].toUpperCase();
+  // "590 hoàn bao nhiêu con" — number directly before standalone hoàn,
+  // excluding hoàn thành/tất/kho and month numbers ("tháng 12 hoàn...").
+  const beforeHoan = t.match(/(?<!\bthang )(?<!\bnam )(?<!\bngay )\b(\d{2,8})\s+hoan\b(?!\s+(?:thanh|tat|kho)\b)/);
+  if (beforeHoan) return beforeHoan[1];
   // "590 tháng này có bao nhiêu đơn trả..." without the word mã.
   const bare = t.match(/^\s*(\d{2,8})\b/);
-  if (bare && /\b(tra hang|hoan tien|don hoan|(?:ly|li) do)\b/.test(t)) return bare[1];
+  if (bare && returnish) return bare[1];
   return "";
 }
 
@@ -185,18 +196,34 @@ export function parseReturnQuestion(
   const listAsk = /\b(liet ke|danh sach|gui danh sach|don nao|cac don nao|cho xem don|xem don)\b/.test(t);
   const detailAsk = /\b((?:ly|li) do cu the|nhan xet|khach noi|khach phan hoi|chi tiet|excel|xuat file|gui file)\b/.test(t);
   const reasonAsk = /\b((?:ly|li) do|van de|cac van de|nguyen nhan)\b/.test(t);
-  const countAsk = /\b(bao nhieu|so luong|may don|tong so|co may)\b/.test(t);
+  const countAsk = /\b(bao nhieu|so luong|may don|may con|may cai|may chiec|tong so|co may)\b/.test(t);
   const productCode = extractProductCode(text);
+  // Warehouse/carrier senses of hoàn are not return/refund counts:
+  // "hoàn thành/tất" (completed), "hoàn kho" (back to warehouse),
+  // "chuyển hoàn" (carrier return leg). Without an explicit return
+  // phrase they keep their existing route instead of being counted.
+  const explicitReturn = /\b(tra hang|hoan tien|don hoan|hang hoan|yeu cau hoan|don tra|tra ve|return)\b/.test(t);
+  if (!explicitReturn && /\b(hoan thanh|hoan tat|hoan kho|chuyen hoan)\b/.test(t)) return null;
+  // Single-order status ("đơn này hoàn chưa", "mã 590 đã hoàn chưa")
+  // is not a count unless a count is actually asked.
+  if (!countAsk && /\b(hoan chua|chua hoan)\b/.test(t)) return null;
+  // Standalone "hoàn" ("tháng 12 sản phẩm 590 hoàn bao nhiêu con") means
+  // return/refund when paired with a count, a product code, or a
+  // reason/list/detail ask. Stock wording without an explicit return
+  // phrase stays with the stock route.
+  const standaloneHoan = /\bhoan\b/.test(t)
+    && (countAsk || !!productCode || reasonAsk || listAsk || detailAsk)
+    && (explicitReturn || !/\b(ton kho|con ton|het hang|con hang)\b/.test(t));
 
   // A bare follow-up list request belongs to the latest return report only
   // when the conversation context is about returns; the caller also checks
   // the stored per-chat report context before treating it as report_list.
-  if (listAsk && !returnTopic && !productCode && !reasonAsk && !detailAsk) {
+  if (listAsk && !returnTopic && !standaloneHoan && !productCode && !reasonAsk && !detailAsk) {
     if (!hasReportContext && !contextReturn && !/\b(bao cao|vua bao|o tren|tren kia)\b/.test(t)) return null;
     return { kind: "report_list", productCode: "", period: parseReturnPeriod(text, now), wantsReasons: false };
   }
 
-  if (!returnTopic && !(contextReturn && (reasonAsk || detailAsk || listAsk || countAsk)) && !(productCode && detailAsk)) return null;
+  if (!returnTopic && !standaloneHoan && !(contextReturn && (reasonAsk || detailAsk || listAsk || countAsk)) && !(productCode && detailAsk)) return null;
   // Single-order status questions keep their existing route.
   if (/\b(don nay|don do)\b/.test(t) && !countAsk && !reasonAsk && !listAsk && !detailAsk) return null;
   if (!countAsk && !reasonAsk && !detailAsk && !listAsk && !productCode) return null;
