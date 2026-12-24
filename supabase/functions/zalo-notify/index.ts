@@ -11,6 +11,7 @@ import { addDirective, applicableDirectives, appendFakeFootnote, hasFakeDirectiv
 import { appendUnpackedReason, fetchUnpackedReasonBreakdown, fetchUnpackedReasonLabels, formatUnpackedReasonLines, isUnpackedReturnOrder } from "./unpacked-reasons.ts";
 import { alertReasonBreakdown, buildReturnExcel, extractProductCode, formatVnDate, matchReturns, normalizeReturnText, parseReturnPeriod, parseReturnQuestion, periodText, reasonBreakdown, returnListLines, returnMoneyNote, shouldSendExcel } from "./returns.ts";
 import { BBBG_SHIPPED_STATUSES, bbbgBreakdown, bbbgOrderLine, bbbgWindow, formatVnDateKey, markBbbgReported, sanitizeBbbgLedger, selectBbbgCandidates, shouldMarkBbbgReport } from "./bbbg-report.ts";
+import { PACKED_NOT_SHIPPED_STATUSES, packedNotShippedCarrierBreakdown, packedNotShippedCutoff, packedNotShippedCutoffLabel, packedNotShippedOrderLine, packedNotShippedStatusBreakdown, selectPackedNotShipped } from "./packed-not-shipped.ts";
 import { filterSizeBreakAlerts, formatSizeBreakList, pendingVariantNames, selectStockSheet, stockSheetCsvUrl, stockSheetHasGid } from "./size-break-report.ts";
 import { calculateRevenue, fetchRevenueRows, selectRevenueEmployee } from "./revenue.ts";
 import { fetchAll } from "./pagination.ts";
@@ -1979,6 +1980,8 @@ const METRIC_CATALOG: Record<string,{label:string,vars:string[],threshold?:boole
   packing_progress:{label:"Tiến độ đóng gói (chờ in/đang đóng gói/đã đóng chờ đi)",vars:["cho_in","dang_dong_goi","da_dong_cho_di","tong_tien_do"]},
   return_reason_alert:{label:"Trả hàng hoàn tiền hôm nay theo 5 lý do cần xử lý (16:00, không có thì không gửi)",vars:["so_tra_hang_ly_do","ly_do_tra_hang_hom_nay","khoang_ngay_tra_hang"],list:true},
   bbbg_missing:{label:"Đơn trượt BBBG: đã bàn giao ship nhưng chưa có biên bản (08:30, mỗi đơn báo một lần)",vars:["so_truot_bbbg","tong_hop_truot_bbbg","danh_sach_truot_bbbg","khoang_ngay_truot_bbbg"],list:true},
+  packed_not_shipped_morning:{label:"Đơn đóng từ 12:00 hôm trước trở về trước, chưa đi (08:35, loại Tự Vận Chuyển)",vars:["so_dong_chua_di_sang","tong_hop_dong_chua_di_sang","dong_chua_di_theo_dvvc_sang","danh_sach_dong_chua_di_sang","moc_dong_chua_di_sang"],list:true},
+  packed_not_shipped_afternoon:{label:"Đơn đóng từ 00:00 hôm nay trở về trước, chưa đi (13:35, loại Tự Vận Chuyển)",vars:["so_dong_chua_di_chieu","tong_hop_dong_chua_di_chieu","dong_chua_di_theo_dvvc_chieu","danh_sach_dong_chua_di_chieu","moc_dong_chua_di_chieu"],list:true},
 };
 const seedReports = () => ([
   {id:"tonthang",name:"Đơn đủ hàng tạo quá 1 tháng chưa đi",enabled:true,times:["10:00"],days:[1,2,3,4,5,6,7],groupChatId:"",groupName:"",metrics:[{key:"tonthang",source:"current",thresholdDays:30}],template:"{ten_bao_cao} {gio} {ngay}\n{danh_sach_ton_thang}",silentWhenEmpty:true,lastRunAt:"",lastRunStatus:""},
@@ -1990,6 +1993,8 @@ const seedReports = () => ([
   {id:"xa_kho_t7",name:"30 mã bán ít nhất 30 ngày qua, gợi ý sale xả kho",enabled:true,times:["09:00"],days:[6],groupChatId:"",groupName:"",metrics:[{key:"slow_sellers",source:"current"}],template:"{ten_bao_cao} {ngay}\n{danh_sach_ban_cham}\nGợi ý: cân nhắc sale/combo xả kho các mã trên.",silentWhenEmpty:true,lastRunAt:"",lastRunStatus:""},
   {id:"tra_hang_ly_do_1600",name:"Trả hàng hoàn tiền hôm nay: 5 lý do cần xử lý",enabled:true,times:["16:00"],days:[1,2,3,4,5,6,7],groupChatId:"",groupName:"",metrics:[{key:"return_reason_alert",source:"current"}],template:"{ten_bao_cao} {gio} {ngay}\n{khoang_ngay_tra_hang}. Tổng {so_tra_hang_ly_do} yêu cầu:\n{ly_do_tra_hang_hom_nay}\nAnh/chị cần danh sách đơn thì nhắn bot \"liệt kê đơn\" nhé.",silentWhenEmpty:true,lastRunAt:"",lastRunStatus:""},
   {id:"truot_bbbg_0830",name:"Báo cáo đơn trượt BBBG",enabled:true,times:["08:30"],days:[1,2,3,4,5,6,7],groupChatId:"",groupName:"",metrics:[{key:"bbbg_missing",source:"current"}],template:"{ten_bao_cao} {ngay} lúc {gio}\n{khoang_ngay_truot_bbbg}. Tổng: {so_truot_bbbg} đơn chưa có BBBG\n{tong_hop_truot_bbbg}\nDanh sách:\n{danh_sach_truot_bbbg}",silentWhenEmpty:true,lastRunAt:"",lastRunStatus:""},
+  {id:"dong_chua_di_0835",name:"Đơn đã đóng gói chưa đi (mốc trưa hôm trước)",enabled:true,times:["08:35"],days:[1,2,3,4,5,6,7],groupChatId:"",groupName:"",metrics:[{key:"packed_not_shipped_morning",source:"current"}],template:"{ten_bao_cao} {ngay} lúc {gio}\n{moc_dong_chua_di_sang}. Tổng: {so_dong_chua_di_sang} đơn\n{tong_hop_dong_chua_di_sang}\nTheo ĐVVC:\n{dong_chua_di_theo_dvvc_sang}\nDanh sách:\n{danh_sach_dong_chua_di_sang}",silentWhenEmpty:true,lastRunAt:"",lastRunStatus:""},
+  {id:"dong_chua_di_1335",name:"Đơn đã đóng gói chưa đi (mốc nửa đêm)",enabled:true,times:["13:35"],days:[1,2,3,4,5,6,7],groupChatId:"",groupName:"",metrics:[{key:"packed_not_shipped_afternoon",source:"current"}],template:"{ten_bao_cao} {ngay} lúc {gio}\n{moc_dong_chua_di_chieu}. Tổng: {so_dong_chua_di_chieu} đơn\n{tong_hop_dong_chua_di_chieu}\nTheo ĐVVC:\n{dong_chua_di_theo_dvvc_chieu}\nDanh sách:\n{danh_sach_dong_chua_di_chieu}",silentWhenEmpty:true,lastRunAt:"",lastRunStatus:""},
 ]);
 async function getReportStore(sb:any){
   let store:any=null;
@@ -2201,6 +2206,24 @@ async function computeMetrics(sb:any, metrics:any[]){
       vars.khoang_ngay_truot_bbbg=`Đơn in từ ${formatVnDateKey(win.from)} đến ${formatVnDateKey(win.to)}`;
       bbbgContext={ledger,candidates};
       if(candidates.length)allEmpty=false;
+    }
+    else if(m.key==="packed_not_shipped_morning"||m.key==="packed_not_shipped_afternoon"){
+      // Vinh 24/12: 08:35 lay packed_at <=12:00 hom truoc, 13:35 lay
+      // packed_at <=00:00 hom nay (gom dung moc, gio VN). Khong gioi han
+      // moc duoi; loai Tu Van Chuyen; status 40/43 tach rieng; co BBBG
+      // van bao va ghi ro. fetchAll phan trang on dinh packed_at+id.
+      const cohort=m.key==="packed_not_shipped_morning"?"morning":"afternoon";
+      const cutoff=packedNotShippedCutoff(today,cohort);
+      const rows=await fetchAll(sb,"orders","id,ecom_order_id,carrier_code,carrier_name,status,sale_channel,packed_at,handover_ids,raw_data",(q:any)=>q
+        .lte("packed_at",cutoff).in("status",[...PACKED_NOT_SHIPPED_STATUSES]),["packed_at","id"]);
+      const picked=selectPackedNotShipped(rows,today,cohort);
+      const suffix=cohort==="morning"?"_sang":"_chieu";
+      vars[`so_dong_chua_di${suffix}`]=String(picked.length);
+      vars[`tong_hop_dong_chua_di${suffix}`]=packedNotShippedStatusBreakdown(picked).map((x:any)=>`- ${x.label}: ${x.count}`).join("\n");
+      vars[`dong_chua_di_theo_dvvc${suffix}`]=packedNotShippedCarrierBreakdown(picked).map((x:any)=>`- ${x.label}: ${x.count} đơn`).join("\n")||"Không có đơn nào.";
+      vars[`danh_sach_dong_chua_di${suffix}`]=picked.length?picked.map(packedNotShippedOrderLine).join("\n"):"Không có đơn nào.";
+      vars[`moc_dong_chua_di${suffix}`]=packedNotShippedCutoffLabel(today,cohort);
+      if(picked.length)allEmpty=false;
     }
     else if(m.key==="muse_pending"){
       let queue:any[]=[]; try{ queue=JSON.parse((await getSecret(sb,"zalo_muse_queue"))||"[]"); }catch{}
