@@ -17,6 +17,7 @@ import { filterSizeBreakAlerts, formatSizeBreakList, pendingVariantNames, select
 import { calculateRevenue, fetchRevenueRows, selectRevenueEmployee } from "./revenue.ts";
 import { fetchAll } from "./pagination.ts";
 import { DEFAULT_CASE_MEMORY, UNCERTAINTY_PROMPT_RULE, matchedCases, normalizeCaseMemory, relevantCases } from "./case-memory.ts";
+import { buildPersonalWebhookBody, captureReplyFile, captureReplyText, isReplyCaptureActive, runWithReplyCapture, sanitizePersonalChannelConfig, timingSafeEqualStr } from "./personal-channel.ts";
 
 // Bot Zalo thong bao don (Vinh duyet 16/12/2026).
 // - save_token/status/test: chi Owner (JWT), token luu system_secrets.
@@ -294,7 +295,7 @@ export function hasPagePermission(user: AppUser | null | undefined, pageId: stri
 }
 // === END SHARED PERMISSIONS ===
 
-const cors = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-cron-secret, x-bot-api-secret-token", "Access-Control-Allow-Methods": "POST, OPTIONS" };
+const cors = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-cron-secret, x-bot-api-secret-token, x-personal-listener-secret", "Access-Control-Allow-Methods": "POST, OPTIONS" };
 const OWNER = "contact.hotavinh@gmail.com";
 const json = (b: unknown, s = 200) => new Response(JSON.stringify(b), { status: s, headers: { ...cors, "Content-Type": "application/json" } });
 const admin = () => createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
@@ -743,12 +744,16 @@ const vnNow = () => new Date(Date.now() + 7 * 3600 * 1000);
 const vnDateStr = (d: Date) => `${d.getUTCFullYear()}-${String(d.getUTCMonth()+1).padStart(2,"0")}-${String(d.getUTCDate()).padStart(2,"0")}`;
 function displayId(o: any) { const ch = Number(o.sale_channel); return (ch===42||ch===48) && o.ecom_order_id ? String(o.ecom_order_id) : String(o.id); }
 async function sendZalo(token: string, chatId: string, text: string) {
+  // Kenh acc phu: thu cau tra loi vao response cho listener gui bang
+  // acc phu, bot chinh thuc khong gui gi (AsyncLocalStorage theo request).
+  if (captureReplyText(chatId, text)) return { ok: true, captured: true };
   const r = await fetch(`https://bot-api.zaloplatforms.com/bot${token}/sendMessage`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ chat_id: chatId, text }) });
   const d = await r.json().catch(() => ({}));
   if (!r.ok || d.ok === false) throw new Error(d.description || d.message || `Zalo ${r.status}`);
   return d;
 }
 async function sendZaloFile(token: string, chatId: string, filename: string, bytes: Uint8Array, caption = "") {
+  if (captureReplyFile(chatId, filename, bytes, caption)) return { ok: true, captured: true };
   const form = new FormData();
   form.append("chat_id", chatId);
   form.append("file_name", filename);
@@ -758,6 +763,10 @@ async function sendZaloFile(token: string, chatId: string, filename: string, byt
   const d = await r.json().catch(() => ({}));
   if (!r.ok || d.ok === false) throw new Error(d.description || d.message || `Zalo sendFile ${r.status}`);
   return d;
+}
+function sendTyping(token: string, chatId: string) {
+  if (isReplyCaptureActive()) return; // acc phu tu tha reaction ghi nhan
+  fetch(`https://bot-api.zaloplatforms.com/bot${token}/sendChatAction`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ chat_id: chatId, action: "typing" }) }).catch(() => {});
 }
 async function sendList(token: string, chatId: string, title: string, lines: string[]) {
   if (!lines.length) { await sendZalo(token, chatId, `${title}\nKhông có đơn nào.`); return 1; }
@@ -2659,7 +2668,7 @@ async function dispatchReports(sb:any){
   await saveReportStore(sb,store);
   return results;
 }
-serve(async (req) => {
+async function handleRequest(req: Request): Promise<Response> {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
   const sb = await routedClient(admin());
   try {
@@ -2670,6 +2679,9 @@ serve(async (req) => {
       if (secret && req.headers.get("x-bot-api-secret-token") !== secret) return json({ ok: false }, 401);
       const msg = body.message || body.result?.message || {};
       const chat = msg.chat;
+      // Kenh acc phu thu nghiem: khong ghi de ma nhom bao cao, khong
+      // gan nhom phot/bao cao, khong ghi chu bot (chan o cac khoi duoi).
+      const isPersonal = body.source === "personal_listener";
       const text = String(msg.text || msg.caption || "").trim();
       let imageRef = extractImageRef(msg, body);
       const botSettings = await getBotSettings(sb);
@@ -2693,7 +2705,7 @@ serve(async (req) => {
         try { await sendZalo(token, String(chat.id), MAINTENANCE_REPLY); replySent = true; } catch {}
         return json({ ok: true, maintenance: true, replySent });
       }
-      if (chat?.id && chat.chat_type === "GROUP") {
+      if (!isPersonal && chat?.id && chat.chat_type === "GROUP") {
         const existingGroup = await getSecret(sb, "zalo_group_chat_id");
         const pending = await getSecret(sb, "zalo_group_pending");
         let canSetGroup = !existingGroup;
@@ -2705,7 +2717,7 @@ serve(async (req) => {
       }
       // Gan nhom phot rieng: Admin bam gan, chu bot/nguoi duoc cap quyen
       // nhac bot trong nhom dich trong 10 phut. Tach khoi nhom bao cao.
-      if (chat?.id && chat.chat_type === "GROUP") {
+      if (!isPersonal && chat?.id && chat.chat_type === "GROUP") {
         try {
           const pendRaw = await getSecret(sb, "zalo_scandal_pending");
           const pend = pendRaw ? JSON.parse(pendRaw) : null;
@@ -2727,7 +2739,7 @@ serve(async (req) => {
       }
       // Gan nhom cho bao cao: tick nhieu bao cao, tag bot 1 lan gan tat ca.
       // Chi chu bot/nguoi duoc cap quyen, han 10 phut, bot thong bao trong nhom.
-      if (chat?.id && chat.chat_type === "GROUP") {
+      if (!isPersonal && chat?.id && chat.chat_type === "GROUP") {
         try {
           const store = await getReportStore(sb);
           const pend = store.pendingAssign;
@@ -2841,7 +2853,7 @@ serve(async (req) => {
             if (fromId && blockedList.includes(fromId)) await reply("Bạn đã bị block");
             else if (!botSettings.aiEnabled) await reply("Trợ lý AI đang tắt nên em chưa đọc được ảnh ạ");
             else {
-              fetch(`https://bot-api.zaloplatforms.com/bot${token}/sendChatAction`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ chat_id: String(chat.id), action: "typing" }) }).catch(() => {});
+              sendTyping(token, String(chat.id));
               try {
                 const answer = await recognizeProductImage(sb, token, imageRef, text.replace(/@Bot WMS Announcement/gi, "").trim());
                 await sendZalo(token, String(chat.id), answer);
@@ -3079,7 +3091,7 @@ serve(async (req) => {
             cmd = "";
             if (fromId && blockedList.includes(fromId)) await reply("Bạn đã bị block");
             else {
-              fetch(`https://bot-api.zaloplatforms.com/bot${token}/sendChatAction`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ chat_id: String(chat.id), action: "typing" }) }).catch(() => {});
+              sendTyping(token, String(chat.id));
               const intent = botSettings.aiEnabled ? await classifyMuseIntent(sb, text.replace(/@Bot WMS Announcement/gi, "").trim(), address) : museFallback(text, address);
               if (!intent.relay) museFallthrough = true;
               else {
@@ -3164,7 +3176,7 @@ serve(async (req) => {
               const used = Number(usage.counts[fromId] || 0);
               if (used >= 50) await reply("Bạn đã dùng hết 50 câu hỏi trợ lý hôm nay, mai hỏi tiếp nhé");
               else {
-                const pingTyping = () => { fetch(`https://bot-api.zaloplatforms.com/bot${token}/sendChatAction`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ chat_id: String(chat.id), action: "typing" }) }).catch(() => {}); };
+                const pingTyping = () => { sendTyping(token, String(chat.id)); };
                 pingTyping(); typingTimer = setInterval(pingTyping, 4000);
                 const question = text.replace(/@Bot WMS Announcement/gi, "").trim();
                 const quotedText = extractReplyContext(msg, body).quotedText;
@@ -3257,7 +3269,8 @@ serve(async (req) => {
             }
           } else if (cmd === "toilachu") {
             const ownerId = await getSecret(sb, "zalo_owner_id");
-            if (!ownerId && fromId) { await setSecret(sb, "zalo_owner_id", fromId); await reply("Đã ghi bạn là chủ bot"); }
+            if (isPersonal) await reply("Kênh acc phụ thử nghiệm không ghi chủ bot được ạ, anh/chị gõ toilachu qua bot chính thức nhé");
+            else if (!ownerId && fromId) { await setSecret(sb, "zalo_owner_id", fromId); await reply("Đã ghi bạn là chủ bot"); }
             else if (ownerId === fromId) await reply("Bạn đang là chủ bot rồi");
             else await reply("Bot đã có chủ rồi");
           } else if (cmd === "block" || cmd === "unblock") {
@@ -3308,7 +3321,7 @@ serve(async (req) => {
           } else if (false) {
           }
           if (!isBlocked && ["check","checkhang","kiemtra","baocao","thieuhang","checkdoanhso","t","bbbg","inshopee","intiktok","lichsu","huy","setting"].includes(cmd)) {
-            const pingTyping = () => { fetch(`https://bot-api.zaloplatforms.com/bot${token}/sendChatAction`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ chat_id: String(chat.id), action: "typing" }) }).catch(() => {}); };
+            const pingTyping = () => { sendTyping(token, String(chat.id)); };
             pingTyping();
             typingTimer = setInterval(pingTyping, 4000);
           }
@@ -3612,7 +3625,7 @@ serve(async (req) => {
     const needView = () => (canViewBot ? null : json({ success: false, message: "Chỉ Owner hoặc tài khoản được cấp quyền xem bot (admin.zalo_bot / bot.*)" }, 403));
     if (action === "status") { const g = needView(); if (g) return g;
       const users = JSON.parse((await getSecret(sb,"zalo_users")) || "{}");
-      return json({ success: true, tokenConfigured: !!(await getSecret(sb,"zalo_bot_token")), groupConfigured: !!(await getSecret(sb,"zalo_group_chat_id")), scandalGroupConfigured: !!(await getSecret(sb,"zalo_scandal_group_chat_id")), scandalGroupName: (await getSecret(sb,"zalo_scandal_group_name")) || "", queuePending: await (async()=>{ try{ const {count}=await sb.from("zalo_send_queue").select("id",{count:"exact",head:true}).in("status",["pending","sending"]); return count||0; }catch{ return null; } })(), queueFailed: await (async()=>{ try{ const {count}=await sb.from("zalo_send_queue").select("id",{count:"exact",head:true}).eq("status","failed"); return count||0; }catch{ return null; } })(), geminiConfigured: !!(await getSecret(sb,"gemini_api_key")), groqConfigured: !!(await getSecret(sb,"groq_api_key")), deepseekConfigured: !!(await getSecret(sb,"deepseek_api_key")), swearing: (await getSecret(sb,"zalo_ai_swearing")) || "off", offTopic: (await getSecret(sb,"zalo_ai_offtopic")) || "off", ownerMode: await getOwnerMode(sb), settings: await getBotSettings(sb), users: Object.entries(users).map(([id,name])=>({id,name})), telegramEnabled: (await getSecret(sb,"telegram_bot_enabled")) !== "off", imageDbConfigured: (await imageDbConfig(sb)).configured, embedMissing: await (async()=>{ try{ const cfg=await imageDbConfig(sb); if(!cfg.configured) return null; const r=await imageDbFetch(cfg,`product_images?select=product_id&image_url=not.is.null&features->>embedding=is.null`,{headers:{Prefer:"count=exact",Range:"0-0"}}); return Number((r.headers.get("content-range")||"").split("/")[1])||0; }catch{ return null; } })() });
+      return json({ success: true, tokenConfigured: !!(await getSecret(sb,"zalo_bot_token")), groupConfigured: !!(await getSecret(sb,"zalo_group_chat_id")), scandalGroupConfigured: !!(await getSecret(sb,"zalo_scandal_group_chat_id")), scandalGroupName: (await getSecret(sb,"zalo_scandal_group_name")) || "", queuePending: await (async()=>{ try{ const {count}=await sb.from("zalo_send_queue").select("id",{count:"exact",head:true}).in("status",["pending","sending"]); return count||0; }catch{ return null; } })(), queueFailed: await (async()=>{ try{ const {count}=await sb.from("zalo_send_queue").select("id",{count:"exact",head:true}).eq("status","failed"); return count||0; }catch{ return null; } })(), geminiConfigured: !!(await getSecret(sb,"gemini_api_key")), groqConfigured: !!(await getSecret(sb,"groq_api_key")), deepseekConfigured: !!(await getSecret(sb,"deepseek_api_key")), swearing: (await getSecret(sb,"zalo_ai_swearing")) || "off", offTopic: (await getSecret(sb,"zalo_ai_offtopic")) || "off", ownerMode: await getOwnerMode(sb), settings: await getBotSettings(sb), users: Object.entries(users).map(([id,name])=>({id,name})), telegramEnabled: (await getSecret(sb,"telegram_bot_enabled")) !== "off", personalChannel: await (async()=>{ const cfg=sanitizePersonalChannelConfig(await getSecret(sb,"zalo_personal_channel_config")); return { enabled: cfg.enabled, secretConfigured: !!(await getSecret(sb,"zalo_personal_listener_secret")), userMap: cfg.userMap, groupMap: cfg.groupMap }; })(), imageDbConfigured: (await imageDbConfig(sb)).configured, embedMissing: await (async()=>{ try{ const cfg=await imageDbConfig(sb); if(!cfg.configured) return null; const r=await imageDbFetch(cfg,`product_images?select=product_id&image_url=not.is.null&features->>embedding=is.null`,{headers:{Prefer:"count=exact",Range:"0-0"}}); return Number((r.headers.get("content-range")||"").split("/")[1])||0; }catch{ return null; } })() });
     }
     if (action === "list_sheet_tabs") { const g = needPerm("bot.data_sources"); if (g) return g;
       try {
@@ -3671,6 +3684,20 @@ serve(async (req) => {
     if (action === "embed_product_images") { const g = needPerm("bot.data_sources"); if (g) return g;
       const r = await backfillEmbeddings(sb, Number(body.limit)||16);
       return json({ success: !r.quota, ...r });
+    }
+    if (action === "personal_channel_save") {
+      const g = needPerm("bot.connect"); if (g) return g;
+      const cfg = sanitizePersonalChannelConfig(body.config || {});
+      await setSecret(sb, "zalo_personal_channel_config", JSON.stringify(cfg));
+      return json({ success: true, personalChannel: { enabled: cfg.enabled, secretConfigured: !!(await getSecret(sb,"zalo_personal_listener_secret")), userMap: cfg.userMap, groupMap: cfg.groupMap }, message: cfg.enabled ? "Đã bật kênh acc phụ thử nghiệm." : "Đã tắt kênh acc phụ thử nghiệm." });
+    }
+    if (action === "personal_channel_rotate_secret") {
+      const g = needPerm("bot.connect"); if (g) return g;
+      const bytes = new Uint8Array(32); crypto.getRandomValues(bytes);
+      const secret = [...bytes].map((b)=>b.toString(16).padStart(2,"0")).join("");
+      await setSecret(sb, "zalo_personal_listener_secret", secret);
+      // Khoa chi tra ve dung lan nay de Vinh dan vao .env may listener.
+      return json({ success: true, secret, message: "Đã tạo khóa listener mới. Dán vào FORWARD_SECRET trong .env của listener rồi chạy lại; khóa cũ hết hiệu lực ngay." });
     }
     if (action === "save_telegram_enabled") { const g = needPerm("bot.telegram"); if (g) return g; await setSecret(sb, "telegram_bot_enabled", body.enabled ? "on" : "off"); return json({ success: true }); }
     if (action === "save_ai_keys") { const g = needPerm("bot.ai_keys"); if (g) return g;
@@ -3861,4 +3888,38 @@ serve(async (req) => {
     { const g = needView(); if (g) return g; }
     return json({ success:false, message:"Hành động không hợp lệ" },400);
   } catch (e) { return json({ success:false, message: String((e as Error).message || e) }, 500); }
+}
+
+// Cong vao duy nhat. Action personal_message (listener acc phu) duoc
+// xac thuc bang khoa rieng, map danh tinh phia server, roi chay dung
+// dispatcher webhook hien tai trong vung thu cau tra loi: bot chinh
+// thuc khong gui gi, listener nhan replies de gui bang acc phu.
+// Bao cao lich/hang doi/gan nhom khong kich hoat tu kenh nay vi chi
+// di qua nhanh webhook va cac khoi gan nhom da chan isPersonal.
+serve(async (req) => {
+  if (req.method !== "POST") return handleRequest(req);
+  let peek: any = {};
+  try { peek = await req.clone().json(); } catch { return handleRequest(req); }
+  if (peek?.action !== "personal_message") return handleRequest(req);
+  try {
+    const sb = await routedClient(admin());
+    const cfg = sanitizePersonalChannelConfig(await getSecret(sb, "zalo_personal_channel_config"));
+    const secret = await getSecret(sb, "zalo_personal_listener_secret");
+    const given = req.headers.get("x-personal-listener-secret") || "";
+    if (!secret || !timingSafeEqualStr(given, secret)) return json({ success: false, error: "unauthorized" }, 401);
+    const token = await getSecret(sb, "zalo_bot_token");
+    const mapped = buildPersonalWebhookBody(cfg, peek, token ? token.split(":")[0] : "");
+    if (!mapped.ok) return json({ success: false, error: mapped.error }, mapped.status);
+    const webhookSecret = await getSecret(sb, "zalo_webhook_secret");
+    const inner = new Request(req.url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...(webhookSecret ? { "x-bot-api-secret-token": webhookSecret } : {}) },
+      body: JSON.stringify(mapped.body),
+    });
+    const { result, replies } = await runWithReplyCapture(() => handleRequest(inner));
+    const innerBody = await result.clone().json().catch(() => ({}));
+    return json({ success: true, replies, skipped: innerBody?.skipped || null, maintenance: innerBody?.maintenance === true });
+  } catch (e) {
+    return json({ success: false, error: "personal_channel_error" }, 500);
+  }
 });

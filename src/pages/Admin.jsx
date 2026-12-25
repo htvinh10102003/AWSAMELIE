@@ -337,6 +337,9 @@ export default function Admin() {
   const [openCaseIds, setOpenCaseIds] = useState(() => new Set());
   const toggleCaseOpen = (id) => setOpenCaseIds(prev => { const n = new Set(prev); n.has(id) ? n.delete(id) : n.add(id); return n; });
   const [zaloStatus, setZaloStatus] = useState(null);
+  const [pcUserMapText, setPcUserMapText] = useState('{}');
+  const [pcGroupMapText, setPcGroupMapText] = useState('{}');
+  const [pcNewSecret, setPcNewSecret] = useState('');
   const [zaloMsg, setZaloMsg] = useState('');
   const [zaloBusy, setZaloBusy] = useState(false);
   const [dbSizeMb, setDbSizeMb] = useState(null);
@@ -1262,6 +1265,7 @@ export default function Admin() {
       const { data, error } = await supabase.functions.invoke('zalo-notify', { body: { action: 'status' } });
       if (error) throw error;
       setZaloStatus(data); if (data?.settings) setBotCfg(data.settings);
+      if (data?.personalChannel) { setPcUserMapText(JSON.stringify(data.personalChannel.userMap || {}, null, 2)); setPcGroupMapText(JSON.stringify(data.personalChannel.groupMap || {}, null, 2)); }
     } catch { setZaloStatus({ tokenConfigured: false, groupConfigured: false }); }
   };
   const saveBotCfg = async (patch, msg) => { const next = { ...(botCfg || {}), ...patch }; setBotCfg(next); setZaloBusy(true); try { const { data, error } = await supabase.functions.invoke('zalo-notify', { body: { action: 'save_bot_settings', settings: next } }); if (error) throw error; if (data?.settings) setBotCfg(data.settings); setZaloMsg(msg || 'Đã lưu cài đặt bot.'); } catch (err) { setZaloMsg('Lỗi: ' + (err.message || err)); } finally { setZaloBusy(false); } };
@@ -2708,6 +2712,36 @@ export default function Admin() {
                   <span className="text-sm text-slate-600">{zaloStatus?.scandalGroupConfigured ? (zaloStatus.scandalGroupName || 'Đã gán nhóm') : 'Chưa gán (cảnh báo sẽ chờ, không gửi vào nhóm mặc định)'}</span>
                   <button onClick={async () => { setZaloBusy(true); try { const { data, error } = await supabase.functions.invoke('zalo-notify', { body: { action: 'scandal_assign_start' } }); if (error) throw error; setZaloMsg(data?.message || 'Đang chờ gán nhóm phốt.'); } catch (err) { setZaloMsg('Lỗi: ' + (err.message || err)); } finally { setZaloBusy(false); } }} disabled={zaloBusy} className="px-3 py-1.5 bg-white border border-slate-300 text-slate-700 text-xs font-bold rounded-lg hover:bg-slate-50 disabled:opacity-50">Đổi nhóm phốt</button>
                   {zaloStatus?.queuePending !== null && zaloStatus?.queuePending !== undefined && <span className="text-xs text-slate-500">Hàng chờ gửi: {zaloStatus.queuePending} đang chờ{zaloStatus.queueFailed ? `, ${zaloStatus.queueFailed} lỗi` : ''}</span>}
+                </div>
+
+                <div className="max-w-3xl mt-3 p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-sm font-bold text-slate-700">Kênh acc phụ thử nghiệm (listener zca-js):</span>
+                    <span className={`px-2.5 py-1 rounded-lg text-xs font-bold border ${zaloStatus?.personalChannel?.enabled ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-white text-slate-500 border-slate-300'}`}>{zaloStatus?.personalChannel?.enabled ? 'Đang bật' : 'Đang tắt'}</span>
+                    <span className="text-xs text-slate-500">{zaloStatus?.personalChannel?.secretConfigured ? 'Đã có khóa listener' : 'Chưa có khóa listener'}</span>
+                  </div>
+                  <p className="text-xs text-slate-500 leading-relaxed">Acc phụ chỉ là tai/miệng thử nghiệm, dùng chung bộ não bot chính thức; bot cũ vẫn chạy chính. Map uid cá nhân (xem trong log listener) sang mã người của bot, threadId nhóm sang mã nhóm của bot. Chưa map thì server từ chối, không trả lời. Cần quyền bot.connect để lưu/tạo khóa.</p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <label className="text-xs font-bold text-slate-500">Map người: {"{ uid cá nhân: mã người bot }"}
+                      <textarea value={pcUserMapText} onChange={(e)=>setPcUserMapText(e.target.value)} rows={4} spellCheck={false} className="mt-1 w-full px-3 py-2 border border-slate-300 rounded-xl outline-none focus:border-slate-900 bg-white text-slate-900 text-xs font-mono" />
+                    </label>
+                    <label className="text-xs font-bold text-slate-500">Map nhóm: {"{ threadId: mã nhóm bot }"}
+                      <textarea value={pcGroupMapText} onChange={(e)=>setPcGroupMapText(e.target.value)} rows={4} spellCheck={false} className="mt-1 w-full px-3 py-2 border border-slate-300 rounded-xl outline-none focus:border-slate-900 bg-white text-slate-900 text-xs font-mono" />
+                    </label>
+                  </div>
+                  {(zaloStatus?.users||[]).length>0 && <div className="text-xs text-slate-500">Mã người bot đã biết: {(zaloStatus.users||[]).map(u=>`${u.name} = ${u.id}`).join(' · ')}</div>}
+                  <div className="flex flex-wrap gap-2">
+                    {[true,false].map((en)=>(
+                      <button key={String(en)} disabled={zaloBusy} onClick={async()=>{ let userMap,groupMap; try{ userMap=JSON.parse(pcUserMapText||'{}'); groupMap=JSON.parse(pcGroupMapText||'{}'); }catch{ setZaloMsg('Lỗi: map người/nhóm chưa đúng JSON.'); return; } setZaloBusy(true); try{ const {data,error}=await supabase.functions.invoke('zalo-notify',{body:{action:'personal_channel_save',config:{enabled:en,userMap,groupMap}}}); if(error)throw error; if(data?.success===false)throw new Error(data?.message||'Lưu không thành công'); setZaloMsg(data?.message||'Đã lưu kênh acc phụ.'); loadZaloStatus(); }catch(err){ setZaloMsg('Lỗi: '+(err.message||err)); }finally{ setZaloBusy(false); } }} className={`px-4 py-2 text-sm font-bold rounded-xl border disabled:opacity-50 ${en?'bg-emerald-600 text-white border-emerald-600':'bg-white text-slate-600 border-slate-300'}`}>{en?'Lưu map + Bật kênh':'Lưu map + Tắt kênh'}</button>
+                    ))}
+                    <button disabled={zaloBusy} onClick={async()=>{ setZaloBusy(true); try{ const {data,error}=await supabase.functions.invoke('zalo-notify',{body:{action:'personal_channel_rotate_secret'}}); if(error)throw error; if(data?.success===false)throw new Error(data?.message||'Tạo khóa không thành công'); setPcNewSecret(data?.secret||''); setZaloMsg(data?.message||'Đã tạo khóa listener mới.'); loadZaloStatus(); }catch(err){ setZaloMsg('Lỗi: '+(err.message||err)); }finally{ setZaloBusy(false); } }} className="px-4 py-2 bg-slate-900 text-white text-sm font-bold rounded-xl hover:bg-slate-800 disabled:opacity-50">Tạo / đổi khóa listener</button>
+                  </div>
+                  {pcNewSecret && (
+                    <div className="space-y-1">
+                      <div className="text-xs font-bold text-amber-700">Khóa mới chỉ hiện lần này: dán vào FORWARD_SECRET trong file .env của listener rồi chạy lại. Không gửi khóa qua chat.</div>
+                      <input readOnly value={pcNewSecret} onFocus={(e)=>e.target.select()} className="w-full px-3 py-2.5 border border-amber-300 rounded-xl bg-amber-50 text-slate-900 text-xs font-mono" />
+                    </div>
+                  )}
                 </div>
                 <div className="flex flex-col sm:flex-row gap-2 max-w-3xl mt-2">
                   <input type="password" value={geminiKey} onChange={(e) => setGeminiKey(e.target.value)} placeholder={zaloStatus?.geminiConfigured ? 'Đã cài khóa Gemini, dán để thay' : 'Dán khóa Gemini API vào đây'} className="flex-1 px-3 py-2.5 border border-slate-300 rounded-xl outline-none focus:border-slate-900 bg-white text-slate-900 text-sm" />
