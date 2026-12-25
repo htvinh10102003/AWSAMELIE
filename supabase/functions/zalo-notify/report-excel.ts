@@ -40,26 +40,58 @@ export function normalizeReportText(text: unknown): string {
 }
 
 const METRIC_ALIASES: Record<string, string[]> = {
-  packed_today: ["da dong goi hom nay", "dong goi hom nay"],
-  not_packed: ["chua dong goi", "can tra ve", "ly do chua dong"],
-  cancelled_today: ["bi huy hom nay", "huy hom nay"],
-  printed_today: ["da in hom nay", "in hom nay"],
+  packed_today: ["da dong goi hom nay", "dong goi hom nay", "don da dong goi", "don dong goi", "da dong goi", "dong goi"],
+  not_packed: ["chua dong goi", "don chua dong", "chua dong", "can tra ve", "ly do chua dong"],
+  cancelled_today: ["bi huy hom nay", "huy hom nay", "don bi huy", "don da huy", "don huy", "bi huy", "da huy"],
+  printed_today: ["da in hom nay", "in hom nay", "don da in", "don in", "da in"],
   revenue_today: ["doanh so hom nay", "doanh so"],
-  printable: ["du hang de in", "don du hang", "kiem tra du hang"],
-  overdue: ["qua han", "don qua han"],
-  stale: ["du hang qua 1 ngay", "du hang qua han", "bao cao du hang"],
-  tonthang: ["ton thang", "qua 1 thang", "du hang qua 1 thang"],
-  thieu_hang: ["thieu hang"],
-  packed_waiting_pickup: ["cho ship lay", "cho lay", "da dong goi cho ship"],
-  size_break: ["gay size", "sap het hang", "ban chay"],
-  slow_sellers: ["ban cham", "xa kho", "ban it nhat"],
-  db_size: ["dung luong database", "dung luong db"],
-  packing_progress: ["tien do dong goi"],
-  return_reason_alert: ["tra hang hoan tien", "tra hang", "hoan tien"],
-  bbbg_missing: ["truot bbbg", "thieu bbbg", "bbbg"],
-  packed_not_shipped_morning: ["dong chua di sang", "moc trua hom truoc", "8 35", "0835"],
-  packed_not_shipped_afternoon: ["dong chua di chieu", "moc nua dem", "13 35", "1335"],
+  printable: ["du hang de in", "don du hang de in", "don du hang", "kiem tra du hang", "du hang in"],
+  overdue: ["don qua han", "qua han"],
+  stale: ["du hang qua 1 ngay", "du hang qua han", "bao cao du hang", "du hang lau", "du hang qua ngay"],
+  tonthang: ["du hang qua 1 thang", "ton qua 1 thang", "qua 1 thang", "ton thang"],
+  thieu_hang: ["san pham thieu hang", "thieu hang"],
+  packed_waiting_pickup: ["da dong goi cho ship", "dong goi cho ship lay", "cho ship lay", "cho lay hang", "cho thu gom"],
+  size_break: ["gay size", "sap het hang", "ban chay ton thap", "ban chay"],
+  slow_sellers: ["ban cham", "xa kho", "ban it nhat", "cham ban"],
+  db_size: ["dung luong database", "dung luong db", "dung luong du lieu"],
+  packing_progress: ["tien do dong goi", "tien do dong hang"],
+  return_reason_alert: ["tra hang hoan tien", "don tra hang", "tra hang", "hoan tien"],
+  bbbg_missing: ["truot bbbg", "thieu bbbg", "chua co bbbg", "bbbg"],
+  packed_not_shipped_morning: ["dong chua di sang", "dong goi chua di sang", "moc trua hom truoc", "8 35", "0835"],
+  packed_not_shipped_afternoon: ["dong chua di chieu", "dong goi chua di chieu", "moc nua dem", "13 35", "1335"],
 };
+
+function hasPhrase(text: string, phrase: string): boolean {
+  return text.includes(` ${phrase} `);
+}
+
+function detectMetricKeys(t: string): string[] {
+  const keys = new Set<string>();
+  for (const [key, aliases] of Object.entries(METRIC_ALIASES)) {
+    if (aliases.some((a) => hasPhrase(t, a))) keys.add(key);
+  }
+  // "dong chua di" khong ghi sang/chieu: ca hai metric cung ung vien,
+  // buoc chon snapshot se hoi lai neu co nhieu luot.
+  if (/\b(dong|dong goi) chua di\b/.test(t)
+    && !keys.has("packed_not_shipped_morning") && !keys.has("packed_not_shipped_afternoon")) {
+    keys.add("packed_not_shipped_morning");
+    keys.add("packed_not_shipped_afternoon");
+  }
+  // Cum dai/cu the thang cum ngan nam trong no, tranh xuat nham sheet:
+  // "chua dong goi" khong phai da dong, "du hang qua han" khong phai
+  // qua han thuong, "tien do dong goi" khong phai rieng don da dong.
+  if (keys.has("not_packed") || keys.has("packing_progress")
+    || keys.has("packed_waiting_pickup") || keys.has("packed_not_shipped_morning")) {
+    keys.delete("packed_today");
+  }
+  if (keys.has("stale") || keys.has("tonthang")) {
+    keys.delete("overdue");
+    keys.delete("printable");
+  }
+  if (keys.has("tonthang")) keys.delete("stale");
+  if (keys.has("printable")) keys.delete("printed_today");
+  return [...keys];
+}
 
 export type ReportExcelRequest = {
   explicitExcel: boolean;
@@ -72,8 +104,19 @@ export function parseReportExcelRequest(text: unknown): ReportExcelRequest | nul
   const raw = String(text || "").replace(/@Bot WMS Announcement/gi, " ");
   const t = normalizeReportText(raw);
   const explicitExcel = /\b(excel|xlsx|xuat file|gui file|tai file)\b/.test(t);
+  const metricKeys = detectMetricKeys(t);
   const detailAsk = /\b(danh sach chi tiet|chi tiet danh sach|liet ke don|liet ke danh sach|cho xem danh sach|xem danh sach|danh sach nay|danh sach cua bao cao|bao cao chi tiet)\b/.test(t);
-  if (!explicitExcel && !detailAsk) return null;
+  // Noi ngan van dung muc: "gui danh sach don huy", "danh sach don in",
+  // "liet ke chua dong goi". Bat buoc co tu danh sach/liet ke/xem file de
+  // khong cuop lenh hanh dong ("huy don 123", "in don nay") hay cau hoi
+  // thuong ("don huy hom nay bao nhieu", "tai sao don bi huy").
+  const shortListAsk = metricKeys.length > 0 && (
+    /\b(gui|cho|xem|liet ke|xuat|tai|lay|can)\b[^]{0,32}\bdanh sach\b/.test(t)
+    || /\bdanh sach\b/.test(t)
+    || /\b(liet ke|cho xem|xem)\b/.test(t)
+  );
+  const ordinaryQuestion = /\b(bao nhieu|may don|tai sao|vi sao|khi nao|the nao|la gi|co khong)\b/.test(t);
+  if (!explicitExcel && !detailAsk && !(shortListAsk && !ordinaryQuestion)) return null;
   if (/\b(khong|dung|khoan|thoi)\b[^]{0,24}\b(excel|xlsx|gui file|xuat file|danh sach)\b/.test(t)) return null;
   if (/\b(huong dan|cach|cai dat|file excel hom qua sai|excel bi loi)\b/.test(t) && !/\b(gui|xuat|tai|liet ke)\b/.test(t)) return null;
   // Cau hoi tra hang theo ma/ly do cu the giu route returns rieng; chi
@@ -81,17 +124,6 @@ export function parseReportExcelRequest(text: unknown): ReportExcelRequest | nul
   const returnSpecific = /\b(ma|san pham|mau)\s+[a-z]{0,8}\d{2,8}\b/.test(t)
     || /\b(ly do cu the|li do cu the|nhan xet|khach noi)\b/.test(t);
   if (returnSpecific && !/\b(bao cao|danh sach nay)\b/.test(t)) return null;
-  const metricKeys: string[] = [];
-  for (const [key, aliases] of Object.entries(METRIC_ALIASES)) {
-    if (aliases.some((a) => t.includes(` ${a} `) || t.includes(` ${a}`))) metricKeys.push(key);
-  }
-  // "dong chua di" khong ghi sang/chieu: ca hai metric cung ung vien,
-  // buoc chon snapshot se hoi lai neu co nhieu luot.
-  if (/\bdong chua di\b/.test(t)) {
-    for (const k of ["packed_not_shipped_morning", "packed_not_shipped_afternoon"]) {
-      if (!metricKeys.includes(k)) metricKeys.push(k);
-    }
-  }
   const timeMatch = raw.match(/\b([01]?\d|2[0-3])[:h]([0-5]\d)\b/);
   const time = timeMatch ? `${timeMatch[1].padStart(2, "0")}:${timeMatch[2]}` : "";
   const contextId = (raw.match(/\bBC-[A-Z0-9]{6,12}\b/i)?.[0] || "").toUpperCase();
@@ -195,7 +227,7 @@ function contextMatches(ctx: ReportDetailContext, req: ReportExcelRequest, quest
   }
   if (quote && ctx.details.some((d) => {
     const aliases = METRIC_ALIASES[d.metricKey] || [];
-    return aliases.some((a) => quote.includes(` ${a} `) || quote.includes(` ${a}`));
+    return aliases.some((a) => hasPhrase(quote, a));
   })) score += 35;
   return score;
 }

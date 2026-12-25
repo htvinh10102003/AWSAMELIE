@@ -27,8 +27,51 @@ test("parser nhận Excel/danh sách chi tiết, không cướp câu trả hàng
   assert.equal(parseReportExcelRequest("doanh số hôm nay bao nhiêu"), null);
   assert.equal(parseReportExcelRequest("không gửi Excel nữa"), null);
   const req = parseReportExcelRequest("xuất file báo cáo đóng chưa đi 13:35");
-  assert.deepEqual(req?.metricKeys.sort(), ["packed_not_shipped_afternoon", "packed_not_shipped_morning"]);
+  assert.deepEqual(req?.metricKeys.sort(), ["packed_not_shipped_afternoon"]);
   assert.equal(req?.time, "13:35");
+});
+
+test("nói ngắn vẫn chọn đúng một mục trong báo cáo gộp", () => {
+  const cases: [string, string[]][] = [
+    ["gửi danh sách đơn hủy", ["cancelled_today"]],
+    ["danh sách đơn in", ["printed_today"]],
+    ["liệt kê đơn đóng gói", ["packed_today"]],
+    ["cho xem danh sách chưa đóng gói", ["not_packed"]],
+    ["gửi danh sách doanh số", ["revenue_today"]],
+    ["danh sách đủ hàng để in", ["printable"]],
+    ["danh sách đơn quá hạn", ["overdue"]],
+    ["danh sách đủ hàng quá hạn", ["stale"]],
+    ["danh sách tồn tháng", ["tonthang"]],
+    ["danh sách thiếu hàng", ["thieu_hang"]],
+    ["danh sách chờ ship lấy", ["packed_waiting_pickup"]],
+    ["danh sách gãy size", ["size_break"]],
+    ["danh sách bán chậm", ["slow_sellers"]],
+    ["xem danh sách dung lượng DB", ["db_size"]],
+    ["danh sách tiến độ đóng gói", ["packing_progress"]],
+    ["gửi danh sách trả hàng", ["return_reason_alert"]],
+    ["danh sách trượt BBBG", ["bbbg_missing"]],
+    ["danh sách đóng chưa đi sáng", ["packed_not_shipped_morning"]],
+    ["danh sách đóng chưa đi chiều", ["packed_not_shipped_afternoon"]],
+    ["gui danh sach don huy va don in", ["cancelled_today", "printed_today"]],
+  ];
+  for (const [text, expected] of cases) {
+    assert.deepEqual(parseReportExcelRequest(text)?.metricKeys.sort(), expected.sort(), text);
+  }
+});
+
+test("không cướp lệnh hủy/in đơn hay câu hỏi thường", () => {
+  for (const text of [
+    "hủy đơn 909123456",
+    "gửi hủy đơn này",
+    "in đơn này",
+    "inshopee",
+    "đơn hủy hôm nay bao nhiêu",
+    "danh sách đơn hủy có bao nhiêu đơn",
+    "tại sao đơn bị hủy",
+    "đơn đóng gói chưa",
+    "doanh số hôm nay thế nào",
+    "gửi danh sách hủy các đơn này",
+  ]) assert.equal(parseReportExcelRequest(text), null, text);
 });
 
 test("chọn snapshot: một lượt gần nhất, nhiều lượt mơ hồ thì hỏi chọn", () => {
