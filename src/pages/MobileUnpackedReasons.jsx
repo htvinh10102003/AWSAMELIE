@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, ChevronDown, ClipboardList, RefreshCw, Search } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import {
-  UNPACKED_REASONS, chunkUnpackedOrderIds, formatUnpackedWebhookSyncMessage,
+  UNPACKED_REASONS, formatUnpackedWebhookSyncMessage, runUnpackedWebhookPool,
   matchesUnpackedSearch, reasonLabel, unpackedReasonBreakdown, vnDateKey,
 } from '../lib/unpackedReasons';
 import { fetchUnpackedReasonState } from '../lib/unpackedReasonsData';
@@ -91,12 +91,7 @@ export default function MobileUnpackedReasons({ user, statusName, channelNames }
       setState(before);
       setError('');
       const orderIds = before.orders.map((order) => String(order.id));
-      // Mẫu handleAutoUpdateWebhooks trong OrderReport.jsx: chunk 5 đơn,
-      // các chunk chạy song song, trong chunk gọi tuần tự posevent
-      // orderupdate (no-cors) delay 200ms sau mỗi đơn. Không gọi
-      // sync-orders-by-ids nữa (22/12/2026).
-      const chunks = chunkUnpackedOrderIds(orderIds);
-      const total = chunks.reduce((sum, chunk) => sum + chunk.length, 0);
+      const total = new Set(orderIds.filter(Boolean)).size;
 
       if (total === 0) {
         setWebhookProgress({ done: 0, total: 0 });
@@ -104,25 +99,19 @@ export default function MobileUnpackedReasons({ user, statusName, channelNames }
         return;
       }
 
-      let done = 0;
-      let sent = 0;
-      let failed = 0;
-      setWebhookProgress({ done, total });
-      const processChunk = async (chunk) => {
-        for (const orderId of chunk) {
-          try {
-            await fetch(`https://pos.nhanh.vn/auto/posevent/orderupdate?id=${encodeURIComponent(orderId)}&businessId=176023`, { method: 'GET', mode: 'no-cors' });
-            sent += 1;
-          } catch (err) {
-            failed += 1;
-            console.error(`Lỗi kích hoạt webhook đơn ${orderId}:`, err);
-          }
-          done += 1;
-          setWebhookProgress({ done, total });
-          await new Promise((resolve) => setTimeout(resolve, 200));
-        }
-      };
-      await Promise.all(chunks.map((chunk) => processChunk(chunk)));
+      setWebhookProgress({ done: 0, total });
+      // Worker pool 10 luồng, delay 100ms sau mỗi request; response
+      // posevent vẫn no-cors/opaque như trước.
+      const { sent, failed } = await runUnpackedWebhookPool({
+        orderIds,
+        worker: (orderId) => fetch(
+          `https://pos.nhanh.vn/auto/posevent/orderupdate?id=${encodeURIComponent(orderId)}&businessId=176023`,
+          { method: 'GET', mode: 'no-cors' },
+        ),
+        onProgress: ({ done, total: progressTotal }) => {
+          setWebhookProgress({ done, total: progressTotal });
+        },
+      });
       // Webhook bất đồng bộ: chờ 1,5s rồi tải lại; đơn đã đóng/hủy rời
       // khỏi danh sách, phần còn lại vòng tự tải lại 30 giây cập nhật tiếp.
       await new Promise((resolve) => setTimeout(resolve, 1500));

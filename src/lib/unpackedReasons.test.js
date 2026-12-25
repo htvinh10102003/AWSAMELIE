@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { UNPACKED_REASONS, isUnpackedReturnOrder, unpackedReasonBreakdown, formatUnpackedReasonLines, isAfterVn1630, matchesUnpackedSearch, chunkUnpackedOrderIds, formatUnpackedWebhookSyncMessage } from './unpackedReasons.js';
+import { UNPACKED_REASONS, isUnpackedReturnOrder, unpackedReasonBreakdown, formatUnpackedReasonLines, isAfterVn1630, matchesUnpackedSearch, formatUnpackedWebhookSyncMessage, runUnpackedWebhookPool, UNPACKED_WEBHOOK_CONCURRENCY, UNPACKED_WEBHOOK_DELAY_MS } from './unpackedReasons.js';
 
 test('catalog has exactly the approved eight reasons', () => {
   assert.deepEqual(UNPACKED_REASONS.map((r) => r.label), ['Lệch kho','Bẩn đang xử lý','Bẩn không xử lý được','Lỗi trả về xưởng','Đang đóng gói','Không đóng kịp','Chưa KCS xong','Mất đơn']);
@@ -24,11 +24,39 @@ test('16:30 uses Vietnam time and search covers products', () => {
   assert.equal(matchesUnpackedSearch({id:'1',order_products:[{product_code:'AME590',product_name:'Noa'}]},'590'),true);
 });
 
-test('webhook sync batches are unique and summary reports remaining/errors', () => {
-  assert.deepEqual(chunkUnpackedOrderIds(['1', '2', '2', '', '3', '4', '5'], 2), [['1', '2'], ['3', '4'], ['5']]);
+test('webhook pool defaults to 10 workers, 100ms delay, dedupes and reports progress', async () => {
+  assert.equal(UNPACKED_WEBHOOK_CONCURRENCY, 10);
+  assert.equal(UNPACKED_WEBHOOK_DELAY_MS, 100);
+  let active = 0;
+  let maxActive = 0;
+  const delays = [];
+  const progress = [];
+  const result = await runUnpackedWebhookPool({
+    orderIds: Array.from({ length: 17 }, (_, i) => String(i + 1)).concat(['1', '']),
+    sleep: async (ms) => { delays.push(ms); },
+    onProgress: ({ done, total }) => progress.push([done, total]),
+    worker: async (id) => {
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      await Promise.resolve();
+      active -= 1;
+      if (id === '3') throw new Error('network');
+    },
+  });
+  assert.equal(maxActive, 10);
+  assert.deepEqual(result, { total: 17, done: 17, sent: 16, failed: 1 });
+  assert.equal(delays.length, 17);
+  assert.ok(delays.every((ms) => ms === 100));
+  assert.deepEqual(progress.at(-1), [17, 17]);
+  assert.deepEqual(await runUnpackedWebhookPool({ orderIds: [], worker: async () => {} }),
+    { total: 0, done: 0, sent: 0, failed: 0 });
   assert.equal(
-    formatUnpackedWebhookSyncMessage({ total: 5, updated: 3, remaining: 2, notFound: 1, errors: 1 }),
-    'Đã cập nhật webhook 3/5 đơn · còn 2 đơn chưa đóng gói · 1 đơn Nhanh không tìm thấy · 1 đơn lỗi.',
+    formatUnpackedWebhookSyncMessage({ sent: 43, remaining: 5 }),
+    'Đã gửi lệnh cập nhật webhook 43 đơn · còn 5 đơn chưa đóng gói.',
+  );
+  assert.equal(
+    formatUnpackedWebhookSyncMessage({ sent: 40, remaining: null, failed: 3 }),
+    'Đã gửi lệnh cập nhật webhook 40 đơn · 3 đơn chưa gửi được lệnh.',
   );
 });
 

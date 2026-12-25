@@ -63,25 +63,61 @@ export const isAfterVn1630 = (date = new Date()) => {
   const vn = new Date(date.getTime() + 7 * 3600 * 1000);
   return vn.getUTCHours() > 16 || (vn.getUTCHours() === 16 && vn.getUTCMinutes() >= 30);
 };
-// Mobile gửi từng lô tuần tự; Edge sync-orders-by-ids tự chạy 8 đơn
-// song song trong mỗi lô. Lô 40 đủ nhỏ để tiến độ cập nhật đều trên điện thoại.
-export const UNPACKED_WEBHOOK_BATCH_SIZE = 40;
+// Nút mobile "Cập nhật webhook" bắn posevent/orderupdate bằng worker pool:
+// tối đa 10 worker lấy đơn từ hàng đợi chung, mỗi worker delay 100ms sau
+// mỗi request. Worker xong sớm nhận đơn tiếp theo ngay, không chờ cả chunk.
+export const UNPACKED_WEBHOOK_CONCURRENCY = 10;
+export const UNPACKED_WEBHOOK_DELAY_MS = 100;
 
-export function chunkUnpackedOrderIds(orderIds = [], batchSize = UNPACKED_WEBHOOK_BATCH_SIZE) {
-  const size = Math.max(1, Math.floor(Number(batchSize) || UNPACKED_WEBHOOK_BATCH_SIZE));
+export async function runUnpackedWebhookPool({
+  orderIds = [],
+  worker,
+  concurrency = UNPACKED_WEBHOOK_CONCURRENCY,
+  delayMs = UNPACKED_WEBHOOK_DELAY_MS,
+  sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  onProgress,
+} = {}) {
   const uniqueIds = [...new Set((orderIds || []).map((id) => String(id ?? '').trim()).filter(Boolean))];
-  const batches = [];
-  for (let i = 0; i < uniqueIds.length; i += size) batches.push(uniqueIds.slice(i, i + size));
-  return batches;
+  const total = uniqueIds.length;
+  const workerCount = Math.min(
+    total,
+    Math.max(1, Math.floor(Number(concurrency) || UNPACKED_WEBHOOK_CONCURRENCY)),
+  );
+  const delay = Math.max(0, Number(delayMs) || 0);
+  let nextIndex = 0;
+  let done = 0;
+  let sent = 0;
+  let failed = 0;
+
+  const runWorker = async () => {
+    while (nextIndex < total) {
+      const orderId = uniqueIds[nextIndex];
+      nextIndex += 1;
+      try {
+        await worker(orderId);
+        sent += 1;
+      } catch (err) {
+        failed += 1;
+        console.error(`Lỗi kích hoạt webhook đơn ${orderId}:`, err);
+      }
+      done += 1;
+      onProgress?.({ done, total, sent, failed });
+      if (delay > 0) await sleep(delay);
+    }
+  };
+
+  await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
+  return { total, done, sent, failed };
 }
 
-export function formatUnpackedWebhookSyncMessage({ total = 0, updated = 0, remaining = 0, errors = 0, notFound = 0 } = {}) {
-  const parts = [
-    `Đã cập nhật webhook ${updated}/${total} đơn`,
-    `còn ${remaining} đơn chưa đóng gói`,
-  ];
-  if (notFound > 0) parts.push(`${notFound} đơn Nhanh không tìm thấy`);
-  if (errors > 0) parts.push(`${errors} đơn lỗi`);
+// Response posevent là opaque (no-cors) nên chỉ khẳng định đã GỬI lệnh,
+// không khẳng định cập nhật thành công; remaining là số đơn chưa đóng
+// gói còn lại sau khi tải lại danh sách (webhook bất đồng bộ, có thể
+// chưa hết — vòng tự tải lại 30 giây tiếp tục cập nhật).
+export function formatUnpackedWebhookSyncMessage({ sent = 0, remaining = null, failed = 0 } = {}) {
+  const parts = [`Đã gửi lệnh cập nhật webhook ${sent} đơn`];
+  if (remaining !== null && remaining !== undefined) parts.push(`còn ${remaining} đơn chưa đóng gói`);
+  if (failed > 0) parts.push(`${failed} đơn chưa gửi được lệnh`);
   return `${parts.join(' · ')}.`;
 }
 
