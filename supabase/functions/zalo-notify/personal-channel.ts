@@ -16,16 +16,22 @@ export type CapturedReply =
   | { type: "text"; chatId: string; text: string }
   | { type: "file"; chatId: string; filename: string; caption: string; base64: string };
 
-type CaptureStore = { replies: CapturedReply[] };
+type CaptureStore = { replies: CapturedReply[]; interject: boolean };
 
 const captureAls = new AsyncLocalStorage<CaptureStore>();
 
 export async function runWithReplyCapture<T>(
   fn: () => Promise<T>,
+  opts: { interject?: boolean } = {},
 ): Promise<{ result: T; replies: CapturedReply[] }> {
-  const store: CaptureStore = { replies: [] };
+  const store: CaptureStore = { replies: [], interject: opts.interject === true };
   const result = await captureAls.run(store, fn);
   return { result, replies: store.replies };
+}
+
+// QA log đánh dấu câu bot tự chen vào nhóm (không ai tag).
+export function isInterjectCaptureActive(): boolean {
+  return captureAls.getStore()?.interject === true;
 }
 
 export function isReplyCaptureActive(): boolean {
@@ -80,6 +86,9 @@ export type PersonalChannelConfig = {
   enabled: boolean;
   userMap: Record<string, string>;
   groupMap: Record<string, string>;
+  // Tự chen vào nhóm khi câu hỏi kho hỏi chung/không rõ hỏi ai.
+  interjectEnabled: boolean;
+  interjectPerHour: number; // tối đa lần chen mỗi nhóm mỗi giờ
 };
 
 const cleanMap = (v: any): Record<string, string> => {
@@ -99,10 +108,15 @@ export function sanitizePersonalChannelConfig(raw: unknown): PersonalChannelConf
     try { v = JSON.parse(v || "{}"); } catch { v = {}; }
   }
   if (!v || typeof v !== "object") v = {};
+  const perHour = Math.floor(Number(v.interjectPerHour));
   return {
     enabled: v.enabled === true,
     userMap: cleanMap(v.userMap),
     groupMap: cleanMap(v.groupMap),
+    // Cấu hình cũ chưa có trường này: mặc định bật theo logic Vinh
+    // duyệt 25/12, tắt riêng được trong Admin mà không tắt kênh.
+    interjectEnabled: v.interjectEnabled !== false,
+    interjectPerHour: Number.isFinite(perHour) ? Math.min(20, Math.max(0, perHour)) : 3,
   };
 }
 
@@ -116,6 +130,7 @@ export type PersonalMessagePayload = {
   ts?: number | string;
   selfName?: string;
   confirmCandidate?: boolean;
+  interjectCandidate?: boolean;
   quote?: {
     text?: string;
     authorName?: string;
@@ -207,4 +222,88 @@ export function buildPersonalWebhookBody(
       },
     },
   };
+}
+
+// ---- Tự chen vào nhóm -------------------------------------------------
+// Listener lọc sơ bộ rồi gửi cờ interjectCandidate; server phân loại
+// chặt lại tại đây. Chỉ chen khi đủ 3 điều kiện: câu hỏi thật + hỏi
+// về kho/đơn/hàng bot tra được + không rõ đang hỏi ai/hỏi chung.
+// Hỏi đích danh người khác, chat thường, đùa, mơ hồ: im. Thà sót
+// hơn spam nên mọi dấu hiệu đều phải rõ.
+
+const stripMarks = (s: string) =>
+  String(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+    .replace(/đ/g, "d").replace(/Đ/g, "D").toLowerCase();
+
+const QUESTION_RE =
+  /\?|\b(khong|chua|dau|nao|bao nhieu|sao|the nao|ai biet|co ai|moi nguoi|duoc khong|con khong|het chua|xong chua|di chua|ve chua)\b/;
+const WAREHOUSE_RE =
+  /\b(ma|mau|don|hang|ton|size|dong goi|dong chua|van don|bbbg|hoan|tra hang|xuong|shopee|tiktok|nhanh|netpost|spx|ghn|ghtk|in don|gui don|thieu hang|du hang|con hang|het hang|gay size|kiem tra|check)\b|\b\d{3,}\b.*\b(size|con|het|ton)\b|\b(size|con|het|ton)\b.*\b\d{3,}\b/;
+// Doanh số/tiền/lương: nhạy cảm, chỉ hỏi trực tiếp bot, không tự chen.
+const SENSITIVE_RE = /\b(doanh so|doanh thu|tien|luong|gia von|loi nhuan)\b/;
+// Gọi đích danh ở đầu câu: "chị Thủy ơi...", "anh Long, ..." (bản có
+// dấu và không dấu). Tag/reply người khác listener đã chặn trước.
+const DIRECTED_RE =
+  /^\s*(anh|chi|chị|em|ban|bạn|co|cô|chu|chú)\s+[\p{L}]{2,}(?:\s+[\p{L}]{2,})?\s*(oi|ơi|,|:)/iu;
+const GREETING_RE =
+  /^\s*(hi|hello|chao|alo|cam on|thanks|ok|oke|haha|hi hi|vang|da)\b/;
+
+export type InterjectVerdict = { interject: boolean; reason: string };
+
+export function classifyInterject(
+  cfg: PersonalChannelConfig,
+  payload: PersonalMessagePayload,
+): InterjectVerdict {
+  if (!cfg.interjectEnabled) return { interject: false, reason: "interject_disabled" };
+  if (payload?.channel !== "group") return { interject: false, reason: "not_group" };
+  const raw = String(payload?.text || "").trim();
+  if (raw.length < 8 || raw.length > 500) return { interject: false, reason: "length" };
+  // Tag người khác trong câu (tag bot/acc phụ đã đi đường thường).
+  if (/@(?!Bot WMS Announcement)/i.test(raw)) return { interject: false, reason: "directed_mention" };
+  // Reply tin người khác: đang nói chuyện với người đó, nhường hẳn.
+  const q = payload?.quote;
+  if (q && !q.authorIsSelf && (q.text || q.msgId)) {
+    return { interject: false, reason: "directed_reply" };
+  }
+  if (DIRECTED_RE.test(raw)) return { interject: false, reason: "directed_name" };
+  const t = stripMarks(raw);
+  if (GREETING_RE.test(t)) return { interject: false, reason: "greeting" };
+  if (SENSITIVE_RE.test(t)) return { interject: false, reason: "sensitive" };
+  if (!QUESTION_RE.test(t)) return { interject: false, reason: "not_question" };
+  if (!WAREHOUSE_RE.test(t)) return { interject: false, reason: "not_warehouse" };
+  return { interject: true, reason: "warehouse_question_general" };
+}
+
+// Sổ lần chen theo nhóm (lưu bot_kv phía server): { chatId: [ts...] }.
+export type InterjectLedger = Record<string, number[]>;
+
+export function sanitizeInterjectLedger(raw: unknown): InterjectLedger {
+  let v: any = raw;
+  if (typeof v === "string") { try { v = JSON.parse(v || "{}"); } catch { v = {}; } }
+  const out: InterjectLedger = {};
+  if (!v || typeof v !== "object" || Array.isArray(v)) return out;
+  for (const [k, arr] of Object.entries(v).slice(0, 100)) {
+    if (!Array.isArray(arr)) continue;
+    out[String(k).slice(0, 128)] = arr.map(Number).filter((n) => Number.isFinite(n) && n > 0).slice(-50);
+  }
+  return out;
+}
+
+// Kiểm tra + ghi một lần chen. Vượt giới hạn giờ thì không ghi.
+export function claimInterjectSlot(
+  ledger: InterjectLedger,
+  chatId: string,
+  perHour: number,
+  now = Date.now(),
+): { allowed: boolean; ledger: InterjectLedger } {
+  const cutoff = now - 60 * 60 * 1000;
+  const next: InterjectLedger = {};
+  for (const [k, arr] of Object.entries(ledger)) {
+    const kept = arr.filter((t) => t > cutoff);
+    if (kept.length) next[k] = kept;
+  }
+  const mine = next[chatId] || [];
+  if (perHour <= 0 || mine.length >= perHour) return { allowed: false, ledger: next };
+  next[chatId] = [...mine, now];
+  return { allowed: true, ledger: next };
 }

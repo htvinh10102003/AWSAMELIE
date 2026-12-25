@@ -17,7 +17,7 @@ import { filterSizeBreakAlerts, formatSizeBreakList, pendingVariantNames, select
 import { calculateRevenue, fetchRevenueRows, selectRevenueEmployee } from "./revenue.ts";
 import { fetchAll } from "./pagination.ts";
 import { DEFAULT_CASE_MEMORY, UNCERTAINTY_PROMPT_RULE, matchedCases, normalizeCaseMemory, relevantCases } from "./case-memory.ts";
-import { buildPersonalWebhookBody, captureReplyFile, captureReplyText, isReplyCaptureActive, runWithReplyCapture, sanitizePersonalChannelConfig, timingSafeEqualStr } from "./personal-channel.ts";
+import { buildPersonalWebhookBody, captureReplyFile, captureReplyText, classifyInterject, claimInterjectSlot, isInterjectCaptureActive, isReplyCaptureActive, runWithReplyCapture, sanitizeInterjectLedger, sanitizePersonalChannelConfig, timingSafeEqualStr } from "./personal-channel.ts";
 
 // Bot Zalo thong bao don (Vinh duyet 16/12/2026).
 // - save_token/status/test: chi Owner (JWT), token luu system_secrets.
@@ -1510,7 +1510,7 @@ async function fetchPendingSizeBreakVariants(sb:any): Promise<Set<string>> {
 }
 
 // Bo nho case dung chung: xem case-memory.ts (Admin/runtime chung 19 case).
-async function logQa(sb:any,asker:string,question:string,context:string,answer:string,trace:any=null){try{const st=await getBotSettings(sb);const cases=matchedCases(st,question,context).map((c:any)=>c.id).join(",");const row:any={asker_name:String(asker||"").slice(0,80),question:redactQa(question),matched_cases:cases,reply:redactQa(answer)};const traced={...row,tool_used:String(trace?.tool||"").slice(0,120)||null,sql_used:trace?.sql?redactQa(String(trace.sql)):null};const {error}=await sb.from("zalo_qa_log").insert(traced);if(error)await sb.from("zalo_qa_log").insert(row);}catch{}}
+async function logQa(sb:any,asker:string,question:string,context:string,answer:string,trace:any=null){try{const st=await getBotSettings(sb);const cases=matchedCases(st,question,context).map((c:any)=>c.id).join(",");const row:any={asker_name:String(asker||"").slice(0,80),question:redactQa(isInterjectCaptureActive()?"[tu chen] "+question:question),matched_cases:cases,reply:redactQa(answer)};const traced={...row,tool_used:String(trace?.tool||"").slice(0,120)||null,sql_used:trace?.sql?redactQa(String(trace.sql)):null};const {error}=await sb.from("zalo_qa_log").insert(traced);if(error)await sb.from("zalo_qa_log").insert(row);}catch{}}
 
 // --- Nhan dien anh san pham (kho anh rieng o Supabase moi) ---
 // Zalo Bot Platform webhook: anh nam o message.photo_url (string), kem
@@ -3625,7 +3625,7 @@ async function handleRequest(req: Request): Promise<Response> {
     const needView = () => (canViewBot ? null : json({ success: false, message: "Chỉ Owner hoặc tài khoản được cấp quyền xem bot (admin.zalo_bot / bot.*)" }, 403));
     if (action === "status") { const g = needView(); if (g) return g;
       const users = JSON.parse((await getSecret(sb,"zalo_users")) || "{}");
-      return json({ success: true, tokenConfigured: !!(await getSecret(sb,"zalo_bot_token")), groupConfigured: !!(await getSecret(sb,"zalo_group_chat_id")), scandalGroupConfigured: !!(await getSecret(sb,"zalo_scandal_group_chat_id")), scandalGroupName: (await getSecret(sb,"zalo_scandal_group_name")) || "", queuePending: await (async()=>{ try{ const {count}=await sb.from("zalo_send_queue").select("id",{count:"exact",head:true}).in("status",["pending","sending"]); return count||0; }catch{ return null; } })(), queueFailed: await (async()=>{ try{ const {count}=await sb.from("zalo_send_queue").select("id",{count:"exact",head:true}).eq("status","failed"); return count||0; }catch{ return null; } })(), geminiConfigured: !!(await getSecret(sb,"gemini_api_key")), groqConfigured: !!(await getSecret(sb,"groq_api_key")), deepseekConfigured: !!(await getSecret(sb,"deepseek_api_key")), swearing: (await getSecret(sb,"zalo_ai_swearing")) || "off", offTopic: (await getSecret(sb,"zalo_ai_offtopic")) || "off", ownerMode: await getOwnerMode(sb), settings: await getBotSettings(sb), users: Object.entries(users).map(([id,name])=>({id,name})), telegramEnabled: (await getSecret(sb,"telegram_bot_enabled")) !== "off", personalChannel: await (async()=>{ const cfg=sanitizePersonalChannelConfig(await getSecret(sb,"zalo_personal_channel_config")); return { enabled: cfg.enabled, secretConfigured: !!(await getSecret(sb,"zalo_personal_listener_secret")), userMap: cfg.userMap, groupMap: cfg.groupMap }; })(), imageDbConfigured: (await imageDbConfig(sb)).configured, embedMissing: await (async()=>{ try{ const cfg=await imageDbConfig(sb); if(!cfg.configured) return null; const r=await imageDbFetch(cfg,`product_images?select=product_id&image_url=not.is.null&features->>embedding=is.null`,{headers:{Prefer:"count=exact",Range:"0-0"}}); return Number((r.headers.get("content-range")||"").split("/")[1])||0; }catch{ return null; } })() });
+      return json({ success: true, tokenConfigured: !!(await getSecret(sb,"zalo_bot_token")), groupConfigured: !!(await getSecret(sb,"zalo_group_chat_id")), scandalGroupConfigured: !!(await getSecret(sb,"zalo_scandal_group_chat_id")), scandalGroupName: (await getSecret(sb,"zalo_scandal_group_name")) || "", queuePending: await (async()=>{ try{ const {count}=await sb.from("zalo_send_queue").select("id",{count:"exact",head:true}).in("status",["pending","sending"]); return count||0; }catch{ return null; } })(), queueFailed: await (async()=>{ try{ const {count}=await sb.from("zalo_send_queue").select("id",{count:"exact",head:true}).eq("status","failed"); return count||0; }catch{ return null; } })(), geminiConfigured: !!(await getSecret(sb,"gemini_api_key")), groqConfigured: !!(await getSecret(sb,"groq_api_key")), deepseekConfigured: !!(await getSecret(sb,"deepseek_api_key")), swearing: (await getSecret(sb,"zalo_ai_swearing")) || "off", offTopic: (await getSecret(sb,"zalo_ai_offtopic")) || "off", ownerMode: await getOwnerMode(sb), settings: await getBotSettings(sb), users: Object.entries(users).map(([id,name])=>({id,name})), telegramEnabled: (await getSecret(sb,"telegram_bot_enabled")) !== "off", personalChannel: await (async()=>{ const cfg=sanitizePersonalChannelConfig(await getSecret(sb,"zalo_personal_channel_config")); return { enabled: cfg.enabled, secretConfigured: !!(await getSecret(sb,"zalo_personal_listener_secret")), userMap: cfg.userMap, groupMap: cfg.groupMap, interjectEnabled: cfg.interjectEnabled, interjectPerHour: cfg.interjectPerHour }; })(), imageDbConfigured: (await imageDbConfig(sb)).configured, embedMissing: await (async()=>{ try{ const cfg=await imageDbConfig(sb); if(!cfg.configured) return null; const r=await imageDbFetch(cfg,`product_images?select=product_id&image_url=not.is.null&features->>embedding=is.null`,{headers:{Prefer:"count=exact",Range:"0-0"}}); return Number((r.headers.get("content-range")||"").split("/")[1])||0; }catch{ return null; } })() });
     }
     if (action === "list_sheet_tabs") { const g = needPerm("bot.data_sources"); if (g) return g;
       try {
@@ -3689,7 +3689,7 @@ async function handleRequest(req: Request): Promise<Response> {
       const g = needPerm("bot.connect"); if (g) return g;
       const cfg = sanitizePersonalChannelConfig(body.config || {});
       await setSecret(sb, "zalo_personal_channel_config", JSON.stringify(cfg));
-      return json({ success: true, personalChannel: { enabled: cfg.enabled, secretConfigured: !!(await getSecret(sb,"zalo_personal_listener_secret")), userMap: cfg.userMap, groupMap: cfg.groupMap }, message: cfg.enabled ? "Đã bật kênh acc phụ thử nghiệm." : "Đã tắt kênh acc phụ thử nghiệm." });
+      return json({ success: true, personalChannel: { enabled: cfg.enabled, secretConfigured: !!(await getSecret(sb,"zalo_personal_listener_secret")), userMap: cfg.userMap, groupMap: cfg.groupMap, interjectEnabled: cfg.interjectEnabled, interjectPerHour: cfg.interjectPerHour }, message: cfg.enabled ? "Đã bật kênh acc phụ thử nghiệm." : "Đã tắt kênh acc phụ thử nghiệm." });
     }
     if (action === "personal_channel_rotate_secret") {
       const g = needPerm("bot.connect"); if (g) return g;
@@ -3910,15 +3910,35 @@ serve(async (req) => {
     const token = await getSecret(sb, "zalo_bot_token");
     const mapped = buildPersonalWebhookBody(cfg, peek, token ? token.split(":")[0] : "");
     if (!mapped.ok) return json({ success: false, error: mapped.error }, mapped.status);
+    // Tu chen vao nhom: listener chi gui ung vien, server phan loai
+    // chat + gioi han so lan chen moi nhom moi gio. Khong du dieu
+    // kien thi im lang (replies rong, listener khong bao loi/reaction).
+    let interject = false;
+    if (peek?.interjectCandidate === true) {
+      const verdict = classifyInterject(cfg, peek);
+      if (!verdict.interject) return json({ success: true, replies: [], skipped: "interject_" + verdict.reason, interjected: false });
+      const chatId = String((mapped.body as any)?.message?.chat?.id || "");
+      const ledger = sanitizeInterjectLedger(await getSecret(sb, "zalo_personal_interject_ledger"));
+      const claim = claimInterjectSlot(ledger, chatId, cfg.interjectPerHour);
+      if (!claim.allowed) return json({ success: true, replies: [], skipped: "interject_rate_limited", interjected: false });
+      await setSecret(sb, "zalo_personal_interject_ledger", JSON.stringify(claim.ledger));
+      interject = true;
+      (mapped.body as any).personal_interject = true;
+    }
     const webhookSecret = await getSecret(sb, "zalo_webhook_secret");
     const inner = new Request(req.url, {
       method: "POST",
       headers: { "Content-Type": "application/json", ...(webhookSecret ? { "x-bot-api-secret-token": webhookSecret } : {}) },
       body: JSON.stringify(mapped.body),
     });
-    const { result, replies } = await runWithReplyCapture(() => handleRequest(inner));
+    const { result, replies } = await runWithReplyCapture(() => handleRequest(inner), { interject });
     const innerBody = await result.clone().json().catch(() => ({}));
-    return json({ success: true, replies, skipped: innerBody?.skipped || null, maintenance: innerBody?.maintenance === true });
+    // Tu chen ma gap bao tri/loi thi im lang, khong chen cau bao loi
+    // vao cuoc tro chuyen cua nguoi khac.
+    if (interject && (innerBody?.maintenance === true || replies.some((r:any)=>r.type==="text" && /^(Lỗi xử lý lệnh|Server đang quá nhiều lượt)/.test(String(r.text||"").replace(/^[^,]{0,40}ơi,\s*/i,""))))) {
+      return json({ success: true, replies: [], skipped: "interject_silent_error", interjected: false });
+    }
+    return json({ success: true, replies, skipped: innerBody?.skipped || null, maintenance: innerBody?.maintenance === true, interjected: interject && replies.length > 0 });
   } catch (e) {
     return json({ success: false, error: "personal_channel_error" }, 500);
   }

@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   buildPersonalWebhookBody,
+  classifyInterject,
+  claimInterjectSlot,
   captureReplyFile,
   captureReplyText,
   runWithReplyCapture,
@@ -55,7 +57,7 @@ test("chưa map người/nhóm hoặc kênh tắt thì fail-closed", () => {
 
 test("sanitize config bỏ mục rỗng/không phải object", () => {
   const c = sanitizePersonalChannelConfig('{"enabled":true,"userMap":{" a ":"1","b":""},"groupMap":[1]}');
-  assert.deepEqual(c, { enabled: true, userMap: { a: "1" }, groupMap: {} });
+  assert.deepEqual(c, { enabled: true, userMap: { a: "1" }, groupMap: {}, interjectEnabled: true, interjectPerHour: 3 });
   assert.equal(sanitizePersonalChannelConfig("khong-phai-json").enabled, false);
 });
 
@@ -84,4 +86,42 @@ test("thu câu trả lời đồng thời không lẫn giữa các request", asy
 
 test("ngoài capture thì captureReply trả false (gửi thật như cũ)", () => {
   assert.equal(captureReplyText("chat", "hi"), false);
+});
+
+const interjectPayload = (text: string, extra: any = {}) => ({
+  channel: "group", personalUid: "uid-thao", threadId: "thread-test",
+  senderName: "Thảo", text, msgId: "mx", ...extra,
+});
+
+test("tự chen: câu hỏi kho hỏi chung thì chen", () => {
+  assert.equal(classifyInterject(cfg, interjectPayload("mẫu 358 còn size M không nhỉ")).interject, true);
+  assert.equal(classifyInterject(cfg, interjectPayload("đơn này đóng chưa mọi người")).interject, true);
+  assert.equal(classifyInterject(cfg, interjectPayload("kho còn mẫu 590 size L không?")).interject, true);
+});
+
+test("tự chen: hỏi đích danh/chat thường/mơ hồ/nhạy cảm thì im", () => {
+  assert.equal(classifyInterject(cfg, interjectPayload("chị Thủy ơi mẫu 358 còn size M không")).reason, "directed_name");
+  assert.equal(classifyInterject(cfg, interjectPayload("@Thủy mẫu 358 còn không")).reason, "directed_mention");
+  assert.equal(classifyInterject(cfg, interjectPayload("mẫu 358 còn size M không", { quote: { text: "để chị xem", authorPersonalUid: "uid-thuy", msgId: "q1" } })).reason, "directed_reply");
+  assert.equal(classifyInterject(cfg, interjectPayload("hôm nay trời đẹp quá mọi người")).interject, false);
+  assert.equal(classifyInterject(cfg, interjectPayload("mẫu 358 đẹp quá")).reason, "not_question");
+  assert.equal(classifyInterject(cfg, interjectPayload("cái này sao rồi nhỉ")).reason, "not_warehouse");
+  assert.equal(classifyInterject(cfg, interjectPayload("doanh số hôm nay bao nhiêu mọi người")).reason, "sensitive");
+  assert.equal(classifyInterject(cfg, { ...interjectPayload("mẫu 358 còn size M không"), channel: "dm" }).reason, "not_group");
+});
+
+test("tự chen: tắt công tắc thì im, giới hạn giờ chặn lần thừa", () => {
+  const off = { ...cfg, interjectEnabled: false };
+  assert.equal(classifyInterject(off, interjectPayload("mẫu 358 còn size M không nhỉ")).reason, "interject_disabled");
+  const now = 1_800_000_000_000;
+  let ledger: any = {};
+  for (let i = 0; i < 3; i++) {
+    const r = claimInterjectSlot(ledger, "chat-test", 3, now + i * 1000);
+    assert.equal(r.allowed, true); ledger = r.ledger;
+  }
+  assert.equal(claimInterjectSlot(ledger, "chat-test", 3, now + 4000).allowed, false);
+  assert.equal(claimInterjectSlot(ledger, "chat-khac", 3, now + 4000).allowed, true);
+  // Sau 1 giờ sổ cũ hết hạn.
+  assert.equal(claimInterjectSlot(ledger, "chat-test", 3, now + 61 * 60 * 1000).allowed, true);
+  assert.equal(claimInterjectSlot({}, "chat-test", 0, now).allowed, false);
 });
