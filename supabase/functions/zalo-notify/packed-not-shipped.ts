@@ -2,9 +2,10 @@
 // - 08:35: packed_at <= 12:00 hom truoc (gio Viet Nam, gom dung moc).
 // - 13:35: packed_at <= 00:00 hom nay (gio Viet Nam, gom dung moc).
 // Khong gioi han moc duoi: don con ket tiep tuc xuat hien o cac luot sau.
-// Loai Tu Van Chuyen; status 40/43 tach rieng; co BBBG van bao va ghi ro.
+// Loai Tu Van Chuyen; status 40/43 tach rieng; co BBBG van bao.
+// Danh sach chi ID Nhanh + DVVC (Vinh chot 25/12/2026).
 
-import { addDays, formatVnDateKey, hasBbbg } from "./bbbg-report.ts";
+import { addDays, formatVnDateKey } from "./bbbg-report.ts";
 
 export const PACKED_NOT_SHIPPED_STATUSES = [40, 43] as const;
 
@@ -92,39 +93,6 @@ export function packedNotShippedCarrierBreakdown(rows: any[]): { label: string; 
     .map(([label, count]) => ({ label, count }));
 }
 
-function channelLabel(channel: unknown): string {
-  const n = Number(channel);
-  if (n === 42) return "Shopee";
-  if (n === 48) return "TikTok";
-  if (n === 41) return "Lazada";
-  if (n === 1) return "Admin";
-  return `Kênh ${channel ?? "?"}`;
-}
-
-function formatPackedAt(value: unknown): string {
-  const ms = Date.parse(String(value || ""));
-  if (!Number.isFinite(ms)) return "đóng chưa rõ giờ";
-  const dt = new Date(ms + 7 * 3600 * 1000);
-  const hh = String(dt.getUTCHours()).padStart(2, "0");
-  const mm = String(dt.getUTCMinutes()).padStart(2, "0");
-  const dd = String(dt.getUTCDate()).padStart(2, "0");
-  const mo = String(dt.getUTCMonth() + 1).padStart(2, "0");
-  return `đóng ${hh}:${mm} ${dd}/${mo}`;
-}
-
 export function packedNotShippedOrderLine(row: any): string {
-  const displayId = [42, 48].includes(Number(row?.sale_channel)) && row?.ecom_order_id
-    ? String(row.ecom_order_id)
-    : String(row?.id || "");
-  const parts = [
-    displayId,
-    row?.carrier_code ? String(row.carrier_code) : "chưa có mã vận đơn",
-    channelLabel(row?.sale_channel),
-    packedNotShippedCarrierLabel(row?.carrier_name),
-    PACKED_NOT_SHIPPED_STATUS_NAMES[Number(row?.status)] || `Trạng thái ${row?.status}`,
-    formatPackedAt(row?.packed_at),
-    hasBbbg(row) ? "Đã có BBBG" : "Chưa BBBG",
-  ];
-  if (displayId !== String(row?.id || "")) parts.splice(1, 0, `ID ${row.id}`);
-  return `- ${parts.join(" | ")}`;
+  return `- ${row?.id || ""} | ${packedNotShippedCarrierLabel(row?.carrier_name)}`;
 }

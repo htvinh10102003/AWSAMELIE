@@ -72,16 +72,19 @@ test("only status 40/43, excludes self transport, keeps BBBG orders", () => {
   ]);
 });
 
-test("order line separates status and states BBBG explicitly", () => {
+test("order line is only Nhanh ID and carrier", () => {
   assert.equal(
-    packedNotShippedOrderLine(row("908123", "2026-12-24T02:15:00.000Z", 43, {
+    packedNotShippedOrderLine(row("902936131", "2026-12-17T09:34:00.000Z", 40, {
+      carrier_name: "Viettel Post",
       raw_data: { info: { handoverIds: ["6809"] } },
     })),
-    "- SP-908123 | ID 908123 | SPXVN908123 | Shopee | SPX | Chờ thu gom | đóng 09:15 24/12 | Đã có BBBG",
+    "- 902936131 | Viettel Post",
   );
-  assert.match(
-    packedNotShippedOrderLine(row("1", "2026-12-24T02:15:00.000Z", 40)),
-    /Đã đóng gói \| đóng 09:15 24\/12 \| Chưa BBBG$/,
+  assert.equal(
+    packedNotShippedOrderLine(row("909528964", "2026-12-22T03:51:00.000Z", 40, {
+      carrier_name: "Giao Hàng Nhanh",
+    })),
+    "- 909528964 | GHN",
   );
 });
 

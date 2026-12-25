@@ -461,7 +461,8 @@ function zipStored(files: { name: string; data: Uint8Array }[]): Uint8Array {
 }
 
 function xmlEscape(value: unknown): string {
-  return String(value ?? "")
+  const raw = String(value ?? "");
+  return (raw.length > 32700 ? `${raw.slice(0, 32700)}… [đã cắt]` : raw)
     .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, "")
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
@@ -480,12 +481,20 @@ function columnName(index: number): string {
   return name;
 }
 
-export function buildXlsx(
-  headers: string[],
-  rows: (string | number | null | undefined)[][],
-  widths?: number[],
-): Uint8Array {
+export type XlsxSheet = {
+  name: string;
+  headers: string[];
+  rows: (string | number | null | undefined)[][];
+  widths?: number[];
+};
+
+export function buildXlsxSheets(sheets: XlsxSheet[]): Uint8Array {
   const encoder = new TextEncoder();
+  const safeSheets = (sheets.length ? sheets : [{ name: "Chi tiet", headers: ["Chi tiết"], rows: [] }]).map((sheet, idx) => ({
+    ...sheet,
+    name: String(sheet.name || `Sheet ${idx + 1}`).replace(/[\[\]:*?/\\]/g, " ").slice(0, 31).trim() || `Sheet ${idx + 1}`,
+    headers: sheet.headers.length ? sheet.headers : ["Chi tiết"],
+  }));
   const cell = (value: string | number | null | undefined, row: number, col: number, header = false) => {
     const ref = `${columnName(col)}${row}`;
     const style = header ? ` s="1"` : "";
@@ -494,35 +503,46 @@ export function buildXlsx(
     }
     const text = String(value ?? "");
     if (!text) return `<c r="${ref}"${style}/>`;
+    // inlineStr luon la text: o bat dau =,+,-,@ khong thanh cong thuc,
+    // ID dai/mã sàn giu nguyen dang chuoi.
     return `<c r="${ref}" t="inlineStr"${style}><is><t xml:space="preserve">${xmlEscape(text)}</t></is></c>`;
   };
-  const sheetRows = [
-    `<row r="1">${headers.map((h, i) => cell(h, 1, i, true)).join("")}</row>`,
-    ...rows.map((row, r) => `<row r="${r + 2}">${headers.map((_, c) => cell(row[c], r + 2, c)).join("")}</row>`),
-  ].join("");
-  const cols = headers.map((_, i) => `<col min="${i + 1}" max="${i + 1}" width="${widths?.[i] || 18}" customWidth="1"/>`).join("");
-  const lastRef = `${columnName(headers.length - 1)}${rows.length + 1}`;
-  const sheet = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+  const sheetXml = safeSheets.map((sheet) => {
+    const sheetRows = [
+      `<row r="1">${sheet.headers.map((h, i) => cell(h, 1, i, true)).join("")}</row>`,
+      ...sheet.rows.map((row, r) => `<row r="${r + 2}">${sheet.headers.map((_, c) => cell(row[c], r + 2, c)).join("")}</row>`),
+    ].join("");
+    const cols = sheet.headers.map((_, i) => `<col min="${i + 1}" max="${i + 1}" width="${sheet.widths?.[i] || 18}" customWidth="1"/>`).join("");
+    const lastRef = `${columnName(sheet.headers.length - 1)}${sheet.rows.length + 1}`;
+    return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><cols>${cols}</cols><sheetData>${sheetRows}</sheetData><autoFilter ref="A1:${lastRef}"/></worksheet>`;
+  });
   const workbook = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Tra hang hoan tien" sheetId="1" r:id="rId1"/></sheets></workbook>`;
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>${safeSheets.map((sheet, i) => `<sheet name="${xmlEscape(sheet.name)}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join("")}</sheets></workbook>`;
   const workbookRels = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>`;
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${safeSheets.map((_, i) => `<Relationship Id="rId${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join("")}<Relationship Id="rId${safeSheets.length + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>`;
   const styles = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border/></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>`;
   const contentTypes = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>`;
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>${safeSheets.map((_, i) => `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join("")}<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>`;
   const rels = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>`;
-
   return zipStored([
     { name: "[Content_Types].xml", data: encoder.encode(contentTypes) },
     { name: "_rels/.rels", data: encoder.encode(rels) },
     { name: "xl/workbook.xml", data: encoder.encode(workbook) },
     { name: "xl/_rels/workbook.xml.rels", data: encoder.encode(workbookRels) },
     { name: "xl/styles.xml", data: encoder.encode(styles) },
-    { name: "xl/worksheets/sheet1.xml", data: encoder.encode(sheet) },
+    ...sheetXml.map((xml, i) => ({ name: `xl/worksheets/sheet${i + 1}.xml`, data: encoder.encode(xml) })),
   ]);
+}
+
+export function buildXlsx(
+  headers: string[],
+  rows: (string | number | null | undefined)[][],
+  widths?: number[],
+): Uint8Array {
+  return buildXlsxSheets([{ name: "Tra hang hoan tien", headers, rows, widths }]);
 }
 
 export const RETURN_EXCEL_HEADERS = [
@@ -542,7 +562,7 @@ export const RETURN_EXCEL_HEADERS = [
   "Trạng thái sàn",
 ];
 
-export function buildReturnExcel(matched: MatchedReturn[]): Uint8Array {
+export function returnExcelRows(matched: MatchedReturn[]): (string | number)[][] {
   const rows: (string | number)[][] = [];
   for (const item of matched) {
     const r = item.row;
@@ -566,5 +586,11 @@ export function buildReturnExcel(matched: MatchedReturn[]): Uint8Array {
       ]);
     }
   }
-  return buildXlsx(RETURN_EXCEL_HEADERS, rows, [20, 12, 18, 22, 24, 52, 24, 10, 14, 14, 34, 60, 20, 20]);
+  return rows;
+}
+
+export const RETURN_EXCEL_WIDTHS = [20, 12, 18, 22, 24, 52, 24, 10, 14, 14, 34, 60, 20, 20];
+
+export function buildReturnExcel(matched: MatchedReturn[]): Uint8Array {
+  return buildXlsx(RETURN_EXCEL_HEADERS, returnExcelRows(matched), RETURN_EXCEL_WIDTHS);
 }

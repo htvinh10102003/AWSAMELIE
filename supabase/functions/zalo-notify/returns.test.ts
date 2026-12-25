@@ -216,7 +216,7 @@ test("Excel is a real xlsx zip containing customer comment", () => {
 
 test("zalo-notify wires deterministic returns, 16:00 report, context and sendFile", () => {
   const index = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
-  assert.match(index, /answerReturnQuestion\(sb, question, context, chatId, trace\)/);
+  assert.match(index, /answerReturnQuestion\(sb, question, context, chatId, trace, isOwner\)/);
   assert.match(index, /id:"tra_hang_ly_do_1600"[^]*times:\["16:00"\][^]*silentWhenEmpty:true/);
   assert.match(index, /return_reason_alert:\{label:"Trả hàng hoàn tiền hôm nay/);
   assert.match(index, /fetchReturns\(sb,dayStart,new Date\(\)\.toISOString\(\)\)/);

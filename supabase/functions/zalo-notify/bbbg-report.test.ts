@@ -90,7 +90,7 @@ test("index integration seeds 08:30 silent report and marks ledger only after se
   const src = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
   assert.match(src, /bbbg_missing:\{label:/);
   assert.match(src, /id:"truot_bbbg_0830".*?times:\["08:30"\].*?silentWhenEmpty:true/);
-  assert.match(src, /const n=await sendChunked\(token,chatId,text\);\s+if\(rendered\.returnContext\)/);
+  assert.match(src, /const n=await sendChunked\(token,chatId,text\);[^]*?if\(rendered\.returnContext\)/);
   assert.match(src, /if\(rendered\.bbbgContext&&shouldMarkBbbgReport\(r\.template\)\)/);
   assert.match(src, /zalo_bbbg_reported_orders/);
 });

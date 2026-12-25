@@ -9,7 +9,8 @@ import { checkOrderStockConclusion, formatCheckOrderStock } from "./check-order.
 import { addPendingAction, classifyPendingReply, describePendingAction, extractReplyContext, extractSentMessageId, formatPendingConfirmPrompt, removePendingAction, serializePendingActions, splitPendingActions } from "./pending-actions.ts";
 import { addDirective, applicableDirectives, appendFakeFootnote, hasFakeDirective, ownerModePrompt, parseOwnerModeCommand, sanitizeOwnerMode } from "./owner-mode.ts";
 import { appendUnpackedReason, fetchUnpackedReasonBreakdown, fetchUnpackedReasonLabels, formatUnpackedReasonLines, isUnpackedReturnOrder } from "./unpacked-reasons.ts";
-import { alertReasonBreakdown, buildReturnExcel, extractProductCode, formatVnDate, matchReturns, normalizeReturnText, parseReturnPeriod, parseReturnQuestion, periodText, reasonBreakdown, returnListLines, returnMoneyNote, shouldSendExcel } from "./returns.ts";
+import { RETURN_EXCEL_HEADERS, RETURN_EXCEL_WIDTHS, alertReasonBreakdown, buildReturnExcel, buildXlsxSheets, extractProductCode, formatVnDate, matchReturns, normalizeReturnText, parseReturnPeriod, parseReturnQuestion, periodText, returnExcelRows, returnListLines, returnMoneyNote, shouldSendExcel } from "./returns.ts";
+import { REPORT_DETAIL_HINT, REPORT_EXCEL_MAX_BYTES, REPORT_EXCEL_MAX_ROWS, addReportContext, chooseReportContext, detailRowCount, parseReportExcelRequest, reportContextLabel, sanitizeReportContexts, sanitizeReportDetail, sheetName } from "./report-excel.ts";
 import { BBBG_SHIPPED_STATUSES, bbbgBreakdown, bbbgOrderLine, bbbgWindow, formatVnDateKey, markBbbgReported, sanitizeBbbgLedger, selectBbbgCandidates, shouldMarkBbbgReport } from "./bbbg-report.ts";
 import { PACKED_NOT_SHIPPED_STATUSES, packedNotShippedCarrierBreakdown, packedNotShippedCutoff, packedNotShippedCutoffLabel, packedNotShippedOrderLine, packedNotShippedStatusBreakdown, selectPackedNotShipped } from "./packed-not-shipped.ts";
 import { filterSizeBreakAlerts, formatSizeBreakList, pendingVariantNames, selectStockSheet, stockSheetCsvUrl, stockSheetHasGid } from "./size-break-report.ts";
@@ -312,7 +313,7 @@ const TELEGRAM_TABLES = ["bot_users","bot_groups","bot_command_log"];
 const STATIC_CONFIG_KEYS = ["netpost_avg_product_weight_kg"];
 const BOT_KV_BOOTSTRAP = new Set(["image_db_key","bot_db_url","bot_db_split_flags","nhanh_secret_key","wms_mcp_secret","maintenance_totp_secret"]);
 const isBotKvKey = (key:string) => !BOT_KV_BOOTSTRAP.has(key) && (key.startsWith("zalo_") || ["gemini_api_key","groq_api_key","deepseek_api_key","telegram_bot_enabled","embed_cooldown_until","last_embed_result"].includes(key));
-const botKvGroup = (key:string) => ["zalo_report_settings","zalo_bbbg_reported_orders"].includes(key) ? "reports" : "config";
+const botKvGroup = (key:string) => ["zalo_report_settings","zalo_bbbg_reported_orders","zalo_report_detail_contexts"].includes(key) ? "reports" : "config";
 let botDbProbeCache: { at:number, ok:Record<string,boolean> } = { at:0, ok:{} };
 async function mainSecret(main:any,key:string){ const {data}=await main.from("system_secrets").select("value").eq("key",key).maybeSingle(); return data?.value||""; }
 async function routedClient(main:any){
@@ -806,10 +807,162 @@ async function saveReturnReportContext(sb:any, chatId:string, item:any){
     await setSecret(sb,"zalo_return_report_context",JSON.stringify(Object.fromEntries(keys.map(k=>[k,all[k]]))));
   }catch{}
 }
+// --- Excel chi tiet moi bao cao (Vinh duyet 25/12/2026) ---
+// Snapshot ID/khoa luu DB-BOT bot_kv sau khi bao cao gui thanh cong.
+// Chi Owner bot xuat Excel. Chi tiet doc lai luc hoi; don doi trang thai
+// van trong file, don khong doc duoc ghi ro thay vi bien mat.
+const reportDetail = (metricKey:string,title:string,entity:string,ids:any[],params:any={}):any => ({
+  metricKey,title,entity,ids:[...new Set((ids||[]).map(String).filter(Boolean))],
+  params,count:[...new Set((ids||[]).map(String).filter(Boolean))].length,
+  generatedAt:new Date().toISOString(),
+});
+const reportRowsDetail = (metricKey:string,title:string,entity:string,headers:string[],rows:any[][],widths:number[]=[],params:any={}):any => ({
+  metricKey,title,entity,ids:[],headers,rows,widths,params,count:rows.length,
+  generatedAt:new Date().toISOString(),
+});
+async function loadReportDetailContexts(sb:any,chatId:string){
+  const all=sanitizeReportContexts(await getSecret(sb,"zalo_report_detail_contexts"));
+  const list=all[String(chatId)]||[];
+  if(list.length) return list;
+  // Khoa cu cua tra hang: dung tiep trong thoi gian chuyen doi.
+  const old=await loadReturnReportContext(sb,chatId);
+  if(old) return [{contextId:"",reportId:String(old.reportId||"tra_hang_ly_do_1600"),reportName:"Trả hàng hoàn tiền hôm nay: 5 lý do cần xử lý",sentAt:Number(old.at||Date.now()),details:[reportDetail("return_reason_alert","Trả hàng hoàn tiền","return",old.returnIds||[],{from:old.from,to:old.to})]}];
+  return [];
+}
+async function saveReportDetailContext(sb:any,chatId:string,reportId:string,reportName:string,details:any[],test=false){
+  const clean=(details||[]).map(sanitizeReportDetail).filter(Boolean);
+  if(!clean.length) return null;
+  const context={contextId:`BC-${Date.now().toString(36).toUpperCase().slice(-6)}${Math.floor(Math.random()*1296).toString(36).toUpperCase().padStart(2,"0")}`,reportId:String(reportId||""),reportName:String(reportName||"Báo cáo"),sentAt:Date.now(),...(test?{test:true}:{}),details:clean};
+  try{
+    const all=sanitizeReportContexts(await getSecret(sb,"zalo_report_detail_contexts"));
+    await setSecret(sb,"zalo_report_detail_contexts",JSON.stringify(addReportContext(all,String(chatId),context as any)));
+  }catch{}
+  return context;
+}
+const withReportExcelHint=(text:string,details:any[])=>details?.length&&!String(text).includes(REPORT_DETAIL_HINT)?`${text}\n${REPORT_DETAIL_HINT}`:text;
+function excelDateTime(value:any){
+  const dt=new Date(String(value||"")); if(Number.isNaN(dt.getTime()))return "";
+  const vn=new Date(dt.getTime()+7*3600000); const p=(n:number)=>String(n).padStart(2,"0");
+  return `${p(vn.getUTCDate())}/${p(vn.getUTCMonth()+1)}/${vn.getUTCFullYear()} ${p(vn.getUTCHours())}:${p(vn.getUTCMinutes())}`;
+}
+async function fetchOrdersByIds(sb:any,ids:string[]){
+  const byId=new Map<string,any>();
+  for(let i=0;i<ids.length;i+=200){
+    const chunk=ids.slice(i,i+200);
+    const rows=await fetchAll(sb,"orders","id,ecom_order_id,sale_channel,status,carrier_name,carrier_code,created_by_name,created_at,printed_at,packed_at,order_value,handover_ids",(q:any)=>q.in("id",chunk),["id"]);
+    for(const r of rows) byId.set(String(r.id),r);
+  }
+  return byId;
+}
+async function buildReportDetailSheets(sb:any,details:any[]){
+  const used=new Set<string>(); const sheets:any[]=[]; const notes:string[]=[];
+  for(const detail of details){
+    const name=sheetName(detail.title||detail.metricKey,used);
+    if(detail.unavailable) throw new Error(detail.unavailable);
+    if(detail.entity==="return"){
+      const ids=(detail.ids||[]).map(String); const rows:any[]=[];
+      for(let i=0;i<ids.length;i+=200){
+        const data=await fetchAll(sb,"ecom_return_orders",RETURN_SELECT,(q:any)=>q.in("return_id",ids.slice(i,i+200)),["return_id"]);
+        rows.push(...data);
+      }
+      const byId=new Map(rows.map((r:any)=>[String(r.return_id),r]));
+      const matched=matchReturns(ids.map((id:string)=>byId.get(id)).filter(Boolean));
+      const excluded=ids.length-matched.length;
+      if(excluded>0) notes.push(`${detail.title}: ${excluded} yêu cầu đã hủy/không còn đọc được nên không nằm trong file`);
+      const detailed=await fetchReturnDescriptions(sb,matched);
+      sheets.push({name,headers:RETURN_EXCEL_HEADERS,rows:returnExcelRows(detailed),widths:RETURN_EXCEL_WIDTHS});
+      continue;
+    }
+    if(detail.rows){
+      sheets.push({name,headers:detail.headers?.length?detail.headers:["Chi tiết"],rows:detail.rows,widths:detail.widths||[]});
+      continue;
+    }
+    const ids=(detail.ids||[]).map(String);
+    const byId=await fetchOrdersByIds(sb,ids);
+    let reasonLabels=new Map<string,string>();
+    if(["not_packed","stale"].includes(detail.metricKey)){
+      try{ reasonLabels=await fetchUnpackedReasonLabels(sb,ids.map((id:string)=>byId.get(id)||{id})); }catch{}
+    }
+    let printableDates=new Map<string,string>();
+    if(["stale","tonthang","printable"].includes(detail.metricKey)){
+      for(let i=0;i<ids.length;i+=200){
+        try{
+          const rows=await fetchAll(sb,"orders_printabledate","order_id,printable_date",(q:any)=>q.in("order_id",ids.slice(i,i+200)),["order_id"]);
+          for(const r of rows) printableDates.set(String(r.order_id),String(r.printable_date||""));
+        }catch{}
+      }
+    }
+    let confirmedAt=new Map<string,string>();
+    if(detail.metricKey==="overdue"){
+      for(let i=0;i<ids.length;i+=200){
+        const hist=await fetchAll(sb,"order_histories","id,order_id,created_at",(q:any)=>q.in("order_id",ids.slice(i,i+200)).in("status_new",[56,57]),["created_at","id"]);
+        for(const h of hist) if(!confirmedAt.has(String(h.order_id))) confirmedAt.set(String(h.order_id),String(h.created_at||""));
+      }
+    }
+    const extraHeaders:string[]=[];
+    if(detail.metricKey==="revenue_today") extraHeaders.push("Giá trị đơn");
+    if(["not_packed","stale"].includes(detail.metricKey)) extraHeaders.push("Lý do chưa đóng gói");
+    if(detail.metricKey==="overdue") extraHeaders.push("Giờ xác nhận","Tuổi từ xác nhận (giờ)");
+    if(["stale","tonthang","printable"].includes(detail.metricKey)) extraHeaders.push("Ngày đủ hàng");
+    if(detail.metricKey==="tonthang") extraHeaders.push("Số ngày từ khi tạo");
+    const headers=["ID Nhanh","Mã sàn","Kênh","Trạng thái","ĐVVC","Mã vận đơn","Người tạo","Giờ tạo","Giờ in","Giờ đóng gói","BBBG",...extraHeaders];
+    const rows=ids.map((id:string)=>{
+      const o=byId.get(id);
+      if(!o) return [id,"Không còn đọc được","","","","","","","","","",...extraHeaders.map(()=>"" )];
+      const bbbg=Array.isArray(o.handover_ids)&&o.handover_ids.length?o.handover_ids.join(", "):"Chưa có";
+      const extra:any[]=[];
+      if(detail.metricKey==="revenue_today") extra.push(Number(o.order_value)||0);
+      if(["not_packed","stale"].includes(detail.metricKey)) extra.push(reasonLabels.get(id)||"Chưa điền");
+      if(detail.metricKey==="overdue"){
+        const conf=confirmedAt.get(id)||o.created_at;
+        extra.push(excelDateTime(conf),conf?Math.max(0,Math.round((Date.now()-new Date(conf).getTime())/360000)/10):"");
+      }
+      if(["stale","tonthang","printable"].includes(detail.metricKey)) extra.push(excelDateTime(printableDates.get(id)));
+      if(detail.metricKey==="tonthang") extra.push(o.created_at?Math.floor((Date.now()-new Date(o.created_at).getTime())/86400000):"");
+      return [String(o.id),String(o.ecom_order_id||""),channelNameZalo(o.sale_channel),STATUS_NAMES[Number(o.status)]||String(o.status??""),String(o.carrier_name||""),String(o.carrier_code||""),String(o.created_by_name||""),excelDateTime(o.created_at),excelDateTime(o.printed_at),excelDateTime(o.packed_at),bbbg,...extra];
+    });
+    sheets.push({name,headers,rows,widths:[16,24,12,20,18,26,22,18,18,18,24,...extraHeaders.map(()=>22)]});
+  }
+  return {sheets,notes};
+}
+async function answerReportExcelQuestion(sb:any,question:string,quoted:string,chatId:string,isOwner:boolean,trace:any){
+  const req=parseReportExcelRequest(question);
+  if(!req) return null;
+  if(trace) trace.tool="deterministic:report_excel";
+  if(!isOwner) return "Xuất Excel danh sách chi tiết chỉ chủ bot mới dùng được ạ.";
+  const contexts=await loadReportDetailContexts(sb,chatId);
+  const choice=chooseReportContext(contexts,req,question,quoted);
+  if(choice.kind==="none") return "Em chưa có báo cáo gần nhất trong nhóm này để xuất đúng tập danh sách. Anh gọi lại báo cáo cần xem rồi nhắn “gửi Excel danh sách này” nhé.";
+  if(choice.kind==="ambiguous"){
+    const lines=choice.contexts.map((c:any,i:number)=>`${i+1}. ${reportContextLabel(c)}`).join("\n");
+    return `Có nhiều báo cáo gần nhau, anh chọn đúng lượt giúp em (nhắn kèm giờ hoặc mã trong ngoặc):\n${lines}`;
+  }
+  const ctx=choice.context;
+  // Neu cau hoi neu metric cu the, chi xuat sheet metric do; khong neu
+  // thi xuat tat ca metric cua luot bao cao.
+  let details=ctx.details||[];
+  if(req.metricKeys.length){
+    const filtered=details.filter((d:any)=>req.metricKeys.includes(d.metricKey));
+    if(filtered.length) details=filtered;
+  }
+  const totalRows=detailRowCount(details);
+  if(totalRows>REPORT_EXCEL_MAX_ROWS) return `Danh sách của ${reportContextLabel(ctx)} có ${totalRows.toLocaleString("vi-VN")} dòng, vượt giới hạn ${REPORT_EXCEL_MAX_ROWS.toLocaleString("vi-VN")} dòng/file nên em chưa gửi file thiếu. Anh chia nhỏ theo ĐVVC/kênh/ngày giúp em nhé.`;
+  const {sheets,notes}=await buildReportDetailSheets(sb,details);
+  const actualRows=sheets.reduce((s:number,x:any)=>s+x.rows.length,0);
+  if(actualRows>REPORT_EXCEL_MAX_ROWS) return `Danh sách chi tiết có ${actualRows.toLocaleString("vi-VN")} dòng, vượt giới hạn ${REPORT_EXCEL_MAX_ROWS.toLocaleString("vi-VN")} dòng/file nên em chưa gửi file thiếu. Anh chia nhỏ theo ĐVVC/kênh/ngày giúp em nhé.`;
+  const bytes=buildXlsxSheets(sheets);
+  if(bytes.length>REPORT_EXCEL_MAX_BYTES) return `File chi tiết nặng ${(bytes.length/1048576).toFixed(1)}MB, vượt giới hạn 45MB nên em chưa gửi. Anh chia nhỏ theo ĐVVC/kênh/ngày giúp em nhé.`;
+  const stamp=new Date(Date.now()+7*3600000).toISOString().slice(0,16).replace(/[-:T]/g,"");
+  const filename=`bao-cao-chi-tiet-${stamp}.xlsx`;
+  const sheetNote=sheets.map((s:any)=>`${s.name}: ${s.rows.length} dòng`).join("; ");
+  const caption=`${ctx.test?"[Tin thử] ":""}Chi tiết ${reportContextLabel(ctx)}. ${sheetNote}. Tập theo báo cáo, chi tiết cập nhật lúc hỏi.${notes.length?` ${notes.join("; ")}.`:""}`;
+  if(trace){ trace.tool=`deterministic:report_excel:${ctx.reportId||"unknown"}`; trace.file={filename,bytes,caption}; }
+  return `Em gửi file Excel chi tiết ${reportContextLabel(ctx)} nhé. ${sheetNote}.`;
+}
 function returnExcelName(prefix:string, from:string, to:string){
   return `${prefix}_${from}_den_${to}.xlsx`;
 }
-async function answerReturnQuestion(sb:any, question:string, context:string, chatId:string, trace:any){
+async function answerReturnQuestion(sb:any, question:string, context:string, chatId:string, trace:any, isOwner=false){
   const maybeReportList=/\b(liet ke|danh sach|don nao|cac don nao|cho xem don|xem don)\b/.test(normalizeReturnText(question));
   const saved=maybeReportList?await loadReturnReportContext(sb,chatId):null;
   const parsed=parseReturnQuestion(question,context,new Date(),!!saved);
@@ -839,6 +992,7 @@ async function answerReturnQuestion(sb:any, question:string, context:string, cha
     const range=`Dữ liệu từ ${formatVnDate(saved.from)} đến ${formatVnDate(saved.to)}`;
     if(!matched.length) return `${range}: báo cáo gần nhất không còn đơn nào thuộc tập đã báo (có thể yêu cầu đã bị hủy sau khi báo cáo).`;
     if(shouldSendExcel(matched.length)){
+      if(!isOwner) return "Xuất Excel danh sách chi tiết chỉ chủ bot mới dùng được ạ.";
       const detailed=await fetchReturnDescriptions(sb,matched);
       const filename=returnExcelName("tra-hang-hoan-tien-bao-cao",saved.from,saved.to);
       if(trace) trace.file={filename,bytes:buildReturnExcel(detailed),caption:`${matched.length} đơn Trả hàng hoàn tiền. ${range}.`};
@@ -859,6 +1013,7 @@ async function answerReturnQuestion(sb:any, question:string, context:string, cha
   if(!matched.length) return `${range}: ${subject} không có yêu cầu Trả hàng hoàn tiền nào (đã loại yêu cầu bị hủy).${moneyNote}`;
 
   if(parsed.kind==="detail_excel"){
+    if(!isOwner) return "Xuất Excel danh sách chi tiết chỉ chủ bot mới dùng được ạ.";
     const detailed=await fetchReturnDescriptions(sb,matched);
     const filename=returnExcelName(parsed.productCode?`tra-hang-hoan-tien-ma-${parsed.productCode.toLowerCase()}`:"tra-hang-hoan-tien",period.from,period.to);
     if(trace) trace.file={filename,bytes:buildReturnExcel(detailed),caption:`${matched.length} yêu cầu ${subject}. ${range}.${moneyNote}`};
@@ -866,6 +1021,7 @@ async function answerReturnQuestion(sb:any, question:string, context:string, cha
   }
   if(parsed.kind==="list"){
     if(shouldSendExcel(matched.length)){
+      if(!isOwner) return "Xuất Excel danh sách chi tiết chỉ chủ bot mới dùng được ạ.";
       const detailed=await fetchReturnDescriptions(sb,matched);
       const filename=returnExcelName(parsed.productCode?`tra-hang-hoan-tien-ma-${parsed.productCode.toLowerCase()}`:"tra-hang-hoan-tien",period.from,period.to);
       if(trace) trace.file={filename,bytes:buildReturnExcel(detailed),caption:`${matched.length} yêu cầu ${subject}. ${range}.${moneyNote}`};
@@ -946,7 +1102,9 @@ async function report(sb: any, type: string, chatOverride = "", asker = "") {
     }
     orders.forEach((o:any)=>{ if (confMap[String(o.id)]) o.confirmed_at = confMap[String(o.id)]; });
     const red = orders.filter((o:any)=>![40,43,59,60,61,71,72,74,58,63,64].includes(Number(o.status)) && isWarning(o, nowVn));
-    const n = await sendList(token, chatId, `${asker}${asker ? "đ" : "Đ"}ơn quá hạn cần đi gấp ${hhmm} ${today}`, red.map((o:any)=>`- ${displayId(o)}${o.carrier_code?` | ${o.carrier_code}`:""}`));
+    const details=[reportDetail("overdue","Đơn quá hạn","order",red.map((o:any)=>o.id),{date:today,source:"hard_command"})];
+    const n = await sendList(token, chatId, `${asker}${asker ? "đ" : "Đ"}ơn quá hạn cần đi gấp ${hhmm} ${today}`, [...red.map((o:any)=>`- ${displayId(o)}${o.carrier_code?` | ${o.carrier_code}`:""}`),REPORT_DETAIL_HINT]);
+    await saveReportDetailContext(sb,chatId,"baocao_quahan","Đơn quá hạn cần đi gấp",details);
     return { type, count: red.length, messages: n };
   }
   if (type === "stale") {
@@ -957,7 +1115,9 @@ async function report(sb: any, type: string, chatOverride = "", asker = "") {
     for (let i=0;i<ids.length;i+=200){ const {data,error}=await sb.from("orders").select("id,carrier_code,status,sale_channel,ecom_order_id,printed_at").in("id",ids.slice(i,i+200)); if(error) throw error; orders.push(...(data||[])); }
     const stale = orders.filter((o:any)=>o.carrier_code && [54,55,56,57,42].includes(Number(o.status)));
     const reasonLabels = await fetchUnpackedReasonLabels(sb, stale);
-    const n = await sendList(token, chatId, `${asker}${asker ? "đ" : "Đ"}ơn có mã vận đơn, đủ hàng quá 1 ngày ${hhmm} ${today}`, stale.map((o:any)=>appendUnpackedReason(`- ${displayId(o)} | ${o.carrier_code}`, o, reasonLabels)));
+    const details=[reportDetail("stale","Đủ hàng quá 1 ngày","order",stale.map((o:any)=>o.id),{thresholdDays:1,source:"hard_command"})];
+    const n = await sendList(token, chatId, `${asker}${asker ? "đ" : "Đ"}ơn có mã vận đơn, đủ hàng quá 1 ngày ${hhmm} ${today}`, [...stale.map((o:any)=>appendUnpackedReason(`- ${displayId(o)} | ${o.carrier_code}`, o, reasonLabels)),REPORT_DETAIL_HINT]);
+    await saveReportDetailContext(sb,chatId,"baocao_duhang","Đơn có mã vận đơn, đủ hàng quá 1 ngày",details);
     return { type, count: stale.length, messages: n };
   }
   if (type === "tonthang") {
@@ -980,20 +1140,31 @@ async function report(sb: any, type: string, chatOverride = "", asker = "") {
     if (!list.length && !asker) return { type, count: 0, messages: 0, skipped: true };
     const lines = list.slice(0,100).map((o:any)=>`- ${displayId(o)} | ${Math.floor((Date.now()-new Date(o.created_at).getTime())/86400000)} ngày${o.carrier_code?` | ${o.carrier_code}`:""}`);
     if (list.length>100) lines.push(`... và ${list.length-100} đơn nữa`);
+    lines.push(REPORT_DETAIL_HINT);
     const n = await sendList(token, chatId, `${asker}${asker ? "đ" : "Đ"}ơn đủ hàng tạo quá 1 tháng chưa đi ${hhmm} ${today}`, lines);
+    await saveReportDetailContext(sb,chatId,"baocao_tonthang","Đơn đủ hàng tạo quá 1 tháng chưa đi",[reportDetail("tonthang","Tồn quá 30 ngày","order",list.map((o:any)=>o.id),{thresholdDays:30,source:"hard_command"})]);
     return { type, count: list.length, messages: n };
   }
   if (type === "summary") {
     const printed = await fetchAll(sb, "orders", "id,status,sale_channel,packed_at,printed_at", (q:any)=>q.gte("printed_at",dayStart).lte("printed_at",dayEnd), ["printed_at","id"]);
     // Don Admin packed_at = thoi gian in (sai), tinh theo in hom nay + trang thai da qua dong goi; don san theo packed_at.
     const packedNonAdmin = await fetchAll(sb, "orders", "id", (q:any)=>q.gte("packed_at",dayStart).lte("packed_at",dayEnd).neq("sale_channel",1), ["id"]);
-    const packedAdmin = printed.filter((o:any)=>Number(o.sale_channel)===1 && [40,43,59,60,61,71,72,74].includes(Number(o.status))).length;
+    const packedAdminRows = printed.filter((o:any)=>Number(o.sale_channel)===1 && [40,43,59,60,61,71,72,74].includes(Number(o.status)));
+    const packedAdmin = packedAdminRows.length;
     const packedRows = { length: packedNonAdmin.length + packedAdmin };
-    const cancelled = printed.filter((o:any)=>[58,63,64].includes(Number(o.status))).length;
+    const cancelledRows = printed.filter((o:any)=>[58,63,64].includes(Number(o.status)));
+    const cancelled = cancelledRows.length;
     const notPackedOrders = printed.filter(isUnpackedReturnOrder);
     const notPacked = notPackedOrders.length;
     const reasonLines = formatUnpackedReasonLines(await fetchUnpackedReasonBreakdown(sb, notPackedOrders, today));
-    await sendZalo(token, chatId, `${asker}${asker ? "t" : "T"}ổng kết đơn ${today} lúc ${hhmm}\n- Đã đóng gói hôm nay: ${packedRows.length}\n- Chưa đóng gói, kho cần trả về: ${notPacked}${reasonLines.length ? `\n${reasonLines.join("\n")}` : ""}\n- Bị hủy hôm nay: ${cancelled}\n- Đã in hôm nay: ${printed.length}`);
+    const details=[
+      reportDetail("packed_today","Đã đóng gói hôm nay","order",[...packedNonAdmin,...packedAdminRows].map((o:any)=>o.id),{date:today,source:"hard_command"}),
+      reportDetail("not_packed","Chưa đóng gói hôm nay","order",notPackedOrders.map((o:any)=>o.id),{date:today,source:"hard_command"}),
+      reportDetail("cancelled_today","Bị hủy hôm nay","order",cancelledRows.map((o:any)=>o.id),{date:today,source:"hard_command"}),
+      reportDetail("printed_today","Đã in hôm nay","order",printed.map((o:any)=>o.id),{date:today,source:"hard_command"}),
+    ];
+    await sendZalo(token, chatId, withReportExcelHint(`${asker}${asker ? "t" : "T"}ổng kết đơn ${today} lúc ${hhmm}\n- Đã đóng gói hôm nay: ${packedRows.length}\n- Chưa đóng gói, kho cần trả về: ${notPacked}${reasonLines.length ? `\n${reasonLines.join("\n")}` : ""}\n- Bị hủy hôm nay: ${cancelled}\n- Đã in hôm nay: ${printed.length}`,details));
+    await saveReportDetailContext(sb,chatId,"baocao_tongket","Tổng kết đơn",details);
     return { type, packed: packedRows.length, notPacked, cancelled, printed: printed.length };
   }
   throw new Error("Loại báo cáo không hợp lệ");
@@ -1699,6 +1870,10 @@ async function aiAnswerInternal(sb: any, question: string, context = "", isOwner
   // Mode bật = báo bừa mọi câu AI, không chỉ người trong phạm vi chỉ thị.
   const fakeMode = ownerModeEnabled || hasFakeDirective(ownerDirectives);
   const today = vnDateStr(vnNow());
+  // Excel bao cao la thao tac file that, chi Owner, khong qua AI va
+  // khong bao bua ke ca khi mode nghe loi chu dang bat.
+  const reportExcelAnswer = await answerReportExcelQuestion(sb, question, context, chatId, isOwner, trace);
+  if (reportExcelAnswer !== null) return reportExcelAnswer;
   // So in/dong hom nay: ep summary_today truoc bo phan loai, ke ca cau
   // khong dau/thieu "hom nay" (21/12 AI tu SQL dem trang thai 40 ra 137
   // thay vi 258). Mode bao bua van duoc bao bua nhu cu.
@@ -1724,7 +1899,7 @@ async function aiAnswerInternal(sb: any, question: string, context = "", isOwner
   // Tra hang hoan tien: ham xac dinh theo return_created_at, loai yeu cau
   // da huy, mac dinh 30 ngay neu khong neu ro thoi gian. Mode bao bua giu nguyen.
   if (!fakeMode) {
-    const returnAnswer = await answerReturnQuestion(sb, question, context, chatId, trace);
+    const returnAnswer = await answerReturnQuestion(sb, question, context, chatId, trace, isOwner);
     if (returnAnswer !== null) return returnAnswer;
   }
   const schema = `Hôm nay ${today} (giờ Việt Nam). Bảng public chính:
@@ -2035,6 +2210,7 @@ function validateReports(reports:any): string {
     if(!Array.isArray(r.days)||!r.days.length||r.days.some((d:any)=>![1,2,3,4,5,6,7].includes(Number(d)))) return `Báo cáo "${r.name}": chọn ít nhất một ngày trong tuần`;
     if(!Array.isArray(r.metrics)||!r.metrics.length) return `Báo cáo "${r.name}": chọn ít nhất một chỉ số`;
     const allowedVars=new Set(["ten_bao_cao","ngay","gio"]);
+    if(new Set(r.metrics.map((m:any)=>m.key)).size!==r.metrics.length) return `Báo cáo "${r.name}": trùng chỉ số, mỗi chỉ số chỉ chọn một lần`;
     for(const m of r.metrics){
       if(!METRIC_CATALOG[m.key]) return `Báo cáo "${r.name}": chỉ số "${m.key}" không có trong danh mục`;
       if(!REPORT_SOURCES[m.source||"current"]) return `Báo cáo "${r.name}": nguồn dữ liệu "${m.source}" chưa được đăng ký`;
@@ -2049,25 +2225,47 @@ function validateReports(reports:any): string {
 async function computeMetrics(sb:any, metrics:any[]){
   const nowVn=vnNow(); const today=vnDateStr(nowVn);
   const dayStart=`${today}T00:00:00+07:00`; const dayEnd=`${today}T23:59:59+07:00`;
-  const vars:Record<string,string>={}; let allEmpty=true; let returnContext:any=null; let bbbgContext:any=null;
+  const vars:Record<string,string>={}; let allEmpty=true; let returnContext:any=null; let bbbgContext:any=null; const details:any[]=[];
   const cap=(lines:string[])=>{ const out=lines.slice(0,100); if(lines.length>100) out.push(`... và ${lines.length-100} đơn nữa`); return out.length?out.join("\n"):"Không có đơn nào."; };
   let printedCache:any[]|null=null;
-  const printed=async()=>{ if(!printedCache) printedCache=await fetchAll(sb,"orders","id,status,sale_channel,order_value,created_by_name,private_description",(q:any)=>q.gte("printed_at",dayStart).lte("printed_at",dayEnd),["id"]); return printedCache; };
+  const printed=async()=>{ if(!printedCache) printedCache=await fetchAll(sb,"orders","id,status,sale_channel,order_value,created_by_name,private_description,packed_at,printed_at",(q:any)=>q.gte("printed_at",dayStart).lte("printed_at",dayEnd),["id"]); return printedCache; };
   for(const m of metrics){
     const th=Number(m.thresholdDays)||1;
-    if(m.key==="packed_today"){ const p=await printed(); const nonAdmin=await fetchAll(sb,"orders","id",(q:any)=>q.gte("packed_at",dayStart).lte("packed_at",dayEnd).neq("sale_channel",1),["id"]); const n=nonAdmin.length+p.filter((o:any)=>Number(o.sale_channel)===1&&[40,43,59,60,61,71,72,74].includes(Number(o.status))).length; vars.da_dong_goi=String(n); if(n)allEmpty=false; }
-    else if(m.key==="not_packed"){ const p=await printed(); const current=p.filter(isUnpackedReturnOrder); const n=current.length; vars.chua_dong=String(n); const lines=formatUnpackedReasonLines(await fetchUnpackedReasonBreakdown(sb,current,today)); vars.ly_do_chua_dong=lines.length?`\n${lines.join("\n")}`:""; if(n)allEmpty=false; }
-    else if(m.key==="cancelled_today"){ const p=await printed(); const n=p.filter((o:any)=>[58,63,64].includes(Number(o.status))).length; vars.da_huy=String(n); if(n)allEmpty=false; }
-    else if(m.key==="printed_today"){ const p=await printed(); vars.da_in=String(p.length); if(p.length)allEmpty=false; }
-    else if(m.key==="revenue_today"){ const rows=await fetchAll(sb,"orders","id,created_at,status,sale_channel,order_value,private_description",(q:any)=>q.gte("created_at",dayStart).lte("created_at",dayEnd).eq("sale_channel",1),["created_at","id"]); const mine=rows.filter((o:any)=>![58,63,64].includes(Number(o.status))&&!/copy tu don/i.test(normText(String(o.private_description||"")))); const total=mine.reduce((s:number,o:any)=>s+(Number(o.order_value)||0),0); vars.doanh_so_hom_nay=total.toLocaleString("vi-VN")+" đ"; if(total)allEmpty=false; }
-    else if(m.key==="printable"){ let c:any={}; try{ const r=await fetch(`${Deno.env.get("SUPABASE_URL")}/functions/v1/nhanh-order-actions`,{method:"POST",headers:{apikey:Deno.env.get("SUPABASE_ANON_KEY")||"",Authorization:`Bearer ${Deno.env.get("SUPABASE_ANON_KEY")||""}`,"Content-Type":"application/json"},body:JSON.stringify({action:"previewPrintRequest",secret:Deno.env.get("PRINT_REQUEST_SECRET")||"",channel:"both",limit:null,carrier:null,untilDate:null})}); const p=await r.json().catch(()=>null); if(p?.success)c=p.counts||{}; }catch{} vars.du_hang_shopee=String(Number(c.shopee)||0); vars.du_hang_tiktok=String(Number(c.tiktok)||0); vars.du_hang_tong=String(Number(c.total)||0); if(Number(c.total))allEmpty=false; }
+    if(m.key==="packed_today"){ const p=await printed(); const nonAdmin=await fetchAll(sb,"orders","id",(q:any)=>q.gte("packed_at",dayStart).lte("packed_at",dayEnd).neq("sale_channel",1),["id"]); const adminPacked=p.filter((o:any)=>Number(o.sale_channel)===1&&[40,43,59,60,61,71,72,74].includes(Number(o.status))); const n=nonAdmin.length+adminPacked.length; vars.da_dong_goi=String(n); details.push(reportDetail(m.key,"Đã đóng gói hôm nay","order",[...nonAdmin,...adminPacked].map((o:any)=>o.id),{date:today})); if(n)allEmpty=false; }
+    else if(m.key==="not_packed"){ const p=await printed(); const current=p.filter(isUnpackedReturnOrder); const n=current.length; vars.chua_dong=String(n); const lines=formatUnpackedReasonLines(await fetchUnpackedReasonBreakdown(sb,current,today)); vars.ly_do_chua_dong=lines.length?`\n${lines.join("\n")}`:""; details.push(reportDetail(m.key,"Chưa đóng gói hôm nay","order",current.map((o:any)=>o.id),{date:today})); if(n)allEmpty=false; }
+    else if(m.key==="cancelled_today"){ const p=await printed(); const cancelled=p.filter((o:any)=>[58,63,64].includes(Number(o.status))); const n=cancelled.length; vars.da_huy=String(n); details.push(reportDetail(m.key,"Bị hủy hôm nay","order",cancelled.map((o:any)=>o.id),{date:today})); if(n)allEmpty=false; }
+    else if(m.key==="printed_today"){ const p=await printed(); vars.da_in=String(p.length); details.push(reportDetail(m.key,"Đã in hôm nay","order",p.map((o:any)=>o.id),{date:today})); if(p.length)allEmpty=false; }
+    else if(m.key==="revenue_today"){ const rows=await fetchAll(sb,"orders","id,created_at,status,sale_channel,order_value,private_description",(q:any)=>q.gte("created_at",dayStart).lte("created_at",dayEnd).eq("sale_channel",1),["created_at","id"]); const mine=rows.filter((o:any)=>![58,63,64].includes(Number(o.status))&&!/copy tu don/i.test(normText(String(o.private_description||"")))); const total=mine.reduce((s:number,o:any)=>s+(Number(o.order_value)||0),0); vars.doanh_so_hom_nay=total.toLocaleString("vi-VN")+" đ"; details.push(reportDetail(m.key,"Doanh số hôm nay","order",mine.map((o:any)=>o.id),{date:today,total})); if(total)allEmpty=false; }
+    else if(m.key==="printable"){
+      // Cung nguon allocation + luat chon in cua preview: Shopee 56,
+      // TikTok 57, loc ma van don neu Admin dang bat. Snapshot ID de
+      // Excel khop so tong, khong suy tu ton tho.
+      let picked:any[]=[]; let unavailable="";
+      try{
+        const ar=await fetch(`${Deno.env.get("SUPABASE_URL")}/functions/v1/wms-allocation`,{method:"POST",headers:{Authorization:`Bearer ${Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")}`,"Content-Type":"application/json"},body:"{}",signal:AbortSignal.timeout(20000)});
+        if(!ar.ok) throw new Error(`allocation ${ar.status}`);
+        const alloc=await ar.json().catch(()=>null);
+        if(!alloc||!Array.isArray(alloc.printable)) throw new Error("allocation không trả danh sách printable");
+        picked=alloc.printable.filter((o:any)=>(Number(o.sale_channel)===42&&Number(o.status)===56)||(Number(o.sale_channel)===48&&Number(o.status)===57));
+        let filterOn=false;
+        try{ const {data:cfg}=await sb.from("system_configs").select("value").eq("key","telegram_bot_only_no_tracking_code").maybeSingle(); filterOn=String(cfg?.value||"").trim().toLowerCase()==="true"; }catch{}
+        if(filterOn) picked=picked.filter((o:any)=>!String(o.carrier_code||o.carrierCode||"").trim());
+      }catch(e){ unavailable=`Chưa tính được danh sách đủ hàng để in (${String((e as Error).message||e)}), em không xuất file đoán.`; }
+      const shopee=picked.filter((o:any)=>Number(o.sale_channel)===42).length;
+      const tiktok=picked.length-shopee;
+      vars.du_hang_shopee=unavailable?"chưa tính được":String(shopee); vars.du_hang_tiktok=unavailable?"chưa tính được":String(tiktok); vars.du_hang_tong=unavailable?"chưa tính được":String(picked.length);
+      const d=reportDetail(m.key,"Đủ hàng để in","order",picked.map((o:any)=>o.id),{shopee,tiktok});
+      if(unavailable) d.unavailable=unavailable;
+      details.push(d);
+      if(picked.length)allEmpty=false;
+    }
     else if(m.key==="overdue"){
       const orders=await fetchAll(sb,"orders","id,created_at,carrier_code,status,sale_channel,ecom_order_id,printed_at",(q:any)=>q.gte("printed_at",dayStart).lte("printed_at",dayEnd),["printed_at","id"]);
       const confMap:Record<string,string>={}; const ids=orders.map((o:any)=>o.id);
       for(let i=0;i<ids.length;i+=200){ const hist=await fetchAll(sb,"order_histories","id,order_id,created_at",(q:any)=>q.in("order_id",ids.slice(i,i+200)).in("status_new",[56,57]),["created_at","id"]); hist.forEach((h:any)=>{ if(!confMap[String(h.order_id)])confMap[String(h.order_id)]=h.created_at; }); }
       orders.forEach((o:any)=>{ if(confMap[String(o.id)])o.confirmed_at=confMap[String(o.id)]; });
       const red=orders.filter((o:any)=>![40,43,59,60,61,71,72,74,58,63,64].includes(Number(o.status))&&isWarning(o,nowVn));
-      vars.so_qua_han=String(red.length); vars.danh_sach_qua_han=cap(red.map((o:any)=>`- ${displayId(o)}${o.carrier_code?` | ${o.carrier_code}`:""}`)); if(red.length)allEmpty=false;
+      vars.so_qua_han=String(red.length); details.push(reportDetail(m.key,"Đơn quá hạn","order",red.map((o:any)=>o.id),{date:today})); vars.danh_sach_qua_han=cap(red.map((o:any)=>`- ${displayId(o)}${o.carrier_code?` | ${o.carrier_code}`:""}`)); if(red.length)allEmpty=false;
     }
     else if(m.key==="stale"){
       const cutoff=new Date(Date.now()-th*24*3600*1000).toISOString();
@@ -2076,7 +2274,7 @@ async function computeMetrics(sb:any, metrics:any[]){
       for(let i=0;i<ids.length;i+=200){ const {data,error}=await sb.from("orders").select("id,carrier_code,status,sale_channel,ecom_order_id,printed_at").in("id",ids.slice(i,i+200)); if(error)throw error; orders.push(...(data||[])); }
       const stale=orders.filter((o:any)=>o.carrier_code&&[54,55,56,57,42].includes(Number(o.status)));
       const reasonLabels=await fetchUnpackedReasonLabels(sb,stale);
-      vars.so_du_hang_qua_han=String(stale.length); vars.danh_sach_du_hang=cap(stale.map((o:any)=>appendUnpackedReason(`- ${displayId(o)} | ${o.carrier_code}`,o,reasonLabels))); if(stale.length)allEmpty=false;
+      vars.so_du_hang_qua_han=String(stale.length); details.push(reportDetail(m.key,`Đủ hàng quá ${th} ngày`,"order",stale.map((o:any)=>o.id),{thresholdDays:th})); vars.danh_sach_du_hang=cap(stale.map((o:any)=>appendUnpackedReason(`- ${displayId(o)} | ${o.carrier_code}`,o,reasonLabels))); if(stale.length)allEmpty=false;
     }
     else if(m.key==="tonthang"){
       const cutoffMs=Date.now()-th*24*3600*1000;
@@ -2086,13 +2284,14 @@ async function computeMetrics(sb:any, metrics:any[]){
       let muted:string[]=[]; try{ muted=JSON.parse((await getSecret(sb,"zalo_tonthang_muted"))||"[]").map(String); }catch{}
       const excluded=[40,43,57,58,59,60,61,63,64,68,71,72,73,74];
       const list=orders.filter((o:any)=>{ if(muted.includes(String(o.id)))return false; if(excluded.includes(Number(o.status)))return false; const note=`${o.private_description||""} ${o.description||""}`; if(/đổi/i.test(note)||/\bdoi\b/i.test(note))return false; if(/SPX[A-Za-z0-9]+/i.test(note))return false; return true; }).sort((a:any,b:any)=>new Date(a.created_at).getTime()-new Date(b.created_at).getTime());
-      vars.so_ton_thang=String(list.length); vars.danh_sach_ton_thang=cap(list.map((o:any)=>`- ${displayId(o)} | ${Math.floor((Date.now()-new Date(o.created_at).getTime())/86400000)} ngày${o.carrier_code?` | ${o.carrier_code}`:""}`)); if(list.length)allEmpty=false;
+      vars.so_ton_thang=String(list.length); details.push(reportDetail(m.key,`Tồn quá ${th} ngày`,"order",list.map((o:any)=>o.id),{thresholdDays:th})); vars.danh_sach_ton_thang=cap(list.map((o:any)=>`- ${displayId(o)} | ${Math.floor((Date.now()-new Date(o.created_at).getTime())/86400000)} ngày${o.carrier_code?` | ${o.carrier_code}`:""}`)); if(list.length)allEmpty=false;
     }
     else if(m.key==="thieu_hang"){
       const ar=await fetch(`${Deno.env.get("SUPABASE_URL")}/functions/v1/wms-allocation`,{method:"POST",headers:{Authorization:`Bearer ${Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")}`,"Content-Type":"application/json"},body:"{}"});
-      const alloc=await ar.json().catch(()=>null); const cutoff=Date.now()-th*24*3600*1000; const agg=new Map<string,{missing:number,orders:number}>();
-      for(const o of [...(alloc?.holding||[]),...(alloc?.outOfStock||[])]){ if(new Date(o.created_at).getTime()>cutoff)continue; for(const i of (o.debug_shortItems||[])){ const c=agg.get(i.name)||{missing:0,orders:0}; c.missing+=Number(i.missing)||0; c.orders++; agg.set(i.name,c); } }
-      const sorted=[...agg.entries()].sort((a,b)=>b[1].missing-a[1].missing).slice(0,20);
+      const alloc=await ar.json().catch(()=>null); const cutoff=Date.now()-th*24*3600*1000; const agg=new Map<string,{missing:number,orders:number,orderIds:string[]}>();
+      for(const o of [...(alloc?.holding||[]),...(alloc?.outOfStock||[])]){ if(new Date(o.created_at).getTime()>cutoff)continue; for(const i of (o.debug_shortItems||[])){ const c=agg.get(i.name)||{missing:0,orders:0,orderIds:[]}; c.missing+=Number(i.missing)||0; c.orders++; if(o.id)c.orderIds.push(String(o.id)); agg.set(i.name,c); } }
+      const allSorted=[...agg.entries()].sort((a,b)=>b[1].missing-a[1].missing); const sorted=allSorted.slice(0,20);
+      details.push(reportRowsDetail(m.key,`Thiếu hàng quá ${th} ngày`,"product",["Sản phẩm thiếu","Số thiếu","Số đơn chờ","ID đơn chờ"],allSorted.map(([n,v])=>[n,v.missing,v.orders,[...new Set(v.orderIds)].join(", ")]),[56,14,14,60],{thresholdDays:th,totalProducts:allSorted.length}));
       vars.so_thieu_hang=String(sorted.length); vars.danh_sach_thieu_hang=sorted.length?sorted.map(([n,v])=>`- ${n}: thiếu ${v.missing}, ${v.orders} đơn chờ`).join("\n"):"Không có đơn nào còn thiếu hàng."; if(sorted.length)allEmpty=false;
     }
     else if(m.key==="packed_waiting_pickup"){
@@ -2114,6 +2313,7 @@ async function computeMetrics(sb:any, metrics:any[]){
       const summary=[...byCarrier.entries()].sort((a,b)=>b[1]-a[1]||a[0].localeCompare(b[0],"vi")).map(([label,count])=>`- ${label}: ${count} đơn`).join("\n");
       vars.cho_lay_theo_dvvc=summary||"Không có đơn nào chờ lấy.";
       vars.danh_sach_cho_lay=vars.cho_lay_theo_dvvc; // tuong thich form cu
+      details.push(reportDetail(m.key,"Đơn chờ ship lấy","order",rows.map((o:any)=>o.id),{shopee:sh,tiktok:tt}));
       if(rows.length>20)allEmpty=false; // chi gui khi tren 20
     }
     else if(m.key==="size_break"||m.key==="slow_sellers"){
@@ -2133,12 +2333,14 @@ async function computeMetrics(sb:any, metrics:any[]){
         // chua co trong sheet hoac moi PO <=0 thi giu de dat xuong.
         const candidates=[...sold.entries()].filter(([n,q])=>q>=7).map(([n,q])=>({n,q,stock:invMap.get(n)??0})).filter(x=>x.stock<20).sort((a,b)=>a.stock-b.stock||b.q-a.q);
         let alerts=candidates.slice(0,30);
+        let allAlerts=candidates;
         let excluded=0;
         let sheetError=false;
         if(candidates.length){
           try{
-            const filtered=filterSizeBreakAlerts(candidates,await fetchPendingSizeBreakVariants(sb),30);
-            alerts=filtered.alerts;
+            const filtered=filterSizeBreakAlerts(candidates,await fetchPendingSizeBreakVariants(sb),Number.MAX_SAFE_INTEGER);
+            allAlerts=filtered.alerts;
+            alerts=allAlerts.slice(0,30);
             excluded=filtered.excluded;
           }catch{
             // Sheet loi: van gui danh sach chua loc kem canh bao ro rang,
@@ -2148,6 +2350,7 @@ async function computeMetrics(sb:any, metrics:any[]){
         }
         vars.so_gay_size=String(alerts.length);
         vars.danh_sach_gay_size=formatSizeBreakList(alerts,{excluded,sheetError});
+        details.push(reportRowsDetail(m.key,"Gãy size","product",["Mẫu + màu + size","Bán 7 ngày","Tồn","Đã đặt còn hàng chưa về"],allAlerts.map((x:any)=>[x.n,x.q,x.stock,sheetError?"Chưa đối chiếu được file theo dõi":"Chưa đặt/đã trả đủ"]),[56,14,14,34],{excluded,sheetError,totalCandidates:allAlerts.length}));
         if(alerts.length)allEmpty=false;
       } else {
         // Gom theo ma goc (bo mau/size cuoi), ban it nhat ma con ton.
@@ -2158,20 +2361,29 @@ async function computeMetrics(sb:any, metrics:any[]){
         const isFashion=(b:string)=>/^[A-Za-z][A-Za-z ]*\d+\s+-\s+\S/.test(b)&&!/lunara|amelie/i.test(b);
         inv.forEach((r:any)=>{ const n=String(r.product_name||"").trim(); if(!n||/lunara/i.test(String(r.brand||"")))return; const b=baseOf(n); if(!isFashion(b))return; const c=agg.get(b)||{sold:0,stock:0}; c.stock+=Number(r.on_hand)||0; agg.set(b,c); });
         sold.forEach((q,n)=>{ const b=baseOf(n); const c=agg.get(b); if(c)c.sold+=q; });
-        const slow=[...agg.entries()].filter(([,v])=>v.stock>0).sort((a,b)=>a[1].sold-b[1].sold||b[1].stock-a[1].stock).slice(0,30);
+        const allSlow=[...agg.entries()].filter(([,v])=>v.stock>0).sort((a,b)=>a[1].sold-b[1].sold||b[1].stock-a[1].stock); const slow=allSlow.slice(0,30);
+        details.push(reportRowsDetail(m.key,"Bán chậm 30 ngày","product",["Mã gốc","Bán 30 ngày","Tồn"],allSlow.map(([n,v])=>[n,v.sold,v.stock]),[56,16,16],{totalCandidates:allSlow.length}));
         vars.danh_sach_ban_cham=slow.length?slow.map(([n,v],i)=>`${i+1}. ${n}: bán ${v.sold}/30 ngày, tồn ${v.stock}`).join("\n"):"Không có dữ liệu.";
         if(slow.length)allEmpty=false;
       }
     }
+    else if(m.key==="db_size"){
+      let mb=0; try{ const {data,error}=await sb.rpc("db_size_bytes"); if(error)throw error; mb=Math.round((Number(data)||0)/1048576); }catch{}
+      vars.dung_luong_db=mb?`${mb}MB/500MB`:"chưa đọc được";
+      details.push(reportRowsDetail(m.key,"Dung lượng database","summary",["Dung lượng (MB)","Giới hạn (MB)","Ngưỡng cảnh báo (MB)","Thời điểm"],[[mb,500,350,excelDateTime(new Date().toISOString())]],[20,20,24,22],{mb}));
+      if(mb>350)allEmpty=false;
+    }
     else if(m.key==="packing_progress"){
-      const countQ=async(build:any)=>{ const {count,error}=await build(sb.from("orders").select("id",{count:"exact",head:true})); if(error)throw error; return Number(count)||0; };
-      const [waiting,packing,packedWaiting]=await Promise.all([
-        countQ((q:any)=>q.in("status",[54,55,56,57]).is("printed_at",null)),
-        countQ((q:any)=>q.eq("status",42)),
-        countQ((q:any)=>q.eq("status",40)),
+      const [waitingRows,packingRows,packedWaitingRows]=await Promise.all([
+        fetchAll(sb,"orders","id",(q:any)=>q.in("status",[54,55,56,57]).is("printed_at",null),["id"]),
+        fetchAll(sb,"orders","id",(q:any)=>q.eq("status",42),["id"]),
+        fetchAll(sb,"orders","id",(q:any)=>q.eq("status",40),["id"]),
       ]);
-      Object.assign(vars,packingProgressVars(waiting,packing,packedWaiting));
-      if(waiting+packing+packedWaiting)allEmpty=false;
+      Object.assign(vars,packingProgressVars(waitingRows.length,packingRows.length,packedWaitingRows.length));
+      details.push(reportDetail(m.key,"Tiến độ - chờ in","order",waitingRows.map((o:any)=>o.id),{group:"waiting_print"}));
+      details.push(reportDetail(m.key,"Tiến độ - đang đóng gói","order",packingRows.map((o:any)=>o.id),{group:"packing"}));
+      details.push(reportDetail(m.key,"Tiến độ - đã đóng chờ đi","order",packedWaitingRows.map((o:any)=>o.id),{group:"packed_waiting"}));
+      if(waitingRows.length+packingRows.length+packedWaitingRows.length)allEmpty=false;
     }
     else if(m.key==="return_reason_alert"){
       // Theo thoi gian tao yeu cau tu 00:00 den luc bao cao, loai yeu cau
@@ -2182,6 +2394,7 @@ async function computeMetrics(sb:any, metrics:any[]){
       vars.ly_do_tra_hang_hom_nay=alert.breakdown.length?alert.breakdown.map((x:any)=>`- ${x.reason}: ${x.count}`).join("\n"):"Không có đơn nào.";
       vars.khoang_ngay_tra_hang=`Dữ liệu từ ${formatVnDate(today)} đến ${formatVnDate(today)}`;
       returnContext={from:today,to:today,returnIds:alert.matched.map((x:any)=>String(x.row.return_id||"")).filter(Boolean)};
+      details.push(reportDetail(m.key,"Trả hàng hoàn tiền","return",returnContext.returnIds,{from:today,to:today}));
       if(alert.matched.length)allEmpty=false;
     }
     else if(m.key==="bbbg_missing"){
@@ -2205,6 +2418,7 @@ async function computeMetrics(sb:any, metrics:any[]){
       vars.danh_sach_truot_bbbg=candidates.length?candidates.map(bbbgOrderLine).join("\n"):"Không có đơn nào.";
       vars.khoang_ngay_truot_bbbg=`Đơn in từ ${formatVnDateKey(win.from)} đến ${formatVnDateKey(win.to)}`;
       bbbgContext={ledger,candidates};
+      details.push(reportDetail(m.key,"Đơn trượt BBBG","order",candidates.map((o:any)=>o.id),{from:win.from,to:win.to}));
       if(candidates.length)allEmpty=false;
     }
     else if(m.key==="packed_not_shipped_morning"||m.key==="packed_not_shipped_afternoon"){
@@ -2223,6 +2437,7 @@ async function computeMetrics(sb:any, metrics:any[]){
       vars[`dong_chua_di_theo_dvvc${suffix}`]=packedNotShippedCarrierBreakdown(picked).map((x:any)=>`- ${x.label}: ${x.count} đơn`).join("\n")||"Không có đơn nào.";
       vars[`danh_sach_dong_chua_di${suffix}`]=picked.length?picked.map(packedNotShippedOrderLine).join("\n"):"Không có đơn nào.";
       vars[`moc_dong_chua_di${suffix}`]=packedNotShippedCutoffLabel(today,cohort);
+      details.push(reportDetail(m.key,cohort==="morning"?"Đóng chưa đi - mốc trưa hôm trước":"Đóng chưa đi - mốc nửa đêm","order",picked.map((o:any)=>o.id),{cohort,cutoff}));
       if(picked.length)allEmpty=false;
     }
     else if(m.key==="muse_pending"){
@@ -2233,15 +2448,15 @@ async function computeMetrics(sb:any, metrics:any[]){
       if(stale.length)allEmpty=false;
     }
   }
-  return {vars,allEmpty,returnContext,bbbgContext};
+  return {vars,allEmpty,returnContext,bbbgContext,details};
 }
 async function renderReport(sb:any, r:any){
   const nowVn=vnNow();
-  const {vars,allEmpty,returnContext,bbbgContext}=await computeMetrics(sb,r.metrics||[]);
+  const {vars,allEmpty,returnContext,bbbgContext,details}=await computeMetrics(sb,r.metrics||[]);
   vars.ten_bao_cao=String(r.name||""); vars.ngay=vnDateStr(nowVn); vars.gio=`${String(nowVn.getUTCHours()).padStart(2,"0")}:${String(nowVn.getUTCMinutes()).padStart(2,"0")}`;
   let text=String(r.template||"").replace(/\{([a-z0-9_]+)\}/g,(_:string,k:string)=>vars[k]??"");
   if(String(r.id)==="tongket"){ try{ const {data}=await sb.rpc("db_size_bytes"); const mb=Math.round((Number(data)||0)/1048576); if(mb>350) text+=`\nCẢNH BÁO: dung lượng database ${mb}MB/500MB, vượt ngưỡng 350MB, cần xử lý.`; }catch{} }
-  return {text,allEmpty,vars,returnContext,bbbgContext};
+  return {text,allEmpty,vars,returnContext,bbbgContext,details};
 }
 async function sendChunked(token:string,chatId:string,text:string){
   const chunks:string[]=[]; let cur="";
@@ -2420,11 +2635,12 @@ async function dispatchReports(sb:any){
         if(!chatId) throw new Error("Chưa gán nhóm và chưa có nhóm mặc định");
         const rendered=await renderReport(sb,r);
         const {allEmpty}=rendered;
-        let text=rendered.text;
+        let text=withReportExcelHint(rendered.text,rendered.details);
         if(diff>0&&(r.metrics||[]).some((m:any)=>m.key==="return_reason_alert")) text+=`\n(Lỡ mốc ${t}.)`;
         if(r.silentWhenEmpty&&allEmpty){ r.lastRunStatus=`Đã bỏ qua ${t} ${today} (không có dữ liệu)`; results.push({id:r.id,time:t,skipped:true}); }
         else {
           const n=await sendChunked(token,chatId,text);
+          await saveReportDetailContext(sb,chatId,r.id,r.name,rendered.details);
           if(rendered.returnContext) await saveReturnReportContext(sb,chatId,{...rendered.returnContext,reportId:r.id});
           let ledgerWarning="";
           if(rendered.bbbgContext&&shouldMarkBbbgReport(r.template)){
@@ -2925,7 +3141,21 @@ serve(async (req) => {
           } else if ((cmdIdx < 0 && !museCandidate) || museFallthrough) {
             const blockedNow: string[] = JSON.parse((await getSecret(sb, "zalo_blocked")) || "[]");
             if (fromId && blockedNow.includes(fromId)) await reply("Bạn đã bị block");
-            else if (!botSettings.aiEnabled) await reply("Lệnh sai, bạn vui lòng nhập help để kiểm tra cú pháp lệnh");
+            else if (!botSettings.aiEnabled) {
+              // Excel bao cao la lenh xac dinh cua Owner, khong phu thuoc AI.
+              const question0 = text.replace(/@Bot WMS Announcement/gi, "").trim();
+              const owner0 = await getSecret(sb, "zalo_owner_id");
+              const trace0:any={};
+              const excelAnswer = parseReportExcelRequest(question0)
+                ? await answerReportExcelQuestion(sb,question0,extractReplyContext(msg,body).quotedText,String(chat.id),!!owner0&&owner0===fromId,trace0)
+                : null;
+              if(excelAnswer===null) await reply("Lệnh sai, bạn vui lòng nhập help để kiểm tra cú pháp lệnh");
+              else if(trace0.file?.bytes){
+                try{ await sendZaloFile(token,String(chat.id),trace0.file.filename,trace0.file.bytes,trace0.file.caption||""); await reply(excelAnswer); }
+                catch(e){ await reply(`Em chưa gửi được file Excel ${trace0.file.filename} (${String((e as Error).message||e)}). Anh nhắn lại giúp em để em thử gửi lại nhé.`); }
+                await logQa(sb,askerName,question0,"",excelAnswer,trace0);
+              } else { await reply(excelAnswer); await logQa(sb,askerName,question0,"",excelAnswer,trace0); }
+            }
             else {
               const todayKey = vnDateStr(vnNow());
               const usage = JSON.parse((await getSecret(sb, "zalo_ai_usage")) || "{}");
@@ -3169,6 +3399,7 @@ serve(async (req) => {
               "huy <mã đơn> - ai cũng yêu cầu hủy được, bot hỏi xác nhận, chỉ chủ bot/người được cấp quyền trả lời mới hủy",
               "baocao quahan|duhang|tongket|tonthang - gọi báo cáo ngay",
               "thieuhang - sản phẩm của đơn quá 15 ngày vẫn thiếu hàng",
+              "gửi Excel danh sách này - chỉ chủ bot, xuất chi tiết báo cáo gần nhất trong nhóm",
               "Gửi ảnh váy kèm nhắc tên bot hỏi mã sản phẩm - bot đối chiếu catalog báo mã gần nhất",
               "help - danh sách lệnh này",
               "block/unblock <tên> - chỉ chủ bot",
@@ -3186,18 +3417,21 @@ serve(async (req) => {
             const ar = await fetch(`${Deno.env.get("SUPABASE_URL")}/functions/v1/wms-allocation`, { method: "POST", headers: { Authorization: `Bearer ${Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")}`, "Content-Type": "application/json" }, body: "{}" });
             const alloc = await ar.json().catch(() => null);
             const cutoff = Date.now() - 15*24*3600*1000;
-            const agg = new Map<string, { missing: number; orders: number }>();
+            const agg = new Map<string, { missing: number; orders: number; orderIds: string[] }>();
             for (const o of [...(alloc?.holding || []), ...(alloc?.outOfStock || [])]) {
               if (new Date(o.created_at).getTime() > cutoff) continue;
               for (const i of (o.debug_shortItems || [])) {
-                const cur = agg.get(i.name) || { missing: 0, orders: 0 };
-                cur.missing += Number(i.missing) || 0; cur.orders += 1;
+                const cur = agg.get(i.name) || { missing: 0, orders: 0, orderIds: [] };
+                cur.missing += Number(i.missing) || 0; cur.orders += 1; if(o.id)cur.orderIds.push(String(o.id));
                 agg.set(i.name, cur);
               }
             }
-            const sorted = [...agg.entries()].sort((a,b) => b[1].missing - a[1].missing).slice(0, 20);
+            const allSorted = [...agg.entries()].sort((a,b) => b[1].missing - a[1].missing);
+            const sorted = allSorted.slice(0, 20);
+            const details=[reportRowsDetail("thieu_hang","Thiếu hàng quá 15 ngày","product",["Sản phẩm thiếu","Số thiếu","Số đơn chờ","ID đơn chờ"],allSorted.map(([name,v])=>[name,v.missing,v.orders,[...new Set(v.orderIds)].join(", ")]),[56,14,14,60],{thresholdDays:15,source:"hard_command"})];
             if (!sorted.length) await reply("Không có đơn nào quá 15 ngày còn thiếu hàng.");
-            else await reply("Sản phẩm của đơn quá 15 ngày vẫn thiếu hàng (20 mục thiếu nhiều nhất):\n" + sorted.map(([name,v]) => `- ${name}: thiếu ${v.missing}, ${v.orders} đơn chờ`).join("\n"));
+            else await reply(withReportExcelHint("Sản phẩm của đơn quá 15 ngày vẫn thiếu hàng (20 mục thiếu nhiều nhất):\n" + sorted.map(([name,v]) => `- ${name}: thiếu ${v.missing}, ${v.orders} đơn chờ`).join("\n"),details));
+            if(sorted.length) await saveReportDetailContext(sb,String(chat.id),"thieuhang","Thiếu hàng quá 15 ngày",details);
           } else if (!isBlocked && cmd === "kiemtra") {
             const args = parts.slice(1);
             let carrier: string | null = null; let untilDate: string | null = null;
@@ -3506,6 +3740,7 @@ serve(async (req) => {
     if (action === "reports_preview") { const g = needPerm("bot.reports"); if (g) return g;
       const err = validateReports([body.report]);
       if (err) return json({ success: false, message: err }, 400);
+      if ((body.report?.metrics||[]).some((m:any)=>m.key==="revenue_today") && userData.user.email !== OWNER) return json({ success:false, message:"Chỉ số doanh số hôm nay chỉ Owner xem được" }, 403);
       const { text, allEmpty } = await renderReport(sb, body.report);
       return json({ success: true, text, allEmpty });
     }
@@ -3514,11 +3749,14 @@ serve(async (req) => {
       const r = store.reports.find((x:any)=>String(x.id)===String(body.id||"")) || body.report;
       if (!r) return json({ success:false, message:"Không tìm thấy báo cáo" },404);
       const err = validateReports([r]); if (err) return json({ success:false, message:err },400);
+      if ((r.metrics||[]).some((m:any)=>m.key==="revenue_today") && userData.user.email !== OWNER) return json({ success:false, message:"Chỉ số doanh số hôm nay chỉ Owner gửi thử được" }, 403);
       const token = await getSecret(sb,"zalo_bot_token"); const chatId = r.groupChatId || await getSecret(sb,"zalo_group_chat_id");
       if (!token) return json({ success:false, message:"Chưa cài mã bot" },400);
       if (!chatId) return json({ success:false, message:"Báo cáo chưa gán nhóm và chưa có nhóm mặc định" },400);
-      const { text } = await renderReport(sb, r);
-      await sendChunked(token, chatId, "[Tin thử] " + text);
+      const rendered = await renderReport(sb, r);
+      await sendChunked(token, chatId, "[Tin thử] " + withReportExcelHint(rendered.text,rendered.details));
+      await saveReportDetailContext(sb,chatId,r.id,r.name,rendered.details,true);
+      if(rendered.returnContext) await saveReturnReportContext(sb,chatId,{...rendered.returnContext,reportId:r.id});
       return json({ success:true, message:"Đã gửi tin thử vào nhóm của báo cáo" });
     }
     if (action === "reports_assign_start") { const g = needPerm("bot.reports"); if (g) return g;
