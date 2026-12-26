@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Navigate, useNavigate } from 'react-router-dom';
-import { Printer, AlertTriangle, MapPin, Search, ScanLine, Settings, ClipboardList, RefreshCw, Package, PackageCheck, Pencil, X, LogOut, Lock, FileSpreadsheet, User, Clock, Check, ShieldCheck, ScrollText, Wifi, LayoutGrid, Link2, Bot, Users, Send, ChevronRight, ArrowLeft, UploadCloud } from 'lucide-react';
+import { Printer, AlertTriangle, MapPin, Search, ScanLine, Settings, ClipboardList, RefreshCw, Package, PackageCheck, Pencil, X, LogOut, Lock, FileSpreadsheet, User, Clock, Check, ShieldCheck, ScrollText, Wifi, LayoutGrid, Link2, Bot, Users, ChevronRight, ArrowLeft, UploadCloud } from 'lucide-react';
 import { readBarcodesFromImageData, setZXingModuleOverrides } from 'zxing-wasm/reader';
 import zxingReaderWasmUrl from 'zxing-wasm/reader/zxing_reader.wasm?url';
 import { supabase, SUPABASE_URL, SUPABASE_ANON_KEY } from '../lib/supabase';
@@ -24,6 +24,7 @@ import { TET_DEFAULTS } from '../lib/tetConfig';
 import PackingOrders from './PackingOrders';
 import UploadVideoHoan from './UploadVideoHoan';
 import MobileUnpackedReasons from './MobileUnpackedReasons';
+import MobileBotSettings from './MobileBotSettings';
 import { useUnpackedReasonReminder } from '../lib/unpackedReasonsData';
 import { isHandoverWarning, isHandoverWarningBlink, isHandoverWarningAny } from '../lib/overdue';
 
@@ -150,12 +151,6 @@ const Section = ({ icon: Icon, title, desc, hidden, children }) => (
         <div className="border-b border-slate-100 pb-2.5"><div className="font-bold text-slate-900 text-sm flex items-center gap-2"><span className="flex items-center justify-center w-7 h-7 rounded-lg bg-emerald-50 text-emerald-700 shrink-0"><Icon size={16} /></span> {title}</div>{desc && <div className="text-xs text-slate-500 mt-1 ml-9">{desc}</div>}</div>
         {children}
     </div>
-);
-
-const Toggle = ({ checked, onChange }) => (
-    <button type="button" onClick={() => onChange(!checked)} className={`shrink-0 w-11 h-6 rounded-full p-0.5 transition-colors ${checked ? 'bg-green-500' : 'bg-slate-300'}`}>
-        <span className={`block w-5 h-5 bg-white rounded-full shadow transition-transform ${checked ? 'translate-x-5' : ''}`} />
-    </button>
 );
 
 const NHANH_STEP_NAMES = {
@@ -333,10 +328,6 @@ export default function Mobile() {
     // Cai dat mobile theo 7 nhom Admin desktop (19/12): nhom/muc khong co
     // quyen thi an han (khong hien khoa), dung luat mobile.
     const [settingsGroup, setSettingsGroup] = useState('overview');
-    const [botSub, setBotSub] = useState('connect');
-    const [botStatus, setBotStatus] = useState(null);
-    const [botBusy, setBotBusy] = useState(false);
-    const [botMsg, setBotMsg] = useState('');
     const [dbSizeMb, setDbSizeMb] = useState(null);
 
     const user = session?.user || null;
@@ -355,9 +346,11 @@ export default function Mobile() {
     const visibleTabs = TABS.filter((t) => t.perms ? t.perms.some((perm) => hasPermission(user, perm)) : (!t.perm || hasPermission(user, t.perm)));
     const activeTab = visibleTabs.some((t) => t.id === tab) ? tab : (visibleTabs[0]?.id || 'settings');
     const canEditLocation = hasPermission(user, 'config.edit');
-    const BOT_PERMS = ['bot.connect','bot.ai_config']; // mobile chi thao tac nhanh, viec nang de may tinh
+    // Mobile day du tinh nang bot (27/12/2026): 6 muc nhu Admin desktop,
+    // muc nao khong co quyen thi an han trong MobileBotSettings;
+    // admin.zalo_bot chi xem, DB-BOT destructive chi lam tren PC.
+    const BOT_PERMS = ['bot.connect','bot.reset_owner','bot.ai_config','bot.ai_keys','bot.permissions','bot.data_sources','bot.reports','bot.telegram'];
     const canViewBot = isOwner || hasPermission(user, 'admin.zalo_bot') || BOT_PERMS.some((x) => hasPermission(user, x));
-    const botCfg = botStatus?.settings || null;
     const settingsGroups = [
         { id: 'overview', label: 'Tổng quan', desc: 'Trạng thái hệ thống', icon: LayoutGrid, show: true },
         { id: 'connect', label: 'Kết nối & Dữ liệu', desc: 'Sheet, cấu hình, đồng bộ', icon: Link2, show: hasPermission(user, 'sheets.scan') },
@@ -367,11 +360,6 @@ export default function Mobile() {
         { id: 'monitor', label: 'Giám sát & Bảo trì', desc: 'Kết nối, nhật ký, bảo trì', icon: ShieldCheck, show: true },
     ].filter((g) => g.show);
     const activeSettingsGroup = settingsGroups.some((g) => g.id === settingsGroup) ? settingsGroup : 'overview';
-    const botSubs = [
-        { id: 'connect', label: 'Kết nối', show: isOwner || hasPermission(user, 'admin.zalo_bot') || hasPermission(user, 'bot.connect') },
-        { id: 'ai', label: 'Trợ lý AI', show: isOwner || hasPermission(user, 'admin.zalo_bot') || hasPermission(user, 'bot.ai_config') },
-    ].filter((x) => x.show);
-    const activeBotSub = botSubs.some((x) => x.id === botSub) ? botSub : (botSubs[0]?.id || 'connect');
 
     useEffect(() => {
         supabase.auth.getSession().then(({ data: { session: s } }) => { setSession(s); setAuthLoading(false); });
@@ -1009,36 +997,12 @@ export default function Mobile() {
         } finally { setConnLoading(false); }
     };
 
-    // --- Bot Zalo tren mobile: dung chung action/phan quyen voi Admin
-    // desktop (zalo-notify tu gate theo bot.* o server). Muc nao khong co
-    // quyen thi an han o giao dien.
-    const loadBotStatus = async () => {
-        try {
-            const { data, error } = await supabase.functions.invoke('zalo-notify', { body: { action: 'status' } });
-            if (error) throw error;
-            setBotStatus(data);
-        } catch (e) { setBotMsg('Lỗi tải trạng thái bot: ' + (e.message || e)); }
-    };
     useEffect(() => {
-        if (activeTab === 'settings' && activeSettingsGroup === 'bots' && canViewBot && !botStatus) loadBotStatus();
         if (activeTab === 'settings' && hasPermission(user, 'admin.db_view') && dbSizeMb === null) {
             supabase.rpc('db_size_bytes').then(({ data }) => { if (data) setDbSizeMb(Math.round(Number(data) / 1048576)); }).catch(() => {});
         }
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [activeTab, activeSettingsGroup]);
-    const botCall = async (body, okMsg) => {
-        setBotBusy(true); setBotMsg('');
-        try {
-            const { data, error } = await supabase.functions.invoke('zalo-notify', { body });
-            if (error) throw error;
-            if (data && data.success === false) throw new Error(data.message || 'Thao tác không thành công');
-            setBotMsg(data?.message || okMsg || 'Đã xong.');
-            await loadBotStatus();
-            return data;
-        } catch (e) { setBotMsg('Lỗi: ' + (e.message || e)); }
-        finally { setBotBusy(false); }
-    };
-    const saveBotPatch = (patch, okMsg) => botCall({ action: 'save_bot_settings', settings: patch }, okMsg || 'Đã lưu cài đặt bot.');
 
     const handleChangePassword = async (e) => {
         e.preventDefault();
@@ -1574,53 +1538,8 @@ export default function Mobile() {
                         )}
 
                         {activeSettingsGroup === 'bots' && canViewBot && (
-                            <Section icon={Bot} title="Bot & Tự động hoá" desc="Thao tác nhanh: bật/tắt bot, AI, gửi thử, đổi nhóm. Dán mã bot/khóa AI, nguồn dữ liệu và lịch báo cáo làm trên máy tính">
-                                <div className="flex gap-1.5 overflow-x-auto pb-1 -mx-1 px-1">
-                                    {botSubs.map(({ id, label }) => (
-                                        <button key={id} onClick={() => setBotSub(id)} className={`px-3 py-2 rounded-xl text-[13px] font-bold whitespace-nowrap border ${activeBotSub === id ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-600 border-slate-200'}`}>{label}</button>
-                                    ))}
-                                </div>
-                                {botMsg && <div className={`p-3 rounded-xl font-bold text-sm border ${botMsg.startsWith('Lỗi') ? 'bg-red-50 border-red-200 text-red-700' : 'bg-emerald-50 border-emerald-200 text-emerald-700'}`}>{botMsg}</div>}
-                                {!botStatus && <div className="text-sm text-slate-500 py-4 text-center">Đang tải trạng thái bot...</div>}
-
-                                {botStatus && activeBotSub === 'connect' && (
-                                    <div className="space-y-3">
-                                        <div className="flex flex-wrap gap-2">
-                                            <span className={`px-3 py-1.5 rounded-lg text-xs font-bold ${botStatus.tokenConfigured ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-amber-50 text-amber-700 border border-amber-200'}`}>{botStatus.tokenConfigured ? 'Đã cài mã bot' : 'Chưa cài mã bot'}</span>
-                                            <span className={`px-3 py-1.5 rounded-lg text-xs font-bold ${botStatus.groupConfigured ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-amber-50 text-amber-700 border border-amber-200'}`}>{botStatus.groupConfigured ? 'Đã ghi mã nhóm' : 'Chưa ghi mã nhóm'}</span>
-                                            <button onClick={loadBotStatus} className="px-3 py-1.5 bg-white border border-slate-300 text-slate-700 text-xs font-bold rounded-lg">Kiểm tra lại</button>
-                                        </div>
-                                        {hasPermission(user, 'bot.connect') && (
-                                            <>
-                                                <div className="flex items-center justify-between gap-2">
-                                                    <span className="text-sm font-medium text-slate-800">Bot đang hoạt động</span>
-                                                    <Toggle checked={!!botCfg?.enabled} onChange={(c) => !botBusy && saveBotPatch({ enabled: c }, c ? 'Đã bật bot.' : 'Đã tắt bot.')} />
-                                                </div>
-                                                <button disabled={botBusy} onClick={() => botCall({ action: 'test' }, 'Đã gửi tin thử vào nhóm.')} className="w-full py-3 bg-emerald-600 text-white rounded-xl text-sm font-bold disabled:opacity-50 flex items-center justify-center gap-2"><Send size={16} /> Gửi tin thử vào nhóm</button>
-                                                <button disabled={botBusy} onClick={() => { if (window.confirm('Đổi nhóm thông báo? Nhắc bot trong nhóm mới để đặt làm nhóm nhận báo cáo.')) botCall({ action: 'reset_group' }, 'Đã mở đổi nhóm: nhắc bot trong nhóm mới.'); }} className="w-full py-3 bg-white border border-slate-300 text-slate-700 rounded-xl text-sm font-bold disabled:opacity-50">Đổi nhóm thông báo</button>
-                                            </>
-                                        )}
-                                    </div>
-                                )}
-
-                                {botStatus && activeBotSub === 'ai' && (
-                                    <div className="space-y-3">
-                                        <div className="flex flex-wrap gap-2">
-                                            <span className={`px-3 py-1.5 rounded-lg text-xs font-bold ${botStatus.geminiConfigured ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-amber-50 text-amber-700 border border-amber-200'}`}>Gemini: {botStatus.geminiConfigured ? 'đã cài khóa' : 'chưa cài khóa'}</span>
-                                            <span className={`px-3 py-1.5 rounded-lg text-xs font-bold ${botStatus.groqConfigured ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-amber-50 text-amber-700 border border-amber-200'}`}>Groq: {botStatus.groqConfigured ? 'đã cài khóa' : 'chưa cài khóa'}</span>
-                                            <span className={`px-3 py-1.5 rounded-lg text-xs font-bold ${botStatus.deepseekConfigured ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-amber-50 text-amber-700 border border-amber-200'}`}>DeepSeek Flash: {botStatus.deepseekConfigured ? 'đã cài khóa' : 'chưa cài khóa'}</span>
-                                        </div>
-                                        {hasPermission(user, 'bot.ai_config') && (
-                                            <>
-                                                <div className="flex items-center justify-between gap-2">
-                                                    <span className="text-sm font-medium text-slate-800">Trợ lý AI trả lời trong nhóm</span>
-                                                    <Toggle checked={!!botCfg?.aiEnabled} onChange={(c) => !botBusy && saveBotPatch({ aiEnabled: c }, c ? 'Đã bật trợ lý AI.' : 'Đã tắt trợ lý AI.')} />
-                                                </div>
-                                            </>
-                                        )}
-                                    </div>
-                                )}
-
+                            <Section icon={Bot} title="Bot & Tự động hoá" desc="Đầy đủ 6 mục như máy tính: kết nối, AI, thành viên, nguồn dữ liệu, lịch báo cáo/lệnh, Telegram">
+                                <MobileBotSettings user={user} />
                             </Section>
                         )}
                         <Section hidden={activeSettingsGroup !== 'users'} icon={User} title="Tài khoản" desc="Hồ sơ, mật khẩu và đăng xuất của bạn">

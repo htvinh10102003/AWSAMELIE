@@ -18,6 +18,7 @@ import { calculateRevenue, fetchRevenueRows, selectRevenueEmployee } from "./rev
 import { fetchAll } from "./pagination.ts";
 import { DEFAULT_CASE_MEMORY, UNCERTAINTY_PROMPT_RULE, matchedCases, normalizeCaseMemory, relevantCases } from "./case-memory.ts";
 import { buildPersonalWebhookBody, captureReplyFile, captureReplyText, classifyInterject, claimInterjectSlot, isInterjectCaptureActive, isReplyCaptureActive, runWithReplyCapture, sanitizeInterjectLedger, sanitizePersonalChannelConfig, timingSafeEqualStr } from "./personal-channel.ts";
+import { QUEUE_CANCEL_FROM, QUEUE_RETRY_FROM, QUEUE_STATUSES, applySetBlock, blockedUsersWithNames, canCancelQueue, canRetryQueue, clampAdminLimit, mergeQaRows, parseBlockedList, queueCancelPatch, queueRetryPatch, sanitizeQueueRow } from "./mobile-bot-admin.ts";
 
 // Bot Zalo thong bao don (Vinh duyet 16/12/2026).
 // - save_token/status/test: chi Owner (JWT), token luu system_secrets.
@@ -2535,6 +2536,15 @@ async function dispatchSendQueue(sb:any){
   if(routed !== (sb?.__main||sb)) results.push(...await dispatchSendQueueFrom(sb, sb.__main));
   return results;
 }
+// Danh sach client hang doi dung dung routing dispatcher o tren: queue da
+// chuyen DB-BOT thi ca DB-BOT (chinh) + DB chinh (lich Muse ghi thang);
+// chua chuyen thi chi DB chinh. queue_list/retry/cancel dung chung.
+function queueClients(sb:any){
+  const out:any[]=[];
+  if(sb?.__bot && sb.__active?.has("queue")) out.push({dbSource:"bot",client:sb.__bot});
+  out.push({dbSource:"main",client:sb?.__main||sb});
+  return out;
+}
 
 
 // --- Lich lenh dat truoc (20/12/2026) ---
@@ -3625,7 +3635,7 @@ async function handleRequest(req: Request): Promise<Response> {
     const needView = () => (canViewBot ? null : json({ success: false, message: "Chỉ Owner hoặc tài khoản được cấp quyền xem bot (admin.zalo_bot / bot.*)" }, 403));
     if (action === "status") { const g = needView(); if (g) return g;
       const users = JSON.parse((await getSecret(sb,"zalo_users")) || "{}");
-      return json({ success: true, tokenConfigured: !!(await getSecret(sb,"zalo_bot_token")), groupConfigured: !!(await getSecret(sb,"zalo_group_chat_id")), scandalGroupConfigured: !!(await getSecret(sb,"zalo_scandal_group_chat_id")), scandalGroupName: (await getSecret(sb,"zalo_scandal_group_name")) || "", queuePending: await (async()=>{ try{ const {count}=await sb.from("zalo_send_queue").select("id",{count:"exact",head:true}).in("status",["pending","sending"]); return count||0; }catch{ return null; } })(), queueFailed: await (async()=>{ try{ const {count}=await sb.from("zalo_send_queue").select("id",{count:"exact",head:true}).eq("status","failed"); return count||0; }catch{ return null; } })(), geminiConfigured: !!(await getSecret(sb,"gemini_api_key")), groqConfigured: !!(await getSecret(sb,"groq_api_key")), deepseekConfigured: !!(await getSecret(sb,"deepseek_api_key")), swearing: (await getSecret(sb,"zalo_ai_swearing")) || "off", offTopic: (await getSecret(sb,"zalo_ai_offtopic")) || "off", ownerMode: await getOwnerMode(sb), settings: await getBotSettings(sb), users: Object.entries(users).map(([id,name])=>({id,name})), telegramEnabled: (await getSecret(sb,"telegram_bot_enabled")) !== "off", personalChannel: await (async()=>{ const cfg=sanitizePersonalChannelConfig(await getSecret(sb,"zalo_personal_channel_config")); return { enabled: cfg.enabled, secretConfigured: !!(await getSecret(sb,"zalo_personal_listener_secret")), userMap: cfg.userMap, groupMap: cfg.groupMap, interjectEnabled: cfg.interjectEnabled, interjectPerHour: cfg.interjectPerHour }; })(), imageDbConfigured: (await imageDbConfig(sb)).configured, embedMissing: await (async()=>{ try{ const cfg=await imageDbConfig(sb); if(!cfg.configured) return null; const r=await imageDbFetch(cfg,`product_images?select=product_id&image_url=not.is.null&features->>embedding=is.null`,{headers:{Prefer:"count=exact",Range:"0-0"}}); return Number((r.headers.get("content-range")||"").split("/")[1])||0; }catch{ return null; } })() });
+      return json({ success: true, tokenConfigured: !!(await getSecret(sb,"zalo_bot_token")), groupConfigured: !!(await getSecret(sb,"zalo_group_chat_id")), scandalGroupConfigured: !!(await getSecret(sb,"zalo_scandal_group_chat_id")), scandalGroupName: (await getSecret(sb,"zalo_scandal_group_name")) || "", queuePending: await (async()=>{ try{ const {count}=await sb.from("zalo_send_queue").select("id",{count:"exact",head:true}).in("status",["pending","sending"]); return count||0; }catch{ return null; } })(), queueFailed: await (async()=>{ try{ const {count}=await sb.from("zalo_send_queue").select("id",{count:"exact",head:true}).eq("status","failed"); return count||0; }catch{ return null; } })(), geminiConfigured: !!(await getSecret(sb,"gemini_api_key")), groqConfigured: !!(await getSecret(sb,"groq_api_key")), deepseekConfigured: !!(await getSecret(sb,"deepseek_api_key")), swearing: (await getSecret(sb,"zalo_ai_swearing")) || "off", offTopic: (await getSecret(sb,"zalo_ai_offtopic")) || "off", ownerMode: await getOwnerMode(sb), settings: await getBotSettings(sb), users: Object.entries(users).map(([id,name])=>({id,name})), blockedUsers: blockedUsersWithNames(parseBlockedList(await getSecret(sb,"zalo_blocked")), users), telegramEnabled: (await getSecret(sb,"telegram_bot_enabled")) !== "off", personalChannel: await (async()=>{ const cfg=sanitizePersonalChannelConfig(await getSecret(sb,"zalo_personal_channel_config")); return { enabled: cfg.enabled, secretConfigured: !!(await getSecret(sb,"zalo_personal_listener_secret")), userMap: cfg.userMap, groupMap: cfg.groupMap, interjectEnabled: cfg.interjectEnabled, interjectPerHour: cfg.interjectPerHour }; })(), imageDbConfigured: (await imageDbConfig(sb)).configured, embedMissing: await (async()=>{ try{ const cfg=await imageDbConfig(sb); if(!cfg.configured) return null; const r=await imageDbFetch(cfg,`product_images?select=product_id&image_url=not.is.null&features->>embedding=is.null`,{headers:{Prefer:"count=exact",Range:"0-0"}}); return Number((r.headers.get("content-range")||"").split("/")[1])||0; }catch{ return null; } })() });
     }
     if (action === "list_sheet_tabs") { const g = needPerm("bot.data_sources"); if (g) return g;
       try {
@@ -3883,6 +3893,81 @@ async function handleRequest(req: Request): Promise<Response> {
       if(error) return json({success:false,message:error.message},500);
       if(!data?.length) return json({success:false,message:"Lịch không còn ở trạng thái chờ, không hủy được"},400);
       return json({success:true,message:"Đã hủy lịch lệnh"});
+    }
+    // --- Quan tri bot tren mobile (27/12/2026): block, hang cho gui,
+    // nhat ky hoi dap. Gate rieng tung action nhu cac action cu; Owner
+    // luon qua duoc nho hasPerm. Logic thuan o mobile-bot-admin.ts.
+    if (action === "set_block") { const g = needPerm("bot.permissions"); if (g) return g;
+      const zaloId = String(body.zaloId ?? "").trim();
+      if (!zaloId) return json({ success:false, message:"Thiếu mã người dùng Zalo (zaloId)" },400);
+      if (typeof body.blocked !== "boolean") return json({ success:false, message:"blocked phải là true hoặc false" },400);
+      if (body.blocked && zaloId === (await getSecret(sb,"zalo_owner_id"))) return json({ success:false, message:"Không block được chủ bot" },400);
+      const list = applySetBlock(parseBlockedList(await getSecret(sb,"zalo_blocked")), zaloId, body.blocked);
+      await setSecret(sb, "zalo_blocked", JSON.stringify(list));
+      const users = JSON.parse((await getSecret(sb,"zalo_users")) || "{}");
+      return json({ success:true, zaloId, blocked: body.blocked, blockedUsers: blockedUsersWithNames(list, users), message: body.blocked ? "Đã block" : "Đã unblock" });
+    }
+    if (action === "queue_list") { const g = needPerm("bot.connect"); if (g) return g;
+      const limit = clampAdminLimit(body.limit);
+      const statusFilter = QUEUE_STATUSES.includes(body.status) ? String(body.status) : "";
+      if (body.status && !statusFilter) return json({ success:false, message:`Trạng thái hàng chờ không hợp lệ: ${body.status}` },400);
+      const items:any[] = []; const sourceErrors:any[] = []; let okSources = 0;
+      for (const { dbSource, client } of queueClients(sb)) {
+        try {
+          let q = client.from("zalo_send_queue").select("*").order("created_at",{ascending:false}).limit(limit);
+          if (statusFilter) q = q.eq("status", statusFilter);
+          const { data, error } = await q;
+          if (error) throw error;
+          okSources++;
+          items.push(...(data||[]).map((r:any)=>sanitizeQueueRow(r, dbSource)));
+        } catch (e) { sourceErrors.push({ dbSource, message: String((e as Error).message || e) }); }
+      }
+      if (!okSources) return json({ success:false, message:"Không đọc được hàng chờ gửi: " + sourceErrors.map((x:any)=>`${x.dbSource}: ${x.message}`).join("; ") },500);
+      items.sort((a:any,b:any)=>String(b.createdAt||"").localeCompare(String(a.createdAt||"")));
+      return json({ success:true, items: items.slice(0, limit), limit, ...(sourceErrors.length ? { sourceErrors } : {}) });
+    }
+    if (action === "queue_retry" || action === "queue_cancel") { const g = needPerm("bot.connect"); if (g) return g;
+      const id = String(body.id || "").trim();
+      if (!id) return json({ success:false, message:"Thiếu mã tin trong hàng chờ (id)" },400);
+      let found:any = null;
+      for (const { dbSource, client } of queueClients(sb)) {
+        const { data, error } = await client.from("zalo_send_queue").select("*").eq("id", id).maybeSingle();
+        if (!error && data) { found = { dbSource, client, row: data }; break; }
+      }
+      if (!found) return json({ success:false, message:"Không tìm thấy tin trong hàng chờ" },404);
+      const isRetry = action === "queue_retry";
+      const allowedFrom = isRetry ? QUEUE_RETRY_FROM : QUEUE_CANCEL_FROM;
+      const canAct = isRetry ? canRetryQueue(found.row.status) : canCancelQueue(found.row.status);
+      if (!canAct) return json({ success:false, message:`Tin đang ở trạng thái ${found.row.status}, không ${isRetry ? "gửi lại" : "hủy"} được (chỉ ${allowedFrom.join("/")})` },409);
+      // Dieu kien trang thai ngay trong update: tin vua chuyen sending/
+      // sent giua luc doc va ghi thi 0 dong, khong dung vao tin da gui.
+      const patch = isRetry ? queueRetryPatch(new Date()) : queueCancelPatch(userData.user.email, new Date());
+      const { data, error } = await found.client.from("zalo_send_queue").update(patch).eq("id", id).in("status", allowedFrom).select("*");
+      if (error) return json({ success:false, message:String(error.message || error) },500);
+      if (!data?.length) return json({ success:false, message:"Tin vừa đổi trạng thái, tải lại hàng chờ rồi thử lại" },409);
+      return json({ success:true, item: sanitizeQueueRow(data[0], found.dbSource), message: isRetry ? "Đã đưa tin về hàng chờ gửi ngay" : "Đã hủy tin trong hàng chờ" });
+    }
+    if (action === "qa_log_list") {
+      if (!(isOwnerReq || hasPerm("admin.zalo_bot") || hasPerm("bot.ai_config"))) return denyPerm("admin.zalo_bot/bot.ai_config");
+      const limit = clampAdminLimit(body.limit);
+      const main = sb?.__main || sb;
+      const botClient = sb?.__bot || (await botDbClient(sb))?.bot || null;
+      // DB-BOT truoc khi nhom qa da chuyen, khong thi DB chinh truoc;
+      // ben con lai la fallback/doi soat, mergeQaRows khu trung ban sao.
+      const clients:any[] = (botClient && sb?.__active?.has("qa"))
+        ? [{dbSource:"bot",client:botClient},{dbSource:"main",client:main}]
+        : [{dbSource:"main",client:main}, ...(botClient ? [{dbSource:"bot",client:botClient}] : [])];
+      const entries:any[] = []; const sourceErrors:any[] = []; let okSources = 0;
+      for (const { dbSource, client } of clients) {
+        try {
+          const { data, error } = await client.from("zalo_qa_log").select("*").order("created_at",{ascending:false}).limit(limit);
+          if (error) throw error;
+          okSources++;
+          entries.push(...(data||[]).map((row:any)=>({ row, dbSource })));
+        } catch (e) { sourceErrors.push({ dbSource, message: String((e as Error).message || e) }); }
+      }
+      if (!okSources) return json({ success:false, message:"Không đọc được nhật ký hỏi đáp: " + sourceErrors.map((x:any)=>`${x.dbSource}: ${x.message}`).join("; ") },500);
+      return json({ success:true, items: mergeQaRows(entries, limit), limit, ...(sourceErrors.length ? { sourceErrors } : {}) });
     }
     if (action === "send_report") { const g = needPerm("bot.reports"); if (g) return g; return json({ success:true, ...(await report(sb, body.type)) }); }
     { const g = needView(); if (g) return g; }

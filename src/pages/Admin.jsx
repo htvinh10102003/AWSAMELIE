@@ -18,6 +18,8 @@ import { CHRISTMAS_MUSIC_KEY, CHRISTMAS_MUSIC_EVENT, CHRISTMAS_MUSIC_CREDIT } fr
 import PrintSettings from '../components/PrintSettings';
 import ReportSettings from '../components/ReportSettings';
 import ScheduledCommands from '../components/ScheduledCommands';
+import { QueueCard, QaLogCard } from '../components/BotOpsCards';
+import { blockedIdSet, botInvoke } from '../lib/botOps';
 import UnpackedReasonCatalogSettings from '../components/UnpackedReasonCatalogSettings';
 import ProfileAvatarSection from '../components/ProfileAvatarSection';
 import UserAvatar from '../components/UserAvatar';
@@ -340,6 +342,8 @@ export default function Admin() {
   const [pcUserMapText, setPcUserMapText] = useState('{}');
   const [pcGroupMapText, setPcGroupMapText] = useState('{}');
   const [pcNewSecret, setPcNewSecret] = useState('');
+  const [blockManualId, setBlockManualId] = useState('');
+  const [blockedLocal, setBlockedLocal] = useState(() => new Set());
   const [pcInterject, setPcInterject] = useState(true);
   const [pcInterjectPerHour, setPcInterjectPerHour] = useState(3);
   const [zaloMsg, setZaloMsg] = useState('');
@@ -1269,6 +1273,19 @@ export default function Admin() {
       setZaloStatus(data); if (data?.settings) setBotCfg(data.settings);
       if (data?.personalChannel) { setPcUserMapText(JSON.stringify(data.personalChannel.userMap || {}, null, 2)); setPcGroupMapText(JSON.stringify(data.personalChannel.groupMap || {}, null, 2)); setPcInterject(data.personalChannel.interjectEnabled !== false); setPcInterjectPerHour(data.personalChannel.interjectPerHour ?? 3); }
     } catch { setZaloStatus({ tokenConfigured: false, groupConfigured: false }); }
+  };
+  const handleSetBlock = async (zaloId, blocked, name) => {
+    const label = name ? `${name} (${zaloId})` : String(zaloId);
+    if (!window.confirm(blocked ? `Block ${label}? Bot sẽ không trả lời người này nữa.` : `Bỏ block ${label}? Bot sẽ trả lời người này trở lại.`)) return;
+    setZaloBusy(true);
+    try {
+      const data = await botInvoke({ action: 'set_block', zaloId: String(zaloId), blocked });
+      setBlockedLocal((prev) => { const n = new Set(prev); if (blocked) n.add(String(zaloId)); else n.delete(String(zaloId)); return n; });
+      setBlockManualId('');
+      setZaloMsg(data?.message || (blocked ? `Đã block ${label}.` : `Đã bỏ block ${label}.`));
+      loadZaloStatus();
+    } catch (err) { setZaloMsg('Lỗi: ' + (err.message || err)); }
+    finally { setZaloBusy(false); }
   };
   const saveBotCfg = async (patch, msg) => { const next = { ...(botCfg || {}), ...patch }; setBotCfg(next); setZaloBusy(true); try { const { data, error } = await supabase.functions.invoke('zalo-notify', { body: { action: 'save_bot_settings', settings: next } }); if (error) throw error; if (data?.settings) setBotCfg(data.settings); setZaloMsg(msg || 'Đã lưu cài đặt bot.'); } catch (err) { setZaloMsg('Lỗi: ' + (err.message || err)); } finally { setZaloBusy(false); } };
   const handleSaveImageDb = async () => {
@@ -2713,7 +2730,11 @@ export default function Admin() {
                   <span className="text-sm font-bold text-slate-700">Nhóm nhận cảnh báo phốt Threads:</span>
                   <span className="text-sm text-slate-600">{zaloStatus?.scandalGroupConfigured ? (zaloStatus.scandalGroupName || 'Đã gán nhóm') : 'Chưa gán (cảnh báo sẽ chờ, không gửi vào nhóm mặc định)'}</span>
                   <button onClick={async () => { setZaloBusy(true); try { const { data, error } = await supabase.functions.invoke('zalo-notify', { body: { action: 'scandal_assign_start' } }); if (error) throw error; setZaloMsg(data?.message || 'Đang chờ gán nhóm phốt.'); } catch (err) { setZaloMsg('Lỗi: ' + (err.message || err)); } finally { setZaloBusy(false); } }} disabled={zaloBusy} className="px-3 py-1.5 bg-white border border-slate-300 text-slate-700 text-xs font-bold rounded-lg hover:bg-slate-50 disabled:opacity-50">Đổi nhóm phốt</button>
-                  {zaloStatus?.queuePending !== null && zaloStatus?.queuePending !== undefined && <span className="text-xs text-slate-500">Hàng chờ gửi: {zaloStatus.queuePending} đang chờ{zaloStatus.queueFailed ? `, ${zaloStatus.queueFailed} lỗi` : ''}</span>}
+                  <button onClick={async () => { setZaloBusy(true); try { const { data, error } = await supabase.functions.invoke('zalo-notify', { body: { action: 'scandal_assign_cancel' } }); if (error) throw error; setZaloMsg(data?.message || 'Đã hủy chờ gán nhóm phốt.'); } catch (err) { setZaloMsg('Lỗi: ' + (err.message || err)); } finally { setZaloBusy(false); } }} disabled={zaloBusy} className="px-3 py-1.5 bg-white border border-slate-300 text-slate-700 text-xs font-bold rounded-lg hover:bg-slate-50 disabled:opacity-50">Hủy chờ gán</button>
+                  {zaloStatus?.scandalGroupConfigured && <button onClick={async () => { if (!window.confirm('Gỡ nhóm phốt? Cảnh báo phốt sẽ chờ gán nhóm mới, không gửi vào nhóm mặc định.')) return; setZaloBusy(true); try { const { data, error } = await supabase.functions.invoke('zalo-notify', { body: { action: 'scandal_unassign' } }); if (error) throw error; setZaloMsg(data?.message || 'Đã gỡ nhóm phốt.'); loadZaloStatus(); } catch (err) { setZaloMsg('Lỗi: ' + (err.message || err)); } finally { setZaloBusy(false); } }} disabled={zaloBusy} className="px-3 py-1.5 bg-white border border-red-200 text-red-600 text-xs font-bold rounded-lg hover:bg-red-50 disabled:opacity-50">Gỡ gán</button>}
+                </div>
+                <div className="max-w-3xl mt-3">
+                  <QueueCard canWrite={isOwner || hasPermission(permUser, 'bot.connect')} pendingCount={zaloStatus?.queuePending} failedCount={zaloStatus?.queueFailed} onChanged={loadZaloStatus} />
                 </div>
 
                 <div className="max-w-3xl mt-3 p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
@@ -2945,14 +2966,22 @@ export default function Admin() {
                             <span className="flex-1">{u.name || '(chưa có tên)'} <span className="text-xs text-slate-400">ID {u.id}</span></span>
                             <input value={botCfg?.xungHo?.[u.id] || ''} placeholder="Danh xưng, vd Chị" onChange={(e) => setBotCfg({ ...botCfg, xungHo: { ...(botCfg?.xungHo || {}), [u.id]: e.target.value } })} onBlur={() => saveBotCfg({}, 'Đã lưu danh xưng.')} className="w-24 px-2 py-1.5 border border-slate-300 rounded-lg outline-none focus:border-slate-900 bg-white text-slate-900 text-xs font-medium" />
                             <input value={botCfg?.fixedNames?.[u.id] || ''} placeholder="Tên cứng, vd Thủy" onChange={(e) => setBotCfg({ ...botCfg, fixedNames: { ...(botCfg?.fixedNames || {}), [u.id]: e.target.value } })} onBlur={() => saveBotCfg({}, 'Đã lưu tên cứng.')} className="w-28 px-2 py-1.5 border border-slate-300 rounded-lg outline-none focus:border-slate-900 bg-white text-slate-900 text-xs font-medium" />
+                            {blockedIdSet(zaloStatus, blockedLocal).has(String(u.id)) && <span className="px-2 py-1 rounded-lg text-[11px] font-bold bg-red-50 text-red-700 border border-red-200">Đã block</span>}
+                            <button disabled={zaloBusy} onClick={() => handleSetBlock(u.id, !blockedIdSet(zaloStatus, blockedLocal).has(String(u.id)), u.name)} className={`px-2.5 py-1.5 border rounded-lg text-xs font-bold disabled:opacity-50 ${blockedIdSet(zaloStatus, blockedLocal).has(String(u.id)) ? 'bg-white border-slate-300 text-slate-600' : 'bg-white border-red-200 text-red-600'}`}>{blockedIdSet(zaloStatus, blockedLocal).has(String(u.id)) ? 'Bỏ block' : 'Block'}</button>
                           </div>
                         ))}
                       </div>
                     )}
+                    <div className="flex flex-wrap items-center gap-2 mt-3">
+                      <input value={blockManualId} onChange={(e) => setBlockManualId(e.target.value)} placeholder="Block theo mã Zalo ID (người chưa có trong danh sách)" className="flex-1 min-w-64 px-3 py-2 border border-slate-300 rounded-xl outline-none focus:border-slate-900 bg-white text-slate-900 text-sm font-medium" />
+                      <button disabled={zaloBusy || !blockManualId.trim()} onClick={() => handleSetBlock(blockManualId.trim(), true)} className="px-3.5 py-2 bg-white border border-red-200 text-red-600 text-sm font-bold rounded-xl disabled:opacity-50">Block mã này</button>
+                      <button disabled={zaloBusy || !blockManualId.trim()} onClick={() => handleSetBlock(blockManualId.trim(), false)} className="px-3.5 py-2 bg-white border border-slate-300 text-slate-600 text-sm font-bold rounded-xl disabled:opacity-50">Bỏ block mã này</button>
+                    </div>
                   </div>
+                  <div className="max-w-3xl mt-4"><QaLogCard /></div>
                 </div>
 </div>)}
-          <div id="bot-reports" className="scroll-mt-40"><ScheduledCommands /><ReportSettings /></div>
+          <div id="bot-reports" className="scroll-mt-40"><ScheduledCommands readOnly={!(isOwner || hasPermission(permUser, 'bot.reports'))} /><ReportSettings readOnly={!(isOwner || hasPermission(permUser, 'bot.reports'))} isOwner={isOwner} /></div>
           <div className="bg-white p-6 sm:p-8 rounded-2xl shadow-sm border-2 border-slate-200 mt-6">
             <div id="bot-telegram" className="text-sm font-bold text-slate-900 mb-1 scroll-mt-40">Bot Telegram</div>
             <p className="text-xs text-slate-500 mb-4 max-w-3xl leading-relaxed">Bot in đơn sàn từ xa. Cài đặt chi tiết (email máy in, lọc đơn) dùng lệnh /setting ngay trong Telegram. Tắt bot ở đây thì bot không xử lý tin nhắn nữa.</p>

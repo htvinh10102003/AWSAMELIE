@@ -13,7 +13,7 @@ const STATUS = {
 };
 const fmt = (iso) => iso ? new Date(iso).toLocaleString('vi-VN', { hour12: false }) : '';
 
-export default function ScheduledCommands() {
+export default function ScheduledCommands({ readOnly = false, mobile = false } = {}) {
   const [items, setItems] = useState(null);
   const [commands, setCommands] = useState({});
   const [command, setCommand] = useState('print_all');
@@ -52,7 +52,7 @@ export default function ScheduledCommands() {
     run(() => call({ action: 'scheduled_commands_cancel', id: it.id }), 'Đã hủy lịch.');
   };
 
-  if (items === null) return <div className="bg-white p-6 rounded-2xl shadow-sm border-2 border-slate-200 mt-6 text-sm text-slate-500">Đang tải lịch lệnh đặt trước...</div>;
+  if (items === null) return <div className={`bg-white ${mobile ? "p-3.5" : "p-6"} rounded-2xl shadow-sm border-2 border-slate-200 mt-6 text-sm text-slate-500`}>Đang tải lịch lệnh đặt trước...</div>;
   const upcoming = items.filter(i => i.status === 'pending' || i.status === 'running')
     .sort((a, b) => new Date(a.run_at) - new Date(b.run_at));
   const finished = items.filter(i => !['pending', 'running'].includes(i.status));
@@ -66,7 +66,7 @@ export default function ScheduledCommands() {
             <span className="block text-xs text-slate-500">Chạy lúc {fmt(it.run_at)}{it.created_by ? ` · đặt bởi ${it.created_by}` : ''}</span>
           </span>
           <span className={`px-3 py-1.5 rounded-xl text-xs font-bold ${cls}`}>{label}</span>
-          {it.status === 'pending' && (
+          {it.status === 'pending' && !readOnly && (
             <button disabled={busy} onClick={() => cancel(it)} className="px-3 py-2 bg-white border border-red-200 text-red-600 text-sm font-bold rounded-xl disabled:opacity-50">Hủy lịch</button>
           )}
         </div>
@@ -77,7 +77,7 @@ export default function ScheduledCommands() {
     );
   };
   return (
-    <div className="bg-white p-6 sm:p-8 rounded-2xl shadow-sm border-2 border-slate-200 mt-6">
+    <div className={`bg-white ${mobile ? "p-3.5" : "p-6 sm:p-8"} rounded-2xl shadow-sm border-2 border-slate-200 mt-6`}>
       <div className="text-sm font-bold text-slate-900 mb-1">Lịch lệnh đặt trước</div>
       <p className="text-xs text-slate-500 mb-4 max-w-3xl leading-relaxed">
         Chọn ngày giờ và lệnh có sẵn, tới giờ hệ thống tự chạy đúng một lần rồi bot Zalo báo kết quả lên nhóm.
@@ -85,7 +85,7 @@ export default function ScheduledCommands() {
         để tránh trùng với thao tác tay. Bản ghi đã xong tự xóa định kỳ (quá 7 ngày, chỉ giữ 50 bản ghi gần nhất).
       </p>
       {msg && <div className="p-4 mb-4 rounded-xl font-bold text-sm bg-slate-50 border border-slate-200 text-slate-700 whitespace-pre-line">{msg}</div>}
-      <div className="flex flex-wrap items-end gap-3 mb-5">
+      {readOnly ? <div className="p-3 mb-4 rounded-xl text-sm font-bold bg-slate-50 border border-slate-200 text-slate-600">Chỉ xem: tài khoản chưa có quyền bot.reports nên không đặt/hủy lịch lệnh được.</div> : (<div className="flex flex-wrap items-end gap-3 mb-5">
         <div>
           <div className="text-xs font-bold text-slate-500 mb-1.5">Ngày giờ chạy</div>
           <input type="datetime-local" value={runAt} onChange={e => setRunAt(e.target.value)}
@@ -100,7 +100,7 @@ export default function ScheduledCommands() {
         </div>
         <button disabled={busy} onClick={create} className="px-4 py-2.5 bg-slate-900 text-white text-sm font-bold rounded-xl disabled:opacity-50">Đặt lịch</button>
         <button disabled={busy} onClick={load} className="px-4 py-2.5 bg-white border border-slate-300 text-slate-700 text-sm font-bold rounded-xl disabled:opacity-50">Tải lại</button>
-      </div>
+      </div>)}
       <div className="text-xs font-bold text-slate-500 mb-2">Sắp chạy ({upcoming.length})</div>
       <div className="space-y-3 mb-5">
         {upcoming.length ? upcoming.map(row) : <div className="text-sm text-slate-400">Chưa có lịch nào sắp chạy.</div>}
