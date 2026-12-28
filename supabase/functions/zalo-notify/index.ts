@@ -2161,7 +2161,7 @@ const METRIC_CATALOG: Record<string,{label:string,vars:string[],threshold?:boole
   packed_waiting_pickup:{label:"Đơn Shopee/TikTok đã đóng gói chờ ship lấy theo ĐVVC (chỉ gửi khi trên 20)",vars:["so_cho_lay","cho_lay_shopee","cho_lay_tiktok","cho_lay_theo_dvvc","danh_sach_cho_lay"],list:true},
   size_break:{label:"Cảnh báo gãy size / sắp hết hàng bán chạy 7 ngày",vars:["so_gay_size","danh_sach_gay_size"],list:true},
   slow_sellers:{label:"30 mã bán ít nhất 30 ngày, gợi ý xả kho",vars:["danh_sach_ban_cham"],list:true},
-  db_size:{label:"Dung lượng database (cảnh báo trên 350MB)",vars:["dung_luong_db"]},
+  db_size:{label:"Dung lượng database (cảnh báo từ 80% giới hạn Supabase)",vars:["dung_luong_db"]},
   packing_progress:{label:"Tiến độ đóng gói (chờ in/đang đóng gói/đã đóng chờ đi)",vars:["cho_in","dang_dong_goi","da_dong_cho_di","tong_tien_do"]},
   return_reason_alert:{label:"Trả hàng hoàn tiền hôm nay theo 5 lý do cần xử lý (16:00, không có thì không gửi)",vars:["so_tra_hang_ly_do","ly_do_tra_hang_hom_nay","khoang_ngay_tra_hang"],list:true},
   bbbg_missing:{label:"Đơn trượt BBBG: đã bàn giao ship nhưng chưa có biên bản (08:30, mỗi đơn báo một lần)",vars:["so_truot_bbbg","tong_hop_truot_bbbg","danh_sach_truot_bbbg","khoang_ngay_truot_bbbg"],list:true},
@@ -2383,9 +2383,10 @@ async function computeMetrics(sb:any, metrics:any[]){
     }
     else if(m.key==="db_size"){
       let mb=0; try{ const {data,error}=await sb.rpc("db_size_bytes"); if(error)throw error; mb=Math.round((Number(data)||0)/1048576); }catch{}
-      vars.dung_luong_db=mb?`${mb}MB/500MB`:"chưa đọc được";
-      details.push(reportRowsDetail(m.key,"Dung lượng database","summary",["Dung lượng (MB)","Giới hạn (MB)","Ngưỡng cảnh báo (MB)","Thời điểm"],[[mb,500,350,excelDateTime(new Date().toISOString())]],[20,20,24,22],{mb}));
-      if(mb>350)allEmpty=false;
+      const limits=await readSupabaseLimits(sb); const usage=describeDbUsage(mb,limits);
+      vars.dung_luong_db=usage.text;
+      details.push(reportRowsDetail(m.key,"Dung lượng database","summary",["Dung lượng (MB)","Included theo gói (MB)","Disk cấp phát (MB)","Ngưỡng cảnh báo 80% (MB)","Phần trăm","Gói Supabase","Giới hạn cập nhật lúc","Dữ liệu giới hạn cũ"],[[mb,limits.includedMb,limits.provisionedMb,usage.warningMb,usage.percent,limits.plan,limits.checkedAt,usage.stale?"Có":"Không"]],[20,22,20,24,14,16,24,20],{mb,limitMb:limits.limitMb,includedMb:limits.includedMb,provisionedMb:limits.provisionedMb,plan:limits.plan,stale:usage.stale}));
+      if(usage.warning)allEmpty=false;
     }
     else if(m.key==="packing_progress"){
       const [waitingRows,packingRows,packedWaitingRows]=await Promise.all([
@@ -2469,7 +2470,7 @@ async function renderReport(sb:any, r:any){
   const {vars,allEmpty,returnContext,bbbgContext,details}=await computeMetrics(sb,r.metrics||[]);
   vars.ten_bao_cao=String(r.name||""); vars.ngay=vnDateStr(nowVn); vars.gio=`${String(nowVn.getUTCHours()).padStart(2,"0")}:${String(nowVn.getUTCMinutes()).padStart(2,"0")}`;
   let text=String(r.template||"").replace(/\{([a-z0-9_]+)\}/g,(_:string,k:string)=>vars[k]??"");
-  if(String(r.id)==="tongket"){ try{ const {data}=await sb.rpc("db_size_bytes"); const mb=Math.round((Number(data)||0)/1048576); if(mb>350) text+=`\nCẢNH BÁO: dung lượng database ${mb}MB/500MB, vượt ngưỡng 350MB, cần xử lý.`; }catch{} }
+  if(String(r.id)==="tongket"){ try{ const {data}=await sb.rpc("db_size_bytes"); const mb=Math.round((Number(data)||0)/1048576); const usage=describeDbUsage(mb,await readSupabaseLimits(sb)); if(usage.warning) text+=`\nCẢNH BÁO: dung lượng database ${usage.text}${usage.percent!==null&&usage.percent>=80?", đã từ 80% giới hạn, cần xử lý.":"."}`; }catch{} }
   return {text,allEmpty,vars,returnContext,bbbgContext,details};
 }
 async function sendChunked(token:string,chatId:string,text:string){

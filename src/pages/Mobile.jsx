@@ -29,6 +29,7 @@ import MobileNotificationSettings from '../components/MobileNotificationSettings
 import { useUnpackedReasonReminder } from '../lib/unpackedReasonsData';
 import { isHandoverWarning, isHandoverWarningBlink, isHandoverWarningAny } from '../lib/overdue';
 import { appAlert, appConfirm, appToast } from '../components/AppDialog';
+import { SUPABASE_LIMIT_KEYS, parseSupabaseLimits, describeDbUsage } from '../lib/supabaseLimits';
 
 // Giao diện điện thoại riêng, chỉ xem nhanh và thao tác gọn trên điện thoại.
 // - Đơn in: thẻ đơn chỉ ID, sản phẩm, trạng thái (kèm mã vận đơn nhỏ nếu có
@@ -337,6 +338,7 @@ export default function Mobile() {
     const setSettingsSub = (sub) => { setSettingsSubState(sub); writeMobileUrl('settings',settingsGroup,sub); };
     const selectMobileTab = (id) => { setTab(id); writeMobileUrl(id,settingsGroup,settingsSub); };
     const [dbSizeMb, setDbSizeMb] = useState(null);
+    const [supabaseLimits, setSupabaseLimits] = useState(null);
 
     const user = session?.user || null;
     const role = getUserRole(user);
@@ -1010,6 +1012,7 @@ export default function Mobile() {
     useEffect(() => {
         if (activeTab === 'settings' && hasPermission(user, 'admin.db_view') && dbSizeMb === null) {
             supabase.rpc('db_size_bytes').then(({ data }) => { if (data) setDbSizeMb(Math.round(Number(data) / 1048576)); }).catch(() => {});
+            supabase.from('system_configs').select('key, value').in('key', SUPABASE_LIMIT_KEYS).then(({ data }) => setSupabaseLimits(parseSupabaseLimits(data || []))).catch(() => setSupabaseLimits(parseSupabaseLimits([])));
         }
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [activeTab, activeSettingsGroup]);
@@ -1529,7 +1532,7 @@ export default function Mobile() {
                                     <div className="text-sm"><span className="text-slate-500">Tài khoản: </span><span className="font-bold text-slate-900 break-all">{user.email}</span></div>
                                     <div className="text-sm"><span className="text-slate-500">Vai trò: </span><span className="font-bold text-slate-900">{roleLabel(role)}{isOwner ? ' (Owner)' : ''}</span><span className="text-slate-500"> · {effectivePermissions(user).length}/{PERMISSIONS.length} quyền</span></div>
                                     {hasPermission(user, 'admin.db_view') && dbSizeMb !== null && (
-                                        <div className={`p-3 rounded-xl font-bold text-sm border ${dbSizeMb > 350 ? 'bg-red-50 border-red-200 text-red-700' : 'bg-slate-50 border-slate-200 text-slate-700'}`}>Dung lượng database: {dbSizeMb}MB/500MB{dbSizeMb > 350 ? ' — vượt ngưỡng cảnh báo 350MB' : ''}</div>
+                                        <div className={`p-3 rounded-xl font-bold text-sm border ${describeDbUsage(dbSizeMb, supabaseLimits).warning ? 'bg-red-50 border-red-200 text-red-700' : 'bg-slate-50 border-slate-200 text-slate-700'}`}>Dung lượng database: {describeDbUsage(dbSizeMb, supabaseLimits).text}{describeDbUsage(dbSizeMb, supabaseLimits).percent >= 80 ? ' — đã từ 80% giới hạn' : ''}</div>
                                     )}
                                     {canToggleMaintenance && (
                                         <div className={`p-3 rounded-xl font-bold text-sm border ${maintenanceOn ? 'bg-red-50 border-red-200 text-red-700' : 'bg-emerald-50 border-emerald-200 text-emerald-700'}`}>{maintenanceOn ? 'Đang bật bảo trì (404)' : 'Hệ thống đang mở bình thường'}</div>

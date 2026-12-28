@@ -28,6 +28,7 @@ import { uploadAvatarBlob } from '../lib/avatar';
 import QRCode from 'qrcode';
 import { appAlert, appConfirm, appDanger, appToast } from '../components/AppDialog';
 import { ADMIN_GROUPS, normalizeAdminLocation } from '../lib/adminTaxonomy';
+import { SUPABASE_LIMIT_KEYS, parseSupabaseLimits, describeDbUsage } from '../lib/supabaseLimits';
 
 // --- UTILS ---
 const formatBytes = (bytes, decimals = 2) => {
@@ -350,6 +351,7 @@ export default function Admin() {
   const [zaloMsg, setZaloMsg] = useState('');
   const [zaloBusy, setZaloBusy] = useState(false);
   const [dbSizeMb, setDbSizeMb] = useState(null);
+  const [supabaseLimits, setSupabaseLimits] = useState(null);
   const [sheetTabsState, setSheetTabsState] = useState(null); // {row, tabs, loading, error}
   const [totpSecret, setTotpSecret] = useState('');
   const [totpQr, setTotpQr] = useState('');
@@ -1669,7 +1671,7 @@ export default function Admin() {
   // som thi render dau (dang tai) khong chay, render sau chay them ->
   // React error #310 "Rendered more hooks than during the previous
   // render", trang Admin trang toan bo (loi that gap 2026-12-02).
-  useEffect(() => { if (isOwner) { loadTotpStatus(); loadZaloStatus(); supabase.rpc('db_size_bytes').then(({ data }) => { if (data) setDbSizeMb(Math.round(Number(data) / 1048576)); }); } }, [isOwner]);
+  useEffect(() => { if (isOwner) { loadTotpStatus(); loadZaloStatus(); supabase.rpc('db_size_bytes').then(({ data }) => { if (data) setDbSizeMb(Math.round(Number(data) / 1048576)); }); supabase.from('system_configs').select('key, value').in('key', SUPABASE_LIMIT_KEYS).then(({ data }) => setSupabaseLimits(parseSupabaseLimits(data || []))).catch(() => setSupabaseLimits(parseSupabaseLimits([]))); } }, [isOwner]);
   useEffect(() => { if (isOwner) { loadSecretStatus(); loadDriveStatus(); } }, [isOwner]);
 
   const canViewBotSub = (sub) => isOwner || hasPermission(permUser, 'admin.zalo_bot') || hasPermission(permUser, {
@@ -1774,7 +1776,7 @@ export default function Admin() {
             <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-sm">
               <span><span className="text-slate-500">Tài khoản: </span><span className="font-bold text-slate-900 break-all">{currentUserEmail}</span></span>
               <span><span className="text-slate-500">Vai trò: </span><span className="font-bold text-slate-900">{roleLabel(currentUserAppMeta.role)}{isOwner ? ' (Owner)' : ''}</span></span>
-              {hasPermission(permUser, 'admin.db_view') && dbSizeMb!==null && <span><span className="text-slate-500">Database: </span><span className="font-bold text-slate-900">{dbSizeMb}MB/500MB</span></span>}
+              {hasPermission(permUser, 'admin.db_view') && dbSizeMb!==null && <span><span className="text-slate-500">Database: </span><span className="font-bold text-slate-900">{describeDbUsage(dbSizeMb, supabaseLimits).text}</span></span>}
             </div>
           </div>
           <div className="grid sm:grid-cols-2 xl:grid-cols-3 gap-4">
@@ -2768,7 +2770,7 @@ export default function Admin() {
                 <p className="text-xs text-slate-500 mb-4 max-w-3xl leading-relaxed">
                   Dán mã bot Zalo vào đây rồi bấm lưu. Sau đó mời bot vào nhóm kho bằng đường dẫn trong ứng dụng tạo bot, trưởng nhóm xác nhận, rồi nhắc tên bot trong nhóm một lần để hệ thống ghi mã nhóm. Lịch gửi: 10h30 và 15h30 đơn có mã vận đơn đủ hàng quá 1 ngày, 11h và 16h đơn quá hạn, 17h tổng kết ngày.
                 </p>
-                {dbSizeMb !== null && <div className={`p-4 mb-4 rounded-xl font-bold text-sm border ${dbSizeMb > 350 ? 'bg-red-50 border-red-200 text-red-700' : 'bg-slate-50 border-slate-200 text-slate-700'}`}>Dung lượng database: {dbSizeMb}MB/500MB{dbSizeMb > 350 ? ' - vượt ngưỡng cảnh báo 350MB, cần xử lý dung lượng.' : ''}</div>}
+                {dbSizeMb !== null && <div className={`p-4 mb-4 rounded-xl font-bold text-sm border ${describeDbUsage(dbSizeMb, supabaseLimits).warning ? 'bg-red-50 border-red-200 text-red-700' : 'bg-slate-50 border-slate-200 text-slate-700'}`}>Dung lượng database: {describeDbUsage(dbSizeMb, supabaseLimits).text}{describeDbUsage(dbSizeMb, supabaseLimits).percent >= 80 ? ' - đã từ 80% giới hạn, cần xử lý dung lượng.' : ''}</div>}
                 {zaloMsg && <div className="p-4 mb-4 rounded-xl font-bold text-sm bg-slate-50 border border-slate-200 text-slate-700">{zaloMsg}</div>}
                 <div className="flex flex-wrap items-center gap-3 mb-3">
                   <span className={`px-3 py-1.5 rounded-lg text-xs font-bold uppercase tracking-wider ${zaloStatus?.tokenConfigured ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-amber-50 text-amber-700 border border-amber-200'}`}>{zaloStatus === null ? 'Đang kiểm tra...' : zaloStatus.tokenConfigured ? 'Đã cài mã bot' : 'Chưa cài mã bot'}</span>
