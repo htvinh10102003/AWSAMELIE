@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { supabase } from '../lib/supabase';
 import { staticData } from '../lib/staticData';
+import { appAlert, appConfirm } from '../components/AppDialog';
 import { 
   Activity, Loader2, CalendarDays, Target, BarChart3, 
   TrendingDown, CheckCircle2, AlertTriangle, FileWarning, 
@@ -361,7 +362,7 @@ export default function KPI_Report() {
   };
 
   const handleExportExcel = () => {
-    if (staffReports.length === 0) return alert('Không có dữ liệu để xuất!');
+    if (staffReports.length === 0) return appAlert('Không có dữ liệu để xuất!');
     
     let csvContent = "";
     csvContent += "--- PHAN 1: TONG HOP DIEM KPI ---\n";

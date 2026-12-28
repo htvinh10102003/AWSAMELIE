@@ -4,6 +4,7 @@ import { getUserRole, isAdminRole } from '../lib/roles';
 import { isOwnerUser } from '../lib/permissions';
 import { complaintDeleteConfirmText, deleteComplaintWithDriveVideos } from '../lib/complaintDelete';
 import ComplaintDriveLinks from '../components/ComplaintDriveLinks';
+import { appAlert, appConfirm } from '../components/AppDialog';
 import {
   RETURN_SELECT,
   complaintProducts,
@@ -313,20 +314,20 @@ export default function TongHopKhieuNai() {
       setComplaints((prev) => prev.map((row) => row.id === item.id ? { ...row, status: newStatus, updated_at: updatedAt } : row));
       setStatusModal({ isOpen: false, item: null });
     } catch (error) {
-      alert('Lỗi cập nhật trạng thái: ' + error.message);
+      appAlert('Lỗi cập nhật trạng thái: ' + error.message);
     } finally {
       setUpdatingStatus('');
     }
   };
 
   const handleDelete = async (item) => {
-    if (deletingId || !window.confirm(complaintDeleteConfirmText(item))) return;
+    if (deletingId || !(await appConfirm(complaintDeleteConfirmText(item)))) return;
     setDeletingId(item.id);
     try {
       await deleteComplaintWithDriveVideos(supabase, item);
       setComplaints((prev) => prev.filter((row) => row.id !== item.id));
     } catch (error) {
-      alert('Chưa xóa được khiếu nại, bản ghi vẫn được giữ để thử lại: ' + error.message);
+      appAlert('Chưa xóa được khiếu nại, bản ghi vẫn được giữ để thử lại: ' + error.message);
     } finally {
       setDeletingId(null);
     }

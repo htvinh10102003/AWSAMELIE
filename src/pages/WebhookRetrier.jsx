@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { Play, Loader2, CheckCircle2, AlertCircle } from 'lucide-react';
+import { appAlert, appConfirm } from '../components/AppDialog';
 import { supabase } from '../lib/supabase'; // Tận dụng cấu hình sẵn có của bạn
 
 export default function WebhookRetrier() {
@@ -47,14 +48,14 @@ export default function WebhookRetrier() {
         idsToProcess = data?.filteredIds || [];
       } catch (error) {
         console.error("Lỗi filter:", error);
-        alert(`Lỗi lọc dữ liệu từ Supabase: ${error.message}`);
+        appAlert(`Lỗi lọc dữ liệu từ Supabase: ${error.message}`);
         setIsProcessing(false);
         return;
       }
     }
 
     if (idsToProcess.length === 0) {
-      alert("Tất cả các đơn bạn nhập đều đã có mã vận đơn, không có ID nào cần cập nhật!");
+      appAlert("Tất cả các đơn bạn nhập đều đã có mã vận đơn, không có ID nào cần cập nhật!");
       setIsProcessing(false);
       return;
     }

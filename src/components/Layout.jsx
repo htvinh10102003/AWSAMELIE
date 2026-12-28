@@ -19,6 +19,7 @@ import ChristmasHat from './ChristmasHat';
 import ChristmasMusic from './ChristmasMusic';
 import { TET_IMG_LANTERN, TET_IMG_SILK, TET_IMG_MAI, TET_IMG_FRAME } from '../themes/tet-2027/tetImages';
 import { TET_DEFAULTS } from '../lib/tetConfig';
+import { appAlert, appConfirm } from './AppDialog';
 import { 
   TrendingUp, Printer, Timer, Settings, PackageSearch, LogOut, Undo2, ScanLine, 
   Boxes, AlertTriangle, X, Wrench, ChevronDown, ChevronRight, UserCog, CalendarDays, 
@@ -626,8 +627,8 @@ export default function Layout() {
     const orderIds = [...new Set(targets.flatMap((r) => r.orderIds || []))];
     const url = buildNhanhPrintUrl(printBusinessId, orderIds, printSize);
     if (!url) {
-      if (!printBusinessId) alert('Chưa cấu hình Business ID Nhanh.vn!');
-      else alert('Không có mã đơn trong file in này.');
+      if (!printBusinessId) appAlert('Chưa cấu hình Business ID Nhanh.vn!');
+      else appAlert('Không có mã đơn trong file in này.');
       return;
     }
     window.open(url, '_blank');

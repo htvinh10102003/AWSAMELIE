@@ -5,6 +5,7 @@ import { setMaintenanceMode, isOwnerUser, MAINTENANCE_KEY, hasValidRecovery, cle
 import Maintenance404 from './Maintenance404';
 import MaintenanceMobile from './MaintenanceMobile';
 import BootSplash from './BootSplash';
+import { appAlert, appConfirm } from './AppDialog';
 
 // Chan toan bo web khi dang bao tri.
 // - maintenance = true + khong phai Owner (ke ca chua dang nhap) => chi thay man hinh xam 404.
@@ -95,7 +96,7 @@ export default function MaintenanceGate({ children }) {
       await setMaintenanceMode(false);
       setMaintenance(false); writeCachedMaintenance(false);
     } catch (e) {
-      alert('Lỗi tắt bảo trì: ' + e.message);
+      appAlert('Lỗi tắt bảo trì: ' + e.message);
     } finally {
       setTurningOff(false);
     }

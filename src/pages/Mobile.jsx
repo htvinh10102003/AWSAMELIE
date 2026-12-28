@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Navigate, useNavigate } from 'react-router-dom';
-import { Printer, AlertTriangle, MapPin, Search, ScanLine, Settings, ClipboardList, RefreshCw, Package, PackageCheck, Pencil, X, LogOut, Lock, FileSpreadsheet, User, Clock, Check, ShieldCheck, ScrollText, Wifi, LayoutGrid, Link2, Bot, Users, ChevronRight, ArrowLeft, UploadCloud } from 'lucide-react';
+import { Printer, AlertTriangle, MapPin, Search, ScanLine, Settings, ClipboardList, RefreshCw, Package, PackageCheck, Pencil, X, LogOut, Lock, FileSpreadsheet, User, Clock, Check, ShieldCheck, ScrollText, Wifi, LayoutGrid, Link2, Bot, Users, ChevronRight, ArrowLeft, UploadCloud, BellRing } from 'lucide-react';
 import { readBarcodesFromImageData, setZXingModuleOverrides } from 'zxing-wasm/reader';
 import zxingReaderWasmUrl from 'zxing-wasm/reader/zxing_reader.wasm?url';
 import { supabase, SUPABASE_URL, SUPABASE_ANON_KEY } from '../lib/supabase';
@@ -25,8 +25,10 @@ import PackingOrders from './PackingOrders';
 import UploadVideoHoan from './UploadVideoHoan';
 import MobileUnpackedReasons from './MobileUnpackedReasons';
 import MobileBotSettings from './MobileBotSettings';
+import MobileNotificationSettings from '../components/MobileNotificationSettings';
 import { useUnpackedReasonReminder } from '../lib/unpackedReasonsData';
 import { isHandoverWarning, isHandoverWarningBlink, isHandoverWarningAny } from '../lib/overdue';
+import { appAlert, appConfirm, appToast } from '../components/AppDialog';
 
 // Giao diện điện thoại riêng, chỉ xem nhanh và thao tác gọn trên điện thoại.
 // - Đơn in: thẻ đơn chỉ ID, sản phẩm, trạng thái (kèm mã vận đơn nhỏ nếu có
@@ -327,7 +329,13 @@ export default function Mobile() {
     const [connLoading, setConnLoading] = useState(false);
     // Cai dat mobile theo 7 nhom Admin desktop (19/12): nhom/muc khong co
     // quyen thi an han (khong hien khoa), dung luat mobile.
-    const [settingsGroup, setSettingsGroup] = useState('overview');
+    const [settingsGroup, setSettingsGroupState] = useState(() => { try { const g=new URLSearchParams(window.location.search).get('group'); return g==='ops'?'operations':(g||'overview'); } catch { return 'overview'; } });
+    const [settingsSub, setSettingsSubState] = useState(() => { try { return new URLSearchParams(window.location.search).get('sub') || ''; } catch { return ''; } });
+    const [visitedSettings, setVisitedSettings] = useState(() => new Set());
+    const writeMobileUrl = (nextTab, group, sub) => { try { const u=new URL(window.location.href); u.searchParams.set('tab',nextTab); if(nextTab==='settings'){u.searchParams.set('group',group||'overview'); if(sub)u.searchParams.set('sub',sub); else u.searchParams.delete('sub');} else {u.searchParams.delete('group');u.searchParams.delete('sub');} window.history.replaceState(null,'',u); } catch {} };
+    const setSettingsGroup = (group, sub='') => { setSettingsGroupState(group); setSettingsSubState(sub); setVisitedSettings((v)=>new Set(v).add(group)); writeMobileUrl('settings',group,sub); };
+    const setSettingsSub = (sub) => { setSettingsSubState(sub); writeMobileUrl('settings',settingsGroup,sub); };
+    const selectMobileTab = (id) => { setTab(id); writeMobileUrl(id,settingsGroup,settingsSub); };
     const [dbSizeMb, setDbSizeMb] = useState(null);
 
     const user = session?.user || null;
@@ -353,13 +361,15 @@ export default function Mobile() {
     const canViewBot = isOwner || hasPermission(user, 'admin.zalo_bot') || BOT_PERMS.some((x) => hasPermission(user, x));
     const settingsGroups = [
         { id: 'overview', label: 'Tổng quan', desc: 'Trạng thái hệ thống', icon: LayoutGrid, show: true },
-        { id: 'connect', label: 'Kết nối & Dữ liệu', desc: 'Sheet, cấu hình, đồng bộ', icon: Link2, show: hasPermission(user, 'sheets.scan') },
-        { id: 'ops', label: 'Vận hành đơn', desc: 'Đơn, in, kho', icon: PackageCheck, show: hasPermission(user, 'sync.trigger') || hasPermission(user, 'returns.sync') },
+        { id: 'connect', label: 'Kết nối & Dữ liệu', desc: 'Quét Google Sheet', icon: Link2, show: hasPermission(user, 'sheets.scan') },
+        { id: 'operations', label: 'Vận hành đơn', desc: 'Đơn, in, kho', icon: PackageCheck, show: hasPermission(user, 'sync.trigger') || hasPermission(user, 'returns.sync') },
         { id: 'bots', label: 'Bot & Tự động hoá', desc: 'Zalo, AI', icon: Bot, show: canViewBot },
+        { id: 'notifications', label: 'Thông báo & Giao diện', desc: 'Banner, popup, Tết, Giáng sinh', icon: BellRing, show: hasPermission(user, 'admin.notifications') || hasPermission(user, 'admin.themes') },
         { id: 'users', label: 'Người dùng & Phân quyền', desc: 'Tài khoản, quyền của tôi', icon: Users, show: true },
         { id: 'monitor', label: 'Giám sát & Bảo trì', desc: 'Kết nối, nhật ký, bảo trì', icon: ShieldCheck, show: true },
     ].filter((g) => g.show);
     const activeSettingsGroup = settingsGroups.some((g) => g.id === settingsGroup) ? settingsGroup : 'overview';
+    useEffect(() => { if (user && settingsGroup !== activeSettingsGroup) { appToast('Tài khoản không có quyền vào nhóm cài đặt đó.', { type: 'error' }); setSettingsGroupState('overview'); setSettingsSubState(''); writeMobileUrl('settings','overview',''); } }, [user, settingsGroup, activeSettingsGroup]);
 
     useEffect(() => {
         supabase.auth.getSession().then(({ data: { session: s } }) => { setSession(s); setAuthLoading(false); });
@@ -897,7 +907,7 @@ export default function Mobile() {
     const handleToggleMaintenance = async () => {
         if (!canToggleMaintenance) return;
         const turningOn = !maintenanceOn;
-        if (turningOn && !window.confirm('Bật chế độ bảo trì? Khi bật, tất cả mọi người trừ Owner sẽ chỉ thấy màn hình 404, kể cả trang đăng nhập. Owner vẫn vào được để tắt lại.')) return;
+        if (turningOn && !(await appConfirm('Bật chế độ bảo trì? Khi bật, tất cả mọi người trừ Owner sẽ chỉ thấy màn hình 404, kể cả trang đăng nhập. Owner vẫn vào được để tắt lại.'))) return;
         setMaintenanceLoading(true);
         setMaintenanceMsg('');
         try {
@@ -1500,8 +1510,8 @@ export default function Mobile() {
                     </div>
                 )}
 
-                {activeTab === 'settings' && (
-                    <div className="space-y-3">
+                {(activeTab === 'settings' || visitedSettings.size > 0) && (
+                    <div className={activeTab === 'settings' ? 'space-y-3' : 'hidden'}>
                         {/* Man chinh Cai dat la Tong quan + danh sach nhom ben duoi;
                             vao nhom con thi co mui ten quay lai man chinh nay. */}
                         {activeSettingsGroup !== 'overview' && (
@@ -1537,9 +1547,14 @@ export default function Mobile() {
                             </>
                         )}
 
-                        {activeSettingsGroup === 'bots' && canViewBot && (
-                            <Section icon={Bot} title="Bot & Tự động hoá" desc="Đầy đủ 6 mục như máy tính: kết nối, AI, thành viên, nguồn dữ liệu, lịch báo cáo/lệnh, Telegram">
-                                <MobileBotSettings user={user} />
+                        {canViewBot && (activeSettingsGroup === 'bots' || visitedSettings.has('bots')) && (
+                            <Section hidden={activeSettingsGroup !== 'bots'} icon={Bot} title="Bot & Tự động hoá" desc="Đầy đủ 6 mục như máy tính: kết nối, AI, thành viên, nguồn dữ liệu, lịch báo cáo/lệnh, Telegram">
+                                <MobileBotSettings user={user} sub={settingsSub} onSubChange={setSettingsSub} active={activeSettingsGroup === 'bots'} />
+                            </Section>
+                        )}
+                        {(hasPermission(user, 'admin.notifications') || hasPermission(user, 'admin.themes')) && (activeSettingsGroup === 'notifications' || visitedSettings.has('notifications')) && (
+                            <Section hidden={activeSettingsGroup !== 'notifications'} icon={BellRing} title="Thông báo & Giao diện" desc="Sửa banner, popup và giao diện lễ ngay trên điện thoại">
+                                <MobileNotificationSettings canNotifications={hasPermission(user, 'admin.notifications')} canThemes={hasPermission(user, 'admin.themes')} sub={settingsSub} onSubChange={setSettingsSub} />
                             </Section>
                         )}
                         <Section hidden={activeSettingsGroup !== 'users'} icon={User} title="Tài khoản" desc="Hồ sơ, mật khẩu và đăng xuất của bạn">
@@ -1596,7 +1611,7 @@ export default function Mobile() {
                         )}
 
                         {(hasPermission(user, 'sync.trigger') || hasPermission(user, 'returns.sync')) && (
-                        <Section hidden={activeSettingsGroup !== 'ops'} icon={RefreshCw} title="Đồng bộ nhanh" desc="Kéo đơn và đơn hoàn mới nhất từ Nhanh">
+                        <Section hidden={activeSettingsGroup !== 'operations'} icon={RefreshCw} title="Đồng bộ nhanh" desc="Kéo đơn và đơn hoàn mới nhất từ Nhanh">
                             {hasPermission(user, 'sync.trigger') && (
                                 <button onClick={handleSyncOrdersMobile} disabled={syncOrdersLoading} className="w-full py-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-sm font-bold disabled:opacity-50">{syncOrdersLoading ? 'Đang kéo đơn...' : 'Kéo đơn Nhanh (3 ngày)'}</button>
                             )}
@@ -1673,7 +1688,7 @@ export default function Mobile() {
                         return (
                             <button
                                 key={id}
-                                onClick={() => setTab(id)}
+                                onClick={() => selectMobileTab(id)}
                                 aria-current={active ? 'page' : undefined}
                                 aria-label={label}
                                 title={label}

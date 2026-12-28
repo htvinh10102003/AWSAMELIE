@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { ChevronDown, ChevronRight } from 'lucide-react';
 import { supabase } from '../lib/supabase';
+import { appAlert, appConfirm } from './AppDialog';
 
 // Cai dat bao cao bot Zalo: moi bao cao co gio/ngay/nhom/chi so/form rieng.
 // Chi so co truong source (nguon du lieu) de sau them Supabase khac khong
@@ -96,7 +97,7 @@ export default function ReportSettings({ readOnly = false, mobile = false, isOwn
                 </span>
               </button>
               <button disabled={busy || readOnly} onClick={() => patch(i, { enabled: !r.enabled })} className={`px-4 py-2 text-sm font-bold rounded-xl border ${r.enabled ? 'bg-emerald-600 text-white border-emerald-600' : 'bg-white text-slate-500 border-slate-300'}`}>{r.enabled ? 'Đang bật' : 'Đang tắt'}</button>
-              {!readOnly && <button disabled={busy} onClick={() => { if (window.confirm(`Xóa báo cáo "${r.name}"? Lịch gửi của báo cáo này dừng ngay sau khi lưu.`)) setReports(rs => rs.filter((_, j) => j !== i)); }} className="px-3 py-2 bg-white border border-red-200 text-red-600 text-sm font-bold rounded-xl">Xóa</button>}
+              {!readOnly && <button disabled={busy} onClick={async () => { if (await appConfirm(`Xóa báo cáo "${r.name}"? Lịch gửi của báo cáo này dừng ngay sau khi lưu.`)) setReports(rs => rs.filter((_, j) => j !== i)); }} className="px-3 py-2 bg-white border border-red-200 text-red-600 text-sm font-bold rounded-xl">Xóa</button>}
             </div>
             {openIds.has(r.id) && (<>
             <div className="mt-3 max-w-xl">

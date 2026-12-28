@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { supabase } from '../lib/supabase';
 import { staticData } from '../lib/staticData';
+import { appAlert, appConfirm } from '../components/AppDialog';
 import { 
   Target, Plus, Trash2, Save, Loader2, CheckCircle2, 
   Edit, ChevronLeft, Calculator, AlertTriangle, FileWarning,
@@ -88,10 +89,10 @@ export default function KPI_Management() {
   };
 
   const handleSaveCriteria = async () => {
-    if (!editingCriteria.name) return alert('Tên chỉ tiêu không được để trống!');
+    if (!editingCriteria.name) return appAlert('Tên chỉ tiêu không được để trống!');
     
     if (editingCriteria.calc_type === 'ratio' && (!editingCriteria.scoring_rules || editingCriteria.scoring_rules.length === 0)) {
-      return alert('Chỉ tiêu tính theo Tỉ lệ (%) bắt buộc phải cấu hình Luật trừ điểm!');
+      return appAlert('Chỉ tiêu tính theo Tỉ lệ (%) bắt buộc phải cấu hình Luật trừ điểm!');
     }
 
     setLoading(true);
@@ -102,12 +103,12 @@ export default function KPI_Management() {
       showMsg(' Đã lưu cấu hình Chỉ tiêu!');
       setEditingCriteria(null);
       fetchData();
-    } catch (err) { alert(err.message); }
+    } catch (err) { appAlert(err.message); }
     setLoading(false);
   };
 
   const handleDeleteCriteria = async (id) => {
-    if(!confirm(' Xóa chỉ tiêu này?')) return;
+    if(!(await appConfirm(' Xóa chỉ tiêu này?'))) return;
     await staticData.from('kpi_criteria').delete().eq('id', id);
     fetchData();
   };
@@ -237,12 +238,12 @@ export default function KPI_Management() {
       showMsg(errorForm.id ? ' Cập nhật Lỗi thành công!' : ' Thêm Lỗi mới thành công!');
       handleCancelEditError();
       fetchData();
-    } catch (err) { alert("Lỗi khi lưu: " + err.message); }
+    } catch (err) { appAlert("Lỗi khi lưu: " + err.message); }
     setLoading(false);
   };
 
   const handleDeleteError = async (id) => {
-    if(!confirm(' Bạn có chắc muốn xóa lỗi này?')) return;
+    if(!(await appConfirm(' Bạn có chắc muốn xóa lỗi này?'))) return;
     await staticData.from('kpi_errors').delete().eq('id', id);
     fetchData();
   };
@@ -261,7 +262,7 @@ export default function KPI_Management() {
   const handleSaveVariable = async (e) => {
     e.preventDefault();
     if (!varForm.code.trim() || !varForm.name.trim()) return;
-    if (varForm.source === 'sum_monthly' && !varForm.target_code) return alert('Vui lòng chọn Biến gốc để tính tổng!');
+    if (varForm.source === 'sum_monthly' && !varForm.target_code) return appAlert('Vui lòng chọn Biến gốc để tính tổng!');
 
     setLoading(true);
     const cleanCode = varForm.code.toUpperCase().replace(/\s+/g, '_');
@@ -280,12 +281,12 @@ export default function KPI_Management() {
       }
       handleCancelEditVariable();
       fetchData();
-    } catch(err) { alert("Lỗi: Mã biến này có thể đã tồn tại!"); }
+    } catch(err) { appAlert("Lỗi: Mã biến này có thể đã tồn tại!"); }
     setLoading(false);
   };
 
   const handleDeleteVariable = async (id) => {
-    if(!confirm(' Xóa biến này sẽ xóa luôn dữ liệu nhập liệu cũ. Chắc chắn xóa?')) return;
+    if(!(await appConfirm(' Xóa biến này sẽ xóa luôn dữ liệu nhập liệu cũ. Chắc chắn xóa?'))) return;
     await staticData.from('kpi_global_variables').delete().eq('id', id);
     fetchData();
   };
@@ -303,7 +304,7 @@ export default function KPI_Management() {
     showMsg(' Thêm nhân sự thành công!');
   };
   const handleDeleteStaff = async (id) => {
-    if(!confirm(' Xóa nhân sự này?')) return;
+    if(!(await appConfirm(' Xóa nhân sự này?'))) return;
     await staticData.from('warehouse_staff').delete().eq('id', id);
     fetchData();
   };

@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react';
 import { supabase } from '../lib/supabase';
+import { appAlert, appConfirm } from './AppDialog';
 
 // Lich lenh dat truoc: chon ngay gio + lenh co san, he thong tu chay dung
 // 1 lan roi bot Zalo bao ket qua len nhom. Ban ghi xong tu don dinh ky
@@ -47,8 +48,8 @@ export default function ScheduledCommands({ readOnly = false, mobile = false } =
     const iso = new Date(runAt).toISOString();
     run(() => call({ action: 'scheduled_commands_create', command, runAt: iso }), 'Đã đặt lịch.');
   };
-  const cancel = (it) => {
-    if (!window.confirm(`Hủy lịch "${commands[it.command] || it.command}" lúc ${fmt(it.run_at)}?`)) return;
+  const cancel = async (it) => {
+    if (!(await appConfirm(`Hủy lịch "${commands[it.command] || it.command}" lúc ${fmt(it.run_at)}?`))) return;
     run(() => call({ action: 'scheduled_commands_cancel', id: it.id }), 'Đã hủy lịch.');
   };
 

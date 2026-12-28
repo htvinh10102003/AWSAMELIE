@@ -26,6 +26,8 @@ import UserAvatar from '../components/UserAvatar';
 import AvatarUploader from '../components/AvatarUploader';
 import { uploadAvatarBlob } from '../lib/avatar';
 import QRCode from 'qrcode';
+import { appAlert, appConfirm, appDanger, appToast } from '../components/AppDialog';
+import { ADMIN_GROUPS, normalizeAdminLocation } from '../lib/adminTaxonomy';
 
 // --- UTILS ---
 const formatBytes = (bytes, decimals = 2) => {
@@ -86,10 +88,10 @@ const PERM_SECTIONS = [
 
 export default function Admin() {
   const [isAuthLoading, setIsAuthLoading] = useState(true);
-  const [activeTab, setActiveTabState] = useState(() => { const t=new URLSearchParams(window.location.search).get('tab'); return ['overview','configs','notifications','users_management','action_logs','webhook','bots','profile'].includes(t)?t:'overview'; });
-  const [botSub, setBotSubState] = useState(() => new URLSearchParams(window.location.search).get('sub') || 'connect');
-  const setActiveTab=(t,sub)=>{ setActiveTabState(t); if(sub) setBotSubState(sub); const u=new URL(window.location); u.searchParams.set('tab',t); if(t==='bots') u.searchParams.set('sub',sub||botSub); else u.searchParams.delete('sub'); window.history.replaceState(null,'',u); };
-  const setBotSub=(sub)=>{ setBotSubState(sub); const u=new URL(window.location); u.searchParams.set('tab','bots'); u.searchParams.set('sub',sub); window.history.replaceState(null,'',u); document.getElementById('bot-'+sub)?.scrollIntoView({behavior:'smooth',block:'start'}); }; 
+  const [adminLocation, setAdminLocation] = useState(() => { const q=new URLSearchParams(window.location.search); return normalizeAdminLocation(q.get('tab'), q.get('sub')); });
+  const activeTab = adminLocation.tab;
+  const activeSub = adminLocation.sub;
+  const setActiveTab=(t,sub)=>{ const next=normalizeAdminLocation(t, sub); setAdminLocation(next); const u=new URL(window.location); u.searchParams.set('tab',next.tab); if(next.sub) u.searchParams.set('sub',next.sub); else u.searchParams.delete('sub'); window.history.replaceState(null,'',u); };
   const [currentUserMeta, setCurrentUserMeta] = useState({});
   // app_metadata cua user hien tai (role + quyen le) — moi quyet dinh
   // quyen trong trang nay doc tu day (xem src/lib/permissions.js), khong
@@ -99,7 +101,6 @@ export default function Admin() {
   const [currentUserEmail, setCurrentUserEmail] = useState('');
   
   // --- CUSTOM DIALOG STATE ---
-  const [dialogConfig, setDialogConfig] = useState(null);
 
   // --- PROFILE ---
   const [profileName, setProfileName] = useState('');
@@ -420,24 +421,16 @@ export default function Admin() {
   }, []);
 
   useEffect(() => {
-    if (activeTab === 'users_management') fetchSystemUsers();
-    if (activeTab === 'action_logs') { if (users.length === 0) fetchSystemUsers(); fetchActionLogs(1); }
-    if (activeTab === 'webhook') fetchWebhookStatus();
-    if (activeTab !== 'configs') setConfirmCleanStep(false);
-  }, [activeTab]);
+    if (activeTab === 'users' && activeSub !== 'profile') fetchSystemUsers();
+    if (activeTab === 'monitor' && activeSub === 'logs') { if (users.length === 0) fetchSystemUsers(); fetchActionLogs(1); }
+    if (activeTab === 'monitor' && activeSub === 'webhook') fetchWebhookStatus();
+    if (!(activeTab === 'monitor' && activeSub === 'database')) setConfirmCleanStep(false);
+  }, [activeTab, activeSub]);
 
   // --- UTILITY: CUSTOM MODAL ---
-  const showCustomDialog = (type, title, message) => {
-    return new Promise((resolve) => {
-      setDialogConfig({
-        type, 
-        title, 
-        message,
-        onConfirm: () => { setDialogConfig(null); resolve(true); },
-        onCancel: () => { setDialogConfig(null); resolve(false); }
-      });
-    });
-  };
+  const showCustomDialog = (type, title, message) => type === 'confirm'
+    ? (/xóa|vô hiệu hóa|bảo trì/i.test(`${title} ${message}`) ? appDanger(message, { title, confirmLabel: 'Xác nhận' }) : appConfirm(message, { title, confirmLabel: 'Xác nhận' }))
+    : appAlert(message, { title });
 
   const loadCurrentUserData = async () => {
     setIsAuthLoading(true);
@@ -827,7 +820,7 @@ export default function Admin() {
     if (!src || !dst) { setCopyMsg('Lỗi: chưa chọn đủ tài khoản nguồn và đích.'); return; }
     if (src.id === dst.id) { setCopyMsg('Lỗi: không sao chép quyền cho chính tài khoản đó.'); return; }
     if (isOwnerUser(src) || isOwnerUser(dst)) { setCopyMsg('Lỗi: không sao chép quyền từ hoặc sang tài khoản Owner.'); return; }
-    if (!window.confirm(`Sao chép quyền từ ${src.email} sang ${dst.email}? Quyền lẻ và quyền bị tắt của ${dst.email} sẽ bị ghi đè toàn bộ, vai trò ${roleLabel(getUserRole(dst))} giữ nguyên. Tài khoản đích sẽ phải đăng nhập lại.`)) return;
+    if (!(await appConfirm(`Sao chép quyền từ ${src.email} sang ${dst.email}? Quyền lẻ và quyền bị tắt của ${dst.email} sẽ bị ghi đè toàn bộ, vai trò ${roleLabel(getUserRole(dst))} giữ nguyên. Tài khoản đích sẽ phải đăng nhập lại.`))) return;
     setCopySaving(true); setCopyMsg('');
     try {
       await callUserManagementApi({ action: 'copy_permissions', sourceUserId: src.id, targetUserId: dst.id });
@@ -1276,7 +1269,7 @@ export default function Admin() {
   };
   const handleSetBlock = async (zaloId, blocked, name) => {
     const label = name ? `${name} (${zaloId})` : String(zaloId);
-    if (!window.confirm(blocked ? `Block ${label}? Bot sẽ không trả lời người này nữa.` : `Bỏ block ${label}? Bot sẽ trả lời người này trở lại.`)) return;
+    if (!(await appConfirm(blocked ? `Block ${label}? Bot sẽ không trả lời người này nữa.` : `Bỏ block ${label}? Bot sẽ trả lời người này trở lại.`))) return;
     setZaloBusy(true);
     try {
       const data = await botInvoke({ action: 'set_block', zaloId: String(zaloId), blocked });
@@ -1679,6 +1672,37 @@ export default function Admin() {
   useEffect(() => { if (isOwner) { loadTotpStatus(); loadZaloStatus(); supabase.rpc('db_size_bytes').then(({ data }) => { if (data) setDbSizeMb(Math.round(Number(data) / 1048576)); }); } }, [isOwner]);
   useEffect(() => { if (isOwner) { loadSecretStatus(); loadDriveStatus(); } }, [isOwner]);
 
+  const canViewBotSub = (sub) => isOwner || hasPermission(permUser, 'admin.zalo_bot') || hasPermission(permUser, {
+    connect: 'bot.connect', ai: 'bot.ai_config', members: 'bot.permissions', data: 'bot.data_sources', reports: 'bot.reports', telegram: 'bot.telegram',
+  }[sub] || 'admin.zalo_bot') || (sub === 'connect' && hasPermission(permUser, 'bot.reset_owner')) || (sub === 'ai' && hasPermission(permUser, 'bot.ai_keys'));
+  const canViewAdminSub = (tab, sub) => {
+    if (tab === 'overview') return true;
+    if (tab === 'connect') return sub === 'nhanh' ? (canEditSensitiveConfig || hasPermission(permUser, 'owner.view_rotate_secrets'))
+      : sub === 'drive' ? isOwner : (canEditSensitiveConfig || hasPermission(permUser, 'sheets.scan'));
+    if (tab === 'operations') return sub === 'sync' ? ['sync.trigger','inventory.sync','returns.sync'].some((x) => hasPermission(permUser, x))
+      : sub === 'print' ? canEditSensitiveConfig
+      : sub === 'restock' ? (canEditConfig || hasPermission(permUser, 'settings.restock_report'))
+      : sub === 'netpost' ? (canEditConfig || hasPermission(permUser, 'settings.netpost'))
+      : canEditConfig;
+    if (tab === 'bots') return canViewBotSub(sub);
+    if (tab === 'notifications') return sub === 'themes' ? hasPermission(permUser, 'admin.themes') : hasPermission(permUser, 'admin.notifications');
+    if (tab === 'users') return sub === 'profile' ? true : sub === 'accounts' ? (canCreateUsers || canManageAccounts) : isOwner;
+    if (tab === 'monitor') return sub === 'webhook' ? (hasPermission(permUser, 'admin.webhook_view') || hasPermission(permUser, 'admin.action_logs'))
+      : sub === 'logs' ? hasPermission(permUser, 'admin.action_logs')
+      : sub === 'database' ? (hasPermission(permUser, 'admin.db_view') || hasPermission(permUser, 'admin.db_cleanup'))
+      : (canToggleMaintenance || isOwner || hasPermission(permUser, 'admin.maintenance_recovery'));
+    return false;
+  };
+  const visibleAdminGroups = ADMIN_GROUPS.filter((g) => g.id === 'overview' || g.subs.some(([sub]) => canViewAdminSub(g.id, sub)));
+  useEffect(() => {
+    if (!currentUserEmail || activeTab === 'overview' || canViewAdminSub(activeTab, activeSub)) return;
+    const group = ADMIN_GROUPS.find((g) => g.id === activeTab);
+    const first = group?.subs.find(([sub]) => canViewAdminSub(activeTab, sub));
+    if (first) setActiveTab(activeTab, first[0]);
+    else { setActiveTab('overview'); appToast('Mục này không thuộc quyền của tài khoản, đã chuyển về Tổng quan.', 'error'); }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentUserEmail, currentUserAppMeta, activeTab, activeSub]);
+
   if (isAuthLoading) {
     return (
       <div className="flex flex-col items-center justify-center min-h-[50vh] space-y-4">
@@ -1721,20 +1745,21 @@ export default function Admin() {
           </div>
         </div>
 
-        {/* 7 nhom Admin */}
-        <nav className="grid grid-cols-2 md:grid-cols-4 xl:grid-cols-7 gap-2 w-full">
-          {[['overview','Tổng quan','Trạng thái hệ thống'],['configs','Kết nối & Dữ liệu','Cấu hình, đồng bộ'],['configs','Vận hành đơn','Đơn, in, kho'],['bots','Bot & Tự động hoá','Zalo, AI, báo cáo'],['notifications','Thông báo & Giao diện','Banner, giao diện'],['users_management','Người dùng & Phân quyền','Tài khoản, quyền'],['webhook','Giám sát & Bảo trì','Webhook, nhật ký']].map(([tab,label,desc],i)=>(
-            <button key={i} onClick={()=>{setActiveTab(tab); setUserMessage(''); if(tab==='bots') loadZaloStatus();}} className={`text-left px-3 py-2.5 rounded-xl border transition-all ${(activeTab===tab && !(label==='Vận hành đơn'&&activeTab==='configs'&&i===1))?'bg-slate-900 text-white border-slate-900 shadow':'bg-white text-slate-700 border-slate-200 hover:border-slate-400'}`}>
-              <span className="block text-[13px] font-bold leading-tight">{label}</span><span className="block text-[11px] opacity-70 mt-0.5">{desc}</span>
+        <nav className="grid grid-cols-2 md:grid-cols-4 xl:grid-cols-7 gap-2 w-full" aria-label="Nhóm quản trị">
+          {visibleAdminGroups.map((group)=>(
+            <button key={group.id} onClick={()=>{ const first=group.subs.find(([sub])=>canViewAdminSub(group.id,sub)); setActiveTab(group.id, first?.[0]); setUserMessage(''); if(group.id==='bots') loadZaloStatus(); }} className={`text-left px-3 py-2.5 rounded-xl border transition-all ${activeTab===group.id?'bg-slate-900 text-white border-slate-900 shadow':'bg-white text-slate-700 border-slate-200 hover:border-slate-400'}`}>
+              <span className="block text-[13px] font-bold leading-tight">{group.label}</span><span className="block text-[11px] opacity-70 mt-0.5">{group.desc}</span>
             </button>))}
         </nav>
-        <div className="flex flex-wrap gap-1.5 w-full">
-          {[['profile','Cá nhân'],['action_logs','Nhật ký thao tác'],['webhook','Webhook'],['notifications','Thông báo']].map(([tab,label])=>(
-            <button key={tab} onClick={()=>{setActiveTab(tab); setUserMessage('');}} className={`px-3 py-1.5 rounded-lg text-xs font-bold ${activeTab===tab?'bg-slate-200 text-slate-900':'text-slate-500 hover:bg-slate-100'}`}>{label}</button>))}
-        </div>
+        {activeTab !== 'overview' && (
+          <div className="flex gap-1.5 w-full overflow-x-auto pb-1" aria-label="Mục con">
+            {ADMIN_GROUPS.find((g)=>g.id===activeTab)?.subs.filter(([sub])=>canViewAdminSub(activeTab,sub)).map(([sub,label])=>(
+              <button key={sub} onClick={()=>{setActiveTab(activeTab,sub); setUserMessage(''); if(activeTab==='bots') loadZaloStatus();}} className={`px-3.5 py-2 rounded-xl text-[13px] font-bold whitespace-nowrap border ${activeSub===sub?'bg-emerald-600 text-white border-emerald-600':'bg-white text-slate-600 border-slate-200 hover:border-slate-400'}`}>{label}</button>))}
+          </div>
+        )}
       </div>
 
-      {userMessage && !['profile', 'themes', 'notifications'].includes(activeTab) && (
+      {userMessage && activeTab !== 'notifications' && !(activeTab === 'users' && activeSub === 'profile') && (
         <div className={`p-4 rounded-2xl border text-sm font-bold flex items-center gap-3 shadow-sm animate-in slide-in-from-top-2 ${userMessage.includes('Lỗi') || userMessage.includes('Không thể') ? 'bg-red-50 border-red-200 text-red-700' : 'bg-emerald-50 border-emerald-200 text-emerald-700'}`}>
           {userMessage.includes('Lỗi') || userMessage.includes('Không thể') ? <AlertCircle size={20} className="flex-shrink-0"/> : <CheckCircle2 size={20} className="flex-shrink-0"/>} {userMessage}
         </div>
@@ -1744,19 +1769,29 @@ export default function Admin() {
       {/* TAB: THÔNG BÁO GLOBAL (OWNER ONLY) */}
       {/* ============================================================== */}
       {activeTab === 'overview' && (
-        <div className="grid sm:grid-cols-2 xl:grid-cols-3 gap-4">
-          {[['Kết nối & Dữ liệu','Cấu hình chung, đồng bộ Nhanh, database','configs'],['Bot & Tự động hoá','Bot Zalo, trợ lý AI, lịch báo cáo','bots'],['Người dùng & Phân quyền','Tài khoản, vai trò, quyền lẻ','users_management'],['Giám sát & Bảo trì','Webhook, nhật ký thao tác, bảo trì','webhook'],['Thông báo & Giao diện','Banner thông báo, giao diện lễ','notifications'],['Cá nhân','Hồ sơ và mật khẩu của bạn','profile']].map(([t,d,tab])=>(
-            <button key={tab} onClick={()=>{setActiveTab(tab); if(tab==='bots') loadZaloStatus();}} className="text-left bg-white p-5 rounded-2xl border border-slate-200 shadow-sm hover:border-slate-400 transition-all">
-              <span className="block font-bold text-slate-900">{t}</span><span className="block text-sm text-slate-500 mt-1">{d}</span>
-              {tab==='bots' && dbSizeMb!==null && <span className="block text-xs font-bold mt-2 text-slate-600">Database: {dbSizeMb}MB/500MB</span>}
-            </button>))}
+        <div className="space-y-4">
+          <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm">
+            <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-sm">
+              <span><span className="text-slate-500">Tài khoản: </span><span className="font-bold text-slate-900 break-all">{currentUserEmail}</span></span>
+              <span><span className="text-slate-500">Vai trò: </span><span className="font-bold text-slate-900">{roleLabel(currentUserAppMeta.role)}{isOwner ? ' (Owner)' : ''}</span></span>
+              {hasPermission(permUser, 'admin.db_view') && dbSizeMb!==null && <span><span className="text-slate-500">Database: </span><span className="font-bold text-slate-900">{dbSizeMb}MB/500MB</span></span>}
+            </div>
+          </div>
+          <div className="grid sm:grid-cols-2 xl:grid-cols-3 gap-4">
+            {visibleAdminGroups.filter((g)=>g.id!=='overview').map((group)=>{
+              const first=group.subs.find(([sub])=>canViewAdminSub(group.id,sub));
+              return <button key={group.id} onClick={()=>{setActiveTab(group.id,first?.[0]); if(group.id==='bots') loadZaloStatus();}} className="text-left bg-white p-5 rounded-2xl border border-slate-200 shadow-sm hover:border-slate-400 transition-all">
+                <span className="block font-bold text-slate-900">{group.label}</span><span className="block text-sm text-slate-500 mt-1">{group.desc}</span>
+              </button>;
+            })}
+          </div>
         </div>
       )}
-      {activeTab === 'notifications' && hasPermission(permUser, 'admin.notifications') && (
+      {activeTab === 'notifications' && ['banner','popup'].includes(activeSub) && hasPermission(permUser, 'admin.notifications') && (
         <div className="space-y-8 animate-in fade-in slide-in-from-bottom-4 duration-500">
           
           {/* BANNER THÔNG BÁO (Dải chạy chữ ngang) */}
-          <div className="bg-white p-6 sm:p-8 rounded-2xl shadow-sm border border-slate-200/80">
+          <div className={`bg-white p-6 sm:p-8 rounded-2xl shadow-sm border border-slate-200/80 ${activeSub !== 'banner' ? 'hidden' : ''}`}>
             <h2 className="text-xl font-bold mb-2 text-slate-900 flex items-center gap-2">
               <MonitorPlay size={22} className="text-orange-500"/> Dải thông báo chạy ngang (Marquee)
             </h2>
@@ -1827,7 +1862,7 @@ export default function Admin() {
           </div>
 
           {/* THÔNG BÁO POPUP CŨ (Nằm giữa màn hình) */}
-          <div className="bg-white p-6 sm:p-8 rounded-2xl shadow-sm border border-slate-200/80">
+          <div className={`bg-white p-6 sm:p-8 rounded-2xl shadow-sm border border-slate-200/80 ${activeSub !== 'popup' ? 'hidden' : ''}`}>
             <h2 className="text-xl font-bold mb-2 text-slate-900 flex items-center gap-2">
               <Megaphone size={22} className="text-blue-600"/> Phát thông báo dạng Popup
             </h2>
@@ -1907,9 +1942,10 @@ export default function Admin() {
       {/* ============================================================== */}
       {/* TAB: CẤU HÌNH HỆ THỐNG */}
       {/* ============================================================== */}
-      {activeTab === 'configs' && (
+      {['connect','operations','notifications','monitor'].includes(activeTab) && (
         <div className="christmas-admin-sections space-y-8 animate-in fade-in slide-in-from-bottom-4 duration-500">
           
+          {(activeTab === 'connect' && activeSub === 'nhanh') && (<>
           {/* SECTION 1: KẾT NỐI API */}
           <div className="bg-white p-6 sm:p-8 rounded-2xl shadow-sm border border-slate-200/80">
             <h2 className="text-xl font-bold text-slate-900 flex items-center gap-2 pb-4 mb-6 border-b border-slate-200"><Settings size={20} className="text-blue-600"/> Cài đặt kết nối Nhanh.vn</h2>
@@ -2034,6 +2070,8 @@ export default function Admin() {
           </div>
 
 
+          </>)}
+          {(activeTab === 'connect' && activeSub === 'drive') && (<>
           {/* SECTION: GOOGLE DRIVE VIDEO KHIẾU NẠI (chỉ Owner) */}
           {isOwner && (
             <div className="bg-white p-6 sm:p-8 rounded-2xl shadow-sm border border-slate-200/80">
@@ -2059,9 +2097,13 @@ export default function Admin() {
             </div>
           )}
 
+          </>)}
+          {(activeTab === 'operations' && activeSub === 'reasons') && (<>
           {/* SECTION: DANH MỤC LÝ DO ĐƠN CHƯA ĐÓNG GÓI */}
           <UnpackedReasonCatalogSettings canEdit={canEditConfig} userEmail={currentUserEmail} />
 
+          </>)}
+          {(activeTab === 'connect' && activeSub === 'sheets') && (<>
           {/* SECTION 2: GOOGLE SHEETS */}
           <div className="bg-white p-6 sm:p-8 rounded-2xl shadow-sm border border-slate-200/80">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6 border-b border-slate-200 pb-4">
@@ -2246,6 +2288,8 @@ export default function Admin() {
             )}
           </div>
 
+          </>)}
+          {(activeTab === 'operations' && activeSub === 'sync') && (<>
           {/* SECTION 3: ĐỒNG BỘ CỤC BỘ (MANUAL SYNC) */}
           <div className="bg-white p-6 sm:p-8 rounded-2xl shadow-sm border border-slate-200/80">
             <h2 className="text-xl font-bold text-slate-900 flex items-center gap-2 mb-2">
@@ -2323,6 +2367,8 @@ export default function Admin() {
             </div>
           </div>
 
+          </>)}
+          {(activeTab === 'operations' && activeSub === 'print-filter') && (<>
           {/* SECTION 4: FILTER & PRIORITY */}
           <div className="bg-white p-6 sm:p-8 rounded-2xl shadow-sm border border-slate-200/80">
             <h2 className="text-xl font-bold text-slate-900 flex items-center gap-2 pb-4 mb-6 border-b border-slate-200"><Settings size={20} className="text-slate-600"/> Cấu hình Lọc & Ưu tiên Đơn In</h2>
@@ -2382,6 +2428,8 @@ export default function Admin() {
             </form>
           </div>
 
+          </>)}
+          {(activeTab === 'operations' && activeSub === 'print') && (<>
           {/* SECTION: CÀI ĐẶT IN (mẫu bill + thông tin người gửi) */}
           <div className="bg-white p-6 sm:p-8 rounded-2xl shadow-sm border border-slate-200/80">
             <h2 className="text-xl font-bold text-slate-900 flex items-center gap-2 pb-4 mb-6 border-b border-slate-200"><Printer size={20} className="text-blue-600" /> Cài đặt in</h2>
@@ -2392,6 +2440,8 @@ export default function Admin() {
             )}
           </div>
 
+          </>)}
+          {(activeTab === 'notifications' && activeSub === 'themes') && (<>
           {/* SECTION: GIAO DIỆN TẾT NGUYÊN ĐÁN (quyền admin.themes) */}
           {hasPermission(permUser, 'admin.themes') && (
           <div className="bg-white p-6 sm:p-8 rounded-2xl shadow-sm border-2 border-[#E7BD68]/60 mt-8">
@@ -2438,6 +2488,8 @@ export default function Admin() {
           </div>
           )}
 
+          </>)}
+          {(activeTab === 'notifications' && activeSub === 'themes') && (<>
           {/* SECTION: GIAO DIỆN GIÁNG SINH (quyền admin.themes) */}
           {hasPermission(permUser, 'admin.themes') && (
           <div className="bg-white p-6 sm:p-8 rounded-2xl shadow-sm border-2 border-[#14532d]/50 mt-8">
@@ -2468,6 +2520,8 @@ export default function Admin() {
           </div>
           )}
 
+          </>)}
+          {(activeTab === 'operations' && activeSub === 'restock') && (<>
           {/* SECTION: CÀI ĐẶT BÁO CÁO CHECK HÀNG GIỤC VỀ */}
           {canEditConfig && (
           <div className="bg-white p-6 sm:p-8 rounded-2xl shadow-sm border border-slate-200/80 mt-8">
@@ -2495,6 +2549,8 @@ export default function Admin() {
           </div>
           )}
 
+          </>)}
+          {(activeTab === 'operations' && activeSub === 'netpost') && (<>
           {/* SECTION: CÀI ĐẶT TRA CỨU CƯỚC NETPOST — CÂN NẶNG TRUNG BÌNH 1 SẢN PHẨM (CHỈ OWNER) */}
           {canEditConfig && (
           <div className="bg-white p-6 sm:p-8 rounded-2xl shadow-sm border border-slate-200/80 mt-8">
@@ -2522,6 +2578,8 @@ export default function Admin() {
           </div>
           )}
 
+          </>)}
+          {(activeTab === 'monitor' && activeSub === 'database') && (<>
           {/* SECTION 7: DANGER ZONE (DB CLEANUP) */}
           <div className="bg-white p-6 sm:p-8 rounded-2xl shadow-sm border-2 border-red-100 mt-8 relative overflow-hidden">
             {/* Background warning pattern */}
@@ -2604,6 +2662,8 @@ export default function Admin() {
             </div>
           </div>
 
+          </>)}
+          {(activeTab === 'monitor' && activeSub === 'maintenance') && (<>
           {/* SECTION 8: BAO TRI (404) - CHI OWNER, AN HAN VOI QUYEN KHAC (GIONG TAB THONG BAO) */}
           {canToggleMaintenance && (
           <div className="bg-white p-6 sm:p-8 rounded-2xl shadow-sm border-2 border-slate-200 mt-8">
@@ -2692,6 +2752,7 @@ export default function Admin() {
           )}
 
 
+          </>)}
         </div>
       )}
 
@@ -2699,15 +2760,10 @@ export default function Admin() {
       {/* TAB: QUẢN LÝ TÀI KHOẢN (USERS) */}
       {/* ============================================================== */}
 
-      {activeTab === 'bots' && (isOwner || hasPermission(permUser, 'admin.zalo_bot') || ['bot.connect','bot.ai_config','bot.permissions','bot.data_sources','bot.reports','bot.telegram'].some(x=>hasPermission(permUser,x))) && (
-        <div className="flex gap-1.5 overflow-x-auto pb-1 -mb-2">
-          {[['connect','Kết nối'],['ai','Trợ lý AI'],['members','Thành viên & Quyền bot'],['data','Nguồn dữ liệu'],['reports','Lịch báo cáo & Lịch lệnh'],['telegram','Telegram']].map(([sub,label])=>(
-            <button key={sub} onClick={()=>setBotSub(sub)} className={`px-3.5 py-2 rounded-xl text-[13px] font-bold whitespace-nowrap border ${botSub===sub?'bg-slate-900 text-white border-slate-900':'bg-white text-slate-600 border-slate-200 hover:border-slate-400'}`}>{label}</button>))}
-        </div>
-      )}
-      {activeTab === 'bots' && (isOwner || hasPermission(permUser, 'admin.zalo_bot') || ['bot.connect','bot.ai_config','bot.permissions','bot.data_sources','bot.reports','bot.telegram'].some(x=>hasPermission(permUser,x))) && (
+      {activeTab === 'bots' && canViewAdminSub('bots', activeSub) && (
         <div>
 {(isOwner || hasPermission(permUser, 'admin.zalo_bot')) && (<div className="bg-white p-6 sm:p-8 rounded-2xl shadow-sm border-2 border-slate-200">
+                {activeSub === 'connect' && (<>
                 <div id="bot-connect" className="text-sm font-bold text-slate-900 mb-1 scroll-mt-40">Bot Zalo</div>
                 <p className="text-xs text-slate-500 mb-4 max-w-3xl leading-relaxed">
                   Dán mã bot Zalo vào đây rồi bấm lưu. Sau đó mời bot vào nhóm kho bằng đường dẫn trong ứng dụng tạo bot, trưởng nhóm xác nhận, rồi nhắc tên bot trong nhóm một lần để hệ thống ghi mã nhóm. Lịch gửi: 10h30 và 15h30 đơn có mã vận đơn đủ hàng quá 1 ngày, 11h và 16h đơn quá hạn, 17h tổng kết ngày.
@@ -2731,7 +2787,7 @@ export default function Admin() {
                   <span className="text-sm text-slate-600">{zaloStatus?.scandalGroupConfigured ? (zaloStatus.scandalGroupName || 'Đã gán nhóm') : 'Chưa gán (cảnh báo sẽ chờ, không gửi vào nhóm mặc định)'}</span>
                   <button onClick={async () => { setZaloBusy(true); try { const { data, error } = await supabase.functions.invoke('zalo-notify', { body: { action: 'scandal_assign_start' } }); if (error) throw error; setZaloMsg(data?.message || 'Đang chờ gán nhóm phốt.'); } catch (err) { setZaloMsg('Lỗi: ' + (err.message || err)); } finally { setZaloBusy(false); } }} disabled={zaloBusy} className="px-3 py-1.5 bg-white border border-slate-300 text-slate-700 text-xs font-bold rounded-lg hover:bg-slate-50 disabled:opacity-50">Đổi nhóm phốt</button>
                   <button onClick={async () => { setZaloBusy(true); try { const { data, error } = await supabase.functions.invoke('zalo-notify', { body: { action: 'scandal_assign_cancel' } }); if (error) throw error; setZaloMsg(data?.message || 'Đã hủy chờ gán nhóm phốt.'); } catch (err) { setZaloMsg('Lỗi: ' + (err.message || err)); } finally { setZaloBusy(false); } }} disabled={zaloBusy} className="px-3 py-1.5 bg-white border border-slate-300 text-slate-700 text-xs font-bold rounded-lg hover:bg-slate-50 disabled:opacity-50">Hủy chờ gán</button>
-                  {zaloStatus?.scandalGroupConfigured && <button onClick={async () => { if (!window.confirm('Gỡ nhóm phốt? Cảnh báo phốt sẽ chờ gán nhóm mới, không gửi vào nhóm mặc định.')) return; setZaloBusy(true); try { const { data, error } = await supabase.functions.invoke('zalo-notify', { body: { action: 'scandal_unassign' } }); if (error) throw error; setZaloMsg(data?.message || 'Đã gỡ nhóm phốt.'); loadZaloStatus(); } catch (err) { setZaloMsg('Lỗi: ' + (err.message || err)); } finally { setZaloBusy(false); } }} disabled={zaloBusy} className="px-3 py-1.5 bg-white border border-red-200 text-red-600 text-xs font-bold rounded-lg hover:bg-red-50 disabled:opacity-50">Gỡ gán</button>}
+                  {zaloStatus?.scandalGroupConfigured && <button onClick={async () => { if (!(await appConfirm('Gỡ nhóm phốt? Cảnh báo phốt sẽ chờ gán nhóm mới, không gửi vào nhóm mặc định.'))) return; setZaloBusy(true); try { const { data, error } = await supabase.functions.invoke('zalo-notify', { body: { action: 'scandal_unassign' } }); if (error) throw error; setZaloMsg(data?.message || 'Đã gỡ nhóm phốt.'); loadZaloStatus(); } catch (err) { setZaloMsg('Lỗi: ' + (err.message || err)); } finally { setZaloBusy(false); } }} disabled={zaloBusy} className="px-3 py-1.5 bg-white border border-red-200 text-red-600 text-xs font-bold rounded-lg hover:bg-red-50 disabled:opacity-50">Gỡ gán</button>}
                 </div>
                 <div className="max-w-3xl mt-3">
                   <QueueCard canWrite={isOwner || hasPermission(permUser, 'bot.connect')} pendingCount={zaloStatus?.queuePending} failedCount={zaloStatus?.queueFailed} onChanged={loadZaloStatus} />
@@ -2778,6 +2834,8 @@ export default function Admin() {
                     </div>
                   )}
                 </div>
+                </>)}
+                {activeSub === 'ai' && (<>
                 <div className="flex flex-col sm:flex-row gap-2 max-w-3xl mt-2">
                   <input type="password" value={geminiKey} onChange={(e) => setGeminiKey(e.target.value)} placeholder={zaloStatus?.geminiConfigured ? 'Đã cài khóa Gemini, dán để thay' : 'Dán khóa Gemini API vào đây'} className="flex-1 px-3 py-2.5 border border-slate-300 rounded-xl outline-none focus:border-slate-900 bg-white text-slate-900 text-sm" />
                   <input type="password" value={groqKey} onChange={(e) => setGroqKey(e.target.value)} placeholder={zaloStatus?.groqConfigured ? 'Đã cài khóa Groq, dán để thay' : 'Dán khóa Groq API dự phòng'} className="flex-1 px-3 py-2.5 border border-slate-300 rounded-xl outline-none focus:border-slate-900 bg-white text-slate-900 text-sm" />
@@ -2797,7 +2855,9 @@ export default function Admin() {
                   ))}
                 </div>
               
+                </>)}
                 <div className="mt-5 pt-4 border-t border-slate-200 space-y-4 max-w-3xl">
+                {activeSub === 'ai' && (<>
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="text-sm font-bold text-slate-700">Bot Zalo:</span>
                     {[['enabled','Bật bot'],['aiEnabled','Bật AI (tắt thì chỉ lệnh cứng)']].map(([k,label]) => (
@@ -2884,6 +2944,8 @@ export default function Admin() {
                       <button disabled={zaloBusy||!ownerDirectiveText.trim()} onClick={async()=>{setZaloBusy(true);try{const cur=zaloStatus?.ownerMode||{enabled:false,directives:[]};const ownerMode={enabled:true,directives:[...(cur.directives||[]),{id:'chu-'+Date.now().toString(36),text:ownerDirectiveText.trim(),scope:ownerDirectiveScope.trim(),scopeId:ownerDirectiveScopeId,scopeName:ownerDirectiveScope.trim(),enabled:true,createdAt:new Date().toISOString(),createdByName:'Owner'}]};const {data,error}=await supabase.functions.invoke('zalo-notify',{body:{action:'save_owner_mode',ownerMode}});if(error)throw error;setZaloStatus({...zaloStatus,ownerMode:data.ownerMode});setOwnerDirectiveText('');setOwnerDirectiveScope('');setOwnerDirectiveScopeId('');setZaloMsg('Đã lưu lời chủ và bật mode.');}catch(err){setZaloMsg('Lỗi: '+(err.message||err));}finally{setZaloBusy(false);}}} className="px-4 py-2.5 bg-slate-900 text-white text-sm font-bold rounded-xl disabled:opacity-50">Lưu lời chủ</button>
                     </div>
                   </div>
+                </>)}
+                {activeSub === 'members' && (<>
                   <div>
                     <div className="text-sm font-bold text-slate-700 mb-2">Quyền của bot:</div>
                     <div className="flex flex-wrap gap-2">
@@ -2893,6 +2955,8 @@ export default function Admin() {
                     </div>
                     <p className="text-xs text-slate-500 mt-2">Ai cũng yêu cầu hủy/in/sửa/gửi đơn được. Bot luôn hỏi xác nhận trong nhóm; chỉ chủ bot và người được chọn dưới đây trả lời xác nhận mới thực hiện, không trả lời thì không làm.</p>
                   </div>
+                </>)}
+                {activeSub === 'data' && (<>
                   <div id="bot-data" className="scroll-mt-40">
                     <div className="text-sm font-bold text-slate-700 mb-2">Google Sheet liên kết (AI tự chọn sheet theo mô tả để tra cứu):</div>
                     <div className="space-y-2">
@@ -2956,6 +3020,8 @@ export default function Admin() {
                     </div>
                     <p className="text-xs text-slate-500 mt-2">{imageDbStatus || (botCfg?.imageDbUrl ? 'Đã có URL database ảnh. Lưu cấu hình trước khi đồng bộ nếu vừa sửa URL/khóa.' : 'Chưa cấu hình database ảnh sản phẩm.')}</p>
                   </div>
+                </>)}
+                {activeSub === 'members' && (<>
                   <div>
                     <div className="text-sm font-bold text-slate-700 mb-2">Người được xác nhận thao tác đơn (ngoài chủ bot):</div>
                     {(zaloStatus?.users || []).length === 0 ? <p className="text-xs text-slate-500">Chưa có ai tương tác với bot.</p> : (
@@ -2978,11 +3044,14 @@ export default function Admin() {
                       <button disabled={zaloBusy || !blockManualId.trim()} onClick={() => handleSetBlock(blockManualId.trim(), false)} className="px-3.5 py-2 bg-white border border-slate-300 text-slate-600 text-sm font-bold rounded-xl disabled:opacity-50">Bỏ block mã này</button>
                     </div>
                   </div>
+                </>)}
+                {activeSub === 'ai' && (<>
                   <div className="max-w-3xl mt-4"><QaLogCard /></div>
+                </>)}
                 </div>
 </div>)}
-          <div id="bot-reports" className="scroll-mt-40"><ScheduledCommands readOnly={!(isOwner || hasPermission(permUser, 'bot.reports'))} /><ReportSettings readOnly={!(isOwner || hasPermission(permUser, 'bot.reports'))} isOwner={isOwner} /></div>
-          <div className="bg-white p-6 sm:p-8 rounded-2xl shadow-sm border-2 border-slate-200 mt-6">
+          <div id="bot-reports" className={activeSub === 'reports' ? 'scroll-mt-40' : 'hidden'}><ScheduledCommands readOnly={!(isOwner || hasPermission(permUser, 'bot.reports'))} /><ReportSettings readOnly={!(isOwner || hasPermission(permUser, 'bot.reports'))} isOwner={isOwner} /></div>
+          <div className={`bg-white p-6 sm:p-8 rounded-2xl shadow-sm border-2 border-slate-200 mt-6 ${activeSub !== 'telegram' ? 'hidden' : ''}`}>
             <div id="bot-telegram" className="text-sm font-bold text-slate-900 mb-1 scroll-mt-40">Bot Telegram</div>
             <p className="text-xs text-slate-500 mb-4 max-w-3xl leading-relaxed">Bot in đơn sàn từ xa. Cài đặt chi tiết (email máy in, lọc đơn) dùng lệnh /setting ngay trong Telegram. Tắt bot ở đây thì bot không xử lý tin nhắn nữa.</p>
             <div className="flex flex-wrap items-center gap-2">
@@ -2993,7 +3062,7 @@ export default function Admin() {
         </div>
       )}
 
-      {activeTab === 'users_management' && (
+      {activeTab === 'users' && activeSub === 'accounts' && (
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 sm:gap-8 animate-in fade-in slide-in-from-bottom-4 duration-500">
           
           {/* Cấp tài khoản mới */}
@@ -3123,7 +3192,7 @@ export default function Admin() {
       {/* PHÂN QUYỀN TÀI KHOẢN (chỉ Owner) — đổi vai trò + cấp quyền lẻ.
           Luu qua edge manage-users action 'set_role_permissions'; user bi
           doi se phai dang nhap lai (edge ghi session_revoked). */}
-      {activeTab === 'users_management' && isOwner && (
+      {activeTab === 'users' && activeSub === 'permissions' && isOwner && (
         <div className="bg-white p-6 sm:p-8 border border-slate-200/80 rounded-2xl shadow-sm animate-in fade-in slide-in-from-bottom-4 duration-500">
           <h3 className="text-base font-bold text-slate-900 flex items-center gap-2 pb-4 mb-6 border-b border-slate-200">
             <ShieldAlert size={20} className="text-amber-600" /> Phân quyền tài khoản
@@ -3220,7 +3289,7 @@ export default function Admin() {
         </div>
       )}
 
-      {activeTab === 'users_management' && isOwner && (
+      {activeTab === 'users' && activeSub === 'copy' && isOwner && (
         <div className="bg-white p-6 sm:p-8 border border-slate-200/80 rounded-2xl shadow-sm">
           <h3 className="text-base font-bold text-slate-900 flex items-center gap-2 pb-4 mb-4 border-b border-slate-200">
             <ShieldAlert size={20} className="text-amber-600" /> Sao chép quyền giữa tài khoản
@@ -3364,7 +3433,7 @@ export default function Admin() {
       {/* ============================================================== */}
       {/* TAB: NHAT KY THAO TAC (OWNER ONLY) */}
       {/* ============================================================== */}
-      {activeTab === 'action_logs' && hasPermission(permUser, 'admin.action_logs') && (
+      {activeTab === 'monitor' && activeSub === 'logs' && hasPermission(permUser, 'admin.action_logs') && (
         <div className="animate-in fade-in slide-in-from-bottom-4 duration-500">
           <div className="bg-white p-6 rounded-2xl shadow-sm border border-slate-200/80">
             <h2 className="text-xl font-bold text-slate-900">Nhật ký thao tác đơn</h2>
@@ -3433,7 +3502,7 @@ export default function Admin() {
       {/* ============================================================== */}
       {/* TAB: WEBHOOK (hộp thư đơn + sản phẩm) */}
       {/* ============================================================== */}
-      {activeTab === 'webhook' && (hasPermission(permUser, 'admin.webhook_view') || hasPermission(permUser, 'admin.action_logs')) && (
+      {activeTab === 'monitor' && activeSub === 'webhook' && (hasPermission(permUser, 'admin.webhook_view') || hasPermission(permUser, 'admin.action_logs')) && (
         <div className="animate-in fade-in slide-in-from-bottom-4 duration-500">
           <div className="bg-white p-6 rounded-2xl shadow-sm border border-slate-200/80">
             <div className="flex flex-wrap items-start justify-between gap-3">
@@ -3520,7 +3589,7 @@ export default function Admin() {
       {/* ============================================================== */}
       {/* TAB: HỒ SƠ (PROFILE) */}
       {/* ============================================================== */}
-      {activeTab === 'profile' && (
+      {activeTab === 'users' && activeSub === 'profile' && (
         <div className="animate-in fade-in slide-in-from-bottom-4 duration-500 max-w-2xl mx-auto">
           <div className="bg-white p-8 rounded-2xl shadow-sm border border-slate-200/80">
             <div className="flex flex-col sm:flex-row items-center sm:items-start gap-6 border-b border-slate-200 pb-8 mb-8">
@@ -3642,36 +3711,6 @@ export default function Admin() {
               <button type="button" onClick={handleSaveEditedInfo} disabled={loading} className="px-6 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-bold transition shadow-sm cursor-pointer flex items-center gap-2 disabled:opacity-50">
                 {loading ? <Loader2 size={16} className="animate-spin" /> : <SaveIcon/>} Lưu
               </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* ============================================================== */}
-      {/* CUSTOM DIALOG RENDERER */}
-      {/* ============================================================== */}
-      {dialogConfig && (
-        <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-sm animate-in fade-in duration-200">
-          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-sm overflow-hidden transform transition-all animate-in zoom-in-95 duration-200">
-            <div className="p-6 text-center">
-              <div className={`mx-auto w-16 h-16 rounded-full flex items-center justify-center mb-4 ${dialogConfig.type === 'confirm' ? 'bg-amber-100 text-amber-600' : 'bg-blue-100 text-blue-600'}`}>
-                {dialogConfig.type === 'confirm' ? <AlertTriangle size={32} /> : <Info size={32} />}
-              </div>
-              <h3 className="text-xl font-bold text-slate-800 mb-2">{dialogConfig.title}</h3>
-              <p className="text-sm font-medium text-slate-600 mb-6 px-2">{dialogConfig.message}</p>
-              <div className="flex gap-3 justify-center">
-                {dialogConfig.type === 'confirm' && (
-                  <button onClick={dialogConfig.onCancel} className="px-6 py-2.5 bg-slate-100 text-slate-700 font-bold rounded-xl hover:bg-slate-200 transition cursor-pointer">
-                    Hủy
-                  </button>
-                )}
-                <button 
-                  onClick={dialogConfig.onConfirm} 
-                  className={`px-6 py-2.5 text-white font-bold rounded-xl transition cursor-pointer ${dialogConfig.type === 'confirm' ? 'bg-amber-500 hover:bg-amber-600' : 'bg-slate-700 hover:bg-slate-800'}`}
-                >
-                  {dialogConfig.type === 'confirm' ? 'Xác nhận' : 'Đã hiểu'}
-                </button>
-              </div>
             </div>
           </div>
         </div>

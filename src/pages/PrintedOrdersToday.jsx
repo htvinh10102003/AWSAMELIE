@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef } from 'react';
 import { supabase } from '../lib/supabase';
+import { appAlert, appConfirm } from '../components/AppDialog';
 import { 
   Search, DownloadCloud, Loader2, CalendarDays, 
   ChevronDown, ChevronLeft, ChevronRight, PackageCheck
@@ -188,7 +189,7 @@ export default function PrintedOrdersByDate() {
 
     const handleExportData = () => {
         if (filteredOrders.length === 0) {
-            alert("Không có dữ liệu để xuất!");
+            appAlert("Không có dữ liệu để xuất!");
             return;
         }
 

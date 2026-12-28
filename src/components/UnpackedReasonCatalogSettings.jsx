@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { ArrowDown, ArrowUp, ClipboardList, Loader2, Plus, Trash2 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import { LockedButton } from './ui';
+import { appAlert, appConfirm } from './AppDialog';
 
 const slugify = (label) => String(label || '')
   .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
@@ -108,12 +109,12 @@ export default function UnpackedReasonCatalogSettings({ canEdit, userEmail }) {
     } finally { setBusy(''); }
   };
 
-  const remove = (item) => {
+  const remove = async (item) => {
     if ((usage[item.code] || 0) > 0) {
       setMessage(`Lý do “${item.label}” đã có ${usage[item.code]} lượt điền nên không xóa cứng. Hãy tắt lý do để giữ lịch sử báo cáo.`);
       return;
     }
-    if (!window.confirm(`Xóa hẳn lý do “${item.label}”? Lý do này chưa có dữ liệu điền.`)) return;
+    if (!(await appConfirm(`Xóa hẳn lý do “${item.label}”? Lý do này chưa có dữ liệu điền.`))) return;
     run(`delete-${item.code}`, () => supabase.from('order_unpacked_reason_catalog')
       .delete().eq('code', item.code), `Đã xóa lý do “${item.label}”.`);
   };

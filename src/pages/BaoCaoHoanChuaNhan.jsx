@@ -5,6 +5,7 @@ import { Search, ChevronLeft, ChevronRight, Loader2, Package, Copy, FileDown, Pe
 import { mapReturnProduct, buildInventoryIndex } from '../lib/tiktokProductMap';
 import { loadShopNames, shopDisplayName } from '../lib/shopNames';
 import { hasPermission } from '../lib/permissions';
+import { appAlert, appConfirm } from '../components/AppDialog';
 
 const NHANH_STATUS_NAMES = {
   1: 'Đã hoàn tiền',
@@ -1751,7 +1752,7 @@ export default function BaoCaoHoanChuaNhan() {
   // mọi mục ngay (qua map + luật phân hoạch), không cần tải lại trang.
   async function handleBulkTick(status, items, clearSelected) {
     if (!items || items.length === 0 || bulkTickSaving) return;
-    if (!window.confirm(`Tick ${items.length} đơn đã chọn thành "${status}"?`)) return;
+    if (!(await appConfirm(`Tick ${items.length} đơn đã chọn thành "${status}"?`))) return;
     setBulkTickSaving(true);
     setBulkTickMsg('');
     try {

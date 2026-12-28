@@ -4,6 +4,7 @@ import { getUserRole, isAdminRole } from '../lib/roles';
 import { isOwnerUser } from '../lib/permissions';
 import { complaintDeleteConfirmText, deleteComplaintWithDriveVideos } from '../lib/complaintDelete';
 import ComplaintDriveLinks from '../components/ComplaintDriveLinks';
+import { appAlert, appConfirm } from '../components/AppDialog';
 import { 
   Search, Package, Calendar, Loader2, ExternalLink, PlaySquare, 
   AlertCircle, MoreVertical, Trash2, Edit, Filter, CheckCircle2, Clock, XCircle, FileText
@@ -98,21 +99,21 @@ export default function VideoKhieuNai() {
       setResults(prev => prev.map(r => r.id === statusModal.item.id ? { ...r, status: newStatus } : r));
       setStatusModal({ isOpen: false, item: null });
     } catch (error) {
-      alert('Lỗi cập nhật trạng thái: ' + error.message);
+      appAlert('Lỗi cập nhật trạng thái: ' + error.message);
     }
   };
 
   // === THAO TÁC XÓA (CHỈ ADMIN) ===
   const handleDelete = async (item) => {
     if (deletingId) return;
-    if (!window.confirm(complaintDeleteConfirmText(item))) return;
+    if (!(await appConfirm(complaintDeleteConfirmText(item)))) return;
     setDeletingId(item.id);
     try {
       await deleteComplaintWithDriveVideos(supabase, item);
       setResults(prev => prev.filter(r => r.id !== item.id));
       setOpenActionMenuId(null);
     } catch (error) {
-      alert('Chưa xóa được khiếu nại, bản ghi vẫn được giữ để thử lại: ' + error.message);
+      appAlert('Chưa xóa được khiếu nại, bản ghi vẫn được giữ để thử lại: ' + error.message);
     } finally {
       setDeletingId(null);
     }

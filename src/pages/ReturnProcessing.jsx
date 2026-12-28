@@ -7,6 +7,7 @@ import {
 import { Html5Qrcode, Html5QrcodeSupportedFormats } from 'html5-qrcode';
 import { hasPermission } from '../lib/permissions';
 import { LockedButton } from '../components/ui';
+import { appAlert, appConfirm } from '../components/AppDialog';
 
 // Hàm tạo tiếng "Tít" ngắn khi quét thành công
 const playBeep = () => {
@@ -93,7 +94,7 @@ export default function ReturnProcessing() {
       html5QrCode.start({ facingMode: "environment" }, config, qrCodeSuccessCallback, qrCodeErrorCallback)
         .catch((err) => {
           console.error("Camera Error:", err);
-          alert("Lỗi Camera: Hãy đảm bảo bạn dùng kết nối HTTPS và đã cấp quyền Camera cho trình duyệt.");
+          appAlert("Lỗi Camera: Hãy đảm bảo bạn dùng kết nối HTTPS và đã cấp quyền Camera cho trình duyệt.");
           setIsScanningCam(false);
         });
     }
@@ -113,7 +114,7 @@ export default function ReturnProcessing() {
     const dbMatch = inventoryMap.find(item => String(item.product_code).toUpperCase() === cleanCode);
     
     if (!dbMatch) {
-      alert(`Mã vạch [${cleanCode}] chưa có trong danh bạ hệ thống!`);
+      appAlert(`Mã vạch [${cleanCode}] chưa có trong danh bạ hệ thống!`);
       setBarcodeInput('');
       return;
     }
@@ -159,11 +160,11 @@ export default function ReturnProcessing() {
           customerMobile: '',
           products: [] 
         });
-        alert("Không tìm thấy đơn gốc! Hệ thống đã chuyển sang chế độ: HOÀN NGOÀI.");
+        await appAlert("Không tìm thấy đơn gốc! Hệ thống đã chuyển sang chế độ: HOÀN NGOÀI.");
         setTimeout(() => barcodeInputRef.current?.focus(), 100);
       }
     } catch (err) {
-      alert("Lỗi kết nối máy chủ");
+      appAlert("Lỗi kết nối máy chủ");
     } finally {
       setLoading(false);
     }
@@ -181,7 +182,7 @@ export default function ReturnProcessing() {
 
   // 3. THUẬT TOÁN XÁC ĐỊNH LÊN ĐƠN HOÀN
   const submitReturn = async () => {
-    if (scannedItems.length === 0) return alert("Bạn chưa quét sản phẩm thực nhận nào!");
+    if (scannedItems.length === 0) return appAlert("Bạn chưa quét sản phẩm thực nhận nào!");
     
     setLoading(true);
     let returnType = 'EXTERNAL';
@@ -228,10 +229,10 @@ export default function ReturnProcessing() {
         setIsScanningCam(false); 
         trackingInputRef.current?.focus();
       } else {
-        alert("Lỗi: " + data.message);
+        appAlert("Lỗi: " + data.message);
       }
     } catch (err) {
-      alert("Lỗi kết nối khi đẩy đơn hoàn!");
+      appAlert("Lỗi kết nối khi đẩy đơn hoàn!");
     } finally {
       setLoading(false);
     }
@@ -239,7 +240,7 @@ export default function ReturnProcessing() {
 
   // 4. XUẤT EXCEL (CSV)
   const exportSessionLogs = () => {
-    if (sessionLogs.length === 0) return alert("Phiên làm việc chưa có dữ liệu nào.");
+    if (sessionLogs.length === 0) return appAlert("Phiên làm việc chưa có dữ liệu nào.");
     let csvContent = "\uFEFFThời gian,Mã Vận Đơn/Đơn hàng,Loại Hoàn,Sản phẩm thực nhận,Trạng thái\n";
     sessionLogs.forEach(log => {
       csvContent += `"${log.time}","${log.tracking}","${log.type}","${log.items}","${log.status}"\n`;

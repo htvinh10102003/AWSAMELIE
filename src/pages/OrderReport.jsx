@@ -8,6 +8,7 @@ import CreateOrderPopup from '../components/CreateOrderPopup';
 import InsertLocationPrint from '../components/InsertLocationPrint';
 import { isOwnerUser, hasPermission } from '../lib/permissions';
 import { Search, CheckCircle, AlertTriangle, XCircle, RefreshCw, MessageSquare, Lock, User, ChevronDown, Printer, ChevronLeft, ChevronRight, Copy, Send, Settings2, PackageSearch, Pencil, Save, Download, Plus } from 'lucide-react';
+import { appAlert, appConfirm } from '../components/AppDialog';
 
 const SALE_CHANNELS = {
     '1': 'Admin', '2': 'Website', '10': 'API', '20': 'Facebook', '21': 'Instagram',
@@ -3089,7 +3090,7 @@ export default function OrderReport({ initialSpecialMode = false }) {
     // khổ K80 thì list ID đơn. Dùng chung cho: in đơn đã tick, in 1 đơn
     // trong popup, và in các đơn vừa gửi xong.
     const openNhanhPrint = (printItems, printSize) => {
-        if (!businessId) { alert("️ Chưa cấu hình Business ID!"); return; }
+        if (!businessId) { appAlert("️ Chưa cấu hình Business ID!"); return; }
         if (!printItems || printItems.length === 0) return;
         const orderIds = printItems.map(item => typeof item === 'object' ? item.id : item);
         const idString = orderIds.join(',');

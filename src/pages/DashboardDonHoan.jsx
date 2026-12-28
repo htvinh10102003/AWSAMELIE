@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react';
 import { supabase } from '../lib/supabase';
+import { appAlert, appConfirm } from '../components/AppDialog';
 import { 
   RotateCcw, PackageX, Calendar, Search, 
   Loader2, ExternalLink, Clock, Box, ShieldAlert
@@ -63,7 +64,7 @@ export default function DashboardDonHoan() {
       setOrders(data || []);
     } catch (err) {
       console.error("Lỗi kéo dữ liệu đơn hoàn:", err);
-      alert("Không thể tải dữ liệu: " + err.message);
+      appAlert("Không thể tải dữ liệu: " + err.message);
     } finally {
       setLoading(false);
     }

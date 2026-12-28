@@ -1,6 +1,7 @@
 import { useState, useRef, useEffect } from 'react';
 import { supabase } from '../lib/supabase';
 import { Filter, UploadCloud, ScanBarcode, CheckCircle2, Box } from 'lucide-react';
+import { appAlert, appConfirm } from '../components/AppDialog';
 
 export default function FilterByZone() {
   const [awbText, setAwbText] = useState('');
@@ -33,7 +34,7 @@ export default function FilterByZone() {
 
     if (error) {
       console.error(error);
-      alert('Lỗi từ Server: ' + error.message);
+      appAlert('Lỗi từ Server: ' + error.message);
     } else {
       setOrderList(data || []);
       setScannedAwbs(new Set()); // Reset lịch sử quét

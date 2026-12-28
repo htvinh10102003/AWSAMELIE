@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { supabase } from '../lib/supabase';
 import { staticData } from '../lib/staticData';
+import { appAlert, appConfirm } from '../components/AppDialog';
 import { 
   CalendarDays, Target, CheckCircle2, AlertCircle, FileEdit, 
   Trash2, Plus, Loader2, FileWarning, Hash, BookOpen, UserX, Save, Check
@@ -91,8 +92,8 @@ export default function KPI_DataEntry() {
 
   const handleLogError = async (e) => {
     e.preventDefault();
-    if (!errorForm.error_id) return alert('Vui lòng chọn loại lỗi!');
-    if (isIndividualError && !errorForm.staff_id) return alert('Lỗi này là lỗi cá nhân, vui lòng chọn tên nhân viên vi phạm!');
+    if (!errorForm.error_id) return appAlert('Vui lòng chọn loại lỗi!');
+    if (isIndividualError && !errorForm.staff_id) return appAlert('Lỗi này là lỗi cá nhân, vui lòng chọn tên nhân viên vi phạm!');
     
     setLoading(true);
     try {
@@ -116,7 +117,7 @@ export default function KPI_DataEntry() {
   };
 
   const handleDeleteErrorLog = async (id) => {
-    if(!confirm('Bạn có chắc muốn xóa bản ghi vi phạm này?')) return;
+    if(!(await appConfirm('Bạn có chắc muốn xóa bản ghi vi phạm này?'))) return;
     await staticData.from('kpi_error_logs').delete().eq('id', id);
     fetchLogs();
   };

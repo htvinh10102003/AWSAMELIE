@@ -5,6 +5,7 @@ import ReportSettings from '../components/ReportSettings';
 import ScheduledCommands from '../components/ScheduledCommands';
 import { QueueCard, QaLogCard } from '../components/BotOpsCards';
 import { blockedIdSet, botInvoke } from '../lib/botOps';
+import { appAlert, appConfirm } from '../components/AppDialog';
 
 // Bản mobile đầy đủ tính năng bot (Vinh duyệt 27/12/2026 theo bản đồ
 // ban-do-mobile-day-du-tinh-nang-bot.md): 6 mục như Admin desktop.
@@ -59,7 +60,7 @@ const suggestSheetDesc = (sheetName, tabName) => {
   return `Dữ liệu tab ${tab} của ${sheetName || 'sheet'}, tra cứu khi hỏi về ${low}`;
 };
 
-export default function MobileBotSettings({ user }) {
+export default function MobileBotSettings({ user, sub: controlledSub, onSubChange, active = true }) {
   const isOwner = isOwnerUser(user);
   const can = (p) => isOwner || hasPermission(user, p);
   const canView = can('admin.zalo_bot');
@@ -71,7 +72,7 @@ export default function MobileBotSettings({ user }) {
   const canData = can('bot.data_sources');
   const canReports = can('bot.reports');
   const canTelegram = can('bot.telegram');
-  const readOnlyNote = canView && !isOwner;
+  const readOnlyNote = canView && !isOwner && !(canConnect || canAiConfig || canMembers || canData || canReports || canTelegram);
 
   const subs = [
     { id: 'connect', label: 'Kết nối', show: canView || canConnect || canResetOwner },
@@ -81,7 +82,7 @@ export default function MobileBotSettings({ user }) {
     { id: 'reports', label: 'Lịch báo cáo & Lịch lệnh', show: canView || canReports },
     { id: 'telegram', label: 'Telegram', show: canView || canTelegram },
   ].filter((x) => x.show);
-  const [sub, setSub] = useState('connect');
+  const [localSub, setLocalSub] = useState('connect'); const sub = controlledSub || localSub; const setSub = (id) => { setLocalSub(id); onSubChange?.(id); };
   const activeSub = subs.some((x) => x.id === sub) ? sub : (subs[0]?.id || 'connect');
 
   const [status, setStatus] = useState(null);
@@ -180,10 +181,10 @@ export default function MobileBotSettings({ user }) {
   };
   const setField = (k, v) => setDraft((d) => ({ ...(d || {}), [k]: v }));
 
-  const switchSub = (id) => {
+  useEffect(() => { if (!active) { setBotToken(''); setAiKeys({ geminiKey: '', groqKey: '', deepseekKey: '' }); setImageDbKey(''); setListenerSecret(''); } }, [active]);
+  useEffect(() => { if (!dirty) return undefined; const h=(e)=>{e.preventDefault();e.returnValue='';}; window.addEventListener('beforeunload',h); return ()=>window.removeEventListener('beforeunload',h); }, [dirty]);
+  const switchSub = async (id) => {
     if (id === activeSub) return;
-    if (dirty && !window.confirm('Có thay đổi chưa lưu. Bỏ thay đổi để chuyển mục?')) return;
-    if (dirty) setDraft(baseline);
     // Secret không giữ qua mục khác.
     setBotToken(''); setAiKeys({ geminiKey: '', groqKey: '', deepseekKey: '' });
     setImageDbKey(''); setListenerSecret(''); setCopied(false);
@@ -197,9 +198,9 @@ export default function MobileBotSettings({ user }) {
 
   const setBlock = async (zaloId, nextBlocked, name) => {
     const label = name ? `${name} (${zaloId})` : String(zaloId);
-    if (!window.confirm(nextBlocked
+    if (!(await appConfirm(nextBlocked
       ? `Block ${label}? Bot sẽ không trả lời người này nữa.`
-      : `Bỏ block ${label}? Bot sẽ trả lời người này trở lại.`)) return;
+      : `Bỏ block ${label}? Bot sẽ trả lời người này trở lại.`))) return;
     const data = await run(() => botInvoke({ action: 'set_block', zaloId: String(zaloId), blocked: nextBlocked }),
       nextBlocked ? `Đã block ${label}.` : `Đã bỏ block ${label}.`);
     if (data) {
@@ -246,17 +247,17 @@ export default function MobileBotSettings({ user }) {
             <Send size={16} /> Gửi tin thử vào nhóm
           </button>
           <button type="button" disabled={busy} className={`${btn} w-full`}
-            onClick={() => {
-              if (window.confirm('Đổi nhóm thông báo? Nhắc bot trong nhóm mới trong ít phút tới để đặt làm nhóm nhận báo cáo. Nhóm cũ sẽ không nhận nữa.'))
+            onClick={async () => {
+              if (await appConfirm('Đổi nhóm thông báo? Nhắc bot trong nhóm mới trong ít phút tới để đặt làm nhóm nhận báo cáo. Nhóm cũ sẽ không nhận nữa.'))
                 run(() => botInvoke({ action: 'reset_group' }), 'Đã mở đổi nhóm: nhắc bot trong nhóm mới.');
             }}>Đổi nhóm thông báo</button>
         </>
       )}
       {canResetOwner && (
         <button type="button" disabled={busy} className={`${btnDanger} w-full`}
-          onClick={() => {
-            if (!window.confirm('Đặt lại chủ bot? Chủ hiện tại mất quyền chủ ngay, ai gõ toilachu trong nhóm trước sẽ thành chủ mới.')) return;
-            if (!window.confirm('Xác nhận lần 2: chắc chắn đặt lại chủ bot?')) return;
+          onClick={async () => {
+            if (!(await appConfirm('Đặt lại chủ bot? Chủ hiện tại mất quyền chủ ngay, ai gõ toilachu trong nhóm trước sẽ thành chủ mới.'))) return;
+            if (!(await appConfirm('Xác nhận lần 2: chắc chắn đặt lại chủ bot?'))) return;
             run(() => botInvoke({ action: 'reset_owner' }), 'Đã đặt lại chủ bot: gõ toilachu trong nhóm để ghi chủ mới.');
           }}>Đặt lại chủ bot</button>
       )}
@@ -276,8 +277,8 @@ export default function MobileBotSettings({ user }) {
               onClick={() => run(() => botInvoke({ action: 'scandal_assign_cancel' }), 'Đã hủy chờ gán nhóm phốt.')}>Hủy chờ gán</button>
             {status?.scandalGroupConfigured && (
               <button type="button" disabled={busy} className={btnDanger}
-                onClick={() => {
-                  if (window.confirm('Gỡ nhóm phốt? Cảnh báo phốt sẽ chờ gán nhóm mới, không gửi vào nhóm mặc định.'))
+                onClick={async () => {
+                  if (await appConfirm('Gỡ nhóm phốt? Cảnh báo phốt sẽ chờ gán nhóm mới, không gửi vào nhóm mặc định.'))
                     run(() => botInvoke({ action: 'scandal_unassign' }), 'Đã gỡ nhóm phốt.');
                 }}>Gỡ gán</button>
             )}
@@ -340,8 +341,8 @@ export default function MobileBotSettings({ user }) {
             </div>
             <button type="button" disabled={busy} className={`${btnDark} w-full`}
               onClick={async () => {
-                if (!window.confirm('Tạo/đổi khóa listener? Khóa cũ hết hiệu lực ngay, listener phải dán khóa mới vào .env rồi chạy lại mới nối được.')) return;
-                if (!window.confirm('Xác nhận lần 2: khóa mới chỉ hiện đúng một lần ở màn hình này. Tiếp tục?')) return;
+                if (!(await appConfirm('Tạo/đổi khóa listener? Khóa cũ hết hiệu lực ngay, listener phải dán khóa mới vào .env rồi chạy lại mới nối được.'))) return;
+                if (!(await appConfirm('Xác nhận lần 2: khóa mới chỉ hiện đúng một lần ở màn hình này. Tiếp tục?'))) return;
                 const data = await run(() => botInvoke({ action: 'personal_channel_rotate_secret' }),
                   'Đã tạo khóa listener mới.');
                 if (data?.secret) { setListenerSecret(data.secret); setCopied(false); }
@@ -487,8 +488,8 @@ export default function MobileBotSettings({ user }) {
                 </button>
                 {canAiConfig && (
                   <button type="button" disabled={busy} className={btnDanger}
-                    onClick={() => {
-                      if (window.confirm('Xóa case này khỏi bản đang sửa? Bấm Lưu ở thanh đáy mới áp dụng; case hệ thống sẽ tự bổ sung lại, muốn dừng hẳn thì tắt thay vì xóa.'))
+                    onClick={async () => {
+                      if (await appConfirm('Xóa case này khỏi bản đang sửa? Bấm Lưu ở thanh đáy mới áp dụng; case hệ thống sẽ tự bổ sung lại, muốn dừng hẳn thì tắt thay vì xóa.'))
                         setField('caseMemory', cases.filter((_, j) => j !== i));
                     }}>Xóa</button>
                 )}
@@ -568,8 +569,8 @@ export default function MobileBotSettings({ user }) {
                   {users.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
                 </select>
                 <button type="button" disabled={busy} className={btnDanger}
-                  onClick={() => {
-                    if (!window.confirm('Xóa chỉ thị này?')) return;
+                  onClick={async () => {
+                    if (!(await appConfirm('Xóa chỉ thị này?'))) return;
                     const directives = (status.ownerMode.directives || []).filter((_, j) => j !== i);
                     run(() => botInvoke({ action: 'save_owner_mode', ownerMode: { ...status.ownerMode, directives } }), 'Đã xóa lời chủ.');
                   }}>Xóa</button>
@@ -779,8 +780,8 @@ export default function MobileBotSettings({ user }) {
               </button>
               {canData && (
                 <button type="button" disabled={busy} className={btnDanger}
-                  onClick={() => {
-                    if (window.confirm(`Xóa sheet "${sh.name || 'chưa đặt tên'}" khỏi bản đang sửa? Bấm Lưu ở thanh đáy mới áp dụng.`))
+                  onClick={async () => {
+                    if (await appConfirm(`Xóa sheet "${sh.name || 'chưa đặt tên'}" khỏi bản đang sửa? Bấm Lưu ở thanh đáy mới áp dụng.`))
                       setField('sheets', sheets.filter((_, j) => j !== i));
                   }}>Xóa</button>
               )}
@@ -898,7 +899,7 @@ export default function MobileBotSettings({ user }) {
       <div className="flex gap-1.5 overflow-x-auto pb-1 -mx-1 px-1">
         {subs.map(({ id, label }) => (
           <button key={id} type="button" onClick={() => switchSub(id)}
-            className={`min-h-11 px-3 py-2 rounded-xl text-[13px] font-bold whitespace-nowrap border ${activeSub === id ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-600 border-slate-200'}`}>{label}</button>
+            className={`min-h-11 px-3 py-2 rounded-xl text-[13px] font-bold whitespace-nowrap border ${activeSub === id ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-600 border-slate-200'}`}>{label}{dirty ? ' •' : ''}</button>
         ))}
       </div>
       {readOnlyNote && (
@@ -917,7 +918,7 @@ export default function MobileBotSettings({ user }) {
             {activeSub === 'ai' && aiTab}
             {activeSub === 'members' && membersTab}
             {activeSub === 'data' && dataTab}
-            {activeSub === 'reports' && reportsTab}
+            <div className={activeSub === 'reports' ? '' : 'hidden'}>{reportsTab}</div>
             {activeSub === 'telegram' && telegramTab}
           </>
         )}

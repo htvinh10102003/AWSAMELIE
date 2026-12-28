@@ -7,6 +7,7 @@ import {
   Save, History, ChevronRight, Trash2, ArrowLeft, Eye, GitCompare
 } from 'lucide-react';
 import { Html5Qrcode, Html5QrcodeSupportedFormats } from 'html5-qrcode';
+import { appAlert, appConfirm } from '../components/AppDialog';
 
 export default function KiemTraDonHoan() {
   // --- STATES HIỆN TẠI ---
@@ -349,7 +350,7 @@ export default function KiemTraDonHoan() {
       const config = { fps: 10, qrbox: { width: 300, height: 100 }, formatsToSupport: [Html5QrcodeSupportedFormats.CODE_128], aspectRatio: 1.0 };
       html5QrCode.start({ facingMode: "environment" }, config, (decodedText) => { processBarcode(decodedText); }, () => {})
         .catch((err) => {
-          console.error("Camera Error:", err); alert("Lỗi Camera: Không thể mở máy ảnh. Hãy đảm bảo bạn dùng HTTPS và đã cấp quyền.");
+          console.error("Camera Error:", err); appAlert("Lỗi Camera: Không thể mở máy ảnh. Hãy đảm bảo bạn dùng HTTPS và đã cấp quyền.");
           setIsScanningCam(false);
         });
     }

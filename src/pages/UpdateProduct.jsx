@@ -5,6 +5,7 @@ import {
   ChevronLeft, ChevronRight, Loader2, CheckCircle2, AlertCircle, X, Save
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
+import { appAlert, appConfirm } from '../components/AppDialog';
 
 export default function UpdateProduct() {
   const [activeTab, setActiveTab] = useState('manual');
@@ -231,10 +232,10 @@ export default function UpdateProduct() {
     const validUpdates = diffList.filter(item => item.product_id && item.type !== 'NOT_FOUND' && item.selected);
     
     if (validUpdates.length === 0) {
-      alert("Bạn chưa tick chọn sản phẩm hợp lệ nào để cập nhật!");
+      appAlert("Bạn chưa tick chọn sản phẩm hợp lệ nào để cập nhật!");
       return;
     }
-    if (!confirm(`Xác nhận GHI ĐÈ dữ liệu cho ${validUpdates.length} sản phẩm đang được tick chọn?`)) return;
+    if (!(await appConfirm(`Xác nhận GHI ĐÈ dữ liệu cho ${validUpdates.length} sản phẩm đang được tick chọn?`))) return;
 
     setBulkLoading(true);
     try {

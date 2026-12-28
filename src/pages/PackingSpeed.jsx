@@ -1,6 +1,7 @@
 import { useState, useEffect, useMemo } from 'react';
 import { supabase } from '../lib/supabase';
 import { staticData } from '../lib/staticData';
+import { appAlert, appConfirm } from '../components/AppDialog';
 import { 
     Calendar, Package, Gauge, Users, 
     TrendingUp, Loader2, AlertCircle, Download, Table,
@@ -105,7 +106,7 @@ export default function PackingSpeed() {
             
         } catch (error) {
             console.error("Lỗi tải dữ liệu đóng gói:", error);
-            alert("Gặp sự cố khi tải dữ liệu. Vui lòng tải lại trang.");
+            appAlert("Gặp sự cố khi tải dữ liệu. Vui lòng tải lại trang.");
         } finally {
             setLoading(false);
         }
@@ -190,7 +191,7 @@ export default function PackingSpeed() {
     // 3. HANDLERS (Xuất Excel Instant - Không gọi API)
     // ==========================================
     const handleExportDailyExcel = () => {
-        if (dayData.length === 0) return alert('Không có dữ liệu đơn hàng nào được đóng gói trong ngày này!');
+        if (dayData.length === 0) return appAlert('Không có dữ liệu đơn hàng nào được đóng gói trong ngày này!');
         
         let csvContent = "\uFEFFMã đơn hàng (ID),Thời gian đóng gói,Nhân sự thực hiện\n";
         
@@ -207,7 +208,7 @@ export default function PackingSpeed() {
     };
 
     const handleExportMonthlyExcel = () => {
-        if (monthlySummaryData.length === 0) return alert('Không có dữ liệu trong tháng này!');
+        if (monthlySummaryData.length === 0) return appAlert('Không có dữ liệu trong tháng này!');
 
         let csvContent = "\uFEFFNgày,Số lượng đơn đóng được,Chi tiết nhân sự trực\n";
         

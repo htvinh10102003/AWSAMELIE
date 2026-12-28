@@ -5,6 +5,7 @@ import ProtectedRoute from './components/ProtectedRoute';
 import FeatureGuard from './components/FeatureGuard';
 import MaintenanceGate from './components/MaintenanceGate';
 import DevtoolGuard from './components/DevtoolGuard';
+import { AppDialogProvider } from './components/AppDialog';
 
 import ChunkErrorBoundary from './components/ChunkErrorBoundary';
 const Dashboard = lazy(() => import('./pages/Dashboard'));
@@ -51,6 +52,7 @@ const NetpostLookup = lazy(() => import('./pages/NetpostLookup'));
 export default function App() {
   return (
     <ChunkErrorBoundary>
+    <AppDialogProvider>
     <BrowserRouter>
       <DevtoolGuard />
       <Suspense fallback={<div className="h-screen flex items-center justify-center font-sans text-slate-500 font-semibold animate-pulse">Đang tải trang...</div>}>
@@ -296,6 +298,7 @@ export default function App() {
       </MaintenanceGate>
       </Suspense>
     </BrowserRouter>
+    </AppDialogProvider>
     </ChunkErrorBoundary>
   );
 }

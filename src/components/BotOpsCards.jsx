@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { botInvoke } from '../lib/botOps';
+import { appAlert, appConfirm } from './AppDialog';
 
 // Thẻ dùng chung mobile + Admin desktop cho 2 action server mới:
 // queue_list{limit}/queue_retry{id}/queue_cancel{id} và qa_log_list{limit}.
@@ -34,7 +35,7 @@ export function QueueCard({ canWrite, pendingCount, failedCount, onChanged }) {
     finally { setBusy(false); }
   };
   const act = async (action, it, confirmText, okText) => {
-    if (confirmText && !window.confirm(confirmText)) return;
+    if (confirmText && !(await appConfirm(confirmText))) return;
     setBusy(true); setMsg('');
     try {
       const d = await botInvoke({ action, id: it.id });

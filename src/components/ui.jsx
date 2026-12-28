@@ -1,6 +1,7 @@
 // Component giao dien chuan dung chung: Card, PageHeader, StatCard, Loading, EmptyState.
 // Cac trang cu van chay binh thuong; trang nao refactor thi dung cac component nay thay cho class Tailwind roi rac.
 import { Lock } from 'lucide-react';
+import { appToast } from './AppDialog';
 
 // Nut bi khoa do khong co quyen — thay cho pattern cu `disabled` + `title`
 // (nut disabled khong nhan click nen bam vao khong bao duoc ly do).
@@ -15,7 +16,7 @@ export function LockedButton({ children, className = '', notice = 'Bạn không 
   const handleClick = (e) => {
     e.preventDefault();
     e.stopPropagation();
-    alert(notice);
+    appToast(notice, 'error');
   };
   return (
     <button

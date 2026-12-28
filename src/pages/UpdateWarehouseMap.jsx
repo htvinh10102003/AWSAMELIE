@@ -5,6 +5,7 @@ import {
   LayoutTemplate, Trash2, Plus, Save, Search, Edit3, ArrowRight
 } from 'lucide-react';
 import * as Papa from 'papaparse';
+import { appAlert, appConfirm } from '../components/AppDialog';
 
 export default function UpdateWarehouseMap() {
   const [activeTab, setActiveTab] = useState('map'); 
@@ -73,8 +74,8 @@ export default function UpdateWarehouseMap() {
     setRacks([...racks, { id: newId, name: `Kệ ${racks.length + 1}`, x: 50, y: 50, w: 100, h: 60 }]);
   };
 
-  const handleRemoveRack = (idToRemove) => {
-    if(confirm("Bạn có chắc muốn xóa kệ này khỏi bản đồ?")) setRacks(racks.filter(r => r.id !== idToRemove));
+  const handleRemoveRack = async (idToRemove) => {
+    if(await appConfirm("Bạn có chắc muốn xóa kệ này khỏi bản đồ?")) setRacks(racks.filter(r => r.id !== idToRemove));
   };
 
   const handleUpdateRackName = (id, newName) => {

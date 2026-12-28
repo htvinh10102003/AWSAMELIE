@@ -8,6 +8,7 @@ import * as XLSX from 'xlsx';
 import JsBarcode from 'jsbarcode';
 import QRCode from 'qrcode';
 import FeatureGuard from '../components/FeatureGuard';
+import { appAlert, appConfirm } from '../components/AppDialog';
 
 const escapeHtml = (s) => String(s ?? '')
   .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -526,7 +527,7 @@ export default function InventoryReport() {
 
   const addManualPrintItem = (prod) => {
     if (!prod.product_code) {
-      alert(`Sản phẩm ${prod.product_name} chưa có Mã vạch (Barcode)!`);
+      appAlert(`Sản phẩm ${prod.product_name} chưa có Mã vạch (Barcode)!`);
       return;
     }
     setPrintItems(prev => {
@@ -749,7 +750,7 @@ export default function InventoryReport() {
         });
 
       } catch (err) {
-        alert(' Lỗi đọc file: ' + err.message);
+        appAlert(' Lỗi đọc file: ' + err.message);
       } finally {
         setFileLoading(false);
         e.target.value = null; 
@@ -790,7 +791,7 @@ export default function InventoryReport() {
   const generatePrintJob = () => {
     const validItems = printItems.filter(i => i.status === 'ok' && i.qty > 0);
     if (validItems.length === 0) {
-      alert("Không có mã vạch/QR hợp lệ nào để in!");
+      appAlert("Không có mã vạch/QR hợp lệ nào để in!");
       return;
     }
 

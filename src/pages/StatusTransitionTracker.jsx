@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { supabase } from '../lib/supabase';
+import { appAlert, appConfirm } from '../components/AppDialog';
 import { 
   Calendar, Search, Filter, Loader2, ArrowRight, 
   PackageSearch, Clock, User, Box, Hash, ChevronDown, 
@@ -354,7 +355,7 @@ export default function StatusTransitionTracker() {
 
     } catch (error) {
       console.error("Lỗi khi truy vấn dữ liệu:", error);
-      alert("Lỗi khi lấy dữ liệu: " + error.message);
+      appAlert("Lỗi khi lấy dữ liệu: " + error.message);
     } finally {
       setIsLoading(false);
     }
@@ -377,7 +378,7 @@ export default function StatusTransitionTracker() {
         if (data.length < STEP) break;
       }
       if (all.length === 0) {
-        alert('Không có dữ liệu phù hợp với bộ lọc để xuất Excel.');
+        appAlert('Không có dữ liệu phù hợp với bộ lọc để xuất Excel.');
         return;
       }
       const XLSX = await import('xlsx');
@@ -397,7 +398,7 @@ export default function StatusTransitionTracker() {
       XLSX.writeFile(wb, `luan-chuyen-trang-thai_${filters.startDate}_${filters.endDate}.xlsx`);
     } catch (e) {
       console.error('Lỗi xuất Excel:', e);
-      alert('Lỗi xuất Excel: ' + (e.message || e));
+      appAlert('Lỗi xuất Excel: ' + (e.message || e));
     } finally {
       setIsExporting(false);
     }
