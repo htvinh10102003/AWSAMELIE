@@ -13,8 +13,15 @@ export const ANDROID_APP_DOWNLOAD_REMIND_MS = 30 * 24 * 60 * 60 * 1000;
 const EXCLUDED_PREFIXES = ['/auth/', '/tra-cuu-cuoc'];
 
 export function parseAndroidMajorVersion(userAgent = '') {
-  const match = String(userAgent).match(/Android\s+(\d+)(?:\.\d+)*/i);
-  return match ? Number(match[1]) : null;
+  const match = String(userAgent).match(/Android\s+(\d+)(?:\.\d+)*(?:;\s*([^;)]+))?/i);
+  if (!match) return null;
+
+  const major = Number(match[1]);
+  const model = String(match[2] || '').trim();
+  // Chrome's reduced UA freezes the platform at "Android 10; K" on newer
+  // Android versions too, so that exact placeholder does not reveal the OS.
+  if (major === 10 && model === 'K') return null;
+  return major;
 }
 
 export function isAndroidBrowser({ userAgent = '', hasWmsVoice = false, standalone = false } = {}) {

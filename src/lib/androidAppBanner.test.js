@@ -10,6 +10,8 @@ import {
 
 const androidChrome =
   'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Chrome/131.0 Mobile Safari/537.36';
+const reducedAndroidChrome =
+  'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
 const now = Date.UTC(2026, 11, 28, 8, 0, 0);
 const base = { pathname: '/mobile', userAgent: androidChrome, viewportWidth: 390, now };
 
@@ -60,6 +62,15 @@ test('Android below 11 is hidden, unknown version still shows', () => {
   );
   assert.equal(
     shouldShowAndroidAppBanner({ ...base, userAgent: 'Mozilla/5.0 (Linux; Android; Mobile)' }),
+    true,
+  );
+});
+
+test('Chrome reduced Android 10 K UA is treated as unknown and shows', () => {
+  assert.equal(parseAndroidMajorVersion(reducedAndroidChrome), null);
+  assert.equal(shouldShowAndroidAppBanner({ ...base, userAgent: reducedAndroidChrome }), true);
+  assert.equal(
+    shouldShowAndroidAppBanner({ ...base, pathname: '/login', userAgent: reducedAndroidChrome }),
     true,
   );
 });
