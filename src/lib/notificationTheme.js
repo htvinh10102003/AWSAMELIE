@@ -16,7 +16,7 @@ function parseJson(value, fallback) {
 }
 
 export function parseNotificationTheme(rows = []) {
-  const map = Object.fromEntries(rows.map((r) => [r.config_key, r.config_value]));
+  const map = Object.fromEntries(rows.map((r) => [r.key, r.value]));
   return {
     banner: parseJson(map.global_banner, DEFAULT_BANNER),
     popup: parseJson(map.global_notification, DEFAULT_POPUP),
@@ -32,31 +32,31 @@ export function parseNotificationTheme(rows = []) {
 
 export async function loadNotificationTheme() {
   const { data, error } = await supabase.from('system_configs')
-    .select('config_key, config_value').in('config_key', NOTIFICATION_THEME_KEYS);
+    .select('key, value').in('key', NOTIFICATION_THEME_KEYS);
   if (error) throw error;
   return parseNotificationTheme(data || []);
 }
 
 async function saveRows(rows) {
-  const { error } = await supabase.from('system_configs').upsert(rows, { onConflict: 'config_key' });
+  const { error } = await supabase.from('system_configs').upsert(rows, { onConflict: 'key' });
   if (error) throw error;
 }
 
 export const saveBanner = (banner) => saveRows([
-  { config_key: 'global_banner', config_value: JSON.stringify(banner) },
+  { key: 'global_banner', value: JSON.stringify(banner) },
 ]);
 
 export const savePopup = (popup) => saveRows([
-  { config_key: 'global_notification', config_value: JSON.stringify({ ...popup, id: Date.now() }) },
+  { key: 'global_notification', value: JSON.stringify({ ...popup, id: Date.now() }) },
 ]);
 
 export const saveTetTheme = (tet) => saveRows([
-  { config_key: 'tet_theme_enabled', config_value: tet.enabled ? 'true' : 'false' },
-  { config_key: 'tet_date', config_value: tet.date },
-  { config_key: 'tet_year_label', config_value: tet.yearLabel },
-  { config_key: 'tet_can_chi', config_value: tet.canChi },
+  { key: 'tet_theme_enabled', value: tet.enabled ? 'true' : 'false' },
+  { key: 'tet_date', value: tet.date },
+  { key: 'tet_year_label', value: tet.yearLabel },
+  { key: 'tet_can_chi', value: tet.canChi },
 ]);
 
 export const saveChristmasTheme = (enabled) => saveRows([
-  { config_key: 'christmas_theme_enabled', config_value: enabled ? 'true' : 'false' },
+  { key: 'christmas_theme_enabled', value: enabled ? 'true' : 'false' },
 ]);
