@@ -4,7 +4,7 @@ import { supabase } from '../lib/supabase';
 import { dropStaleDoneIds, filterPendingQueue, markPrintRequestDoneLocal, readDonePrintRequestIds, remainingQueueCount, toPrintRequestView, buildNhanhPrintUrl } from '../utils/printQueue';
 import UserAvatar from './UserAvatar';
 import { getUserRole, isAdminRole, isSuperAdminRole, roleLabel } from '../lib/roles';
-import { getExtraGrants, isOwnerUser, canAccessRoute, effectivePermissions, getRevokedPermissions } from '../lib/permissions';
+import { getExtraGrants, isOwnerUser, isApprovedAccount, canAccessRoute, effectivePermissions, getRevokedPermissions } from '../lib/permissions';
 import { sessionRevokedKey, isRevokedAfterLogin } from '../lib/session';
 import { readPermCache, writePermCache, writeGateCache, updatePermCache, clearPermCache, clearAllPermCaches, markBrowserSessionStarted, FOCUS_REVALIDATE_MS } from '../lib/permCache';
 import BootSplash from './BootSplash';
@@ -97,12 +97,12 @@ export default function Layout() {
   const refreshPermsRef = useRef(null);
 
   // Da nguoi dung ra man hinh dang nhap voi thong bao het phien (chi goi 1 lan).
-  const kickSession = async () => {
+  const kickSession = async (reason) => {
     if (kickingRef.current) return;
     kickingRef.current = true;
     clearPermCache(userRef.current?.id);
     try { await supabase.auth.signOut(); } catch (e) {}
-    navigate('/login?session_expired=1', { replace: true });
+    navigate(reason === 'not_approved' ? '/login?auth_error=not_approved' : '/login?session_expired=1', { replace: true });
   };
 
   // Kiem tra phien con hop le khong: tai khoan bi xoa, hoac role/quyen
@@ -112,6 +112,7 @@ export default function Layout() {
     if (!me) return;
     const { data: { user: fresh }, error } = await supabase.auth.getUser();
     if (error || !fresh) { await kickSession(); return; }
+    if (!isApprovedAccount(fresh)) { await kickSession('not_approved'); return; }
     // Dong bo user moi tu server vao state: neu metadata doi o server
     // (vd Owner doi avatar cho tai khoan nay), header lay ngay ma khong
     // phai doi toi lan dang nhap sau. Ham nay chay moi 60s + khi quay lai
@@ -262,6 +263,7 @@ export default function Layout() {
   useEffect(() => {
     const fetchUserAndConfigs = async () => {
       const { data: { user } } = await supabase.auth.getUser();
+      if (user && !isApprovedAccount(user)) { await kickSession('not_approved'); return; }
       setUser(user);
       userRef.current = user;
       if (user) {

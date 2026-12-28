@@ -16,6 +16,8 @@ const CheckHangGiucVe = lazy(() => import('./pages/CheckHangGiucVe'));
 const PackingSpeed = lazy(() => import('./pages/PackingSpeed'));
 const PackingOrders = lazy(() => import('./pages/PackingOrders'));
 const Login = lazy(() => import('./pages/Login'));
+const AuthCallback = lazy(() => import('./pages/AuthCallback'));
+const SetPassword = lazy(() => import('./pages/SetPassword'));
 const UnderDevelopment = lazy(() => import('./pages/UnderDevelopment'));
 const DeclaredFeeReport = lazy(() => import('./pages/DeclaredFeeReport'));
 const InventoryReport = lazy(() => import('./pages/InventoryReport'));
@@ -59,6 +61,10 @@ export default function App() {
       <MaintenanceGate>
       <Routes>
         <Route path="/login" element={<Login />} />
+        {/* Callback Google OAuth + đặt mật khẩu từ link invite/recovery:
+            ngoài Layout, tự xử lý session trong từng trang. */}
+        <Route path="/auth/callback" element={<AuthCallback />} />
+        <Route path="/auth/set-password" element={<SetPassword />} />
 
         {/* Giao diện điện thoại riêng, ngoài Layout desktop, tự kiểm tra đăng nhập trong trang */}
         <Route path="/mobile" element={<Mobile />} />

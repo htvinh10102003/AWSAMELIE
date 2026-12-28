@@ -62,7 +62,8 @@ export function roleLabel(role: string): string {
   if (role === ROLE_MANAGER) return 'Manager';
   if (role === ROLE_SUPER_ADMIN) return 'Super Admin';
   if (role === ROLE_ADMIN) return 'Admin';
-  return 'Staff';
+  if (role === ROLE_USER) return 'Staff';
+  return 'Chưa cấp quyền';
 }
 
 export type PermissionEntry = { id: string; group: string; label: string };
@@ -247,10 +248,10 @@ export const ROLE_PACKAGES: Record<string, string[]> = {
 };
 
 // CHI doc app_metadata (+ email). Khong bao gio doc user_metadata o day.
-export function getRole(user: AppUser | null | undefined): string {
+export function getRole(user: AppUser | null | undefined): string | null {
   const role = user?.app_metadata?.['role'];
   if (typeof role === 'string' && ROLES.includes(role)) return role;
-  return ROLE_USER;
+  return null;
 }
 
 export function getExtraGrants(user: AppUser | null | undefined): string[] {
@@ -274,8 +275,17 @@ export function isOwnerUser(user: AppUser | null | undefined): boolean {
   return user.email === SUPER_OWNER_EMAIL || user?.app_metadata?.['role'] === ROLE_OWNER;
 }
 
+export function isApprovedAccount(user: AppUser | null | undefined): boolean {
+  if (!user) return false;
+  if (isOwnerUser(user)) return true;
+  const status = user?.app_metadata?.['account_status'];
+  if (status !== undefined && status !== 'approved') return false;
+  return getRole(user) !== null;
+}
+
 export function effectivePermissions(user: AppUser | null | undefined): string[] {
   if (isOwnerUser(user)) return [...ALL_PERMISSION_IDS];
+  if (!isApprovedAccount(user)) return [];
   const pkg = ROLE_PACKAGES[getRole(user)] || [];
   const revoked = new Set(getRevokedPermissions(user));
   return [...new Set([...pkg, ...getExtraGrants(user)])].filter((id) => !revoked.has(id));

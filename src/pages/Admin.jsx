@@ -114,7 +114,7 @@ export default function Admin() {
 
   // --- USERS ---
   const [users, setUsers] = useState([]);
-  const [userForm, setUserForm] = useState({ email: '', password: '', fullName: '', role: 'user' });
+  const [userForm, setUserForm] = useState({ email: '', fullName: '', role: 'user' });
   const [actionLoadingId, setActionLoadingId] = useState(null);
   const [userMessage, setUserMessage] = useState('');
   // Chi tiet user (Owner only) + nhat ky thao tac chung (Owner only).
@@ -718,17 +718,26 @@ export default function Admin() {
 
   const handleCreateUser = async (e) => {
     e.preventDefault();
-    if (!userForm.email || !userForm.password || !userForm.fullName) { 
-      await showCustomDialog('alert', 'Thiếu thông tin', 'Vui lòng điền đầy đủ thông tin tài khoản (Tên, Email, Mật khẩu)!');
+    if (!userForm.email || !userForm.fullName) { 
+      await showCustomDialog('alert', 'Thiếu thông tin', 'Vui lòng điền họ tên và email tài khoản!');
       return; 
     }
     setLoading(true); setUserMessage('');
     try {
-      await callUserManagementApi({ action: 'create', ...userForm });
-      setUserMessage(` Đã khởi tạo thành công tài khoản cho [${userForm.fullName}]`);
-      setUserForm({ email: '', password: '', fullName: '', role: 'user' });
+      await callUserManagementApi({ action: 'invite', ...userForm });
+      setUserMessage(` Đã gửi email mời tới ${userForm.email}. Nhân viên bấm link trong email để đặt mật khẩu lần đầu.`);
+      setUserForm({ email: '', fullName: '', role: 'user' });
       await fetchSystemUsers();
-    } catch (err) { setUserMessage(` Lỗi tạo tài khoản: ${err.message}`); } finally { setLoading(false); }
+    } catch (err) { setUserMessage(` Lỗi gửi lời mời: ${err.message}`); } finally { setLoading(false); }
+  };
+
+  const handleResendInvite = async (targetUser) => {
+    setActionLoadingId(targetUser.id); setUserMessage('');
+    try {
+      await callUserManagementApi({ action: 'resend_invite', userId: targetUser.id });
+      setUserMessage(` Đã gửi lại email đặt mật khẩu tới ${targetUser.email}.`);
+    } catch (err) { setUserMessage(` Lỗi gửi lại lời mời: ${err.message}`); }
+    finally { setActionLoadingId(null); }
   };
 
   const handleOpenEditModal = (targetUser) => {
@@ -3069,7 +3078,7 @@ export default function Admin() {
           
           {/* Cấp tài khoản mới */}
           <div className="bg-white p-6 sm:p-8 border border-slate-200/80 rounded-2xl shadow-sm h-fit">
-            <h3 className="text-base font-bold text-slate-900 flex items-center gap-2 pb-4 mb-6 border-b border-slate-200"><UserPlus size={20} className="text-blue-600" /> Cấp tài khoản mới</h3>
+            <h3 className="text-base font-bold text-slate-900 flex items-center gap-2 pb-4 mb-6 border-b border-slate-200"><UserPlus size={20} className="text-blue-600" /> Mời tài khoản mới qua email</h3>
             {canCreateUsers ? (
               <form onSubmit={handleCreateUser} className="space-y-4">
                 <div>
@@ -3081,15 +3090,6 @@ export default function Admin() {
                   <input type="email" placeholder="username@gmail.com" value={userForm.email} onChange={e => setUserForm({...userForm, email: e.target.value})} className="w-full px-4 py-3 border border-slate-200 rounded-xl outline-none focus:ring-2 focus:ring-slate-500/20 text-sm font-medium transition bg-slate-50 focus:bg-white" />
                 </div>
                 <div>
-                  <label className="block mb-1.5 text-xs font-bold text-slate-500 uppercase tracking-wider">Mật khẩu khởi tạo</label>
-                  <div className="relative">
-                    <input type={showPassword ? "text" : "password"} placeholder="••••••" value={userForm.password} onChange={e => setUserForm({...userForm, password: e.target.value})} className="w-full pl-4 pr-10 py-3 border border-slate-200 rounded-xl outline-none focus:ring-2 focus:ring-slate-500/20 text-sm font-medium transition bg-slate-50 focus:bg-white" />
-                    <button type="button" onClick={() => setShowPassword(!showPassword)} className="absolute right-4 top-3.5 text-slate-400 hover:text-slate-600 cursor-pointer">
-                      {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
-                    </button>
-                  </div>
-                </div>
-                <div>
                   <label className="block mb-1.5 text-xs font-bold text-slate-500 uppercase tracking-wider">Cấp bậc ban đầu</label>
                   <select value={userForm.role} onChange={e => setUserForm({...userForm, role: e.target.value})} className="w-full px-4 py-3 border border-slate-200 rounded-xl outline-none focus:ring-2 focus:ring-slate-500/20 bg-slate-50 text-sm font-bold cursor-pointer transition focus:bg-white">
                     <option value="user">Staff</option>
@@ -3099,7 +3099,7 @@ export default function Admin() {
                   </select>
                 </div>
                 <button type="submit" disabled={loading} className="w-full py-3.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl shadow-sm transition cursor-pointer mt-2 flex items-center justify-center gap-2 disabled:opacity-50 text-sm">
-                  {loading ? <Loader2 size={18} className="animate-spin" /> : <UserPlus size={18} />} Tạo tài khoản
+                  {loading ? <Loader2 size={18} className="animate-spin" /> : <UserPlus size={18} />} Gửi email mời
                 </button>
               </form>
             ) : (
@@ -3150,6 +3150,7 @@ export default function Admin() {
                                 </div>
                                 <div className="text-xs text-slate-500 font-medium">{u.email}</div>
                                 {isUserBanned(u) && <div className="text-xs font-bold text-red-600 mt-0.5">Đã khóa tài khoản</div>}
+                                {!u.email_confirmed_at && <div className="text-xs font-bold text-amber-600 mt-0.5">Chờ kích hoạt qua email</div>}
                               </div>
                             </div>
                           </td>
@@ -3162,6 +3163,9 @@ export default function Admin() {
                             <div className="flex items-center justify-end gap-2">
                               {canManageAccounts ? (
                                 <>
+                                  {!u.email_confirmed_at && canCreateUsers && (
+                                    <button onClick={() => handleResendInvite(u)} disabled={actionLoadingId === u.id} className="px-2.5 py-1.5 rounded-lg text-xs font-bold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 cursor-pointer disabled:opacity-50" title="Gửi lại email đặt mật khẩu">Gửi lại mời</button>
+                                  )}
                                   <button onClick={() => handleOpenEditModal(u)} disabled={actionLoadingId === u.id || (isTargetOwner && u.email !== SUPER_OWNER_EMAIL && currentUserEmail !== SUPER_OWNER_EMAIL)} className={`p-2 rounded-lg transition text-slate-400 hover:text-slate-900 hover:bg-slate-100 cursor-pointer disabled:opacity-30`} title="Chỉnh sửa">
                                     <Pencil size={16} />
                                   </button>

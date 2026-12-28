@@ -39,7 +39,8 @@ export function roleLabel(role: string): string {
   if (role === ROLE_MANAGER) return 'Manager';
   if (role === ROLE_SUPER_ADMIN) return 'Super Admin';
   if (role === ROLE_ADMIN) return 'Admin';
-  return 'Staff';
+  if (role === ROLE_USER) return 'Staff';
+  return 'Chưa cấp quyền';
 }
 
 export type PermissionEntry = { id: string; group: string; label: string };
@@ -222,10 +223,10 @@ export const ROLE_PACKAGES: Record<string, string[]> = {
 };
 
 // CHI doc app_metadata (+ email). Khong bao gio doc user_metadata o day.
-export function getRole(user: AppUser | null | undefined): string {
+export function getRole(user: AppUser | null | undefined): string | null {
   const role = user?.app_metadata?.['role'];
   if (typeof role === 'string' && ROLES.includes(role)) return role;
-  return ROLE_USER;
+  return null;
 }
 
 export function getExtraGrants(user: AppUser | null | undefined): string[] {
@@ -249,8 +250,17 @@ export function isOwnerUser(user: AppUser | null | undefined): boolean {
   return user.email === SUPER_OWNER_EMAIL || user?.app_metadata?.['role'] === ROLE_OWNER;
 }
 
+export function isApprovedAccount(user: AppUser | null | undefined): boolean {
+  if (!user) return false;
+  if (isOwnerUser(user)) return true;
+  const status = user?.app_metadata?.['account_status'];
+  if (status !== undefined && status !== 'approved') return false;
+  return getRole(user) !== null;
+}
+
 export function effectivePermissions(user: AppUser | null | undefined): string[] {
   if (isOwnerUser(user)) return [...ALL_PERMISSION_IDS];
+  if (!isApprovedAccount(user)) return [];
   const pkg = ROLE_PACKAGES[getRole(user)] || [];
   const revoked = new Set(getRevokedPermissions(user));
   return [...new Set([...pkg, ...getExtraGrants(user)])].filter((id) => !revoked.has(id));
@@ -487,37 +497,75 @@ serve(async (req) => {
       });
     }
 
-    // 2. TẠO TÀI KHOẢN MỚI (Admin tro len — xem gate o tren).
-    // Thu bac: owner (5) > manager (4) > super_admin (3) > admin (2) >
-    // user (1). Nguoi tao CHI duoc tao role THAP HON MINH mot cach nghiem
-    // ngat, va KHONG BAO GIO duoc tao 'owner' (Owner duy nhat la
-    // contact.hotavinh@gmail.com, doi chu chi bang migration tay).
-    if (action === 'create') {
+    // 2. MỜI TÀI KHOẢN MỚI BẰNG EMAIL (Admin trở lên — xem gate ở trên).
+    // Admin không nhập mật khẩu hộ nữa: Supabase gửi link, nhân viên tự
+    // đặt mật khẩu lần đầu. Thứ bậc: owner (5) > manager (4) >
+    // super_admin (3) > admin (2) > user (1). Người tạo chỉ được tạo
+    // role thấp hơn mình và không bao giờ tạo 'owner'.
+    if (action === 'create' || action === 'invite' || action === 'resend_invite') {
+      const ROLE_RANK: Record<string, number> = { owner: 5, manager: 4, super_admin: 3, admin: 2, user: 1 };
+      const creatorRank = isReqOwner ? 5 : (ROLE_RANK[reqRole || ''] ?? 1);
+      const setPasswordUrl = 'https://wms.vinhstudio.io.vn/auth/set-password?mode=invite';
+
+      if (action === 'resend_invite') {
+        if (!userId) return new Response(JSON.stringify({ error: 'Thiếu ID tài khoản!' }), { status: 400, headers: corsHeaders });
+        const { data: { user: target }, error: targetErr } = await supabaseAdmin.auth.admin.getUserById(userId);
+        if (targetErr || !target?.email) return new Response(JSON.stringify({ error: 'Không tìm thấy tài khoản!' }), { status: 404, headers: corsHeaders });
+        const targetRank = ROLE_RANK[getRole(target as any) || ''] ?? 99;
+        if (targetRank >= creatorRank || isOwnerUser(target as any)) {
+          return new Response(JSON.stringify({ error: 'Chỉ được gửi lại lời mời cho tài khoản cấp thấp hơn mình!' }), { status: 403, headers: corsHeaders });
+        }
+        if ((target as any).email_confirmed_at) {
+          return new Response(JSON.stringify({ error: 'Tài khoản đã kích hoạt; hãy dùng Quên mật khẩu nếu cần đặt lại.' }), { status: 409, headers: corsHeaders });
+        }
+        // inviteUserByEmail không gửi lại chắc chắn cho user đã tồn tại;
+        // recovery link cùng dẫn tới màn đặt mật khẩu lần đầu.
+        const { error } = await supabaseAdmin.auth.resetPasswordForEmail(target.email, { redirectTo: setPasswordUrl });
+        if (error) throw error;
+        return new Response(JSON.stringify({ success: true, resent: true }), { headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
+      }
+
       if (avatarUrl !== undefined && !isValidAvatarUrl(avatarUrl)) {
         return new Response(JSON.stringify({ error: 'Đường dẫn ảnh đại diện không hợp lệ!' }), { status: 400, headers: corsHeaders });
       }
-      const ROLE_RANK: Record<string, number> = { owner: 5, manager: 4, super_admin: 3, admin: 2, user: 1 };
+      const cleanEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
+      const cleanName = typeof fullName === 'string' ? fullName.trim() : '';
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail) || !cleanName) {
+        return new Response(JSON.stringify({ error: 'Vui lòng nhập họ tên và email hợp lệ!' }), { status: 400, headers: corsHeaders });
+      }
       const newRole = typeof role === 'string' ? role : 'user';
-      const creatorRank = isReqOwner ? 5 : (ROLE_RANK[reqRole] ?? 1);
       const targetRank = ROLE_RANK[newRole];
-      if (targetRank === undefined) {
+      if (targetRank === undefined || newRole === 'owner') {
         return new Response(JSON.stringify({ error: 'Vai trò không hợp lệ!' }), { status: 400, headers: corsHeaders });
       }
       if (targetRank >= creatorRank) {
-        await logDenied(supabaseAdmin, { user: reqUser, action: 'create', ip: getClientIp(req), detail: `Tao role ${newRole} (rank ${targetRank}) >= rank cua nguoi tao (${creatorRank})` });
+        await logDenied(supabaseAdmin, { user: reqUser, action: 'invite', ip: getClientIp(req), detail: `Moi role ${newRole} (rank ${targetRank}) >= rank cua nguoi tao (${creatorRank})` });
         return new Response(JSON.stringify({ error: 'Chỉ được tạo tài khoản có cấp bậc thấp hơn mình (không được tạo Owner)!' }), { status: 403, headers: corsHeaders });
       }
-      // Role/quyen le vao app_metadata (chi service_role ghi duoc);
-      // user_metadata chi giu ten + anh hien thi.
-      const { data: { user }, error } = await supabaseAdmin.auth.admin.createUser({
-        email,
-        password,
-        email_confirm: true,
-        app_metadata: { role: newRole, permissions: [] },
-        user_metadata: { full_name: fullName, ...(avatarUrl !== undefined ? { avatar_url: avatarUrl } : {}) }
+      const { data: { users: existingUsers }, error: listErr } = await supabaseAdmin.auth.admin.listUsers({ page: 1, perPage: 1000 });
+      if (listErr) throw listErr;
+      if (existingUsers.some((u: any) => String(u.email || '').toLowerCase() === cleanEmail)) {
+        return new Response(JSON.stringify({ error: 'Email này đã có tài khoản WMS. Nếu chưa kích hoạt, dùng nút Gửi lại lời mời; nếu đã kích hoạt, dùng Google hoặc Quên mật khẩu.' }), { status: 409, headers: corsHeaders });
+      }
+      const { data: { user }, error } = await supabaseAdmin.auth.admin.inviteUserByEmail(cleanEmail, {
+        data: { full_name: cleanName },
+        redirectTo: setPasswordUrl,
       });
       if (error) throw error;
-      return new Response(JSON.stringify({ success: true, user }), {
+      if (!user) throw new Error('Supabase không trả tài khoản sau khi gửi lời mời.');
+      // Ghi role/quyền ngay sau invite. account_status=approved vì admin
+      // đã cấp tài khoản; trạng thái chờ kích hoạt suy ra từ
+      // email_confirmed_at. Nếu ghi quyền lỗi, xóa user vừa mời để không
+      // để lại tài khoản không vai trò có thể đăng nhập.
+      const { data: { user: updated }, error: metaErr } = await supabaseAdmin.auth.admin.updateUserById(user.id, {
+        app_metadata: { role: newRole, permissions: [], revoked_permissions: [], account_status: 'approved' },
+        user_metadata: { full_name: cleanName, ...(avatarUrl !== undefined ? { avatar_url: avatarUrl } : {}) },
+      });
+      if (metaErr) {
+        await supabaseAdmin.auth.admin.deleteUser(user.id).catch(() => {});
+        throw metaErr;
+      }
+      return new Response(JSON.stringify({ success: true, invited: true, user: updated || user }), {
         headers: { ...corsHeaders, 'Content-Type': 'application/json' }
       });
     }
@@ -637,7 +685,7 @@ serve(async (req) => {
       delete strippedMeta.is_owner;
       delete strippedMeta.role;
       const { data: { user: updated }, error } = await supabaseAdmin.auth.admin.updateUserById(userId, {
-        app_metadata: { role, permissions: finalPerms, revoked_permissions: cleanRevoked },
+        app_metadata: { role, permissions: finalPerms, revoked_permissions: cleanRevoked, account_status: 'approved' },
         user_metadata: strippedMeta,
       });
       if (error) throw error;
@@ -691,7 +739,7 @@ serve(async (req) => {
         .filter((p: unknown) => typeof p === 'string' && CATALOG_IDS.has(p) && !p.startsWith('owner.') && p !== 'users.manage_roles' && !revokedSet.has(p)))];
       const targetRole = getRole(target as any);
       const { error } = await supabaseAdmin.auth.admin.updateUserById(targetUserId, {
-        app_metadata: { role: targetRole, permissions: cleanPerms, revoked_permissions: cleanRevoked },
+        app_metadata: { role: targetRole, permissions: cleanPerms, revoked_permissions: cleanRevoked, account_status: 'approved' },
       });
       if (error) throw error;
       const { error: upErr } = await supabaseAdmin.from('system_configs').upsert({ key: `session_revoked_${targetUserId}`, value: new Date().toISOString() }, { onConflict: 'key' });

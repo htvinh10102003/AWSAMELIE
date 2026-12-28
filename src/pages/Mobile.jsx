@@ -5,7 +5,7 @@ import { readBarcodesFromImageData, setZXingModuleOverrides } from 'zxing-wasm/r
 import zxingReaderWasmUrl from 'zxing-wasm/reader/zxing_reader.wasm?url';
 import { supabase, SUPABASE_URL, SUPABASE_ANON_KEY } from '../lib/supabase';
 import { getUserRole, isAdminRole, roleLabel } from '../lib/roles';
-import { getExtraGrants, hasPermission, isOwnerUser, PERMISSIONS, effectivePermissions } from '../lib/permissions';
+import { getExtraGrants, hasPermission, isOwnerUser, isApprovedAccount, PERMISSIONS, effectivePermissions } from '../lib/permissions';
 import { sortOrdersByProduct } from '../lib/printSort';
 import { sessionRevokedKey, isRevokedAfterLogin } from '../lib/session';
 import { reportPresence, recordLoginHistory } from '../lib/presence';
@@ -1077,6 +1077,17 @@ export default function Mobile() {
         return <div className="min-h-dvh flex items-center justify-center text-slate-500 font-semibold">Đang kiểm tra đăng nhập...</div>;
     }
     if (!session) return <Navigate to="/login" replace state={{ from: '/mobile' }} />;
+    if (!isApprovedAccount(user)) {
+        return (
+            <div className="min-h-dvh flex items-center justify-center bg-slate-50 p-6">
+                <div className="w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-6 text-center shadow-sm">
+                    <h1 className="text-lg font-bold text-slate-900">Email chưa được cấp tài khoản WMS</h1>
+                    <p className="mt-2 text-sm text-slate-600">Liên hệ quản trị viên để được mời vào hệ thống.</p>
+                    <button onClick={async () => { await supabase.auth.signOut(); setSession(null); }} className="mt-5 w-full rounded-xl bg-slate-900 px-4 py-3 text-sm font-bold text-white">Đăng xuất</button>
+                </div>
+            </div>
+        );
+    }
 
     const printStaleCount = printOrders.filter(isStaleOver2Days).length;
     // Lựa chọn cho 2 ô lọc trạng thái + kênh bán: lấy từ trạng thái/kênh
