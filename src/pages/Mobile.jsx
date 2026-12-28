@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Navigate, useNavigate } from 'react-router-dom';
-import { Printer, AlertTriangle, MapPin, Search, ScanLine, Settings, ClipboardList, RefreshCw, Package, PackageCheck, Pencil, X, LogOut, Lock, FileSpreadsheet, User, Clock, Check, ShieldCheck, ScrollText, Wifi, LayoutGrid, Link2, Bot, Users, ChevronRight, ArrowLeft, UploadCloud, BellRing } from 'lucide-react';
+import { Printer, AlertTriangle, MapPin, Search, ScanLine, Settings, ClipboardList, RefreshCw, Package, PackageCheck, Pencil, X, LogOut, Lock, FileSpreadsheet, User, Clock, Check, ShieldCheck, ScrollText, Wifi, LayoutGrid, Link2, Bot, Users, ChevronRight, ArrowLeft, UploadCloud, BellRing, Warehouse, RotateCcw, ReceiptText } from 'lucide-react';
 import { readBarcodesFromImageData, setZXingModuleOverrides } from 'zxing-wasm/reader';
 import zxingReaderWasmUrl from 'zxing-wasm/reader/zxing_reader.wasm?url';
 import { supabase, SUPABASE_URL, SUPABASE_ANON_KEY } from '../lib/supabase';
@@ -150,6 +150,15 @@ const TABS = [
     { id: 'return-scan', label: 'Bắn hoàn', icon: ScanLine, perm: 'page.return_orders.ban_hang_hoan' },
     { id: 'settings', label: 'Cài đặt', icon: Settings },
 ];
+// Gom tab day mobile: 8 muc -> 5 nhom. Leaf id/deep link/quyen giu nguyen,
+// muc con chuyen bang segment gon duoi header.
+const TAB_GROUPS = [
+    { id: 'orders', label: 'Đơn', icon: ReceiptText, leaves: ['print', 'search'] },
+    { id: 'warehouse', label: 'Kho', icon: Warehouse, leaves: ['packing', 'location'] },
+    { id: 'reconcile-group', label: 'Đối soát', icon: ClipboardList, leaves: ['reconcile'] },
+    { id: 'returns', label: 'Hoàn', icon: RotateCcw, leaves: ['return-scan', 'complaint'] },
+    { id: 'settings-group', label: 'Cài đặt', icon: Settings, leaves: ['settings'] },
+];
 
 // Đặt ngoài component chính để tránh remount làm mất focus khi gõ vào ô nhập trong Section.
 const Section = ({ icon: Icon, title, desc, hidden, children }) => (
@@ -218,6 +227,7 @@ export default function Mobile() {
             return requested === 'unpacked-reasons' ? 'reconcile' : (requested || 'print');
         } catch { return 'print'; }
     });
+    const [lastLeafByGroup, setLastLeafByGroup] = useState({});
     // Trong tab Đối soát chuyển qua lại như tab Vị trí:
     // 'reconcile' = Đối soát | 'reasons' = Lý do trả về.
     const [reconcileMode, setReconcileMode] = useState(() => {
@@ -339,7 +349,7 @@ export default function Mobile() {
     const writeMobileUrl = (nextTab, group, sub) => { try { const u=new URL(window.location.href); u.searchParams.set('tab',nextTab); if(nextTab==='settings'){u.searchParams.set('group',group||'overview'); if(sub)u.searchParams.set('sub',sub); else u.searchParams.delete('sub');} else {u.searchParams.delete('group');u.searchParams.delete('sub');} window.history.replaceState(null,'',u); } catch {} };
     const setSettingsGroup = (group, sub='') => { setSettingsGroupState(group); setSettingsSubState(sub); setVisitedSettings((v)=>new Set(v).add(group)); writeMobileUrl('settings',group,sub); };
     const setSettingsSub = (sub) => { setSettingsSubState(sub); writeMobileUrl('settings',settingsGroup,sub); };
-    const selectMobileTab = (id) => { setTab(id); writeMobileUrl(id,settingsGroup,settingsSub); };
+    const selectMobileTab = (id) => { setTab(id); const g=TAB_GROUPS.find((x)=>x.leaves.includes(id)); if(g) setLastLeafByGroup((v)=>({...v,[g.id]:id})); writeMobileUrl(id,settingsGroup,settingsSub); };
     const [dbSizeMb, setDbSizeMb] = useState(null);
     const [supabaseLimits, setSupabaseLimits] = useState(null);
 
@@ -358,6 +368,9 @@ export default function Mobile() {
     const unpackedReminder = useUnpackedReasonReminder(!!user && canUnpackedReasons);
     const visibleTabs = TABS.filter((t) => t.perms ? t.perms.some((perm) => hasPermission(user, perm)) : (!t.perm || hasPermission(user, t.perm)));
     const activeTab = visibleTabs.some((t) => t.id === tab) ? tab : (visibleTabs[0]?.id || 'settings');
+    const visibleGroups = TAB_GROUPS.map((g) => ({ ...g, visibleLeaves: g.leaves.map((id) => visibleTabs.find((t) => t.id === id)).filter(Boolean) })).filter((g) => g.visibleLeaves.length > 0);
+    const activeGroup = visibleGroups.find((g) => g.visibleLeaves.some((t) => t.id === activeTab)) || visibleGroups[0];
+    const selectMobileGroup = (group) => { const remembered = group.visibleLeaves.find((t) => t.id === lastLeafByGroup[group.id]); selectMobileTab((remembered || group.visibleLeaves[0]).id); };
     const canEditLocation = hasPermission(user, 'config.edit');
     // Mobile day du tinh nang bot (27/12/2026): 6 muc nhu Admin desktop,
     // muc nao khong co quyen thi an han trong MobileBotSettings;
@@ -1213,6 +1226,17 @@ export default function Mobile() {
                     </button>
                 )}
                 {christmasEnabled ? (<div className="px-3 pt-3"><ChristmasBanner /></div>) : tetEnabled && (<div className="px-3 pt-3"><TetBanner tetYearLabel={tetConfig.yearLabel} tetCanChi={tetConfig.canChi} /></div>)}
+                {activeGroup && activeGroup.visibleLeaves.length > 1 && (
+                    <div className="bg-slate-100 px-3 pt-2">
+                        <div className="grid gap-1 bg-white border border-slate-200 rounded-2xl p-1 shadow-sm" style={{ gridTemplateColumns: `repeat(${activeGroup.visibleLeaves.length}, minmax(0,1fr))` }}>
+                            {activeGroup.visibleLeaves.map(({ id, label, icon: LeafIcon }) => (
+                                <button key={id} type="button" onClick={() => selectMobileTab(id)} aria-current={activeTab === id ? 'page' : undefined} className={`min-h-[42px] rounded-xl text-[13px] font-extrabold flex items-center justify-center gap-1.5 ${activeTab === id ? 'bg-emerald-600 text-white shadow-sm' : 'text-slate-500 active:bg-slate-100'}`}>
+                                    <LeafIcon size={16} />{label}
+                                </button>
+                            ))}
+                        </div>
+                    </div>
+                )}
                 {activeTab === 'print' && (
                     <div className="bg-slate-100 px-3 pt-2 pb-2 space-y-2 border-b border-slate-200">
                         <div className="flex items-baseline justify-between px-1">
@@ -1701,19 +1725,20 @@ export default function Mobile() {
 
             {/* Thanh tab dưới — phương án C (Vinh chốt 12/12): chỉ icon,
                 tab đang chọn mới hiện chữ trong viên thuốc xanh, hết díu
-                khi full quyền 6 tab. Badge đỏ = số đơn cần chú ý. */}
+                khi full quyền 5 nhóm. Badge đỏ = số đơn cần chú ý. */}
             <nav className="fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur border-t border-slate-200 shadow-[0_-4px_16px_rgba(15,23,42,0.06)]" style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}>
                 <div className="mx-auto max-w-[480px] flex items-stretch gap-1 px-2 py-2">
-                    {visibleTabs.map(({ id, label, icon: Icon }) => {
-                        const active = activeTab === id;
-                        const badge = id === 'reconcile'
+                    {visibleGroups.map((group) => {
+                        const { id, label, icon: Icon } = group;
+                        const active = activeGroup?.id === id;
+                        const badge = id === 'reconcile-group'
                             ? reconTotals.needReturn.filter(o => isHandoverWarningAny(o)).length
                                 + (unpackedReminder.active ? unpackedReminder.unfilled : 0)
                             : 0;
                         return (
                             <button
                                 key={id}
-                                onClick={() => selectMobileTab(id)}
+                                onClick={() => selectMobileGroup(group)}
                                 aria-current={active ? 'page' : undefined}
                                 aria-label={label}
                                 title={label}

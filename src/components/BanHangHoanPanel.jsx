@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle, CheckCircle2, Link2, Loader2, PackageSearch, RefreshCw,
-  ScanBarcode, ShieldAlert, Undo2,
+  Camera, ScanBarcode, ShieldAlert, Undo2,
 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
+import CameraScanner from './CameraScanner';
 import { appAlert, appConfirm, appToast } from './AppDialog';
 import {
   CARRIER_LABELS, RETURN_CHANNELS, SUGGEST_TYPES, applyBarcodeScan,
@@ -107,6 +108,9 @@ export default function BanHangHoanPanel({ compact = false }) {
   const tickingRef = useRef(false);
   const lastBarcodeRef = useRef({ code: '', at: 0, orderId: null });
   const [autoTicking, setAutoTicking] = useState(false);
+  const [cameraOpen, setCameraOpen] = useState(false);
+  const currentRef = useRef(null);
+  useEffect(() => { currentRef.current = current; }, [current]);
 
   const session = statusData?.session;
   const mappings = useMemo(() => statusData?.mappings || [], [statusData]);
@@ -322,6 +326,7 @@ export default function BanHangHoanPanel({ compact = false }) {
         return;
       }
       if (list.length > 1) {
+        setCameraOpen(false);
         setCandidates(list);
         setScanMessage({ tone: 'warn', text: `Mã ${code} khớp nhiều đơn khác nhau. Chọn đúng đơn gốc bên dưới, hệ thống không tự đoán.` });
         return;
@@ -365,7 +370,7 @@ export default function BanHangHoanPanel({ compact = false }) {
       return;
     }
     const restricted = restrictedCheck.restricted || null;
-    if (restricted) playScanSound('error');
+    if (restricted) { playScanSound('error'); setCameraOpen(false); }
 
     // Lookup Nhanh de lay orderProductId/productInfor (DB khong co
     // orderProductId). suggestType da xac minh: ma tra / ma van don goc.
@@ -652,6 +657,12 @@ export default function BanHangHoanPanel({ compact = false }) {
     else appAlert(res.error || 'Thử lại job thất bại.');
   };
 
+  const handleCameraCode = (code) => {
+    if (busy || tickingRef.current) return;
+    if (currentRef.current) handleBarcode(code);
+    else resolveCode(code);
+  };
+
   // --- Render -------------------------------------------------------------------
   const toneCls = {
     ok: 'bg-emerald-50 border-emerald-200 text-emerald-800',
@@ -727,6 +738,9 @@ export default function BanHangHoanPanel({ compact = false }) {
               className="flex-1 min-w-0 px-4 py-3 text-base border border-slate-300 rounded-xl outline-none focus:border-slate-900"
               autoComplete="off"
             />
+            <button type="button" onClick={() => setCameraOpen(true)} className="px-4 py-3 rounded-xl bg-emerald-600 text-white font-bold flex items-center gap-1.5" aria-label="Quét mã đơn bằng camera">
+              <Camera size={19} /> Quét
+            </button>
             <button type="submit" disabled={busy} className="px-4 py-3 rounded-xl bg-slate-900 text-white font-bold disabled:opacity-50">
               {busy ? <Loader2 size={18} className="animate-spin" /> : 'Tra cứu'}
             </button>
@@ -831,7 +845,10 @@ export default function BanHangHoanPanel({ compact = false }) {
               autoComplete="off"
               disabled={busy || autoTicking}
             />
-            <button type="submit" disabled={busy || autoTicking} className="px-4 py-3 rounded-xl bg-emerald-600 text-white font-bold">Nhận</button>
+            <button type="button" onClick={() => setCameraOpen(true)} className="px-4 py-3 rounded-xl bg-emerald-600 text-white font-bold flex items-center gap-1.5" aria-label="Quét barcode sản phẩm bằng camera">
+              <Camera size={19} /> Quét
+            </button>
+            <button type="submit" disabled={busy || autoTicking} className="px-4 py-3 rounded-xl bg-slate-900 text-white font-bold">Nhận</button>
           </form>
 
           <div className="space-y-2">
@@ -895,7 +912,7 @@ export default function BanHangHoanPanel({ compact = false }) {
             type="button"
             disabled={busy || !statusData?.canProcess || (current.restricted && !current.canOverrideRestricted)}
             onClick={handleTick}
-            className="w-full py-3.5 rounded-xl bg-slate-900 text-white font-extrabold text-base disabled:opacity-50"
+            className={`w-full py-3.5 rounded-xl bg-slate-900 text-white font-extrabold text-base disabled:opacity-50 ${compact ? 'sticky bottom-20 z-20 shadow-lg' : ''}`}
           >
             {autoTicking ? 'Đủ hàng — đang tự tick...' : busy ? 'Đang xử lý...' : current.restricted ? (current.canOverrideRestricted ? 'Xác nhận ngoại lệ đơn hạn chế' : 'Đơn hạn chế — cần Manager/Owner') : 'Xác nhận tay / tick ngoại lệ'}
           </button>
@@ -1062,6 +1079,16 @@ export default function BanHangHoanPanel({ compact = false }) {
           <p className="text-sm text-slate-500 mt-2">Chưa có job tick nào.</p>
         )}
       </div>
+      <CameraScanner
+        open={cameraOpen}
+        continuous
+        paused={busy || autoTicking}
+        onClose={() => setCameraOpen(false)}
+        onCode={handleCameraCode}
+        title={current ? `Bắn barcode · Đơn ${current.order.id}` : 'Bắn mã đơn hoàn'}
+        hint={current ? `Đã nhận ${summary?.received || 0}/${summary?.expected || 0} · Đủ hàng tự tick` : 'Mã trả hoặc mã gốc · Biên bản tự chọn'}
+        feedback={scanMessage ? { kind: scanMessage.tone === 'ok' ? 'success' : scanMessage.tone === 'warn' ? 'warning' : 'error', text: scanMessage.text } : null}
+      />
     </div>
   );
 }

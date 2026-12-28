@@ -10,7 +10,7 @@ import zxingReaderWasmUrl from 'zxing-wasm/reader/zxing_reader.wasm?url';
 // BarcodeDetector native (Android Chrome) và zxing-wasm dự phòng cho
 // iPhone (Safari không có BarcodeDetector).
 
-export default function CameraScanner({ open, onClose, onCode, title = 'Quét mã vạch', hint = '', feedback = null }) {
+export default function CameraScanner({ open, onClose, onCode, title = 'Quét mã vạch', hint = '', feedback = null, continuous = false, paused = false }) {
   const videoRef = useRef(null);
   const streamRef = useRef(null);
   const rafRef = useRef(null);
@@ -20,13 +20,28 @@ export default function CameraScanner({ open, onClose, onCode, title = 'Quét m�
   onCodeRef.current = onCode;
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
+  const pausedRef = useRef(paused);
+  pausedRef.current = paused;
+  const lastEmitRef = useRef({ code: '', at: 0 });
   const [error, setError] = useState('');
   const [lastCode, setLastCode] = useState('');
   const [torchOn, setTorchOn] = useState(false);
   const [torchSupported, setTorchSupported] = useState(false);
 
   function emit(code) {
-    if (doneRef.current || !code) return;
+    if (!code || pausedRef.current) return;
+    if (continuous) {
+      const now = performance.now();
+      // Cung mot ma nam yen truoc camera chi tinh mot lan; dua ma ra
+      // roi quet lai sau 1,2 giay moi tinh chiec tiep theo cung SKU.
+      if (lastEmitRef.current.code === code && now - lastEmitRef.current.at < 1200) return;
+      lastEmitRef.current = { code, at: now };
+      setLastCode(code);
+      if (navigator.vibrate) navigator.vibrate(60);
+      onCodeRef.current?.(code);
+      return;
+    }
+    if (doneRef.current) return;
     doneRef.current = true;
     aliveRef.current = false;
     stopStream();
@@ -60,6 +75,7 @@ export default function CameraScanner({ open, onClose, onCode, title = 'Quét m�
     setTorchOn(false);
     setTorchSupported(false);
     doneRef.current = false;
+    lastEmitRef.current = { code: '', at: 0 };
 
     const attachStream = async (stream) => {
       streamRef.current = stream;
@@ -190,8 +206,8 @@ export default function CameraScanner({ open, onClose, onCode, title = 'Quét m�
         </div>
       )}
       <div className="px-4 py-3 bg-black/80 text-center min-h-[52px]">
-        {lastCode
-          ? <p className="text-emerald-300 font-mono font-bold truncate">Đã quét: {lastCode}</p>
+        {paused ? <p className="text-amber-300 font-bold">Đang xử lý, giữ yên mã...</p> : lastCode
+          ? <p className="text-emerald-300 font-mono font-bold truncate">Đã quét: {lastCode}{continuous ? ' · Đưa mã tiếp theo vào khung' : ''}</p>
           : <p className="text-slate-300 text-sm">Đưa mã vạch vào khung xanh</p>}
       </div>
     </div>
