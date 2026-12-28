@@ -6,6 +6,7 @@ import FeatureGuard from './components/FeatureGuard';
 import MaintenanceGate from './components/MaintenanceGate';
 import DevtoolGuard from './components/DevtoolGuard';
 import { AppDialogProvider } from './components/AppDialog';
+import AndroidAppBanner from './components/AndroidAppBanner';
 
 import ChunkErrorBoundary from './components/ChunkErrorBoundary';
 const Dashboard = lazy(() => import('./pages/Dashboard'));
@@ -301,6 +302,7 @@ export default function App() {
 
         </Route>
       </Routes>
+      <AndroidAppBanner />
       </MaintenanceGate>
       </Suspense>
     </BrowserRouter>
