@@ -3,7 +3,8 @@
 // - 13:35: packed_at <= 00:00 hom nay (gio Viet Nam, gom dung moc).
 // Khong gioi han moc duoi: don con ket tiep tuc xuat hien o cac luot sau.
 // Loai Tu Van Chuyen; status 40/43 tach rieng; co BBBG van bao.
-// Danh sach chi ID Nhanh + DVVC (Vinh chot 25/12/2026).
+// Chat chi tong/trang thai/DVVC, khong liet ke don (Vinh chot 28/12/2026);
+// danh sach chi tiet van luu snapshot de Owner xuat Excel.
 
 import { addDays, formatVnDateKey } from "./bbbg-report.ts";
 
@@ -93,6 +94,28 @@ export function packedNotShippedCarrierBreakdown(rows: any[]): { label: string; 
     .map(([label, count]) => ({ label, count }));
 }
 
-export function packedNotShippedOrderLine(row: any): string {
-  return `- ${row?.id || ""} | ${packedNotShippedCarrierLabel(row?.carrier_name)}`;
+const PACKED_NOT_SHIPPED_LIST_VARS = [
+  "{danh_sach_dong_chua_di_sang}",
+  "{danh_sach_dong_chua_di_chieu}",
+] as const;
+
+// Migrate template da luu DB-BOT tu ban con danh sach don. Go ca dong
+// "Danh sach:" ngay truoc bien; template tuy chinh chua bien o giua dong
+// thi chi go bien/nhan danh sach, giu cac bien tong hop con lai.
+export function stripPackedNotShippedListFromTemplate(template: unknown): string {
+  const out: string[] = [];
+  for (const rawLine of String(template || "").split("\n")) {
+    let line = rawLine;
+    const hasListVar = PACKED_NOT_SHIPPED_LIST_VARS.some((v) => line.includes(v));
+    if (hasListVar) {
+      for (const v of PACKED_NOT_SHIPPED_LIST_VARS) line = line.split(v).join("");
+      line = line.replace(/Danh sách(?: đơn)?\s*:\s*/gi, "").trimEnd();
+      if (!line.trim()) {
+        if (/^Danh sách(?: đơn)?\s*:?$/i.test(String(out[out.length - 1] || "").trim())) out.pop();
+        continue;
+      }
+    }
+    out.push(line);
+  }
+  return out.join("\n").replace(/\n{3,}/g, "\n\n").trimEnd();
 }

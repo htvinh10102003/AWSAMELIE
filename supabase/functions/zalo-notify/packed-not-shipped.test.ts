@@ -6,7 +6,7 @@ import {
   packedNotShippedCarrierBreakdown,
   packedNotShippedCutoff,
   packedNotShippedCutoffLabel,
-  packedNotShippedOrderLine,
+  stripPackedNotShippedListFromTemplate,
   packedNotShippedStatusBreakdown,
   selectPackedNotShipped,
 } from "./packed-not-shipped.ts";
@@ -72,20 +72,18 @@ test("only status 40/43, excludes self transport, keeps BBBG orders", () => {
   ]);
 });
 
-test("order line is only Nhanh ID and carrier", () => {
+test("stored template migration removes only packed-not-shipped order list", () => {
+  const oldMorning = "{ten_bao_cao} {ngay} lúc {gio}\n{moc_dong_chua_di_sang}. Tổng: {so_dong_chua_di_sang} đơn\n{tong_hop_dong_chua_di_sang}\nTheo ĐVVC:\n{dong_chua_di_theo_dvvc_sang}\nDanh sách:\n{danh_sach_dong_chua_di_sang}";
   assert.equal(
-    packedNotShippedOrderLine(row("902936131", "2026-12-17T09:34:00.000Z", 40, {
-      carrier_name: "Viettel Post",
-      raw_data: { info: { handoverIds: ["6809"] } },
-    })),
-    "- 902936131 | Viettel Post",
+    stripPackedNotShippedListFromTemplate(oldMorning),
+    "{ten_bao_cao} {ngay} lúc {gio}\n{moc_dong_chua_di_sang}. Tổng: {so_dong_chua_di_sang} đơn\n{tong_hop_dong_chua_di_sang}\nTheo ĐVVC:\n{dong_chua_di_theo_dvvc_sang}",
   );
   assert.equal(
-    packedNotShippedOrderLine(row("909528964", "2026-12-22T03:51:00.000Z", 40, {
-      carrier_name: "Giao Hàng Nhanh",
-    })),
-    "- 909528964 | GHN",
+    stripPackedNotShippedListFromTemplate("Tổng {so_dong_chua_di_chieu}\nDanh sách: {danh_sach_dong_chua_di_chieu}\nTheo ĐVVC:\n{dong_chua_di_theo_dvvc_chieu}"),
+    "Tổng {so_dong_chua_di_chieu}\nTheo ĐVVC:\n{dong_chua_di_theo_dvvc_chieu}",
   );
+  const bbbg = "Danh sách:\n{danh_sach_truot_bbbg}";
+  assert.equal(stripPackedNotShippedListFromTemplate(bbbg), bbbg);
 });
 
 test("index seeds both silent reports and paginates by packed_at,id", () => {
@@ -96,4 +94,8 @@ test("index seeds both silent reports and paginates by packed_at,id", () => {
   assert.match(src, /id:"dong_chua_di_1335".*?times:\["13:35"\].*?silentWhenEmpty:true/);
   assert.match(src, /fetchAll\(sb,"orders","id,ecom_order_id,carrier_code,carrier_name,status,sale_channel,packed_at,handover_ids,raw_data"/);
   assert.match(src, /\.lte\("packed_at",cutoff\)\.in\("status",\[\.\.\.PACKED_NOT_SHIPPED_STATUSES\]\),\["packed_at","id"\]\)/);
+  assert.doesNotMatch(src, /vars:\[[^\]]*danh_sach_dong_chua_di/);
+  assert.doesNotMatch(src, /id:"dong_chua_di_(?:0835|1335)"[^\n]*Danh sách:/);
+  assert.match(src, /stripPackedNotShippedListFromTemplate\(r\.template\)/);
+  assert.match(src, /details\.push\(reportDetail\(m\.key,[^\n]*"order",picked\.map\(\(o:any\)=>o\.id\)/);
 });
