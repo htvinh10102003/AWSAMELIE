@@ -6,6 +6,9 @@ import { logOrderPrint } from '../lib/presence';
 import { LockedButton } from '../components/ui';
 import CreateOrderPopup from '../components/CreateOrderPopup';
 import InsertLocationPrint from '../components/InsertLocationPrint';
+import PrintOrderSettings from '../components/PrintOrderSettings';
+import PrintSettings from '../components/PrintSettings';
+import { confirmPrintCustomerAlerts } from '../lib/printCustomerAlertsApi';
 import { isOwnerUser, hasPermission } from '../lib/permissions';
 import { Search, CheckCircle, AlertTriangle, XCircle, RefreshCw, MessageSquare, Lock, User, ChevronDown, Printer, ChevronLeft, ChevronRight, Copy, Send, Settings2, PackageSearch, Pencil, Save, Download, Plus } from 'lucide-react';
 import { appAlert, appConfirm } from '../components/AppDialog';
@@ -440,7 +443,7 @@ export default function OrderReport({ initialSpecialMode = false }) {
 
     // --- Báo cáo đặc biệt (quyền riêng 'page.print_orders.bao_cao_dac_biet';
     // Owner có sẵn, tài khoản khác do Owner tick; mặc định bật với ai có
-    // quyền, nút gạt chuyển sang báo cáo cũ) ---
+    // quyền; route quyết định màn hình, không còn nút gạt) ---
     // Loi vao (route) quyet dinh bao cao hien dau: /order-report -> cu
     // (false), /order-report-special -> dac biet (true).
     const [specialMode, setSpecialMode] = useState(initialSpecialMode);
@@ -588,6 +591,7 @@ export default function OrderReport({ initialSpecialMode = false }) {
     const [mergingLabels, setMergingLabels] = useState(false);
     const [mergeLabelsMsg, setMergeLabelsMsg] = useState('');
     const [showInsertLocation, setShowInsertLocation] = useState(false);
+    const [showPrintOrderSettings, setShowPrintOrderSettings] = useState(false);
     // Sắp xếp in theo sản phẩm (quyền orders.print_sort_product, tick
     // riêng từng tài khoản): gom mẫu/màu/size, đơn nhiều SP xuống cuối.
     // Nhớ lựa chọn trên máy này.
@@ -1492,20 +1496,6 @@ export default function OrderReport({ initialSpecialMode = false }) {
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [specialPage, specialPageSize]);
 
-    const handleToggleSpecialMode = () => {
-        const next = !specialMode;
-        setSpecialMode(next);
-        setSelectedOrders([]);
-        setCurrentPage(1);
-        setSpecialTab('all');
-        setSpecialOnlyMissingPrint(false);
-        setDuplicateCarrierDraft(false);
-        setDuplicateCarrierFilter(false);
-        setDetailOrder(null);
-        setDetailAction(null);
-        setActionOrder(null);
-    };
-
     const openOrderDetail = async (order) => {
         setDetailOrder(order);
         setDetailData(null);
@@ -1876,10 +1866,16 @@ export default function OrderReport({ initialSpecialMode = false }) {
     // callNhanhActionRaw. Mở tab trắng ngay lúc bấm (đồng bộ) để trình
     // duyệt không chặn popup, rồi mới fetch và trỏ tab sang blob URL;
     // nếu tab bị chặn thì dự phòng bằng cách tải file về máy.
-    const downloadMergedLabels = async (labelUrls) => {
+    const downloadMergedLabels = async (labelUrls, orderIds) => {
         const urls = (labelUrls || []).filter(Boolean);
         if (urls.length === 0) return;
         const printTab = window.open('', '_blank');
+        // Cảnh báo khách: kiểm tra đúng tập đơn sắp in, hủy/lỗi thì
+        // đóng tab trắng và không tạo file (fail-closed).
+        if (orderIds?.length && !(await confirmPrintCustomerAlerts(orderIds))) {
+            if (printTab) { try { printTab.close(); } catch (e) { /* bỏ qua */ } }
+            return;
+        }
         setMergingLabels(true);
         setMergeLabelsMsg('');
         try {
@@ -1887,12 +1883,18 @@ export default function OrderReport({ initialSpecialMode = false }) {
             const res = await fetch(`${import.meta.env.VITE_SUPABASE_URL}/functions/v1/nhanh-order-actions`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${session?.access_token || ''}` },
-                body: JSON.stringify({ action: 'ecomMergeLabels', labelUrls: urls }),
+                body: JSON.stringify({ action: 'ecomMergeLabels', labelUrls: urls, orderIds: orderIds?.length === urls.length ? orderIds : undefined }),
             });
             if (!res.ok) {
                 let msg = 'Không gộp được phiếu gửi.';
                 try { const j = await res.json(); if (j?.message) msg = j.message; } catch (e) { /* giữ msg mặc định */ }
                 throw new Error(msg);
+            }
+            const labelFailures = Number(res.headers.get('X-Print-Label-Failures') || 0);
+            if (labelFailures > 0) {
+                const msg = `Có ${labelFailures} đơn không lấy/gộp được nhãn nên không nằm trong file in. Kiểm tra lại các đơn đó trước khi đóng gói.`;
+                setMergeLabelsMsg(msg);
+                appAlert(msg);
             }
             const blob = await res.blob();
             const url = URL.createObjectURL(blob);
@@ -1935,7 +1937,7 @@ export default function OrderReport({ initialSpecialMode = false }) {
         const sortedIds = await sortIdsByProduct(okRows.map((r) => String(r.orderId)));
         const urlById = new Map(okRows.map((r) => [String(r.orderId), r.labelUrl]));
         const urls = sortedIds.map((id) => urlById.get(String(id))).filter(Boolean);
-        await downloadMergedLabels(urls);
+        await downloadMergedLabels(urls, sortedIds.filter((id) => urlById.has(String(id))));
     };
     // Lấy lại URL nhãn PDF của 1 đơn sàn đã gửi xong (edge tự vá
     // labelUrl vào dòng send_history gần nhất chứa đơn đó).
@@ -2049,7 +2051,7 @@ export default function OrderReport({ initialSpecialMode = false }) {
             );
         }
         return (
-            <p key={oid} className="text-sm text-slate-600">Đơn #{oid}: mã vận đơn <span className="font-mono font-bold text-slate-800">{r.trackingNumber || 'chưa có'}</span>{r.existed ? ' (đã gửi từ trước)' : ''}{r.labelUrl ? (<> · <button onClick={() => window.open(r.labelUrl, '_blank')} className="font-bold text-blue-700 hover:underline">In phiếu</button></>) : (<> · <span className="text-slate-400">không lấy được nhãn</span> · <button onClick={() => onRelabel?.(oid)} disabled={loading} className="font-bold text-blue-700 hover:underline disabled:opacity-50">{loading ? 'Đang lấy nhãn...' : 'Kéo lại nhãn'}</button></>)}{r.labelError ? (<span className="text-red-600"> · {r.labelError}</span>) : null}</p>
+            <p key={oid} className="text-sm text-slate-600">Đơn #{oid}: mã vận đơn <span className="font-mono font-bold text-slate-800">{r.trackingNumber || 'chưa có'}</span>{r.existed ? ' (đã gửi từ trước)' : ''}{r.labelUrl ? (<> · <button onClick={() => downloadMergedLabels([r.labelUrl], [oid]).catch(() => {})} className="font-bold text-blue-700 hover:underline">In phiếu</button></>) : (<> · <span className="text-slate-400">không lấy được nhãn</span> · <button onClick={() => onRelabel?.(oid)} disabled={loading} className="font-bold text-blue-700 hover:underline disabled:opacity-50">{loading ? 'Đang lấy nhãn...' : 'Kéo lại nhãn'}</button></>)}{r.labelError ? (<span className="text-red-600"> · {r.labelError}</span>) : null}</p>
         );
     };
     // Lịch sử gửi: dòng gọn cho 1 đơn sàn — chỉ ID + nút in lại (hoặc
@@ -2070,7 +2072,7 @@ export default function OrderReport({ initialSpecialMode = false }) {
             <div key={oid} className="flex items-center justify-between gap-2 py-0.5">
                 <span className="text-sm font-mono font-bold text-slate-800">#{oid}</span>
                 {r.labelUrl ? (
-                    <button onClick={() => window.open(r.labelUrl, '_blank')} className="px-2.5 py-1 bg-emerald-600 text-white text-xs font-bold rounded-lg hover:bg-emerald-700 flex items-center gap-1 shrink-0"><Printer size={12} /> In lại</button>
+                    <button onClick={() => downloadMergedLabels([r.labelUrl], [oid]).catch(() => {})} className="px-2.5 py-1 bg-emerald-600 text-white text-xs font-bold rounded-lg hover:bg-emerald-700 flex items-center gap-1 shrink-0"><Printer size={12} /> In lại</button>
                 ) : (
                     <button onClick={() => onRelabel?.(oid)} disabled={loading} className="px-2.5 py-1 bg-white border border-slate-300 text-xs font-bold rounded-lg hover:bg-slate-50 disabled:opacity-50 flex items-center gap-1 shrink-0"><RefreshCw size={12} className={loading ? 'animate-spin' : ''} /> {loading ? 'Đang lấy nhãn...' : 'Kéo lại nhãn'}</button>
                 )}
@@ -3089,10 +3091,17 @@ export default function OrderReport({ initialSpecialMode = false }) {
     // cũ), rồi popup list các đơn vừa in: khổ A thì list mã vận đơn,
     // khổ K80 thì list ID đơn. Dùng chung cho: in đơn đã tick, in 1 đơn
     // trong popup, và in các đơn vừa gửi xong.
-    const openNhanhPrint = (printItems, printSize) => {
+    const openNhanhPrint = async (printItems, printSize) => {
         if (!businessId) { appAlert("️ Chưa cấu hình Business ID!"); return; }
         if (!printItems || printItems.length === 0) return;
         const orderIds = printItems.map(item => typeof item === 'object' ? item.id : item);
+        // Mở tab trắng đồng bộ trước hộp cảnh báo để trình duyệt không
+        // chặn popup; hủy/lỗi kiểm tra thì đóng tab, không in.
+        const printTab = window.open('', '_blank');
+        if (!(await confirmPrintCustomerAlerts(orderIds))) {
+            if (printTab) { try { printTab.close(); } catch (e) { /* bỏ qua */ } }
+            return;
+        }
         const idString = orderIds.join(',');
         let printUrl = "";
         if (orderIds.length === 1) {
@@ -3100,7 +3109,8 @@ export default function OrderReport({ initialSpecialMode = false }) {
         } else {
             printUrl = `https://pos.nhanh.vn/order/manage/pickup?ids=${idString}&storeId=${businessId}&format=print&printDialogMode=manual&noclose=1${printSize === 'K80' ? '&typePrint=k80' : ''}`;
         }
-        window.open(printUrl, '_blank');
+        if (printTab) printTab.location.href = printUrl;
+        else window.open(printUrl, '_blank');
         // Ghi log in don (best-effort, khong anh huong viec in).
         logOrderPrint(orderIds, printSize);
         setPrintList({
@@ -3114,10 +3124,17 @@ export default function OrderReport({ initialSpecialMode = false }) {
     // In bill tùy chỉnh: mở trang /in-bill vẽ theo mẫu đã lưu trong Cài
     // đặt in (A4/A5, K80 hoặc Có vị trí). Khác openNhanhPrint ở chỗ mẫu
     // này do mình vẽ, không mở trang in của web Nhanh.
-    const openBillPrint = (printItems, template) => {
+    const openBillPrint = async (printItems, template) => {
         const ids = (printItems || []).map(item => typeof item === 'object' ? item.id : item).filter(Boolean);
         if (ids.length === 0) return;
-        window.open(`/in-bill?ids=${ids.join(',')}&template=${template}`, '_blank');
+        const printTab = window.open('', '_blank');
+        if (!(await confirmPrintCustomerAlerts(ids))) {
+            if (printTab) { try { printTab.close(); } catch (e) { /* bỏ qua */ } }
+            return;
+        }
+        const billUrl = `/in-bill?ids=${ids.join(',')}&template=${template}&alertAck=1`;
+        if (printTab) printTab.location.href = billUrl;
+        else window.open(billUrl, '_blank');
         logOrderPrint(ids, `bill-${template}`);
     };
     const BillPrintButtons = ({ items, small, onDone }) => (
@@ -3211,27 +3228,13 @@ export default function OrderReport({ initialSpecialMode = false }) {
                                     : `Cập nhật lại đơn miss Mã vận đơn (${missingCarrierOrders.length})`}
                             </button>
                         )}
-                        {/* Nut gat chi hien khi co CA 2 quyen bao cao: 1 quyen
-                            thi chi thay dung bao cao cua minh, khong co nut
-                            gat de chuyen sang bao cao kia. */}
-                        {hasPermission(currentUser, 'page.print_orders.bao_cao_don') && hasPermission(currentUser, 'page.print_orders.bao_cao_dac_biet') && (
-                            <div
-                                className={`flex items-center gap-2 border rounded-xl px-3 py-2 bg-white/10 border-white/20`}
-                                title="Chỉ tài khoản được cấp cả 2 quyền báo cáo mới thấy nút gạt này. Bật để xem báo cáo đặc biệt, tắt để quay về báo cáo cũ."
-                            >
-                                <span className={`text-sm font-bold ${specialMode ? 'text-slate-400' : 'text-white'}`}>Báo cáo cũ</span>
-                                <button
-                                    type="button"
-                                    role="switch"
-                                    aria-checked={specialMode}
-                                    onClick={handleToggleSpecialMode}
-                                    className={`relative w-12 h-6 rounded-full transition-colors shrink-0 cursor-pointer ${specialMode ? 'bg-emerald-500' : 'bg-slate-600'}`}
-                                >
-                                    <span className={`absolute top-0.5 w-5 h-5 bg-white rounded-full shadow transition-all ${specialMode ? 'left-6' : 'left-0.5'}`} />
-                                </button>
-                                <span className={`text-sm font-bold ${specialMode ? 'text-white' : 'text-slate-400'}`}>Báo cáo đặc biệt</span>
-                            </div>
-                        )}
+                        <button
+                            onClick={() => setShowPrintOrderSettings(true)}
+                            className="px-4 py-2.5 rounded-xl text-sm font-bold focus:ring-2 transition-all flex items-center gap-2 bg-white/10 border border-white/20 text-white hover:bg-white/20 focus:ring-white/40 shadow-sm"
+                        >
+                            <Settings2 size={16} />
+                            Cài đặt in đơn
+                        </button>
                         <button
                             onClick={() => fetchAllocation(statusDict)}
                             disabled={loading || isUpdatingMissingCarrier}
@@ -3243,11 +3246,11 @@ export default function OrderReport({ initialSpecialMode = false }) {
                     </div>
                 </div>
 
-                {/* Báo cáo đặc biệt: 4 tab làm việc, gộp đủ / tạm giữ / hết hàng */}
+                {/* Đơn hàng: 4 tab làm việc, gộp đủ / tạm giữ / hết hàng */}
                 {specialMode && (
                     <div ref={specialHeaderRef} className={`sticky top-[106px] z-30 border border-slate-200 rounded-2xl p-3 space-y-3 bg-white shadow-sm`}>
                         <div className="flex flex-wrap items-center justify-between gap-2">
-                            <h3 className="text-lg font-bold tracking-tight text-slate-900">Báo cáo đặc biệt</h3>
+                            <h3 className="text-lg font-bold tracking-tight text-slate-900">Đơn hàng</h3>
                             <div className="flex flex-wrap items-center gap-2">
                                 <label className="flex items-center gap-1 text-xs font-medium text-slate-600">
                                     Từ
@@ -3278,7 +3281,7 @@ export default function OrderReport({ initialSpecialMode = false }) {
                             )}
                         </div>
                         {specialError && (
-                            <div className="p-3 rounded-lg bg-red-50 text-red-700 border border-red-200 text-sm font-medium">Không tải được đơn trực tiếp từ bảng orders: {specialError}. Báo cáo cũ vẫn dùng được khi tắt chế độ này.</div>
+                            <div className="p-3 rounded-lg bg-red-50 text-red-700 border border-red-200 text-sm font-medium">Không tải được đơn trực tiếp từ bảng orders: {specialError}.</div>
                         )}
                         {syncDeletedMsg && (
                             <div className="p-3 rounded-lg bg-green-50 text-green-700 border border-green-200 text-sm font-medium">{syncDeletedMsg}</div>
@@ -4453,7 +4456,7 @@ export default function OrderReport({ initialSpecialMode = false }) {
                             {bulkEcomResult?.message && <p className="text-sm text-red-600">{bulkEcomResult.message}</p>}
                             {bulkEcomDisplayLabelUrls.length >= 2 && (
                                 <div className="flex flex-wrap gap-2">
-                                    <button onClick={() => downloadMergedLabels(bulkEcomDisplayLabelUrls).catch(() => {})} disabled={mergingLabels || bulkEcomRunning} className="px-4 py-2 bg-emerald-600 text-white text-sm font-bold rounded-lg hover:bg-emerald-700 disabled:opacity-50 flex items-center gap-2">
+                                    <button onClick={() => downloadMergedLabels(bulkEcomDisplayLabelUrls, bulkEcomDisplayResults.filter(r => r.ok && r.labelUrl).map(r => r.orderId ?? r.id)).catch(() => {})} disabled={mergingLabels || bulkEcomRunning} className="px-4 py-2 bg-emerald-600 text-white text-sm font-bold rounded-lg hover:bg-emerald-700 disabled:opacity-50 flex items-center gap-2">
                                         {mergingLabels && <RefreshCw size={14} className="animate-spin" />} In tất cả phiếu (1 file PDF)
                                     </button>
                                     {canSortPrint && (
@@ -4523,7 +4526,7 @@ export default function OrderReport({ initialSpecialMode = false }) {
                             {printLabelsResult?.message && <p className="text-sm text-red-600">{printLabelsResult.message}</p>}
                             {printLabelsDisplayLabelUrls.length >= 1 && (
                                 <div className="flex flex-wrap gap-2">
-                                    <button onClick={() => downloadMergedLabels(printLabelsDisplayLabelUrls).catch(() => {})} disabled={mergingLabels || printLabelsRunning} className="px-4 py-2 bg-emerald-600 text-white text-sm font-bold rounded-lg hover:bg-emerald-700 disabled:opacity-50 flex items-center gap-2">
+                                    <button onClick={() => downloadMergedLabels(printLabelsDisplayLabelUrls, printLabelsDisplayResults.filter(r => r.ok && r.labelUrl).map(r => r.orderId ?? r.id)).catch(() => {})} disabled={mergingLabels || printLabelsRunning} className="px-4 py-2 bg-emerald-600 text-white text-sm font-bold rounded-lg hover:bg-emerald-700 disabled:opacity-50 flex items-center gap-2">
                                         {mergingLabels && <RefreshCw size={14} className="animate-spin" />} In tất cả phiếu (1 file PDF)
                                     </button>
                                     {canSortPrint && (
@@ -4532,7 +4535,7 @@ export default function OrderReport({ initialSpecialMode = false }) {
                                         </button>
                                     )}
                                     {canInsertLocation && (
-                                        <button onClick={() => setShowInsertLocation(true)} disabled={mergingLabels} className="px-4 py-2 bg-white border border-emerald-600 text-emerald-700 text-sm font-bold rounded-lg hover:bg-emerald-50 disabled:opacity-50 flex items-center gap-2">
+                                        <button onClick={async () => { if (await confirmPrintCustomerAlerts(printLabelsDisplayResults.filter(r => r.ok && r.labelUrl).map(r => r.orderId ?? r.id))) setShowInsertLocation(true); }} disabled={mergingLabels} className="px-4 py-2 bg-white border border-emerald-600 text-emerald-700 text-sm font-bold rounded-lg hover:bg-emerald-50 disabled:opacity-50 flex items-center gap-2">
                                             <Printer size={15} /> In đơn chèn vị trí
                                         </button>
                                     )}
@@ -4652,7 +4655,7 @@ export default function OrderReport({ initialSpecialMode = false }) {
                                         )}
                                         {isEcomEntry && ecomLabelUrls.length >= 2 && (
                                             <div className="flex gap-2 pt-1">
-                                                <button onClick={() => downloadMergedLabels(ecomLabelUrls).catch(() => {})} disabled={mergingLabels} className="px-3 py-1.5 bg-emerald-600 text-white text-xs font-bold rounded-lg hover:bg-emerald-700 disabled:opacity-50 flex items-center gap-1">
+                                                <button onClick={() => downloadMergedLabels(ecomLabelUrls, items.filter(it => it.ok && it.labelUrl).map(it => it.orderId ?? it.id)).catch(() => {})} disabled={mergingLabels} className="px-3 py-1.5 bg-emerald-600 text-white text-xs font-bold rounded-lg hover:bg-emerald-700 disabled:opacity-50 flex items-center gap-1">
                                                     {mergingLabels && <RefreshCw size={13} className="animate-spin" />} In tất cả phiếu (1 file PDF)
                                                 </button>
                                             </div>
@@ -4666,7 +4669,29 @@ export default function OrderReport({ initialSpecialMode = false }) {
                 </div>
             )}
 
-            {/* Popup tạo đơn hàng mới (báo cáo đặc biệt) */}
+            {/* Cài đặt in đơn: dùng chung component với Admin > Vận hành đơn */}
+            {showPrintOrderSettings && (
+                <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50" onClick={() => setShowPrintOrderSettings(false)}>
+                    <div className="bg-white rounded-2xl shadow-xl w-full max-w-4xl overflow-hidden flex flex-col max-h-[90vh]" onClick={(e) => e.stopPropagation()}>
+                        <div className="px-6 py-4 border-b border-slate-900 flex justify-between items-center bg-slate-900">
+                            <h3 className="font-bold text-white">Cài đặt in đơn</h3>
+                            <button onClick={() => setShowPrintOrderSettings(false)} className="text-slate-300 hover:text-white"><XCircle size={20} /></button>
+                        </div>
+                        <div className="p-5 overflow-y-auto space-y-8">
+                            <PrintOrderSettings canEdit={hasPermission(currentUser, 'config.edit_sensitive')} userEmail={userEmail} />
+                            <div className="border-t border-slate-200 pt-8">
+                                {hasPermission(currentUser, 'config.edit_sensitive') ? (
+                                    <PrintSettings />
+                                ) : (
+                                    <p className="text-sm text-slate-500">Mẫu bill / thông tin người gửi: chỉ Owner hoặc Super Admin sửa được (quyền config.edit_sensitive). Lọc &amp; ưu tiên in nằm ở Admin &gt; Vận hành đơn &gt; Cài đặt in đơn.</p>
+                                )}
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            {/* Popup tạo đơn hàng mới (Đơn hàng) */}
             {showCreateOrder && (
                 <CreateOrderPopup
                     onClose={() => setShowCreateOrder(false)}

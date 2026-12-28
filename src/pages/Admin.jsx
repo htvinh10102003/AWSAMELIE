@@ -16,6 +16,7 @@ import { LockedButton } from '../components/ui';
 import { TET_DEFAULTS } from '../lib/tetConfig';
 import { CHRISTMAS_MUSIC_KEY, CHRISTMAS_MUSIC_EVENT, CHRISTMAS_MUSIC_CREDIT } from '../lib/christmasConfig';
 import PrintSettings from '../components/PrintSettings';
+import PrintOrderSettings from '../components/PrintOrderSettings';
 import ReportSettings from '../components/ReportSettings';
 import ScheduledCommands from '../components/ScheduledCommands';
 import { QueueCard, QaLogCard } from '../components/BotOpsCards';
@@ -1691,7 +1692,7 @@ export default function Admin() {
     if (tab === 'connect') return sub === 'nhanh' ? (canEditSensitiveConfig || hasPermission(permUser, 'owner.view_rotate_secrets'))
       : sub === 'drive' ? isOwner : (canEditSensitiveConfig || hasPermission(permUser, 'sheets.scan'));
     if (tab === 'operations') return sub === 'sync' ? ['sync.trigger','inventory.sync','returns.sync'].some((x) => hasPermission(permUser, x))
-      : sub === 'print' ? canEditSensitiveConfig
+      : sub === 'print' ? (canEditSensitiveConfig || canEditConfig)
       : sub === 'restock' ? (canEditConfig || hasPermission(permUser, 'settings.restock_report'))
       : sub === 'netpost' ? (canEditConfig || hasPermission(permUser, 'settings.netpost'))
       : canEditConfig;
@@ -2379,7 +2380,7 @@ export default function Admin() {
           </div>
 
           </>)}
-          {(activeTab === 'operations' && activeSub === 'print-filter') && (<>
+          {(activeTab === 'operations' && activeSub === 'print') && (<>
           {/* SECTION 4: FILTER & PRIORITY */}
           <div className="bg-white p-6 sm:p-8 rounded-2xl shadow-sm border border-slate-200/80">
             <h2 className="text-xl font-bold text-slate-900 flex items-center gap-2 pb-4 mb-6 border-b border-slate-200"><Settings size={20} className="text-slate-600"/> Cấu hình Lọc & Ưu tiên Đơn In</h2>
@@ -2441,14 +2442,18 @@ export default function Admin() {
 
           </>)}
           {(activeTab === 'operations' && activeSub === 'print') && (<>
-          {/* SECTION: CÀI ĐẶT IN (mẫu bill + thông tin người gửi) */}
+          {/* SECTION: CÀI ĐẶT IN ĐƠN (cảnh báo khách + mẫu bill/người gửi;
+              lọc & ưu tiên ở khối ngay trên, cùng 1 mục) */}
           <div className="bg-white p-6 sm:p-8 rounded-2xl shadow-sm border border-slate-200/80">
-            <h2 className="text-xl font-bold text-slate-900 flex items-center gap-2 pb-4 mb-6 border-b border-slate-200"><Printer size={20} className="text-blue-600" /> Cài đặt in</h2>
-            {canEditSensitiveConfig ? (
-              <PrintSettings />
-            ) : (
-              <LockedFeature msg="Chỉ Chủ sở hữu (Owner) hoặc Super Admin mới được quyền thay đổi cài đặt in." />
-            )}
+            <h2 className="text-xl font-bold text-slate-900 flex items-center gap-2 pb-4 mb-6 border-b border-slate-200"><Printer size={20} className="text-blue-600" /> Cài đặt in đơn</h2>
+            <PrintOrderSettings canEdit={canEditSensitiveConfig} userEmail={currentUserEmail} />
+            <div className="border-t border-slate-200 mt-8 pt-8">
+              {canEditSensitiveConfig ? (
+                <PrintSettings />
+              ) : (
+                <LockedFeature msg="Chỉ Chủ sở hữu (Owner) hoặc Super Admin mới được quyền thay đổi mẫu bill / thông tin người gửi." />
+              )}
+            </div>
           </div>
 
           </>)}

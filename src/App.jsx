@@ -31,6 +31,7 @@ const UpdateProduct = lazy(() => import('./pages/UpdateProduct'));
 const ReturnProcessing = lazy(() => import('./pages/ReturnProcessing'));
 const TraHangHoanTien = lazy(() => import('./pages/TraHangHoanTien'));
 const BaoCaoHoanChuaNhan = lazy(() => import('./pages/BaoCaoHoanChuaNhan'));
+const BanHangHoan = lazy(() => import('./pages/BanHangHoan'));
 const PrintedOrdersToday = lazy(() => import('./pages/PrintedOrdersToday'));
 const UpdateWarehouseMap = lazy(() => import('./pages/UpdateWarehouseMap'));
 const ProductLocation = lazy(() => import('./pages/ProductLocation'));
@@ -189,6 +190,11 @@ export default function App() {
           <Route path="unreceived-returns" element={
             <FeatureGuard featureId="return_orders" subFeatureId="bao_cao_hoan_chua_nhan">
               <BaoCaoHoanChuaNhan />
+            </FeatureGuard>
+          } />
+          <Route path="ban-hang-hoan" element={
+            <FeatureGuard featureId="return_orders" subFeatureId="ban_hang_hoan">
+              <BanHangHoan />
             </FeatureGuard>
           } />
 

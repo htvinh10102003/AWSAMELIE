@@ -1,0 +1,321 @@
+// ============================================================================
+// LOGIC THUAN: BAN HANG HOAN QUA PHIEN WEB NHANH (slice B, 28/12/2026)
+// Logic map muc 13-14. Module nay khong import supabase, khong goi mang —
+// chi tinh toan de unit-test duoc (returnWebLogic.test.js).
+// Ban mirror TS cho Edge: supabase/functions/nhanh-return-web/logic.ts —
+// sua logic o day thi sua ca ben do giong nhau (payload/hang so).
+// ============================================================================
+
+// Kenh ban -> appId web Nhanh (da bat payload TikTok 8855; Shopee 8195 /
+// Lazada 8142 theo URL trang, can kiem chung payload tung kenh khi chay
+// that) va sale_channel trong bang orders (42 Shopee, 48 TikTok theo
+// src/lib/overdue.js; Lazada chua co bang chung ma sale_channel -> null,
+// nhan dien qua platform_name cua yeu cau tra).
+export const RETURN_CHANNELS = {
+  shopee: { key: 'shopee', label: 'Shopee', appId: 8195, saleChannel: '42' },
+  tiktok: { key: 'tiktok', label: 'TikTok', appId: 8855, saleChannel: '48' },
+  lazada: { key: 'lazada', label: 'Lazada', appId: 8142, saleChannel: null },
+};
+
+export const APP_ID_TO_CHANNEL = Object.fromEntries(
+  Object.values(RETURN_CHANNELS).map((c) => [c.appId, c.key]),
+);
+
+// Kho/brand theo depot_id don goc (muc 13.1).
+export const DEPOTS = {
+  180540: 'AMELIE',
+  225005: 'LUNARA',
+};
+
+export function depotLabel(depotId) {
+  return DEPOTS[Number(depotId)] || (depotId ? `Kho ${depotId}` : 'Chưa rõ kho');
+}
+
+export function channelFromSaleChannel(saleChannel) {
+  const code = String(saleChannel ?? '').trim();
+  for (const c of Object.values(RETURN_CHANNELS)) {
+    if (c.saleChannel && c.saleChannel === code) return c.key;
+  }
+  return null;
+}
+
+export function channelFromPlatformName(name) {
+  const n = String(name || '').toLowerCase();
+  if (n.includes('shopee')) return 'shopee';
+  if (n.includes('tiktok') || n.includes('tik tok')) return 'tiktok';
+  if (n.includes('lazada')) return 'lazada';
+  return null;
+}
+
+// Chuan hoa HVC cua DON GOC (khong bao gio suy tu ma tra — muc 13.2).
+// Nhan ca carrier_name ("SPX Express", "Giaohangnhanh", "JT Express"...)
+// lan carrier_code neu trung ten hang. Khong nhan dien duoc -> 'OTHER'
+// (can mapping rieng, khong gom vao SPX/GHN).
+export function carrierKeyFromName(raw) {
+  const n = String(raw || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[̀-ͯ]/g, '')
+    .replace(/đ/g, 'd')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+  if (!n) return 'OTHER';
+  if (n === 'spx' || n.includes('spx express') || n.includes('shopee express')) return 'SPX';
+  if (n === 'ghn' || n.includes('giaohangnhanh') || n.includes('giao hang nhanh')) return 'GHN';
+  if (n === 'vtp' || n.includes('viettel')) return 'VTP';
+  if (n === 'jt' || n.includes('jt express') || n.includes('j t express')) return 'JT';
+  if (n.includes('tu van chuyen') || n === 'self') return 'SELF';
+  if (n.includes('grab')) return 'GRAB';
+  return 'OTHER';
+}
+
+export const CARRIER_LABELS = {
+  SPX: 'SPX Express',
+  GHN: 'Giaohangnhanh',
+  VTP: 'Viettel Post',
+  JT: 'JT Express',
+  SELF: 'Tự Vận Chuyển',
+  GRAB: 'Grab Express',
+  OTHER: 'HVC khác',
+};
+
+// Chon bien ban theo mapping phien hien tai (muc 13.2 + 14.6):
+// - Chi xet mapping active, con trong cua so valid_from/valid_until.
+// - Khop tuyet doi kenh + depot + carrier_key (HVC don goc). Khong fallback.
+// - Dung 1 -> matched. Khong co -> none (van tick duoc khong bien ban sau
+//   khi canh bao + xac nhan, theo Vinh chot o muc 14.6).
+// - Nhieu -> ambiguous, khong tu doan; nguoi co quyen chon tay 1 bien ban.
+export function selectHandover(mappings, combo, now = new Date()) {
+  const { channel, depotId, carrierKey } = combo || {};
+  const nowMs = now instanceof Date ? now.getTime() : new Date(now).getTime();
+  const candidates = (mappings || []).filter((m) => {
+    if (!m || m.status !== 'active') return false;
+    if (m.channel !== channel) return false;
+    if (Number(m.depot_id) !== Number(depotId)) return false;
+    if (m.carrier_key !== carrierKey) return false;
+    if (m.valid_from && new Date(m.valid_from).getTime() > nowMs) return false;
+    if (m.valid_until && new Date(m.valid_until).getTime() < nowMs) return false;
+    return true;
+  });
+  if (candidates.length === 1) {
+    return { status: 'matched', handover: candidates[0], candidates };
+  }
+  if (candidates.length === 0) {
+    return { status: 'none', handover: null, candidates };
+  }
+  return { status: 'ambiguous', handover: null, candidates };
+}
+
+// ----------------------------------------------------------------------------
+// Kiem dem barcode san pham (muc 13.4). Moi dong:
+// { orderProductId, productId, productCode (barcode), name, quantity (SL
+//   xuat), expectedReturn (SL ky vong hoan, mac dinh = quantity),
+//   received (da ban barcode/xac nhan tay), manualReceived,
+//   missingDisposition: 'lost' | 'receipt' }
+// SL hoan tick = received. Phan con lai quantity - received chia theo
+// missingDisposition: 'lost' -> lost (status 2 Dang khieu nai),
+// 'receipt' -> receipt (khach nhan/giu lai). Cong thuc muc 14.5:
+// SL hoan = SL xuat - receipt - lost.
+// ----------------------------------------------------------------------------
+
+export function normalizeBarcode(code) {
+  return String(code || '').trim().toUpperCase();
+}
+
+// Ban 1 barcode vao danh sach dong. Tra { lines, result, lineIndex } voi
+// result: 'counted' | 'over' (thua, khong cong vuot ky vong) |
+// 'wrong_item' (barcode thuoc SP khac trong danh muc) | 'unknown'.
+// inventoryByCode: Map barcode chuan hoa -> { product_id, product_name }
+// de phan biet sai SP vs khong nhan dien (co the bo trong).
+export function applyBarcodeScan(lines, rawCode, inventoryByCode) {
+  const code = normalizeBarcode(rawCode);
+  const next = (lines || []).map((l) => ({ ...l }));
+  if (!code) return { lines: next, result: 'unknown', lineIndex: -1, code };
+  const idx = next.findIndex((l) => normalizeBarcode(l.productCode) === code);
+  if (idx === -1) {
+    const known = inventoryByCode?.get?.(code);
+    return {
+      lines: next,
+      result: known ? 'wrong_item' : 'unknown',
+      lineIndex: -1,
+      code,
+      knownProduct: known || null,
+    };
+  }
+  const line = next[idx];
+  const expected = Number(line.expectedReturn ?? line.quantity ?? 0);
+  if (Number(line.received || 0) >= expected) {
+    return { lines: next, result: 'over', lineIndex: idx, code };
+  }
+  line.received = Number(line.received || 0) + 1;
+  return { lines: next, result: 'counted', lineIndex: idx, code };
+}
+
+// Tong ket kiem dem: complete (du moi dong), partial (thieu 1 phan),
+// lost_all (khong nhan duoc chiec nao, toan bo mat/khach giu),
+// pending (chua ban gi). Thua/sai khong nam o day (applyBarcodeScan chan).
+export function summarizeCount(lines) {
+  const rows = lines || [];
+  let expected = 0;
+  let received = 0;
+  let lost = 0;
+  let receipt = 0;
+  for (const l of rows) {
+    const qty = Number(l.quantity || 0);
+    const exp = Number(l.expectedReturn ?? qty);
+    const rec = Number(l.received || 0);
+    expected += exp;
+    received += rec;
+    const missing = Math.max(0, qty - rec);
+    if (l.missingDisposition === 'receipt') receipt += missing;
+    else lost += missing;
+  }
+  let state = 'pending';
+  if (rows.length && received >= expected && lost === 0 && receipt === 0) state = 'complete';
+  else if (rows.length && received === 0 && (lost > 0 || receipt > 0)) state = 'lost_all';
+  else if (received > 0) state = 'partial';
+  else if (rows.length && received >= expected) state = 'partial';
+  return { state, expected, received, lost, receipt };
+}
+
+// Dung dong tick tu kiem dem + kiem tra chat. Tra { ok, errors[], lines[] }
+// lines tick: { orderProductId, productId, productCode, name, quantity,
+//   received, lost, receipt, price, status } — status 2 (Dang khieu nai)
+//   khi lost > 0, nguoc lai 0 (muc 14.5, enum khac chua bat payload).
+export function buildTickLines(lines) {
+  const errors = [];
+  const out = [];
+  (lines || []).forEach((l, i) => {
+    const quantity = Number(l.quantity || 0);
+    const received = Number(l.received || 0);
+    const expected = Number(l.expectedReturn ?? quantity);
+    if (!Number.isInteger(Number(l.orderProductId)) || Number(l.orderProductId) <= 0) {
+      errors.push(`Dòng ${i + 1}: thiếu orderProductId từ lookup Nhanh`);
+    }
+    if (!Number.isInteger(Number(l.productId)) || Number(l.productId) <= 0) {
+      errors.push(`Dòng ${i + 1}: thiếu productId`);
+    }
+    if (!Number.isInteger(quantity) || quantity <= 0) {
+      errors.push(`Dòng ${i + 1}: SL xuất không hợp lệ`);
+    }
+    if (!Number.isInteger(received) || received < 0 || received > quantity) {
+      errors.push(`Dòng ${i + 1}: SL nhận thực tế vượt SL xuất`);
+    }
+    if (received > expected) {
+      errors.push(`Dòng ${i + 1}: SL nhận vượt SL kỳ vọng hoàn`);
+    }
+    const missing = quantity - received;
+    const lost = l.missingDisposition === 'receipt' ? 0 : missing;
+    const receipt = l.missingDisposition === 'receipt' ? missing : 0;
+    out.push({
+      orderProductId: Number(l.orderProductId),
+      productId: Number(l.productId),
+      productCode: l.productCode || '',
+      name: l.name || '',
+      quantity,
+      received,
+      lost,
+      receipt,
+      price: Number(l.price || 0),
+      status: lost > 0 ? 2 : 0,
+    });
+  });
+  if (!out.length) errors.push('Đơn không có dòng sản phẩm nào để tick');
+  return { ok: errors.length === 0, errors, lines: out };
+}
+
+// Form payload tick addreturn dung nguyen mau da bat (muc 14.5):
+// appId, id (don goc), handoverId (rong neu khong bien ban),
+// products[n][orderProductId|productId|lost|receipt|price|status],
+// businessId. Thu tu field giu nhu payload that.
+export function buildAddReturnForm({ appId, orderId, handoverId, lines, businessId = 176023 }) {
+  const form = new URLSearchParams();
+  form.set('appId', String(appId));
+  form.set('id', String(orderId));
+  form.set('handoverId', handoverId ? String(handoverId) : '');
+  (lines || []).forEach((l, i) => {
+    form.set(`products[${i}][orderProductId]`, String(l.orderProductId));
+    form.set(`products[${i}][productId]`, String(l.productId));
+    form.set(`products[${i}][lost]`, String(l.lost));
+    form.set(`products[${i}][receipt]`, String(l.receipt));
+    form.set(`products[${i}][price]`, String(l.price));
+    form.set(`products[${i}][status]`, String(l.status));
+  });
+  form.set('businessId', String(businessId));
+  return form;
+}
+
+export function buildLookupForm({ appId, suggestType, keyword, businessId = 176023 }) {
+  const form = new URLSearchParams();
+  form.set('appId', String(appId));
+  form.set('suggestType', String(suggestType));
+  form.set('keyword', String(keyword));
+  form.set('tab', 'suggestorder');
+  form.set('businessId', String(businessId));
+  return form;
+}
+
+export function buildHandoversForm({ businessId = 176023 } = {}) {
+  const form = new URLSearchParams();
+  form.set('types[0]', '1');
+  form.set('mode', '16');
+  form.set('act', 'loadhandovers');
+  form.set('businessId', String(businessId));
+  return form;
+}
+
+export function buildHistoriesForm({ orderId, handoverId, businessId = 176023 }) {
+  const form = new URLSearchParams();
+  if (handoverId) form.set('handoverId', String(handoverId));
+  else form.set('orderId', String(orderId));
+  form.set('tab', 'loadOrderReturnHistories');
+  form.set('businessId', String(businessId));
+  return form;
+}
+
+// suggestType da bat payload (muc 14.3). Enum ID don Nhanh / ID don san
+// CHUA bat — khong tu doan, chi 2 loai nay duoc gui len Nhanh.
+export const SUGGEST_TYPES = {
+  return: 'returnIdOrReturnTrackingNumber',
+  tracking: 'trackingNumber',
+};
+
+// Auto-tick khi ban du barcode: chi khi moi dong nhan dung ky vong va
+// khong con mat/khach giu. Thieu/mat/partial van xac nhan ngoai le tay.
+// Bien ban ambiguous khong auto (phai chon tay); none van auto tick khong
+// bien ban vi canh bao da hien truoc khi ban va nguoi ban da thay trang thai.
+export function shouldAutoTick(lines, { canProcess = true, handoverStatus = 'matched', restricted = false } = {}) {
+  if (!canProcess || restricted || handoverStatus === 'ambiguous') return false;
+  const summary = summarizeCount(lines);
+  return summary.state === 'complete' && summary.expected > 0
+    && summary.received === summary.expected && summary.lost === 0 && summary.receipt === 0;
+}
+
+// Don han che: chuan hoa ma de doi chieu alias don goc/tra/san/ID.
+export function normalizeRestrictedCode(code) {
+  return String(code || '').trim().toUpperCase().replace(/[\s_-]+/g, '');
+}
+
+export function isRestrictedActive(row, now = new Date()) {
+  if (!row || row.status !== 'active') return false;
+  if (!row.expires_at && !row.expiresAt) return true;
+  const expires = new Date(row.expires_at || row.expiresAt).getTime();
+  const nowMs = now instanceof Date ? now.getTime() : new Date(now).getTime();
+  return Number.isFinite(expires) && expires > nowMs;
+}
+
+export function matchRestrictedOrder(rows, identity = {}, now = new Date()) {
+  const codes = new Set([
+    identity.scannedCode, identity.originalOrderId, identity.returnId,
+    identity.ecomOrderId, identity.trackingNumber, identity.returnTrackingNumber,
+  ].map(normalizeRestrictedCode).filter(Boolean));
+  return (rows || []).find((row) => {
+    if (!isRestrictedActive(row, now)) return false;
+    if (identity.originalOrderId && Number(row.original_order_id || row.originalOrderId) === Number(identity.originalOrderId)) return true;
+    const aliases = [
+      row.normalized_code, row.input_code, row.original_order_id,
+      row.return_id, row.ecom_order_id, ...(row.aliases || []),
+    ].map(normalizeRestrictedCode).filter(Boolean);
+    return aliases.some((alias) => codes.has(alias));
+  }) || null;
+}

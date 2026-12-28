@@ -20,6 +20,7 @@ import ChristmasMusic from './ChristmasMusic';
 import { TET_IMG_LANTERN, TET_IMG_SILK, TET_IMG_MAI, TET_IMG_FRAME } from '../themes/tet-2027/tetImages';
 import { TET_DEFAULTS } from '../lib/tetConfig';
 import { appAlert, appConfirm } from './AppDialog';
+import { confirmPrintCustomerAlerts } from '../lib/printCustomerAlertsApi';
 import { 
   TrendingUp, Printer, Timer, Settings, PackageSearch, LogOut, Undo2, ScanLine, 
   Boxes, AlertTriangle, X, Wrench, ChevronDown, ChevronRight, UserCog, CalendarDays, 
@@ -57,6 +58,7 @@ const ROUTE_TO_FEATURE_MAP = {
   '/check-returns': { parent: 'return_orders', sub: 'kiem_tra_don_hoan' },
   '/returns-refunds': { parent: 'return_orders', sub: 'tra_hang_hoan_tien' },
   '/unreceived-returns': { parent: 'return_orders', sub: 'bao_cao_hoan_chua_nhan' },
+  '/ban-hang-hoan': { parent: 'return_orders', sub: 'ban_hang_hoan' },
 
   '/inventory-count-stats': { parent: 'inventory_check', sub: 'thong_ke_kiem_ke' },
   '/inventory-count-list': { parent: 'inventory_check', sub: 'danh_sach_kiem_ke' },
@@ -195,7 +197,7 @@ export default function Layout() {
       dashboard: prev.dashboard || ['/', '/dashboard-', '/status-transitions'].some(m => p.includes(m)),
       print_orders: prev.print_orders || ['/order-report', '/order-report-special', '/printed-today', '/filter-by-zone', '/awb-locations', '/print-spx-orders'].some(m => p.includes(m)),
       packing: prev.packing || ['/packing-'].some(m => p.includes(m)),
-      return_orders: prev.return_orders || ['/returns-summary', '/check-returns', '/process-returns', '/returns-refunds', '/unreceived-returns'].some(m => p.includes(m)),
+      return_orders: prev.return_orders || ['/returns-summary', '/check-returns', '/process-returns', '/returns-refunds', '/unreceived-returns', '/ban-hang-hoan'].some(m => p.includes(m)),
       inventory_check: prev.inventory_check || ['/inventory-count-stats', '/inventory-count-list'].some(m => p.includes(m)),
       inventory_report: prev.inventory_report || ['/inventory-report', '/nhap-xuat-kho', '/product-locations'].some(m => p.includes(m)),
       complaints: prev.complaints || ['/complaints', '/complaint-videos'].some(m => p.includes(m)),
@@ -563,9 +565,19 @@ export default function Layout() {
     const snapshot = printQueue.filter((r) => !r.expired);
     const pdfRequests = snapshot.filter((r) => printUrlsOf(r).some(isPdfUrl));
     const pdfUrls = pdfRequests.flatMap((r) => printUrlsOf(r).filter(isPdfUrl));
+    const alertOrderIds = [...new Set((pdfUrls.length ? pdfRequests : [printRequest])
+      .flatMap((r) => r.orderIds || []))];
+    const preOpenedTab = window.open('', '_blank');
+    if (!(await confirmPrintCustomerAlerts(alertOrderIds))) {
+      if (preOpenedTab) { try { preOpenedTab.close(); } catch (e) { /* bỏ qua */ } }
+      return;
+    }
     if (pdfUrls.length === 0) {
       // Khong co PDF (vd don admin): giu cach cu, chi file dang hien.
-      printUrlsOf(printRequest).forEach((u) => window.open(u, '_blank'));
+      const urls = printUrlsOf(printRequest);
+      if (preOpenedTab && urls[0]) preOpenedTab.location.href = urls[0];
+      else if (preOpenedTab) preOpenedTab.close();
+      urls.slice(preOpenedTab ? 1 : 0).forEach((u) => window.open(u, '_blank'));
       setIsPrintClosing(true);
       setTimeout(async () => {
         await markPrintRequestDone();
@@ -574,7 +586,8 @@ export default function Layout() {
       return;
     }
     if (pdfUrls.length === 1) {
-      window.open(pdfUrls[0], '_blank');
+      if (preOpenedTab) preOpenedTab.location.href = pdfUrls[0];
+      else window.open(pdfUrls[0], '_blank');
       setIsPrintClosing(true);
       setTimeout(async () => {
         await markPrintRequestsDone(pdfRequests.map((r) => r.id));
@@ -582,9 +595,8 @@ export default function Layout() {
       }, 300);
       return;
     }
-    // Mo san tab trong ngay trong cu bam de trinh duyet khong chan
-    // popup; gop xong thi dua file gop vao tab do.
-    const printWindow = window.open('', '_blank');
+    // Tab trang da mo san tu dau cu bam; gop xong dua file gop vao do.
+    const printWindow = preOpenedTab;
     setIsPrintMerging(true);
     try {
       const { PDFDocument } = await import('pdf-lib');
@@ -620,7 +632,7 @@ export default function Layout() {
   // hoặc A4/A5. Mở trang Nhanh với các mã đơn trong file rồi đánh
   // dấu file đã in như nút In ngay (file nhãn PDF gộp sẵn vẫn mở
   // bằng In ngay, không đổi). Đơn admin không dùng nút này.
-  const handlePrintViaNhanh = (printSize) => {
+  const handlePrintViaNhanh = async (printSize) => {
     if (!printRequest || isPrintMerging) return;
     // In qua Nhanh cung gom cac yeu cau don san dang cho (chot tai
     // thoi diem bam) thanh 1 luot in; yeu cau moi den cho luot sau.
@@ -633,7 +645,13 @@ export default function Layout() {
       else appAlert('Không có mã đơn trong file in này.');
       return;
     }
-    window.open(url, '_blank');
+    const printTab = window.open('', '_blank');
+    if (!(await confirmPrintCustomerAlerts(orderIds))) {
+      if (printTab) { try { printTab.close(); } catch (e) { /* bỏ qua */ } }
+      return;
+    }
+    if (printTab) printTab.location.href = url;
+    else window.open(url, '_blank');
     setIsPrintClosing(true);
     setTimeout(async () => {
       await markPrintRequestsDone(targets.map((r) => r.id));
@@ -711,7 +729,7 @@ export default function Layout() {
           matchRoutes: ['/order-report', '/order-report-special', '/check-don', '/check-hang-giuc-ve', '/printed-today', '/filter-by-zone', '/awb-locations', '/print-spx-orders'],
           subItems: [
             { path: '/order-report', label: 'Đơn có thể in', icon: Printer },
-            { path: '/order-report-special', label: 'Báo cáo đặc biệt', icon: Printer },
+            { path: '/order-report-special', label: 'Đơn hàng', icon: Printer },
             { path: '/check-don', label: 'Check đơn', icon: ClipboardCheck },
             { path: '/check-hang-giuc-ve', label: 'Check hàng giục về', icon: PackageSearch },
             { path: '/printed-today', label: 'Đơn đã in hôm nay', icon: CheckCircle2 },
@@ -732,13 +750,14 @@ export default function Layout() {
         },
         {
           id: 'return_orders', label: 'Báo cáo đơn hoàn', icon: Undo2,
-          matchRoutes: ['/returns-summary', '/check-returns', '/process-returns', '/returns-refunds', '/unreceived-returns'],
+          matchRoutes: ['/returns-summary', '/check-returns', '/process-returns', '/returns-refunds', '/unreceived-returns', '/ban-hang-hoan'],
           subItems: [
             { path: '/returns-summary', label: 'Tổng hợp đơn hoàn', icon: BarChart3 },
             { path: '/process-returns', label: 'Xử lý Đơn hoàn', icon: PackageMinus },
             { path: '/check-returns', label: 'Kiểm tra & Chốt SL', icon: ScanLine },
             { path: '/returns-refunds', label: 'Trả hàng hoàn tiền', icon: Undo2 },
-            { path: '/unreceived-returns', label: 'Đơn hoàn chưa nhận', icon: PackageSearch }
+            { path: '/unreceived-returns', label: 'Đơn hoàn chưa nhận', icon: PackageSearch },
+            { path: '/ban-hang-hoan', label: 'Bắn hàng hoàn', icon: ScanLine }
           ]
         },
         {

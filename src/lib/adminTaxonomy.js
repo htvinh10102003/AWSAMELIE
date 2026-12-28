@@ -4,7 +4,7 @@ export const ADMIN_GROUPS = [
     ['nhanh', 'Nhanh.vn'], ['drive', 'Google Drive'], ['sheets', 'Google Sheets'],
   ] },
   { id: 'operations', label: 'Vận hành đơn', desc: 'Đồng bộ, in, kho', subs: [
-    ['sync', 'Đồng bộ'], ['print-filter', 'Lọc & ưu tiên in'], ['print', 'Cài đặt in'],
+    ['sync', 'Đồng bộ'], ['print', 'Cài đặt in đơn'],
     ['reasons', 'Lý do chưa đóng'], ['restock', 'Check hàng giục về'], ['netpost', 'Netpost'],
   ] },
   { id: 'bots', label: 'Bot & Tự động hoá', desc: 'Zalo, AI, báo cáo', subs: [
@@ -31,7 +31,7 @@ const LEGACY = {
 };
 const LEGACY_SUBS = {
   nhanh: ['connect', 'nhanh'], drive: ['connect', 'drive'], sheets: ['connect', 'sheets'],
-  sync: ['operations', 'sync'], print: ['operations', 'print'], reasons: ['operations', 'reasons'],
+  sync: ['operations', 'sync'], print: ['operations', 'print'], 'print-filter': ['operations', 'print'], reasons: ['operations', 'reasons'],
   restock: ['operations', 'restock'], netpost: ['operations', 'netpost'],
   tet: ['notifications', 'themes'], christmas: ['notifications', 'themes'], themes: ['notifications', 'themes'],
   database: ['monitor', 'database'], maintenance: ['monitor', 'maintenance'],

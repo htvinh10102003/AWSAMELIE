@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8" />
+  <title>Liên kết phiên Nhanh vào WMS</title>
+  <style>
+    body { font-family: system-ui, sans-serif; width: 340px; margin: 0; padding: 16px; color: #0f172a; }
+    h1 { font-size: 15px; margin: 0 0 4px; }
+    p { font-size: 12px; color: #64748b; margin: 0 0 12px; line-height: 1.5; }
+    label { display: block; font-size: 12px; font-weight: 700; margin: 10px 0 4px; }
+    input { width: 100%; box-sizing: border-box; padding: 9px 10px; border: 1px solid #cbd5e1;
+            border-radius: 8px; font-size: 14px; outline: none; }
+    input:focus { border-color: #0f172a; }
+    button { width: 100%; margin-top: 14px; padding: 11px; border: 0; border-radius: 8px;
+             background: #0f172a; color: #fff; font-weight: 700; font-size: 14px; cursor: pointer; }
+    button:disabled { opacity: .5; cursor: wait; }
+    #status { margin-top: 12px; font-size: 12px; line-height: 1.5; white-space: pre-wrap; }
+    .ok { color: #047857; } .err { color: #b91c1c; }
+    .hint { font-size: 11px; color: #94a3b8; margin-top: 4px; line-height: 1.5; }
+  </style>
+</head>
+<body>
+  <h1>Liên kết phiên Nhanh vào WMS</h1>
+  <p>Đăng nhập tài khoản Nhanh dịch vụ trên Chrome này trước. Extension chỉ đọc
+     cookie thuộc domain <b>nhanh.vn</b> và gửi thẳng tới WMS kèm mã ghép.
+     Cookie không được lưu trong extension.</p>
+
+  <label for="pairingCode">Mã ghép (tạo trong WMS, hạn 5 phút)</label>
+  <input id="pairingCode" autocomplete="off" spellcheck="false" placeholder="XXXX-XXXX-XXXX-XXXX" />
+
+  <label for="accountLabel">Nhãn tài khoản dịch vụ (tùy chọn, WMS sẽ che)</label>
+  <input id="accountLabel" autocomplete="off" spellcheck="false" placeholder="vd: kho-hoan-01" />
+
+  <label for="csrfToken">CSRF token Npos-Csrf-Token-V1 (chỉ dán nếu extension không tự thấy)</label>
+  <input id="csrfToken" type="password" autocomplete="off" spellcheck="false" placeholder="Để trống để extension tự tìm trong cookie" />
+  <div class="hint">Nguồn CSRF trên web Nhanh chưa xác minh. Nếu liên kết báo thiếu CSRF,
+    lấy giá trị header Npos-Csrf-Token-V1 trong DevTools của trang Nhanh rồi dán vào đây.
+    Không gửi token này qua chat/Zalo.</div>
+
+  <button id="linkBtn" type="button">Gửi phiên vào WMS</button>
+  <div id="status" role="status"></div>
+
+  <script src="config.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>

@@ -23,12 +23,12 @@ function saveCfg(channel, cfg) {
   try { localStorage.setItem(`wms_insert_location_cfg_${channel}`, JSON.stringify(cfg)); } catch (e) { /* bỏ qua */ }
 }
 
-async function fetchMergedPdf(labelUrls) {
+async function fetchMergedPdf(labelUrls, orderIds) {
   const { data: { session } } = await supabase.auth.getSession();
   const res = await fetch(`${import.meta.env.VITE_SUPABASE_URL}/functions/v1/nhanh-order-actions`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${session?.access_token || ''}` },
-    body: JSON.stringify({ action: 'ecomMergeLabels', labelUrls }),
+    body: JSON.stringify({ action: 'ecomMergeLabels', labelUrls, orderIds: orderIds?.length === labelUrls.length ? orderIds : undefined }),
   });
   if (!res.ok) {
     let msg = 'Không gộp được nhãn PDF.';
@@ -116,7 +116,7 @@ export default function InsertLocationPrint({ results, onClose }) {
       try {
         const first = results.find((r) => ordersById[String(r.orderId)]?.channel === activeChannel);
         if (!first) return;
-        const buffer = await fetchMergedPdf([first.labelUrl]);
+        const buffer = await fetchMergedPdf([first.labelUrl], [first.orderId]);
         const pdfjsLib = await import('pdfjs-dist');
         pdfjsLib.GlobalWorkerOptions.workerSrc = `https://unpkg.com/pdfjs-dist@${pdfjsLib.version}/build/pdf.worker.min.mjs`;
         const doc = await pdfjsLib.getDocument({ data: buffer.slice(0) }).promise;
@@ -172,7 +172,7 @@ export default function InsertLocationPrint({ results, onClose }) {
     setPrinting(true);
     setError('');
     try {
-      const buffer = await fetchMergedPdf(results.map((r) => r.labelUrl));
+      const buffer = await fetchMergedPdf(results.map((r) => r.labelUrl), results.map((r) => r.orderId));
       const { PDFDocument, rgb } = await import('pdf-lib');
       const fontkit = (await import('@pdf-lib/fontkit')).default;
       const doc = await PDFDocument.load(buffer);

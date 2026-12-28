@@ -10,6 +10,8 @@ import {
     TEMPLATE_TYPES, DEFAULT_TEMPLATES, loadPrintSettings,
     buildBillData, renderBillHtml,
 } from '../lib/billTemplates';
+import { checkPrintCustomerAlerts, confirmPrintCustomerAlerts } from '../lib/printCustomerAlertsApi';
+import { notesByOrderId } from '../lib/printCustomerAlerts';
 
 const parseRaw = (order) => {
     let raw = order?.raw_data;
@@ -25,6 +27,8 @@ export default function BillPrint() {
     const [error, setError] = useState('');
     const [bills, setBills] = useState([]);
     const [missing, setMissing] = useState([]);
+    const [alertNotes, setAlertNotes] = useState(new Map());
+    const [alertError, setAlertError] = useState('');
 
     useEffect(() => {
         let alive = true;
@@ -62,6 +66,14 @@ export default function BillPrint() {
                     const { data: byName } = await supabase.from('product_inventories').select('product_name, location_code').in('product_name', allNames);
                     (byName || []).forEach(r => addLoc(`name:${r.product_name}`, r.location_code));
                 }
+                // Cảnh báo khách: tải rule + khớp đơn; lỗi thì khóa nút
+                // in (fail-closed), không in khi chưa kiểm tra được.
+                try {
+                    const { groups } = await checkPrintCustomerAlerts(ids);
+                    if (alive) { setAlertNotes(notesByOrderId(groups)); setAlertError(''); }
+                } catch (e) {
+                    if (alive) setAlertError(e.message || 'Không kiểm tra được cảnh báo khách.');
+                }
                 const { sender, templates } = await loadPrintSettings();
                 const template = templates[templateId] || templates.a4 || DEFAULT_TEMPLATES.a4;
                 const rendered = [];
@@ -86,6 +98,13 @@ export default function BillPrint() {
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [params.toString()]);
 
+    const handlePrint = async () => {
+        if (alertError) return;
+        // Mở từ trang Đơn hàng đã xác nhận cảnh báo (alertAck=1) thì
+        // không hỏi lại; mở thẳng link bill thì xác nhận tại đây.
+        if (params.get('alertAck') !== '1' && !(await confirmPrintCustomerAlerts(ids))) return;
+        window.print();
+    };
     const label = (TEMPLATE_TYPES.find(t => t.id === templateId)?.label) || 'Bill A4/A5';
     const switchTemplate = (t) => setParams({ ids: ids.join(','), template: t });
 
@@ -112,18 +131,25 @@ export default function BillPrint() {
                         <button key={t.id} onClick={() => switchTemplate(t.id)} className={`px-3 py-1.5 rounded-lg text-sm font-bold ${templateId === t.id ? 'bg-slate-900 text-white' : 'bg-white border border-slate-300 text-slate-700'}`}>{t.label}</button>
                     ))}
                 </div>
-                <button onClick={() => window.print()} className="ml-auto px-4 py-2 bg-slate-900 text-white text-sm font-bold rounded-lg hover:bg-slate-800 flex items-center gap-2"><Printer size={15} /> In ngay</button>
+                <button onClick={handlePrint} disabled={!!alertError || loading} className="ml-auto px-4 py-2 bg-slate-900 text-white text-sm font-bold rounded-lg hover:bg-slate-800 disabled:opacity-50 flex items-center gap-2"><Printer size={15} /> In ngay</button>
             </div>
             {loading && <p className="no-print max-w-[210mm] mx-auto text-sm text-slate-500 font-medium flex items-center gap-2"><RefreshCw size={15} className="animate-spin" /> Đang vẽ bill...</p>}
             {error && <p className="no-print max-w-[210mm] mx-auto text-sm font-medium text-red-600 bg-red-50 border border-red-200 rounded-lg px-3 py-2">{error}</p>}
+            {alertError && <p className="no-print max-w-[210mm] mx-auto text-sm font-medium text-red-600 bg-red-50 border border-red-200 rounded-lg px-3 py-2 mb-4">Chưa kiểm tra được cảnh báo khách/SĐT nên khóa in: {alertError}</p>}
             {missing.length > 0 && <p className="no-print max-w-[210mm] mx-auto text-sm text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2 mb-4">Không tìm thấy đơn: {missing.join(', ')}</p>}
             {!loading && !error && bills.length === 0 && <p className="no-print max-w-[210mm] mx-auto text-sm text-slate-500">Không có bill nào để in.</p>}
             <div>
                 {bills.map(b => (
                     <div key={b.id}
                         className="bill-page bg-white mx-auto mb-4 shadow-sm"
-                        style={templateId === 'k80' ? { width: '80mm', padding: '4mm' } : templateId === 'location' ? { width: '105mm', padding: '4mm' } : { width: '210mm', padding: '12mm' }}
-                        dangerouslySetInnerHTML={{ __html: b.html }} />
+                        style={templateId === 'k80' ? { width: '80mm', padding: '4mm' } : templateId === 'location' ? { width: '105mm', padding: '4mm' } : { width: '210mm', padding: '12mm' }}>
+                        {(alertNotes.get(String(b.id)) || []).length > 0 && (
+                            <div style={{ border: '3px solid #000', background: '#fef08a', padding: '8px 10px', marginBottom: '8px', fontWeight: 800, fontSize: templateId === 'k80' ? '15px' : '20px', lineHeight: 1.3 }}>
+                                {(alertNotes.get(String(b.id)) || []).map((n, i) => <div key={i}>LƯU Ý: {n}</div>)}
+                            </div>
+                        )}
+                        <div dangerouslySetInnerHTML={{ __html: b.html }} />
+                    </div>
                 ))}
             </div>
         </div>

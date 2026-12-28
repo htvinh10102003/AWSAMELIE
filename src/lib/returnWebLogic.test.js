@@ -1,0 +1,198 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  carrierKeyFromName,
+  channelFromSaleChannel,
+  channelFromPlatformName,
+  selectHandover,
+  applyBarcodeScan,
+  summarizeCount,
+  buildTickLines,
+  buildAddReturnForm,
+  buildLookupForm,
+  buildHandoversForm,
+  matchRestrictedOrder,
+  normalizeRestrictedCode,
+} from './returnWebLogic.js';
+
+test('carrier key chuan hoa tu HVC don goc', () => {
+  assert.equal(carrierKeyFromName('SPX Express'), 'SPX');
+  assert.equal(carrierKeyFromName('Giaohangnhanh'), 'GHN');
+  assert.equal(carrierKeyFromName('GHN'), 'GHN');
+  assert.equal(carrierKeyFromName('Viettel Post'), 'VTP');
+  assert.equal(carrierKeyFromName('JT Express'), 'JT');
+  assert.equal(carrierKeyFromName('J&T Express'), 'JT');
+  assert.equal(carrierKeyFromName('Tự Vận Chuyển'), 'SELF');
+  assert.equal(carrierKeyFromName('Grab Express'), 'GRAB');
+  assert.equal(carrierKeyFromName('Ninja Van'), 'OTHER');
+  assert.equal(carrierKeyFromName(''), 'OTHER');
+});
+
+test('kenh tu sale_channel va platform_name', () => {
+  assert.equal(channelFromSaleChannel(42), 'shopee');
+  assert.equal(channelFromSaleChannel('48'), 'tiktok');
+  assert.equal(channelFromSaleChannel(99), null);
+  assert.equal(channelFromPlatformName('Lazada'), 'lazada');
+  assert.equal(channelFromPlatformName('TikTok Shop'), 'tiktok');
+});
+
+const mapping = (over = {}) => ({
+  channel: 'tiktok', depot_id: 180540, carrier_key: 'GHN',
+  handover_id: 6963, status: 'active', ...over,
+});
+
+test('selectHandover: ma tra SPX nhung don goc GHN thi chon bien ban GHN', () => {
+  const mappings = [
+    mapping({ carrier_key: 'SPX', handover_id: 7001 }),
+    mapping({ carrier_key: 'GHN', handover_id: 6963 }),
+  ];
+  const picked = selectHandover(mappings, { channel: 'tiktok', depotId: 180540, carrierKey: 'GHN' });
+  assert.equal(picked.status, 'matched');
+  assert.equal(picked.handover.handover_id, 6963);
+});
+
+test('selectHandover: thieu mapping -> none, trung -> ambiguous, het han bi loai', () => {
+  assert.equal(selectHandover([], { channel: 'shopee', depotId: 225005, carrierKey: 'SPX' }).status, 'none');
+  const dup = [mapping(), mapping({ handover_id: 6964 })];
+  assert.equal(selectHandover(dup, { channel: 'tiktok', depotId: 180540, carrierKey: 'GHN' }).status, 'ambiguous');
+  const expired = [mapping({ valid_until: '2026-12-01T00:00:00Z' })];
+  assert.equal(
+    selectHandover(expired, { channel: 'tiktok', depotId: 180540, carrierKey: 'GHN' }, new Date('2026-12-28T00:00:00Z')).status,
+    'none',
+  );
+  const paused = [mapping({ status: 'paused' })];
+  assert.equal(selectHandover(paused, { channel: 'tiktok', depotId: 180540, carrierKey: 'GHN' }).status, 'none');
+  // Khong fallback sang kho khac.
+  assert.equal(selectHandover([mapping()], { channel: 'tiktok', depotId: 225005, carrierKey: 'GHN' }).status, 'none');
+});
+
+const line = (over = {}) => ({
+  orderProductId: 270654, productId: 3090, productCode: 'SOMIN613-XL',
+  name: 'SOMIN 613 - Xanh lá - L', quantity: 1, expectedReturn: 1,
+  received: 0, price: 888000, missingDisposition: 'lost', ...over,
+});
+
+test('barcode: cong dung dong, thua khong cong, sai SP, khong nhan dien', () => {
+  const lines = [line(), line({ orderProductId: 270655, productId: 3597, productCode: 'KAYLIE762-XM', name: 'KAYLIE 762', price: 999000 })];
+  const inv = new Map([['OTHER-1', { product_id: 1, product_name: 'SP khac' }]]);
+  let r = applyBarcodeScan(lines, ' somin613-xl ', inv);
+  assert.equal(r.result, 'counted');
+  assert.equal(r.lines[0].received, 1);
+  r = applyBarcodeScan(r.lines, 'SOMIN613-XL', inv);
+  assert.equal(r.result, 'over');
+  assert.equal(r.lines[0].received, 1);
+  assert.equal(applyBarcodeScan(lines, 'OTHER-1', inv).result, 'wrong_item');
+  assert.equal(applyBarcodeScan(lines, 'NOPE-404', inv).result, 'unknown');
+});
+
+test('barcode: 1 SKU nhieu chiec ban tung chiec den du ky vong', () => {
+  let lines = [line({ quantity: 3, expectedReturn: 2 })];
+  lines = applyBarcodeScan(lines, 'SOMIN613-XL').lines;
+  lines = applyBarcodeScan(lines, 'SOMIN613-XL').lines;
+  assert.equal(lines[0].received, 2);
+  assert.equal(applyBarcodeScan(lines, 'SOMIN613-XL').result, 'over');
+});
+
+test('buildTickLines: du / thieu mat status2 / khach giu receipt / mat toan bo', () => {
+  const full = buildTickLines([line({ received: 1 })]);
+  assert.equal(full.ok, true);
+  assert.deepEqual(
+    full.lines.map(({ lost, receipt, status }) => ({ lost, receipt, status })),
+    [{ lost: 0, receipt: 0, status: 0 }],
+  );
+
+  // Nhan SOMIN, mat KAYLIE (mau that muc 14.5).
+  const partial = buildTickLines([
+    line({ received: 1 }),
+    line({ orderProductId: 270655, productId: 3597, received: 0, price: 999000 }),
+  ]);
+  assert.equal(partial.ok, true);
+  assert.deepEqual(
+    partial.lines.map(({ lost, receipt, status }) => ({ lost, receipt, status })),
+    [{ lost: 0, receipt: 0, status: 0 }, { lost: 1, receipt: 0, status: 2 }],
+  );
+
+  const kept = buildTickLines([line({ quantity: 2, expectedReturn: 1, received: 1, missingDisposition: 'receipt' })]);
+  assert.deepEqual(
+    kept.lines.map(({ lost, receipt, status }) => ({ lost, receipt, status })),
+    [{ lost: 0, receipt: 1, status: 0 }],
+  );
+
+  const lostAll = buildTickLines([line({ received: 0 })]);
+  assert.equal(lostAll.lines[0].lost, 1);
+  assert.equal(lostAll.lines[0].status, 2);
+});
+
+test('buildTickLines: chan du lieu sai', () => {
+  assert.equal(buildTickLines([line({ received: 2 })]).ok, false);
+  assert.equal(buildTickLines([line({ orderProductId: 0, received: 1 })]).ok, false);
+  assert.equal(buildTickLines([]).ok, false);
+});
+
+test('summarizeCount: complete / partial / lost_all', () => {
+  assert.equal(summarizeCount([line({ received: 1 })]).state, 'complete');
+  assert.equal(summarizeCount([line({ received: 1 }), line({ received: 0 })]).state, 'partial');
+  assert.equal(summarizeCount([line({ received: 0 })]).state, 'lost_all');
+  const s = summarizeCount([line({ quantity: 2, expectedReturn: 1, received: 1, missingDisposition: 'receipt' })]);
+  assert.equal(s.receipt, 1);
+  assert.equal(s.lost, 0);
+});
+
+test('payload form khop mau da bat muc 14.5 (co bien ban va khong bien ban)', () => {
+  const lines = buildTickLines([
+    line({ received: 1 }),
+    line({ orderProductId: 270655, productId: 3597, received: 0, price: 999000 }),
+  ]).lines;
+  const form = buildAddReturnForm({ appId: 8855, orderId: 889524048, handoverId: 6962, lines });
+  assert.equal(form.get('appId'), '8855');
+  assert.equal(form.get('id'), '889524048');
+  assert.equal(form.get('handoverId'), '6962');
+  assert.equal(form.get('products[0][orderProductId]'), '270654');
+  assert.equal(form.get('products[0][lost]'), '0');
+  assert.equal(form.get('products[0][status]'), '0');
+  assert.equal(form.get('products[1][lost]'), '1');
+  assert.equal(form.get('products[1][receipt]'), '0');
+  assert.equal(form.get('products[1][price]'), '999000');
+  assert.equal(form.get('products[1][status]'), '2');
+  assert.equal(form.get('businessId'), '176023');
+
+  const noHandover = buildAddReturnForm({ appId: 8855, orderId: 905178352, handoverId: null, lines });
+  assert.equal(noHandover.get('handoverId'), '');
+});
+
+test('lookup + handovers form khop mau muc 14.3/14.6', () => {
+  const lookup = buildLookupForm({ appId: 8855, suggestType: 'returnIdOrReturnTrackingNumber', keyword: '854177901979' });
+  assert.equal(lookup.get('tab'), 'suggestorder');
+  assert.equal(lookup.get('keyword'), '854177901979');
+  const handovers = buildHandoversForm();
+  assert.equal(handovers.get('types[0]'), '1');
+  assert.equal(handovers.get('mode'), '16');
+  assert.equal(handovers.get('act'), 'loadhandovers');
+});
+
+test('shouldAutoTick: du moi auto, partial/mat/ambiguous khong auto', async () => {
+  const { shouldAutoTick } = await import('./returnWebLogic.js');
+  assert.equal(shouldAutoTick([line({ received: 1 })]), true);
+  assert.equal(shouldAutoTick([line({ received: 1 }), line({ received: 0 })]), false);
+  assert.equal(shouldAutoTick([line({ received: 0 })]), false);
+  assert.equal(shouldAutoTick([line({ received: 1 })], { handoverStatus: 'ambiguous' }), false);
+  assert.equal(shouldAutoTick([line({ received: 1 })], { handoverStatus: 'none' }), true);
+  assert.equal(shouldAutoTick([line({ received: 1 })], { canProcess: false }), false);
+});
+
+
+test('don han che: khop alias ma tra/goc/san, het han/thu hoi khong khop, chan auto', async () => {
+  const rows = [{
+    status: 'active', input_code: '8541-739', normalized_code: '8541739',
+    aliases: ['862748352878', '587296327993821014'], original_order_id: 889524048,
+    reason: 'Nghi trao hang', expires_at: '2027-01-01T00:00:00Z',
+  }];
+  assert.equal(normalizeRestrictedCode(' 8541-739 '), '8541739');
+  assert.equal(matchRestrictedOrder(rows, { scannedCode: '862748352878' })?.reason, 'Nghi trao hang');
+  assert.equal(matchRestrictedOrder(rows, { originalOrderId: 889524048 })?.reason, 'Nghi trao hang');
+  assert.equal(matchRestrictedOrder(rows, { ecomOrderId: '587296327993821014' })?.reason, 'Nghi trao hang');
+  assert.equal(matchRestrictedOrder([{ ...rows[0], status: 'revoked' }], { scannedCode: '8541739' }), null);
+  assert.equal(matchRestrictedOrder(rows, { scannedCode: '8541739' }, new Date('2027-01-02T00:00:00Z')), null);
+  const { shouldAutoTick } = await import('./returnWebLogic.js');
+  assert.equal(shouldAutoTick([line({ received: 1 })], { restricted: true }), false);
+});

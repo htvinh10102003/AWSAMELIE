@@ -1,7 +1,8 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { nhanhOrderListByIdBody, pickExactNhanhOrder } from "./orderMatch.ts";
-import { PDFDocument } from 'https://esm.sh/pdf-lib@1.17.1';
+import { PDFDocument, rgb } from 'https://esm.sh/pdf-lib@1.17.1';
+import fontkit from 'https://esm.sh/@pdf-lib/fontkit@1.1.1';
 
 // === BEGIN PRINT FILTERS (copied from supabase/functions/nhanh-order-actions/printFilters.ts — keep in sync, do not hand-edit) ===
 // Hàm thuần cho lọc in đơn theo ĐVVC + ngày tạo — KHÔNG import gì,
@@ -99,6 +100,212 @@ export function sortPrintOrders(orders: any[]): any[] {
 }
 // === END PRINT FILTERS ===
 
+// === BEGIN PRINT ALERTS (copied from supabase/functions/nhanh-order-actions/printAlerts.ts — keep in sync, do not hand-edit) ===
+export interface AlertRule {
+  id?: string;
+  customer_name?: string | null;
+  normalized_name?: string | null;
+  phone?: string | null;
+  normalized_phone?: string | null;
+  note?: string | null;
+  channels?: string[] | null;
+  enabled?: boolean | null;
+}
+
+export interface AlertOrder {
+  id: string | number;
+  sale_channel?: string | number | null;
+  customer_name?: string | null;
+  customer_phone?: string | null;
+  raw_name?: string | null;
+  raw_phone?: string | null;
+  raw_name2?: string | null;
+  raw_phone2?: string | null;
+  raw_data?: unknown;
+  shippingAddress?: { name?: string; mobile?: string } | null;
+  ecom_order_id?: string | null;
+  carrier_code?: string | null;
+}
+
+const SALE_CHANNEL_TO_ALERT: Record<string, string> = {
+  "1": "admin",
+  "42": "shopee",
+  "48": "tiktok",
+  "41": "lazada",
+};
+
+export function alertChannelOfOrder(order: AlertOrder): string {
+  return SALE_CHANNEL_TO_ALERT[String(order?.sale_channel ?? "")] || "other";
+}
+
+export function normalizePhone(raw: unknown): string {
+  let digits = String(raw ?? "").replace(/\D/g, "");
+  if (!digits) return "";
+  if (digits.startsWith("84") && digits.length >= 11) digits = "0" + digits.slice(2);
+  return digits;
+}
+
+export function normalizeName(raw: unknown): string {
+  return String(raw ?? "")
+    .replace(/[đĐ]/g, "d")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+export function customerOfOrder(order: AlertOrder): { name: string; phone: string } {
+  let raw: any = order?.raw_data;
+  if (typeof raw === "string") {
+    try { raw = JSON.parse(raw); } catch { raw = null; }
+  }
+  const addr = raw?.data?.shippingAddress || raw?.shippingAddress || order?.shippingAddress || {};
+  return {
+    name: String(order?.customer_name || addr.name || order?.raw_name || order?.raw_name2 || "").trim(),
+    phone: String(order?.customer_phone || addr.mobile || order?.raw_phone || order?.raw_phone2 || "").trim(),
+  };
+}
+
+export function ruleChannels(rule: AlertRule): string[] {
+  const list = Array.isArray(rule?.channels) ? rule.channels : [];
+  const clean = [...new Set(list.map((c) => String(c).trim().toLowerCase()).filter(Boolean))];
+  if (clean.length === 0 || clean.includes("all")) return ["all"];
+  return clean.filter((c) => c !== "all");
+}
+
+export function ruleMatchesOrder(rule: AlertRule, order: AlertOrder): boolean {
+  if (!rule || rule.enabled === false) return false;
+  const chans = ruleChannels(rule);
+  if (!chans.includes("all") && !chans.includes(alertChannelOfOrder(order))) return false;
+  const cust = customerOfOrder(order);
+  const rulePhone = rule.normalized_phone || normalizePhone(rule.phone);
+  const ruleName = rule.normalized_name || normalizeName(rule.customer_name);
+  const phoneHit = !!rulePhone && normalizePhone(cust.phone) === rulePhone;
+  const nameHit = !!ruleName && normalizeName(cust.name) === ruleName;
+  return phoneHit || nameHit;
+}
+
+export interface AlertGroup {
+  rule: AlertRule;
+  orders: AlertOrder[];
+}
+
+export function matchPrintCustomerAlerts(
+  orders: AlertOrder[],
+  rules: AlertRule[],
+): AlertGroup[] {
+  const seen = new Set<string>();
+  const unique: AlertOrder[] = [];
+  for (const o of orders || []) {
+    const id = String(o?.id ?? "");
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    unique.push(o);
+  }
+  const groups: AlertGroup[] = [];
+  for (const rule of rules || []) {
+    if (rule?.enabled === false) continue;
+    const hit = unique.filter((o) => ruleMatchesOrder(rule, o));
+    if (hit.length) groups.push({ rule, orders: hit });
+  }
+  return groups;
+}
+
+export function notesByOrderId(groups: AlertGroup[]): Map<string, string[]> {
+  const map = new Map<string, string[]>();
+  for (const g of groups || []) {
+    const note = String(g.rule?.note || "").trim();
+    if (!note) continue;
+    for (const o of g.orders) {
+      const id = String(o.id);
+      if (!map.has(id)) map.set(id, []);
+      if (!map.get(id)!.includes(note)) map.get(id)!.push(note);
+    }
+  }
+  return map;
+}
+
+// Tóm tắt cảnh báo trả cho bot/báo cáo in: nêu khách + note + đơn,
+// không kèm SĐT.
+export function summarizeAlertGroups(groups: AlertGroup[]) {
+  return (groups || []).map((g) => ({
+    customerName: customerOfOrder(g.orders[0]).name || g.rule.customer_name || null,
+    note: String(g.rule.note || "").trim(),
+    orderIds: g.orders.map((o) => String(o.id)),
+  }));
+}
+
+export interface ManifestEntry {
+  orderId: string | number;
+  pageCount?: number;
+  ok?: boolean;
+  error?: string;
+}
+
+export interface PageManifest {
+  pages: Array<{ orderId: string; pageIndex: number }>;
+  totalPages: number;
+  failures: Array<{ orderId: string; error: string }>;
+  orderIds: string[];
+}
+
+export function buildPageManifest(entries: ManifestEntry[]): PageManifest {
+  const pages: PageManifest["pages"] = [];
+  const failures: PageManifest["failures"] = [];
+  const orderIds: string[] = [];
+  for (const e of entries || []) {
+    const orderId = String(e?.orderId ?? "");
+    const pageCount = Number(e?.pageCount) || 0;
+    if (!e?.ok || pageCount < 1) {
+      failures.push({ orderId, error: e?.error || "Không lấy được nhãn PDF." });
+      continue;
+    }
+    orderIds.push(orderId);
+    for (let i = 0; i < pageCount; i += 1) pages.push({ orderId, pageIndex: pages.length });
+  }
+  return { pages, totalPages: pages.length, failures, orderIds };
+}
+
+export function manifestMatchesPageCount(
+  manifest: PageManifest | null,
+  actualPageCount: number,
+): boolean {
+  return !!manifest && manifest.totalPages === actualPageCount &&
+    manifest.pages.every((p, i) => p.pageIndex === i);
+}
+
+export interface OverlayCfg {
+  x: number;
+  yTop: number;
+  width: number;
+  fontSize: number;
+  maxLines: number;
+  boxHeight: number;
+}
+
+// Vùng overlay mặc định dải đáy nhãn; cấu hình theo kênh qua
+// system_configs print_alert_overlay_config. Chưa duyệt nhãn thật.
+export function resolveOverlayCfg(
+  config: any,
+  channel: string,
+  pageWidth: number,
+  pageHeight: number,
+): OverlayCfg {
+  const raw = (config && (config[channel] || config.default)) || {};
+  const fontSize = Math.min(20, Math.max(10, Number(raw.fontSize) || 14));
+  const maxLines = Math.min(4, Math.max(1, Number(raw.maxLines) || 3));
+  const boxHeight = Math.ceil(maxLines * fontSize * 1.3 + 10);
+  const x = Math.max(4, Math.min(Number(raw.x ?? 10) || 0, Math.max(4, pageWidth - 60)));
+  const width = Math.max(60, Math.min(Number(raw.width) || (pageWidth - x - 10), pageWidth - x - 4));
+  const yTop = raw.yTop === null || raw.yTop === undefined
+    ? Math.max(4, pageHeight - boxHeight - 8)
+    : Math.max(4, Math.min(Number(raw.yTop) || 0, Math.max(4, pageHeight - boxHeight - 4)));
+  return { x, yTop, width, fontSize, maxLines, boxHeight };
+}
+// === END PRINT ALERTS ===
+
 
 // === BEGIN SHARED AUTH (copied from supabase/functions/_shared/auth.ts + permissions.ts — keep in sync, do not hand-edit) ===
 // ============================================================================
@@ -153,7 +360,7 @@ export const PERMISSIONS: PermissionEntry[] = [
   { id: 'page.dashboard.tra_cuu_luan_chuyen', group: 'Trang', label: 'Dashboard / Tra cứu luân chuyển' },
   { id: 'page.print_orders', group: 'Trang', label: 'Đơn in' },
   { id: 'page.print_orders.bao_cao_don', group: 'Trang', label: 'Đơn in / Đơn có thể in' },
-  { id: 'page.print_orders.bao_cao_dac_biet', group: 'Trang', label: 'Đơn in / Báo cáo đặc biệt' },
+  { id: 'page.print_orders.bao_cao_dac_biet', group: 'Trang', label: 'Đơn in / Đơn hàng' },
   { id: 'page.print_orders.check_don', group: 'Trang', label: 'Đơn in / Check đơn' },
   { id: 'page.print_orders.check_hang_giuc_ve', group: 'Trang', label: 'Đơn in / Check hàng giục về' },
   { id: 'page.print_orders.don_da_in', group: 'Trang', label: 'Đơn in / Đơn đã in hôm nay' },
@@ -616,26 +823,159 @@ const sendEcomOrder = async (callPos: any, supabaseAdmin: any, nhanhErr: any, or
   }
 };
 
-// Gộp nhiều URL nhãn PDF sàn thành 1 file PDF duy nhất — đúng logic của
-// action ecomMergeLabels, tách ra để action createPrintRequest tái dùng.
-// Tải PDF song song theo cụm 10 URL/lượt, giữ đúng thứ tự; URL nào lỗi
-// thì bỏ qua. Ném Error khi đầu vào sai hoặc không tải được nhãn nào.
-const mergeLabelPdfs = async (labelUrls: string[]): Promise<Uint8Array> => {
-  if (!Array.isArray(labelUrls) || labelUrls.length < 1 || labelUrls.length > 200) {
-    throw new Error('labelUrls phải là mảng gồm 1 đến 200 URL nhãn PDF.');
+// ---- Cảnh báo khách/SĐT + overlay ghi chú lên nhãn sàn ----
+// FAIL-CLOSED: không tải được rule/dữ liệu khách thì ném lỗi, caller
+// dừng tạo file in thay vì in thiếu ghi chú. Đơn khớp rule được vẽ
+// khung ghi chú to lên mọi trang nhãn của đơn đó theo manifest trang.
+const ALERT_ORDER_SELECT = 'id, sale_channel, ecom_order_id, carrier_code, customer_name, customer_phone, raw_name:raw_data->data->shippingAddress->>name, raw_phone:raw_data->data->shippingAddress->>mobile, raw_name2:raw_data->shippingAddress->>name, raw_phone2:raw_data->shippingAddress->>mobile';
+
+interface AlertContext {
+  groups: AlertGroup[];
+  notes: Map<string, string[]>;
+  channelByOrder: Map<string, string>;
+  overlayConfig: any;
+}
+
+const loadAlertContext = async (supabaseAdmin: any, orderIds: Array<string | number>): Promise<AlertContext> => {
+  const ids = [...new Set((orderIds || []).map((v) => String(v)).filter(Boolean))];
+  const { data: rules, error: ruleErr } = await supabaseAdmin
+    .from('print_customer_alerts')
+    .select('id, customer_name, normalized_name, phone, normalized_phone, note, channels, enabled')
+    .eq('enabled', true);
+  if (ruleErr) {
+    throw new Error(`Không kiểm tra được cảnh báo khách/SĐT (bảng print_customer_alerts): ${ruleErr.message}. Chưa tạo file in để tránh sót ghi chú.`);
   }
-  const hasBad = labelUrls.some((u: unknown) => typeof u !== 'string' || (!u.startsWith('http://') && !u.startsWith('https://')));
+  if (!rules?.length || ids.length === 0) {
+    return { groups: [], notes: new Map(), channelByOrder: new Map(), overlayConfig: null };
+  }
+  const orders: any[] = [];
+  for (let i = 0; i < ids.length; i += 200) {
+    const { data, error } = await supabaseAdmin.from('orders')
+      .select(ALERT_ORDER_SELECT)
+      .in('id', ids.slice(i, i + 200));
+    if (error) {
+      throw new Error(`Không tải được thông tin khách của đơn sắp in: ${error.message}. Chưa tạo file in để tránh sót ghi chú.`);
+    }
+    orders.push(...(data || []));
+  }
+  const found = new Set(orders.map((o) => String(o.id)));
+  const missing = ids.filter((id) => !found.has(id));
+  if (missing.length) {
+    throw new Error(`Không tìm thấy ${missing.length} đơn trong hệ thống để kiểm tra cảnh báo khách. Chưa tạo file in.`);
+  }
+  let overlayConfig: any = null;
+  try {
+    const { data: cfg } = await supabaseAdmin.from('system_configs')
+      .select('value').eq('key', 'print_alert_overlay_config').maybeSingle();
+    if (cfg?.value) overlayConfig = JSON.parse(cfg.value);
+  } catch { overlayConfig = null; }
+  const groups = matchPrintCustomerAlerts(orders, rules);
+  return {
+    groups,
+    notes: notesByOrderId(groups),
+    channelByOrder: new Map(orders.map((o) => [String(o.id), alertChannelOfOrder(o)])),
+    overlayConfig,
+  };
+};
+
+// Font Roboto-Bold cho overlay (tiếng Việt có dấu), cache trong function.
+// URL mặc định là file public của web WMS; đổi qua system_configs
+// print_alert_font_url. Lỗi tải font khi có đơn khớp rule -> ném lỗi
+// (không in nhãn thiếu ghi chú một cách âm thầm).
+let cachedOverlayFontBytes: ArrayBuffer | null = null;
+const loadOverlayFontBytes = async (supabaseAdmin: any): Promise<ArrayBuffer> => {
+  if (cachedOverlayFontBytes) return cachedOverlayFontBytes;
+  let url = 'https://wms.vinhstudio.io.vn/Roboto-Bold.ttf';
+  try {
+    const { data: cfg } = await supabaseAdmin.from('system_configs')
+      .select('value').eq('key', 'print_alert_font_url').maybeSingle();
+    if (cfg?.value && /^https?:\/\//.test(cfg.value)) url = cfg.value;
+  } catch { /* dùng mặc định */ }
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`Không tải được font ghi chú nhãn (${res.status}). Chưa tạo file in để tránh sót ghi chú.`);
+  cachedOverlayFontBytes = await res.arrayBuffer();
+  return cachedOverlayFontBytes;
+};
+
+const drawAlertOverlay = async (
+  merged: any,
+  manifest: PageManifest,
+  alertCtx: AlertContext,
+  supabaseAdmin: any,
+) => {
+  const pages = merged.getPages();
+  if (!manifestMatchesPageCount(manifest, pages.length)) {
+    throw new Error('Manifest trang nhãn lệch số trang thật nên dừng overlay để tránh in ghi chú sang đơn khác.');
+  }
+  const needsOverlay = manifest.pages.some((p) => (alertCtx.notes.get(p.orderId) || []).length > 0);
+  if (!needsOverlay) return;
+  merged.registerFontkit(fontkit);
+  const font = await merged.embedFont(await loadOverlayFontBytes(supabaseAdmin));
+  for (const p of manifest.pages) {
+    const notes = alertCtx.notes.get(p.orderId) || [];
+    if (!notes.length) continue;
+    const page = pages[p.pageIndex];
+    const pageW = page.getWidth();
+    const pageH = page.getHeight();
+    const cfg = resolveOverlayCfg(alertCtx.overlayConfig, alertCtx.channelByOrder.get(p.orderId) || 'default', pageW, pageH);
+    const text = `LƯU Ý: ${notes.join(' · ')}`;
+    const padding = 6;
+    const usable = cfg.width - padding * 2;
+    const lines: string[] = [];
+    let cur = '';
+    for (const word of text.split(/\s+/)) {
+      const next = cur ? `${cur} ${word}` : word;
+      if (font.widthOfTextAtSize(next, cfg.fontSize) <= usable || !cur) cur = next;
+      else { lines.push(cur); cur = word; }
+      if (lines.length >= cfg.maxLines) break;
+    }
+    if (lines.length < cfg.maxLines && cur) lines.push(cur);
+    const shown = lines.slice(0, cfg.maxLines);
+    // Nội dung dài hơn khung: đánh dấu cắt ở dòng cuối.
+    if (shown.join(' ').length < text.length && shown.length) {
+      let last = shown[shown.length - 1];
+      while (last.length > 1 && font.widthOfTextAtSize(`${last}…`, cfg.fontSize) > usable) {
+        last = last.slice(0, -1);
+      }
+      shown[shown.length - 1] = `${last}…`;
+    }
+    const lineHeight = cfg.fontSize * 1.3;
+    const boxHeight = Math.ceil(shown.length * lineHeight + padding * 2);
+    const yTop = Math.min(cfg.yTop, Math.max(4, pageH - boxHeight - 4));
+    page.drawRectangle({
+      x: cfg.x, y: pageH - yTop - boxHeight, width: cfg.width, height: boxHeight,
+      color: rgb(254 / 255, 240 / 255, 138 / 255), borderColor: rgb(0, 0, 0), borderWidth: 2,
+    });
+    let textY = pageH - yTop - padding - cfg.fontSize;
+    for (const line of shown) {
+      page.drawText(line, { x: cfg.x + padding, y: textY, size: cfg.fontSize, font, color: rgb(0, 0, 0) });
+      textY -= lineHeight;
+    }
+  }
+};
+
+// Gộp nhãn theo cặp (orderId, labelUrl) kèm manifest trang: nhãn lỗi
+// tải/parse nằm trong manifest.failures (không âm thầm bỏ qua làm lệch
+// trang), đơn thường giữ nguyên trang gốc, đơn khớp rule được overlay.
+const mergeLabelEntries = async (
+  entries: Array<{ orderId: string | number; labelUrl: string }>,
+  alertCtx: AlertContext | null,
+  supabaseAdmin: any,
+): Promise<{ bytes: Uint8Array; manifest: PageManifest }> => {
+  if (!Array.isArray(entries) || entries.length < 1 || entries.length > 200) {
+    throw new Error('Danh sách nhãn phải gồm 1 đến 200 nhãn PDF.');
+  }
+  const hasBad = entries.some((e) => typeof e?.labelUrl !== 'string'
+    || (!e.labelUrl.startsWith('http://') && !e.labelUrl.startsWith('https://')));
   if (hasBad) {
-    throw new Error('Mỗi phần tử trong labelUrls phải là chuỗi URL bắt đầu bằng http:// hoặc https://.');
+    throw new Error('Mỗi URL nhãn phải bắt đầu bằng http:// hoặc https://.');
   }
-  // Tải trước tất cả PDF (song song 10 URL/lượt), giữ đúng thứ tự.
-  const urls = labelUrls as string[];
-  const pdfBytesList: (ArrayBuffer | null)[] = new Array(urls.length).fill(null);
-  for (let start = 0; start < urls.length; start += 10) {
-    const batch = urls.slice(start, start + 10);
-    const fetched = await Promise.all(batch.map(async (url) => {
+  const pdfBytesList: (ArrayBuffer | null)[] = new Array(entries.length).fill(null);
+  for (let start = 0; start < entries.length; start += 10) {
+    const batch = entries.slice(start, start + 10);
+    const fetched = await Promise.all(batch.map(async (e) => {
       try {
-        const res = await fetch(url);
+        const res = await fetch(e.labelUrl);
         if (!res.ok) return null;
         return await res.arrayBuffer();
       } catch { return null; }
@@ -643,20 +983,41 @@ const mergeLabelPdfs = async (labelUrls: string[]): Promise<Uint8Array> => {
     fetched.forEach((bytes, i) => { pdfBytesList[start + i] = bytes; });
   }
   const merged = await PDFDocument.create();
-  let mergedCount = 0;
-  for (const bytes of pdfBytesList) {
-    if (!bytes) continue;
+  const manifestEntries: ManifestEntry[] = [];
+  for (let i = 0; i < entries.length; i += 1) {
+    const bytes = pdfBytesList[i];
+    if (!bytes) {
+      manifestEntries.push({ orderId: entries[i].orderId, ok: false, error: 'Không tải được nhãn PDF từ URL.' });
+      continue;
+    }
     try {
       const src = await PDFDocument.load(bytes);
+      const pageCount = src.getPageCount();
       const pages = await merged.copyPages(src, src.getPageIndices());
-      pages.forEach((p) => merged.addPage(p));
-      mergedCount++;
-    } catch { /* Bỏ qua PDF lỗi, tiếp tục các URL còn lại */ }
+      pages.forEach((p: any) => merged.addPage(p));
+      manifestEntries.push({ orderId: entries[i].orderId, ok: true, pageCount });
+    } catch {
+      manifestEntries.push({ orderId: entries[i].orderId, ok: false, error: 'Nhãn PDF lỗi, không đọc được.' });
+    }
   }
-  if (mergedCount === 0) {
+  const manifest = buildPageManifest(manifestEntries);
+  if (manifest.orderIds.length === 0) {
     throw new Error('Không tải được nhãn PDF nào từ các URL đã cho.');
   }
-  return await merged.save();
+  if (alertCtx) await drawAlertOverlay(merged, manifest, alertCtx, supabaseAdmin);
+  return { bytes: await merged.save(), manifest };
+};
+
+// Đường cũ chỉ có labelUrls (không biết đơn nào): gộp thường, không
+// overlay. Caller mới phải truyền orderIds để có cảnh báo + overlay.
+const mergeLabelPdfs = async (labelUrls: string[]): Promise<Uint8Array> => {
+  if (!Array.isArray(labelUrls) || labelUrls.length < 1 || labelUrls.length > 200) {
+    throw new Error('labelUrls phải là mảng gồm 1 đến 200 URL nhãn PDF.');
+  }
+  const { bytes } = await mergeLabelEntries(
+    labelUrls.map((u, i) => ({ orderId: String(i), labelUrl: u })), null, null,
+  );
+  return bytes;
 };
 
 // Kiểm tra tham số kênh + giới hạn cho 2 action yêu cầu in.
@@ -900,8 +1261,11 @@ serve(async (req) => {
       const { channel, limit, carrier, untilDate, error: paramErr } = parseChannelLimit(payload);
       if (paramErr) return json({ success: false, message: paramErr }, 400);
       try {
-        const { counts, eligibleCounts, warnings, filteredOutCount, filterOn, availableCarriers } = await selectPrintOrders(supabaseAdmin, { channel, limit, carrier, untilDate });
-        return json({ success: true, counts, eligibleCounts, channel, limit, carrier, untilDate, availableCarriers, warnings, filteredOutCount, filterOn });
+        const { selected, counts, eligibleCounts, warnings, filteredOutCount, filterOn, availableCarriers } = await selectPrintOrders(supabaseAdmin, { channel, limit, carrier, untilDate });
+        // Cảnh báo khách cho đúng tập đơn sẽ in (bot hiện trước xác
+        // nhận). Lỗi kiểm tra -> 500 fail-closed, không preview "sạch".
+        const alertCtx = await loadAlertContext(supabaseAdmin, selected.map((o: any) => o.id));
+        return json({ success: true, counts, eligibleCounts, channel, limit, carrier, untilDate, availableCarriers, warnings, filteredOutCount, filterOn, customerAlerts: summarizeAlertGroups(alertCtx.groups) });
       } catch (e: any) {
         return json({ success: false, message: e?.message || 'Không tính được đơn đủ hàng.' }, 500);
       }
@@ -942,8 +1306,10 @@ serve(async (req) => {
       if (wantChannel === 'tiktok' && ch !== 48) {
         return json({ success: false, message: `Đơn ${orderIdRaw} không phải đơn TikTok.` }, 400);
       }
+      const singleAlertCtx = await loadAlertContext(supabaseAdmin, [orderIdRaw]);
       return json({
         success: true,
+        customerAlerts: summarizeAlertGroups(singleAlertCtx.groups),
         order: {
           id: String(orderRow.id),
           kind,
@@ -1717,19 +2083,57 @@ serve(async (req) => {
     }
 
     if (action === 'ecomMergeLabels') {
-      // Gộp nhiều nhãn PDF sàn thành 1 file PDF duy nhất để in 1 lần.
-      // Body {labelUrls: string[]} (1..200 URL http(s)). Tải PDF song
-      // song theo cụm 10 URL/lượt, giữ đúng thứ tự URL trong file gộp;
-      // URL nào fetch lỗi hoặc parse lỗi thì bỏ qua, tiếp tục các URL
-      // còn lại; tất cả đều lỗi thì trả 400. Trả về binary PDF, không
-      // dùng helper json().
+      // Gộp nhãn PDF sàn thành 1 file để in 1 lần, kèm overlay ghi chú
+      // cảnh báo khách. Contract mới: {orderIds: number[]} — Edge tự
+      // lấy nhãn tươi từ Nhanh theo đơn (client không đưa URL tùy ý).
+      // Chấp nhận kèm {labelUrls} cùng độ dài/orderIds (web đã lấy nhãn
+      // sẵn) để khỏi gọi Nhanh lại; manifest vẫn map theo cặp.
+      // Đường cũ chỉ {labelUrls} vẫn chạy nhưng không overlay.
+      // Nhãn lỗi nằm trong header X-Print-Label-Failures; tất cả lỗi
+      // hoặc lỗi kiểm tra cảnh báo (fail-closed) thì trả 400.
       let pdfBytes: Uint8Array;
+      let labelFailures: Array<{ orderId: string; error: string }> = [];
+      let alertOrderCount = 0;
       try {
-        pdfBytes = await mergeLabelPdfs(payload.labelUrls);
+        if (orderIds.length > 0) {
+          if (orderIds.length > 200) throw new Error('orderIds tối đa 200 đơn mỗi file.');
+          const pairedUrls = Array.isArray(payload.labelUrls)
+            && payload.labelUrls.length === orderIds.length
+            ? payload.labelUrls as string[]
+            : null;
+          const alertCtx = await loadAlertContext(supabaseAdmin, orderIds);
+          alertOrderCount = alertCtx.notes.size;
+          let entries: Array<{ orderId: number; labelUrl: string }>;
+          if (pairedUrls) {
+            entries = orderIds.map((id, i) => ({ orderId: id, labelUrl: pairedUrls[i] }));
+          } else {
+            // Tự lấy nhãn tươi: tra kênh từng đơn rồi ecom/getprintlabel.
+            const { data: rows, error: rowErr } = await supabaseAdmin.from('orders')
+              .select('id, sale_channel').in('id', orderIds);
+            if (rowErr) throw new Error(`Không tra được kênh đơn để lấy nhãn: ${rowErr.message}`);
+            const channelById = new Map((rows || []).map((r: any) => [String(r.id), Number(r.sale_channel)]));
+            entries = [];
+            for (const id of orderIds) {
+              const appIdForOrder = ECOM_APP_IDS[channelById.get(String(id)) ?? -1];
+              if (!appIdForOrder) {
+                labelFailures.push({ orderId: String(id), error: 'Không tìm thấy đơn hoặc kênh không phải Shopee/TikTok/Lazada.' });
+                continue;
+              }
+              const lr = await callPos('/ecom/getprintlabel', { appId: appIdForOrder, orderId: Number(id) });
+              if (lr.code === 1 && lr.data?.url) entries.push({ orderId: id, labelUrl: lr.data.url });
+              else labelFailures.push({ orderId: String(id), error: nhanhErr(lr) || 'Nhanh.vn không trả về URL nhãn.' });
+            }
+            if (entries.length === 0) throw new Error('Không lấy được nhãn PDF nào từ Nhanh.vn.');
+          }
+          const mergedResult = await mergeLabelEntries(entries, alertCtx, supabaseAdmin);
+          pdfBytes = mergedResult.bytes;
+          labelFailures = [...labelFailures, ...mergedResult.manifest.failures];
+        } else {
+          pdfBytes = await mergeLabelPdfs(payload.labelUrls);
+        }
       } catch (e: any) {
         return json({ success: false, message: e?.message || 'Không gộp được nhãn PDF.' }, 400);
       }
-      // Giờ VN (UTC+7 cộng tay, KHÔNG dùng Intl timezone).
       // Giờ VN (UTC+7 cộng tay, KHÔNG dùng Intl timezone).
       const now = new Date(Date.now() + 7 * 3600 * 1000);
       const pad = (n: number) => String(n).padStart(2, '0');
@@ -1739,6 +2143,9 @@ serve(async (req) => {
           ...corsHeaders,
           'Content-Type': 'application/pdf',
           'Content-Disposition': `attachment; filename="phieu-gui-san-${stamp}.pdf"`,
+          'X-Print-Label-Failures': String(labelFailures.length),
+          'X-Print-Alert-Orders': String(alertOrderCount),
+          'Access-Control-Expose-Headers': 'X-Print-Label-Failures, X-Print-Alert-Orders',
         },
       });
     }
@@ -1811,6 +2218,16 @@ serve(async (req) => {
         return json({ success: false, message: noOrderMsg, count: 0, orderIds: [], failed: [], warnings });
       }
 
+      // 1b. Cảnh báo khách: kiểm tra TRƯỚC khi gửi sang sàn
+      // (fail-closed — lỗi kiểm tra thì chưa gửi đơn nào).
+      let alertCtx: AlertContext;
+      try {
+        alertCtx = await loadAlertContext(supabaseAdmin, selected.map((o: any) => o.id));
+      } catch (e: any) {
+        return json({ success: false, message: e?.message || 'Không kiểm tra được cảnh báo khách.', count: 0, orderIds: [], failed: [], warnings }, 500);
+      }
+      const customerAlerts = summarizeAlertGroups(alertCtx.groups);
+
       // 2. Gửi đơn + lấy nhãn.
       const results: any[] = [];
       for (let start = 0; start < selected.length; start += 6) {
@@ -1822,10 +2239,6 @@ serve(async (req) => {
       }
       const sentOk = results.filter((r) => r.ok);
       const failed = results.filter((r) => !r.ok).map((r) => ({ orderId: r.orderId, error: r.error || null }));
-      const sentIds = new Set(sentOk.map((r) => Number(r.orderId)));
-      const sentOrders = selected.filter((o: any) => sentIds.has(Number(o.id)));
-      const shopeeCount = sentOrders.filter((o: any) => String(o.sale_channel) === '42').length;
-      const tiktokCount = sentOrders.filter((o: any) => String(o.sale_channel) === '48').length;
       // Ghi 1 dòng lịch sử gửi (cùng bảng send_history với ecomReadyToShip).
       try {
         await supabaseAdmin.from('send_history').insert({
@@ -1839,9 +2252,16 @@ serve(async (req) => {
           skipped_ids: [],
         });
       } catch { /* Bỏ qua lỗi ghi lịch sử */ }
-      const labelUrls: string[] = sentOk.map((r) => r.labelUrl).filter((u: unknown): u is string => typeof u === 'string' && !!u);
-      if (labelUrls.length === 0) {
-        return json({ success: false, message: 'Đã gửi đơn nhưng không lấy được nhãn PDF nào.', count: 0, orderIds: [], failed, warnings });
+      // Đơn gửi OK nhưng không có nhãn: báo rõ trong failed, không
+      // tính vào file in/order_ids của hàng đợi.
+      const labelEntries = sentOk
+        .filter((r) => typeof r.labelUrl === 'string' && r.labelUrl)
+        .map((r) => ({ orderId: r.orderId, labelUrl: r.labelUrl as string }));
+      sentOk.filter((r) => !r.labelUrl).forEach((r) => {
+        failed.push({ orderId: r.orderId, error: r.labelError || 'Đã gửi đơn nhưng không lấy được nhãn PDF.' });
+      });
+      if (labelEntries.length === 0) {
+        return json({ success: false, message: 'Đã gửi đơn nhưng không lấy được nhãn PDF nào.', count: 0, orderIds: [], failed, warnings, customerAlerts });
       }
 
       // 3. Gộp nhãn + upload Storage + tạo liên kết ký hạn 3 ngày.
@@ -1850,13 +2270,22 @@ serve(async (req) => {
       const createdAt = now.toISOString();
       const expiresAt = new Date(now.getTime() + 3 * 24 * 3600 * 1000).toISOString();
       const printUrls: string[] = [];
-      for (let ci = 0; ci * 200 < labelUrls.length; ci++) {
-        const urls = labelUrls.slice(ci * 200, ci * 200 + 200);
+      const pageManifest: any[] = [];
+      const printedOrderIds: number[] = [];
+      for (let ci = 0; ci * 200 < labelEntries.length; ci++) {
+        const chunkEntries = labelEntries.slice(ci * 200, ci * 200 + 200);
         let pdfBytes: Uint8Array;
         try {
-          pdfBytes = await mergeLabelPdfs(urls);
+          // Overlay ghi chú cảnh báo ngay lúc tạo file hàng đợi.
+          const mergedResult = await mergeLabelEntries(chunkEntries, alertCtx, supabaseAdmin);
+          pdfBytes = mergedResult.bytes;
+          pageManifest.push({ file: ci + 1, ...mergedResult.manifest });
+          printedOrderIds.push(...mergedResult.manifest.orderIds.map(Number));
+          mergedResult.manifest.failures.forEach((f) => {
+            failed.push({ orderId: Number(f.orderId), error: f.error });
+          });
         } catch (e: any) {
-          return json({ success: false, message: e?.message || 'Không gộp được nhãn PDF.', count: 0, orderIds: [], failed, warnings }, 500);
+          return json({ success: false, message: e?.message || 'Không gộp được nhãn PDF.', count: 0, orderIds: [], failed, warnings, customerAlerts }, 500);
         }
         const path = `print-requests/${requestId}-${ci + 1}.pdf`;
         const { error: uploadErr } = await supabaseAdmin.storage.from('print-jobs').upload(path, pdfBytes, { contentType: 'application/pdf', upsert: false });
@@ -1876,7 +2305,12 @@ serve(async (req) => {
       // lưu tường minh ở cột signed_url (cùng giá trị print_url) thay
       // vì key 'print_request' duy nhất trong system_configs như thiết
       // kế rất cũ — key đó đã không còn được đọc/ghi ở đâu từ 2026-12-05.
-      const orderIds = sentOk.map((r) => Number(r.orderId));
+      // order_ids = đúng các đơn có trang trong file (theo manifest).
+      const orderIds = printedOrderIds;
+      const printedSet = new Set(orderIds);
+      const printedOrders = selected.filter((o: any) => printedSet.has(Number(o.id)));
+      const shopeeCount = printedOrders.filter((o: any) => String(o.sale_channel) === '42').length;
+      const tiktokCount = printedOrders.filter((o: any) => String(o.sale_channel) === '48').length;
       const reqRow = {
         id: requestId,
         target_email: targetEmail,
@@ -1892,12 +2326,16 @@ serve(async (req) => {
         created_at: createdAt,
         expires_at: expiresAt,
         status: 'pending',
+        page_manifest: pageManifest,
+        customer_alerts: [...alertCtx.notes.entries()]
+          .filter(([id]) => printedSet.has(Number(id)))
+          .map(([orderId, notes]) => ({ orderId, notes })),
       };
       const { error: insertErr } = await supabaseAdmin.from('print_requests').insert(reqRow);
       if (insertErr) {
-        return json({ success: false, message: `Không ghi được yêu cầu in vào hàng đợi: ${insertErr.message}`, count: 0, orderIds: [], failed, warnings }, 500);
+        return json({ success: false, message: `Không ghi được yêu cầu in vào hàng đợi: ${insertErr.message}`, count: 0, orderIds: [], failed, warnings, customerAlerts }, 500);
       }
-      return json({ success: true, requestId, count: orderIds.length, shopeeCount, tiktokCount, channel, carrier, untilDate, orderIds, failed, printUrl: printUrls[0], printUrls, warnings, filteredOutCount, filterOn });
+      return json({ success: true, requestId, count: orderIds.length, shopeeCount, tiktokCount, channel, carrier, untilDate, orderIds, failed, printUrl: printUrls[0], printUrls, warnings, filteredOutCount, filterOn, customerAlerts, pageManifest });
     }
 
     if (action === 'createSinglePrintRequest') {
@@ -1969,6 +2407,13 @@ serve(async (req) => {
       const requestId = crypto.randomUUID();
       const now = new Date();
       const createdAt = now.toISOString();
+      let singleAlertCtx: AlertContext;
+      try {
+        singleAlertCtx = await loadAlertContext(supabaseAdmin, [orderIdRaw]);
+      } catch (e: any) {
+        return json({ success: false, message: e?.message || 'Không kiểm tra được cảnh báo khách.', count: 0, orderIds: [], failed: [] }, 500);
+      }
+      const singleCustomerAlerts = summarizeAlertGroups(singleAlertCtx.groups);
 
       if (kind === 'platform') {
         const { result } = await sendEcomOrder(callPos, supabaseAdmin, nhanhErr, Number(orderIdRaw), pickupType);
@@ -1993,8 +2438,13 @@ serve(async (req) => {
           return json({ success: false, message: 'Đã gửi đơn nhưng không lấy được nhãn PDF.', count: 0, orderIds: [], failed: [] }, 400);
         }
         let pdfBytes: Uint8Array;
+        let singleManifest: PageManifest;
         try {
-          pdfBytes = await mergeLabelPdfs([labelUrl]);
+          const mergedResult = await mergeLabelEntries(
+            [{ orderId: Number(orderIdRaw), labelUrl }], singleAlertCtx, supabaseAdmin,
+          );
+          pdfBytes = mergedResult.bytes;
+          singleManifest = mergedResult.manifest;
         } catch (e: any) {
           return json({ success: false, message: e?.message || 'Không tải được nhãn PDF.', count: 0, orderIds: [], failed: [] }, 500);
         }
@@ -2024,12 +2474,15 @@ serve(async (req) => {
           created_at: createdAt,
           expires_at: expiresAt,
           status: 'pending',
+          page_manifest: [{ file: 1, ...singleManifest }],
+          customer_alerts: [...singleAlertCtx.notes.entries()]
+            .map(([orderId, notes]) => ({ orderId, notes })),
         };
         const { error: insertErr } = await supabaseAdmin.from('print_requests').insert(reqRow);
         if (insertErr) {
           return json({ success: false, message: `Không ghi được yêu cầu in vào hàng đợi: ${insertErr.message}`, count: 0, orderIds: [], failed: [] }, 500);
         }
-        return json({ success: true, requestId, orderId: orderIdRaw, kind: 'platform', channel: channelName, count: 1, shopeeCount: ch === 42 ? 1 : 0, tiktokCount: ch === 48 ? 1 : 0, carrierCode: result.trackingNumber || null, orderIds: [Number(orderIdRaw)], failed: [], printUrl: signed.signedUrl, printUrls: [signed.signedUrl] });
+        return json({ success: true, requestId, orderId: orderIdRaw, kind: 'platform', channel: channelName, count: 1, shopeeCount: ch === 42 ? 1 : 0, tiktokCount: ch === 48 ? 1 : 0, carrierCode: result.trackingNumber || null, orderIds: [Number(orderIdRaw)], failed: [], printUrl: signed.signedUrl, printUrls: [signed.signedUrl], customerAlerts: singleCustomerAlerts });
       }
 
       // Đơn admin: gửi sang ĐVVC nếu người dùng chọn Có.
@@ -2089,7 +2542,7 @@ serve(async (req) => {
       if (insertErr) {
         return json({ success: false, message: `Không ghi được yêu cầu in vào hàng đợi: ${insertErr.message}`, count: 0, orderIds: [], failed: [] }, 500);
       }
-      return json({ success: true, requestId, orderId: orderIdRaw, kind: 'admin', channel: 'admin', count: 1, shopeeCount: 0, tiktokCount: 0, carrierCode, sentToCarrier: sendToCarrier === true, orderIds: [Number(orderIdRaw)], failed: [], printUrl: nhanhPrintUrl, printUrls: [nhanhPrintUrl] });
+      return json({ success: true, customerAlerts: singleCustomerAlerts, requestId, orderId: orderIdRaw, kind: 'admin', channel: 'admin', count: 1, shopeeCount: 0, tiktokCount: 0, carrierCode, sentToCarrier: sendToCarrier === true, orderIds: [Number(orderIdRaw)], failed: [], printUrl: nhanhPrintUrl, printUrls: [nhanhPrintUrl] });
     }
 
     if (action === 'shopList') {

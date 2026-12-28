@@ -25,6 +25,7 @@ import PackingOrders from './PackingOrders';
 import UploadVideoHoan from './UploadVideoHoan';
 import MobileUnpackedReasons from './MobileUnpackedReasons';
 import MobileBotSettings from './MobileBotSettings';
+import BanHangHoanPanel from '../components/BanHangHoanPanel';
 import MobileNotificationSettings from '../components/MobileNotificationSettings';
 import { useUnpackedReasonReminder } from '../lib/unpackedReasonsData';
 import { isHandoverWarning, isHandoverWarningBlink, isHandoverWarningAny } from '../lib/overdue';
@@ -145,6 +146,8 @@ const TABS = [
     // Quyền Đóng gói cũng vào được tab này để điền lý do; phần đối soát vẫn gate riêng bên trong.
     { id: 'reconcile', label: 'Đối soát', icon: ClipboardList, perms: ['page.packing.dong_goi_don_hang', 'page.standalone_doi_soat'] },
     { id: 'complaint', label: 'Khiếu nại', icon: UploadCloud, perm: 'page.system_adjust.upload_video_hoan' },
+    // Ban hang hoan (slice B): chi hien khi co quyen trang rieng.
+    { id: 'return-scan', label: 'Bắn hoàn', icon: ScanLine, perm: 'page.return_orders.ban_hang_hoan' },
     { id: 'settings', label: 'Cài đặt', icon: Settings },
 ];
 
@@ -1190,7 +1193,7 @@ export default function Mobile() {
                         <div className="text-[10px] text-slate-400 leading-tight">Developed by Vinh Studio</div>
                         </div>
                     </div>
-                    {activeTab !== 'packing' && activeTab !== 'complaint' && (
+                    {activeTab !== 'packing' && activeTab !== 'complaint' && activeTab !== 'return-scan' && (
                     <button onClick={activeTab === 'reconcile' ? () => { fetchRecon(); } : fetchAllocation} disabled={loading || reconLoading} className="p-2 rounded-lg bg-white/10 hover:bg-white/20 disabled:opacity-50" aria-label="Làm mới">
                         <RefreshCw size={18} className={(loading || reconLoading) ? 'animate-spin' : ''} />
                     </button>
@@ -1365,7 +1368,15 @@ export default function Mobile() {
                     </div>
                 )}
 
-                {error && activeTab !== 'packing' && activeTab !== 'complaint' && (
+                {/* Ban hang hoan: giu mounted de khong mat don dang kiem dem khi chuyen tab.
+                    Chi render khi co quyen trang (tab da an neu thieu quyen). */}
+                {hasPermission(user, 'page.return_orders.ban_hang_hoan') && (
+                    <div className={activeTab === 'return-scan' ? '' : 'hidden'}>
+                        <BanHangHoanPanel compact />
+                    </div>
+                )}
+
+                {error && activeTab !== 'packing' && activeTab !== 'complaint' && activeTab !== 'return-scan' && (
                     <div className="bg-red-50 border border-red-200 rounded-xl p-3 text-sm font-medium text-red-700">
                         {error}
                         <button onClick={fetchAllocation} className="block mt-2 font-bold underline">Thử lại</button>
