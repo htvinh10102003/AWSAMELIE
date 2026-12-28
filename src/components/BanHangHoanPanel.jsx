@@ -240,6 +240,18 @@ export default function BanHangHoanPanel({ compact = false }) {
     } else appAlert(res.error || 'Không gỡ được Đơn hạn chế.');
   };
 
+  // Ma khong thay don: popup ro + am thanh loi, khong tick. Dong popup
+  // thi xoa ma cu va focus lai o quet de ban tiep ngay.
+  const notifyOrderNotFound = async (code, detail) => {
+    const text = `Không thấy đơn với mã đã bắn: ${code}. ${detail || 'Kiểm tra lại mã hoặc chờ đồng bộ rồi bắn lại.'} Chưa tick gì trên Nhanh.`;
+    playScanSound('error');
+    setScanMessage({ tone: 'error', text });
+    appToast(`Không thấy đơn: ${code}`, 'error');
+    await appAlert(text, { title: 'Không thấy đơn', confirmLabel: 'Bắn mã khác' });
+    setScanCode('');
+    setTimeout(() => scanRef.current?.focus(), 50);
+  };
+
   // --- Ban ma don: quy ve don goc duy nhat ---------------------------------
   const resolveCode = async (rawCode) => {
     const code = String(rawCode || '').trim();
@@ -306,7 +318,7 @@ export default function BanHangHoanPanel({ compact = false }) {
 
       const list = [...found.values()];
       if (!list.length) {
-        setScanMessage({ tone: 'error', text: `Không tìm thấy đơn gốc/yêu cầu trả cho mã ${code}. Kiểm tra lại mã hoặc chờ đồng bộ.` });
+        await notifyOrderNotFound(code);
         return;
       }
       if (list.length > 1) {
@@ -322,10 +334,10 @@ export default function BanHangHoanPanel({ compact = false }) {
 
   const openCandidate = async (cand, scannedCode) => {
     if (!cand.order) {
-      setScanMessage({
-        tone: 'error',
-        text: 'Có yêu cầu trả nhưng chưa tìm thấy đơn gốc trong WMS. Không suy kho/HVC từ mã trả; chờ đồng bộ đơn gốc rồi bắn lại.',
-      });
+      await notifyOrderNotFound(
+        scannedCode,
+        'Có yêu cầu trả nhưng chưa tìm thấy đơn gốc trong WMS. Không suy kho/HVC từ mã trả; chờ đồng bộ đơn gốc rồi bắn lại.',
+      );
       return;
     }
     const { order, returnRow } = cand;
@@ -374,7 +386,13 @@ export default function BanHangHoanPanel({ compact = false }) {
     });
     setBusy(false);
     if (!lookup.ok) {
-      setScanMessage({ tone: 'error', text: lookup.error || 'Không tra cứu được đơn trên Nhanh.' });
+      if (lookup.code === 'nhanh_lookup_failed') {
+        await notifyOrderNotFound(scannedCode, 'Nhanh không trả kết quả tra cứu cho mã này.');
+      } else {
+        playScanSound('error');
+        setScanMessage({ tone: 'error', text: lookup.error || 'Không tra cứu được đơn trên Nhanh.' });
+        setTimeout(() => scanRef.current?.focus(), 50);
+      }
       return;
     }
     if (Number(lookup.order?.id) !== Number(order.id)) {
