@@ -1,96 +1,99 @@
-// WMS Nhanh Session Linker (MV3 popup).
-// - Chi doc cookie domain nhanh.vn (quyen "cookies" + host nhanh.vn).
-// - Gui thang toi Edge Function nhanh-return-web kem ma ghep 1 lan.
-// - Khong luu cookie/CSRF/ma ghep vao storage, khong log gia tri secret.
+// WMS Nhanh Session Linker — popup fallback (v0.2.0).
+// Duong chinh la nut "Lien ket Nhanh" tren WMS (message LINK thang vao
+// background). Popup chi de dan ma ghep/CSRF bang tay khi can; moi logic
+// doc cookie/tim CSRF/gui Edge deu o background (shared.js) de chi co
+// mot duong xu ly duy nhat.
+//
+// Config: anonKey khong nam trong repo (config.js de trong co chu dich).
+// WMS truyen runtime khi bam nut lien ket, background luu vao
+// chrome.storage.session cho phien trinh duyet nay. Chua bam nut tren
+// WMS trong phien nay thi popup bao ro thay vi loi mo ho.
 (function () {
-  const cfg = window.WMS_LINKER_CONFIG || {};
-  const btn = document.getElementById('linkBtn');
-  const statusEl = document.getElementById('status');
+  'use strict';
+  var btn = document.getElementById('linkBtn');
+  var statusEl = document.getElementById('status');
+  var hasRuntimeConfig = false;
 
   function setStatus(text, cls) {
     statusEl.textContent = text;
     statusEl.className = cls || '';
   }
 
-  function isNhanhDomain(domain) {
-    const d = String(domain || '').toLowerCase().replace(/^\./, '');
-    return d === 'nhanh.vn' || d.endsWith('.nhanh.vn');
+  function noConfigMessage() {
+    return (
+      'Extension chưa nhận cấu hình từ WMS trong phiên trình duyệt này.\n' +
+      'Hãy mở WMS và bấm nút "Liên kết Nhanh" trước — nút đó truyền cấu ' +
+      'hình + mã ghép cho extension (và thường tự liên kết luôn). ' +
+      'Sau khi đã bấm nút đó, nếu vẫn cần dán mã ghép/CSRF bằng tay thì ' +
+      'mở lại popup này trong cùng phiên Chrome.'
+    );
   }
 
-  async function collectCookies() {
-    const all = await chrome.cookies.getAll({ domain: 'nhanh.vn' });
-    return (all || [])
-      .filter((c) => isNhanhDomain(c.domain))
-      .map((c) => ({
-        name: c.name,
-        value: c.value,
-        domain: c.domain,
-        path: c.path || '/',
-        expirationDate: typeof c.expirationDate === 'number' ? c.expirationDate : null,
-        secure: Boolean(c.secure),
-        httpOnly: Boolean(c.httpOnly),
-        sameSite: c.sameSite || null,
-      }));
+  function refreshState() {
+    chrome.runtime.sendMessage({ type: 'POPUP_STATE' }, function (resp) {
+      if (chrome.runtime.lastError || !resp || !resp.ok) return;
+      hasRuntimeConfig = Boolean(resp.hasRuntimeConfig);
+      if (resp.pending) {
+        setStatus(
+          'Đang chờ đăng nhập Nhanh để tự gửi tiếp (mã ghép còn hạn tới ' +
+            new Date(resp.pendingExpiresAt).toLocaleTimeString('vi-VN') +
+            '). Đăng nhập tài khoản Nhanh dịch vụ ở tab Nhanh là xong.',
+          'warn'
+        );
+      } else if (resp.lastResult && resp.lastResult.state === 'linked') {
+        setStatus('Đã liên kết phiên Nhanh vào WMS.', 'ok');
+      } else if (!hasRuntimeConfig) {
+        setStatus(noConfigMessage(), 'warn');
+      }
+    });
   }
 
-  btn.addEventListener('click', async () => {
-    const pairingCode = document.getElementById('pairingCode').value.trim();
-    const accountLabel = document.getElementById('accountLabel').value.trim();
-    const csrfInput = document.getElementById('csrfToken');
-    let csrfToken = csrfInput.value.trim();
+  btn.addEventListener('click', function () {
+    var pairingCode = document.getElementById('pairingCode').value.trim();
+    var accountLabel = document.getElementById('accountLabel').value.trim();
+    var csrfInput = document.getElementById('csrfToken');
+    var csrfToken = csrfInput.value.trim();
 
-    if (!cfg.edgeUrl || !cfg.anonKey) {
-      setStatus('Extension chưa cấu hình edgeUrl/anonKey trong config.js. Báo Owner cấu hình trước khi dùng.', 'err');
-      return;
-    }
     if (!pairingCode) {
       setStatus('Hãy nhập mã ghép tạo trong WMS (hạn 5 phút).', 'err');
+      return;
+    }
+    if (!hasRuntimeConfig) {
+      setStatus(noConfigMessage(), 'err');
       return;
     }
 
     btn.disabled = true;
     setStatus('Đang đọc cookie nhanh.vn và gửi vào WMS...');
-    try {
-      const cookies = await collectCookies();
-      if (!cookies.length) {
-        setStatus('Không thấy cookie nhanh.vn nào. Hãy đăng nhập Nhanh trên Chrome này rồi thử lại.', 'err');
-        return;
+    chrome.runtime.sendMessage(
+      {
+        type: 'POPUP_LINK',
+        pairingCode: pairingCode,
+        accountLabel: accountLabel || undefined,
+        csrfToken: csrfToken || undefined,
+      },
+      function (resp) {
+        btn.disabled = false;
+        if (chrome.runtime.lastError || !resp) {
+          setStatus('Không liên lạc được với background của extension. Thử lại sau.', 'err');
+          return;
+        }
+        if (resp.state === 'linked') {
+          setStatus(
+            'Đã liên kết phiên Nhanh vào WMS. Đóng popup này; cookie không được lưu trong extension.',
+            'ok'
+          );
+          document.getElementById('pairingCode').value = '';
+          csrfInput.value = '';
+        } else if (resp.state === 'pendingLogin') {
+          setStatus(resp.message, 'warn');
+        } else {
+          setStatus(resp.message || 'Liên kết thất bại. Tạo mã ghép mới rồi thử lại.', 'err');
+        }
+        refreshState();
       }
-      // Tu tim CSRF trong cookie (ten chua "csrf"). Khong thay thi dung
-      // gia tri Owner dan tay; van thieu thi Edge se tu choi fail-closed.
-      if (!csrfToken) {
-        const csrfCookie = cookies.find((c) => /csrf/i.test(c.name));
-        if (csrfCookie) csrfToken = csrfCookie.value;
-      }
-
-      const res = await fetch(cfg.edgeUrl, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          apikey: cfg.anonKey,
-          Authorization: `Bearer ${cfg.anonKey}`,
-        },
-        body: JSON.stringify({
-          action: 'link',
-          pairingCode,
-          accountLabel: accountLabel || undefined,
-          csrfToken: csrfToken || undefined,
-          userAgent: navigator.userAgent,
-          cookies,
-        }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (res.ok && data.ok) {
-        setStatus('Đã liên kết phiên Nhanh vào WMS. Đóng popup này; cookie không được lưu trong extension.', 'ok');
-        document.getElementById('pairingCode').value = '';
-        csrfInput.value = '';
-      } else {
-        setStatus(data.error || `Liên kết thất bại (HTTP ${res.status}). Tạo mã ghép mới rồi thử lại.`, 'err');
-      }
-    } catch (err) {
-      setStatus('Không gửi được tới WMS (mạng/Edge chưa deploy). Chưa có gì được lưu.', 'err');
-    } finally {
-      btn.disabled = false;
-    }
+    );
   });
+
+  refreshState();
 })();

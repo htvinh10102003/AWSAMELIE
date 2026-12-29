@@ -54,11 +54,10 @@ const ROUTE_TO_FEATURE_MAP = {
   '/packing-speed-by-staff': { parent: 'packing', sub: 'toc_do_dong_goi_nhan_su' },
 
   '/returns-summary': { parent: 'return_orders', sub: 'bao_cao_hoan_tong_hop' },
-  '/process-returns': { parent: 'return_orders', sub: 'xu_ly_don_hoan' },
+  '/process-returns': { parent: 'return_orders', sub: 'ban_hang_hoan' },
   '/check-returns': { parent: 'return_orders', sub: 'kiem_tra_don_hoan' },
   '/returns-refunds': { parent: 'return_orders', sub: 'tra_hang_hoan_tien' },
   '/unreceived-returns': { parent: 'return_orders', sub: 'bao_cao_hoan_chua_nhan' },
-  '/ban-hang-hoan': { parent: 'return_orders', sub: 'ban_hang_hoan' },
 
   '/inventory-count-stats': { parent: 'inventory_check', sub: 'thong_ke_kiem_ke' },
   '/inventory-count-list': { parent: 'inventory_check', sub: 'danh_sach_kiem_ke' },
@@ -197,7 +196,7 @@ export default function Layout() {
       dashboard: prev.dashboard || ['/', '/dashboard-', '/status-transitions'].some(m => p.includes(m)),
       print_orders: prev.print_orders || ['/order-report', '/order-report-special', '/printed-today', '/filter-by-zone', '/awb-locations', '/print-spx-orders'].some(m => p.includes(m)),
       packing: prev.packing || ['/packing-'].some(m => p.includes(m)),
-      return_orders: prev.return_orders || ['/returns-summary', '/check-returns', '/process-returns', '/returns-refunds', '/unreceived-returns', '/ban-hang-hoan'].some(m => p.includes(m)),
+      return_orders: prev.return_orders || ['/returns-summary', '/check-returns', '/process-returns', '/returns-refunds', '/unreceived-returns'].some(m => p.includes(m)),
       inventory_check: prev.inventory_check || ['/inventory-count-stats', '/inventory-count-list'].some(m => p.includes(m)),
       inventory_report: prev.inventory_report || ['/inventory-report', '/nhap-xuat-kho', '/product-locations'].some(m => p.includes(m)),
       complaints: prev.complaints || ['/complaints', '/complaint-videos'].some(m => p.includes(m)),
@@ -750,14 +749,13 @@ export default function Layout() {
         },
         {
           id: 'return_orders', label: 'Báo cáo đơn hoàn', icon: Undo2,
-          matchRoutes: ['/returns-summary', '/check-returns', '/process-returns', '/returns-refunds', '/unreceived-returns', '/ban-hang-hoan'],
+          matchRoutes: ['/returns-summary', '/check-returns', '/process-returns', '/returns-refunds', '/unreceived-returns'],
           subItems: [
             { path: '/returns-summary', label: 'Tổng hợp đơn hoàn', icon: BarChart3 },
-            { path: '/process-returns', label: 'Xử lý Đơn hoàn', icon: PackageMinus },
+            { path: '/process-returns', label: 'Xử lý đơn hoàn', icon: PackageMinus },
             { path: '/check-returns', label: 'Kiểm tra & Chốt SL', icon: ScanLine },
             { path: '/returns-refunds', label: 'Trả hàng hoàn tiền', icon: Undo2 },
             { path: '/unreceived-returns', label: 'Đơn hoàn chưa nhận', icon: PackageSearch },
-            { path: '/ban-hang-hoan', label: 'Bắn hàng hoàn', icon: ScanLine }
           ]
         },
         {

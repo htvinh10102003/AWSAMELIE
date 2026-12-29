@@ -1,9 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertTriangle, CheckCircle2, Link2, Loader2, PackageSearch, RefreshCw,
+  AlertTriangle, CheckCircle2, Download, Link2, Loader2, PackageSearch, RefreshCw,
   Camera, ScanBarcode, ShieldAlert, Undo2,
 } from 'lucide-react';
-import { supabase } from '../lib/supabase';
+import { SUPABASE_ANON_KEY, SUPABASE_URL, supabase } from '../lib/supabase';
+import {
+  NHANH_EXTENSION_DOWNLOAD_URL, NHANH_EXTENSION_ID, NHANH_EXTENSION_SHA256,
+  NHANH_EXTENSION_VERSION,
+  NHANH_LINK_POLL_INTERVAL_MS, NHANH_LINK_TIMEOUT_MS, buildNhanhLinkMessage,
+  classifyNhanhLinkResponse, hasNewNhanhSession, isNhanhLinkPollExpired,
+  nhanhSessionBaseline, pingNhanhExtension, sendExtensionMessage,
+} from '../lib/nhanhExtension';
 import CameraScanner from './CameraScanner';
 import { appAlert, appConfirm, appToast } from './AppDialog';
 import {
@@ -85,6 +92,12 @@ export default function BanHangHoanPanel({ compact = false }) {
   const [statusData, setStatusData] = useState(null);
   const [statusError, setStatusError] = useState('');
   const [pairing, setPairing] = useState(null);
+  // Lien ket Nhanh 1 cham qua extension: linkBusy = dang ping/tao ma/gui,
+  // linkPending = extension dang cho dang nhap, panel poll status toi ~5 phut.
+  const [linkBusy, setLinkBusy] = useState(false);
+  const [linkPending, setLinkPending] = useState(false);
+  const [linkMessage, setLinkMessage] = useState(null); // {tone, text}
+  const [showInstallHelp, setShowInstallHelp] = useState(false);
   const [handovers, setHandovers] = useState([]);
   const [jobs, setJobs] = useState([]);
   const [canRetry, setCanRetry] = useState(false);
@@ -111,6 +124,19 @@ export default function BanHangHoanPanel({ compact = false }) {
   const [cameraOpen, setCameraOpen] = useState(false);
   const currentRef = useRef(null);
   useEffect(() => { currentRef.current = current; }, [current]);
+  const mountedRef = useRef(true);
+  const linkPollTimerRef = useRef(null);
+  const linkPollGenRef = useRef(0);
+  // Unmount: huy poll lien ket, chan moi setState/toast den muon.
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      linkPollGenRef.current += 1;
+      if (linkPollTimerRef.current) clearTimeout(linkPollTimerRef.current);
+      linkPollTimerRef.current = null;
+    };
+  }, []);
 
   const session = statusData?.session;
   const mappings = useMemo(() => statusData?.mappings || [], [statusData]);
@@ -167,6 +193,147 @@ export default function BanHangHoanPanel({ compact = false }) {
     setBusy(false);
     if (res.ok) setPairing(res);
     else appAlert(res.error || 'Không tạo được mã ghép.');
+  };
+
+  const stopLinkPoll = useCallback(() => {
+    linkPollGenRef.current += 1;
+    if (linkPollTimerRef.current) clearTimeout(linkPollTimerRef.current);
+    linkPollTimerRef.current = null;
+    if (mountedRef.current) setLinkPending(false);
+  }, []);
+
+  // Extension dang cho Owner dang nhap Nhanh (hoac chua phan hoi): poll
+  // status toi ~5 phut, chi bao thanh cong khi thay phien MOI so voi
+  // baseline (tranh bao gia khi phien cu dang linked san).
+  const startLinkPoll = useCallback((baseline, message) => {
+    stopLinkPoll();
+    const gen = linkPollGenRef.current;
+    const startedAt = Date.now();
+    setLinkPending(true);
+    setLinkMessage({ tone: 'warn', text: message });
+    const tick = async () => {
+      if (!mountedRef.current || linkPollGenRef.current !== gen) return;
+      const res = await edgeCall('status');
+      if (!mountedRef.current || linkPollGenRef.current !== gen) return;
+      if (res.ok) {
+        setStatusData(res);
+        setStatusError('');
+        if (hasNewNhanhSession(res.session, baseline)) {
+          stopLinkPoll();
+          setPairing(null);
+          setLinkMessage({ tone: 'ok', text: 'Đã liên kết phiên Nhanh qua extension.' });
+          appToast('Đã liên kết phiên Nhanh.', 'success');
+          refreshStatus();
+          return;
+        }
+      }
+      if (isNhanhLinkPollExpired(startedAt)) {
+        stopLinkPoll();
+        setLinkMessage({
+          tone: 'error',
+          text: 'Hết ~5 phút chờ liên kết, chưa thấy phiên Nhanh mới (mã ghép có thể đã hết hạn). Kiểm tra đã đăng nhập đúng tài khoản Nhanh dịch vụ trên Chrome này, rồi bấm Liên kết Nhanh để tạo mã mới — hoặc dùng Tạo mã ghép thủ công.',
+        });
+        appToast('Chưa liên kết được phiên Nhanh sau ~5 phút chờ.', 'error');
+        return;
+      }
+      linkPollTimerRef.current = setTimeout(tick, NHANH_LINK_POLL_INTERVAL_MS);
+    };
+    linkPollTimerRef.current = setTimeout(tick, NHANH_LINK_POLL_INTERVAL_MS);
+  }, [refreshStatus, stopLinkPoll]);
+
+  // Lien ket 1 cham: ping extension -> tao ma ghep -> gui thang cho
+  // extension (ma khong hien tren man hinh, khong log). Chua cai extension
+  // thi hien huong dan tai/cai (PC) va giu nguyen ma ghep thu cong.
+  const handleLinkNhanh = async () => {
+    if (linkBusy || linkPending) return;
+    setLinkBusy(true);
+    setLinkMessage(null);
+    setShowInstallHelp(false);
+    // Ma ghep thu cong dang hien (neu co) se bi vo hieu khi tao ma moi.
+    setPairing(null);
+    try {
+      // Baseline phien truoc khi lien ket de poll nhan dien phien moi.
+      let baseline = nhanhSessionBaseline(statusData?.session);
+      const statusRes = await edgeCall('status');
+      if (!mountedRef.current) return;
+      if (statusRes.ok) {
+        setStatusData(statusRes);
+        setStatusError('');
+        baseline = nhanhSessionBaseline(statusRes.session);
+      }
+
+      const ping = await pingNhanhExtension();
+      if (!mountedRef.current) return;
+      if (!ping.installed) {
+        setShowInstallHelp(true);
+        setLinkMessage({
+          tone: 'warn',
+          text: compact
+            ? 'Chưa thấy extension Liên kết Nhanh trên trình duyệt này. Mở WMS trên PC bằng Chrome để tải/cài extension và bấm Liên kết Nhanh, hoặc dùng Tạo mã ghép thủ công.'
+            : 'Chưa thấy extension Liên kết Nhanh trên Chrome này. Tải/cài extension theo hướng dẫn bên dưới rồi bấm Liên kết Nhanh lại — hoặc dùng Tạo mã ghép thủ công.',
+        });
+        appToast('Chưa thấy extension Liên kết Nhanh.', 'error');
+        return;
+      }
+
+      const pairRes = await edgeCall('pair');
+      if (!mountedRef.current) return;
+      if (!pairRes.ok || !pairRes.pairingCode) {
+        appAlert(pairRes.error || 'Không tạo được mã ghép để gửi cho extension.');
+        return;
+      }
+      const message = buildNhanhLinkMessage({
+        pairingCode: pairRes.pairingCode,
+        supabaseUrl: SUPABASE_URL,
+        anonKey: SUPABASE_ANON_KEY,
+      });
+      if (!message) {
+        appAlert('Thiếu cấu hình Supabase (URL/anon key) nên chưa gửi được yêu cầu liên kết cho extension.');
+        return;
+      }
+
+      const sent = await sendExtensionMessage(message, { timeoutMs: NHANH_LINK_TIMEOUT_MS });
+      if (!mountedRef.current) return;
+      if (!sent.ok) {
+        if (sent.reason === 'timeout') {
+          // Extension co the van dang xu ly: khong ket luan that bai,
+          // chuyen sang poll status nhu nhanh pendingLogin.
+          startLinkPoll(baseline, 'Extension chưa phản hồi kết quả liên kết. WMS đang tự kiểm tra trạng thái phiên tối đa ~5 phút — giữ Chrome mở, hoàn tất đăng nhập Nhanh nếu được yêu cầu.');
+        } else {
+          setShowInstallHelp(true);
+          setLinkMessage({
+            tone: 'error',
+            text: 'Không gửi được yêu cầu tới extension. Kiểm tra extension còn bật trên Chrome này rồi thử lại, hoặc dùng Tạo mã ghép thủ công.',
+          });
+          appToast('Không gửi được yêu cầu tới extension.', 'error');
+        }
+        return;
+      }
+
+      const result = classifyNhanhLinkResponse(sent.response);
+      if (result.kind === 'ok') {
+        setPairing(null);
+        setLinkMessage({ tone: 'ok', text: 'Đã liên kết phiên Nhanh qua extension.' });
+        appToast('Đã liên kết phiên Nhanh.', 'success');
+        refreshStatus();
+      } else if (result.kind === 'pendingLogin') {
+        startLinkPoll(baseline, 'Extension đang chờ đăng nhập Nhanh. Hoàn tất đăng nhập tài khoản Nhanh dịch vụ trên Chrome này; WMS tự kiểm tra tối đa ~5 phút, không cần bấm lại.');
+      } else if (result.kind === 'csrf_missing') {
+        setLinkMessage({
+          tone: 'error',
+          text: 'Extension chưa lấy được CSRF của Nhanh nên chưa lưu phiên. Mở trang Nhanh, đăng nhập rồi tải lại trang và bấm Liên kết Nhanh lại; nếu vẫn thiếu, mở popup extension dán CSRF và dùng Tạo mã ghép thủ công.',
+        });
+        appToast('Chưa lấy được CSRF của Nhanh, chưa liên kết được.', 'error');
+      } else {
+        setLinkMessage({
+          tone: 'error',
+          text: `${result.message} Thử bấm Liên kết Nhanh lại, hoặc dùng Tạo mã ghép thủ công.`,
+        });
+        appToast('Liên kết Nhanh thất bại.', 'error');
+      }
+    } finally {
+      if (mountedRef.current) setLinkBusy(false);
+    }
   };
 
   const handleCheck = async () => {
@@ -233,15 +400,17 @@ export default function BanHangHoanPanel({ compact = false }) {
     } else appAlert(res.error || 'Không lưu được Đơn hạn chế.');
   };
 
-  const handleRevokeRestricted = async (row) => {
-    if (!(await appConfirm(`Gỡ hạn chế mã ${row.inputCode}?\nLý do: ${row.reason}`))) return;
+  // Nut "Xoa" tren PC: van revoke mem qua Edge (giu audit), chi bo khoi
+  // danh sach dang active.
+  const handleDeleteRestricted = async (row) => {
+    if (!(await appConfirm(`Xóa Đơn hạn chế mã ${row.inputCode}?\nLý do: ${row.reason}\nĐơn sẽ hết bị cảnh báo/chặn auto-tick; lịch sử vẫn được giữ để audit.`))) return;
     setBusy(true);
     const res = await edgeCall('revokeRestricted', { id: row.id });
     setBusy(false);
     if (res.ok) {
-      appToast('Đã gỡ Đơn hạn chế.', 'success');
+      appToast('Đã xóa Đơn hạn chế.', 'success');
       setStatusData((prev) => (prev ? { ...prev, restrictedOrders: res.restrictedOrders || [] } : prev));
-    } else appAlert(res.error || 'Không gỡ được Đơn hạn chế.');
+    } else appAlert(res.error || 'Không xóa được Đơn hạn chế.');
   };
 
   // Ma khong thay don: popup ro + am thanh loi, khong tick. Dong popup
@@ -699,16 +868,52 @@ export default function BanHangHoanPanel({ compact = false }) {
           </p>
         )}
         {statusData?.canManageSession && (
-          <div className="flex flex-wrap gap-2 mt-3">
-            <button type="button" disabled={busy} onClick={handlePair} className="px-3 py-2 rounded-xl bg-slate-900 text-white text-sm font-bold disabled:opacity-50">
-              Tạo mã ghép extension
-            </button>
-            <button type="button" disabled={busy || !session?.linked} onClick={handleCheck} className="px-3 py-2 rounded-xl border border-slate-300 text-sm font-bold disabled:opacity-50">
-              Kiểm tra phiên
-            </button>
-            <button type="button" disabled={busy || !session?.linked} onClick={handleRevoke} className="px-3 py-2 rounded-xl border border-red-300 text-red-700 text-sm font-bold disabled:opacity-50">
-              Thu hồi phiên
-            </button>
+          <>
+            <div className="flex flex-wrap gap-2 mt-3">
+              <button type="button" disabled={busy || linkBusy || linkPending} onClick={handleLinkNhanh} className="px-3 py-2 rounded-xl bg-emerald-600 text-white text-sm font-bold disabled:opacity-50 flex items-center gap-1.5">
+                {linkBusy || linkPending ? <Loader2 size={16} className="animate-spin" /> : <Link2 size={16} />}
+                {linkPending ? 'Đang chờ đăng nhập Nhanh...' : linkBusy ? 'Đang liên kết...' : 'Liên kết Nhanh'}
+              </button>
+              <button type="button" disabled={busy || linkBusy || linkPending} onClick={handlePair} className="px-3 py-2 rounded-xl bg-slate-900 text-white text-sm font-bold disabled:opacity-50">
+                Tạo mã ghép thủ công
+              </button>
+              <button type="button" disabled={busy || linkBusy || linkPending || !session?.linked} onClick={handleCheck} className="px-3 py-2 rounded-xl border border-slate-300 text-sm font-bold disabled:opacity-50">
+                Kiểm tra phiên
+              </button>
+              <button type="button" disabled={busy || linkBusy || linkPending || !session?.linked} onClick={handleRevoke} className="px-3 py-2 rounded-xl border border-red-300 text-red-700 text-sm font-bold disabled:opacity-50">
+                Thu hồi phiên
+              </button>
+            </div>
+            {linkMessage && (
+              <div className={`mt-3 rounded-xl border px-3 py-2.5 text-sm font-semibold ${toneCls[linkMessage.tone] || toneCls.ok}`}>
+                {linkMessage.text}
+              </div>
+            )}
+          </>
+        )}
+        {!compact && (
+          <div className={`mt-3 rounded-xl border px-3 py-3 ${showInstallHelp ? 'border-amber-300 bg-amber-50' : 'border-slate-200 bg-slate-50'}`}>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-bold text-slate-900 text-sm">Extension Liên kết Nhanh v{NHANH_EXTENSION_VERSION}</span>
+                  <a
+                    href={NHANH_EXTENSION_DOWNLOAD_URL}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="ml-auto px-3 py-1.5 rounded-lg bg-slate-900 text-white text-sm font-bold flex items-center gap-1.5"
+                  >
+                    <Download size={16} /> Tải extension
+                  </a>
+                </div>
+                <p className="text-xs text-slate-500 font-semibold mt-1.5">
+                  File tải dự kiến, sẽ dùng sau khi Owner duyệt upload — trước lúc đó link có thể chưa tải được.
+                  <span className="block mt-1 break-all">SHA-256: <span className="font-mono">{NHANH_EXTENSION_SHA256}</span></span>
+                </p>
+                <ol className="text-xs text-slate-600 font-semibold mt-2 space-y-1 list-decimal list-inside">
+                  <li>Tải file zip ở trên rồi giải nén thành thư mục.</li>
+                  <li>Chrome mở <span className="font-mono">chrome://extensions</span>, bật Developer mode, bấm Load unpacked và chọn thư mục vừa giải nén.</li>
+                  <li>Kiểm tra ID extension là <span className="font-mono break-all">{NHANH_EXTENSION_ID}</span>.</li>
+                  <li>Đăng nhập tài khoản Nhanh dịch vụ trên Chrome này, quay lại WMS bấm Liên kết Nhanh.</li>
+            </ol>
           </div>
         )}
         {pairing && (
@@ -738,9 +943,11 @@ export default function BanHangHoanPanel({ compact = false }) {
               className="flex-1 min-w-0 px-4 py-3 text-base border border-slate-300 rounded-xl outline-none focus:border-slate-900"
               autoComplete="off"
             />
-            <button type="button" onClick={() => setCameraOpen(true)} className="px-4 py-3 rounded-xl bg-emerald-600 text-white font-bold flex items-center gap-1.5" aria-label="Quét mã đơn bằng camera">
-              <Camera size={19} /> Quét
-            </button>
+            {compact && (
+              <button type="button" onClick={() => setCameraOpen(true)} className="px-4 py-3 rounded-xl bg-emerald-600 text-white font-bold flex items-center gap-1.5" aria-label="Quét mã đơn bằng camera">
+                <Camera size={19} /> Quét
+              </button>
+            )}
             <button type="submit" disabled={busy} className="px-4 py-3 rounded-xl bg-slate-900 text-white font-bold disabled:opacity-50">
               {busy ? <Loader2 size={18} className="animate-spin" /> : 'Tra cứu'}
             </button>
@@ -845,9 +1052,11 @@ export default function BanHangHoanPanel({ compact = false }) {
               autoComplete="off"
               disabled={busy || autoTicking}
             />
-            <button type="button" onClick={() => setCameraOpen(true)} className="px-4 py-3 rounded-xl bg-emerald-600 text-white font-bold flex items-center gap-1.5" aria-label="Quét barcode sản phẩm bằng camera">
-              <Camera size={19} /> Quét
-            </button>
+            {compact && (
+              <button type="button" onClick={() => setCameraOpen(true)} className="px-4 py-3 rounded-xl bg-emerald-600 text-white font-bold flex items-center gap-1.5" aria-label="Quét barcode sản phẩm bằng camera">
+                <Camera size={19} /> Quét
+              </button>
+            )}
             <button type="submit" disabled={busy || autoTicking} className="px-4 py-3 rounded-xl bg-slate-900 text-white font-bold">Nhận</button>
           </form>
 
@@ -923,8 +1132,9 @@ export default function BanHangHoanPanel({ compact = false }) {
         </div>
       )}
 
-      {/* Don han che */}
-      {statusData?.canManageRestricted && (
+      {/* Don han che: chi quan ly (them/list/xoa) tren PC. Mobile van thay
+          banner canh bao + chan auto-tick khi ban trung o phan kiem dem. */}
+      {!compact && statusData?.canManageRestricted && (
         <div className="bg-white rounded-2xl border-2 border-red-200 shadow-sm p-4 space-y-3">
           <div className="flex items-center gap-2">
             <ShieldAlert size={18} className="text-red-600" />
@@ -970,9 +1180,9 @@ export default function BanHangHoanPanel({ compact = false }) {
                     {row.expiresAt ? `Hạn ${new Date(row.expiresAt).toLocaleString('vi-VN')}` : 'Không hạn'}
                     {row.createdByEmail ? ` · ${row.createdByEmail}` : ''}
                   </span>
-                  <button type="button" disabled={busy} onClick={() => handleRevokeRestricted(row)}
+                  <button type="button" disabled={busy} onClick={() => handleDeleteRestricted(row)}
                     className="ml-auto px-2.5 py-1 rounded-lg border border-red-300 text-red-700 text-xs font-bold disabled:opacity-50">
-                    Gỡ hạn chế
+                    Xóa
                   </button>
                 </div>
               ))}
@@ -1079,16 +1289,18 @@ export default function BanHangHoanPanel({ compact = false }) {
           <p className="text-sm text-slate-500 mt-2">Chưa có job tick nào.</p>
         )}
       </div>
-      <CameraScanner
-        open={cameraOpen}
-        continuous
-        paused={busy || autoTicking}
-        onClose={() => setCameraOpen(false)}
-        onCode={handleCameraCode}
-        title={current ? `Bắn barcode · Đơn ${current.order.id}` : 'Bắn mã đơn hoàn'}
-        hint={current ? `Đã nhận ${summary?.received || 0}/${summary?.expected || 0} · Đủ hàng tự tick` : 'Mã trả hoặc mã gốc · Biên bản tự chọn'}
-        feedback={scanMessage ? { kind: scanMessage.tone === 'ok' ? 'success' : scanMessage.tone === 'warn' ? 'warning' : 'error', text: scanMessage.text } : null}
-      />
+      {compact && (
+        <CameraScanner
+          open={cameraOpen}
+          continuous
+          paused={busy || autoTicking}
+          onClose={() => setCameraOpen(false)}
+          onCode={handleCameraCode}
+          title={current ? `Bắn barcode · Đơn ${current.order.id}` : 'Bắn mã đơn hoàn'}
+          hint={current ? `Đã nhận ${summary?.received || 0}/${summary?.expected || 0} · Đủ hàng tự tick` : 'Mã trả hoặc mã gốc · Biên bản tự chọn'}
+          feedback={scanMessage ? { kind: scanMessage.tone === 'ok' ? 'success' : scanMessage.tone === 'warn' ? 'warning' : 'error', text: scanMessage.text } : null}
+        />
+      )}
     </div>
   );
 }

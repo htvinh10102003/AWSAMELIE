@@ -28,7 +28,6 @@ const UpdateSchedule = lazy(() => import('./pages/UpdateSchedule'));
 const KiemTraDonHoan = lazy(() => import('./pages/KiemTraDonHoan'));
 const UpdatePacker = lazy(() => import('./pages/UpdatePacker'));
 const UpdateProduct = lazy(() => import('./pages/UpdateProduct'));
-const ReturnProcessing = lazy(() => import('./pages/ReturnProcessing'));
 const TraHangHoanTien = lazy(() => import('./pages/TraHangHoanTien'));
 const BaoCaoHoanChuaNhan = lazy(() => import('./pages/BaoCaoHoanChuaNhan'));
 const BanHangHoan = lazy(() => import('./pages/BanHangHoan'));
@@ -177,9 +176,11 @@ export default function App() {
               <KiemTraDonHoan />
             </FeatureGuard>
           } />
+          {/* Xu ly don hoan: trang ban ma/tick hoan moi thay the trang cu,
+              giu route cu lam route chuan de link da luu khong hong. */}
           <Route path="process-returns" element={
-            <FeatureGuard featureId="return_orders" subFeatureId="xu_ly_don_hoan">
-              <ReturnProcessing />
+            <FeatureGuard featureId="return_orders" subFeatureId="ban_hang_hoan">
+              <BanHangHoan />
             </FeatureGuard>
           } />
           <Route path="returns-refunds" element={
@@ -192,11 +193,7 @@ export default function App() {
               <BaoCaoHoanChuaNhan />
             </FeatureGuard>
           } />
-          <Route path="ban-hang-hoan" element={
-            <FeatureGuard featureId="return_orders" subFeatureId="ban_hang_hoan">
-              <BanHangHoan />
-            </FeatureGuard>
-          } />
+          <Route path="ban-hang-hoan" element={<Navigate to="/process-returns" replace />} />
 
           {/* 📋 TAB BÁO CÁO KIỂM KÊ - Cụm featureId="inventory_check" */}
           <Route path="bao-cao-kiem-ke" element={<Navigate to="/inventory-count-stats" replace />} />

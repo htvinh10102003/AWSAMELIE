@@ -15,15 +15,17 @@
              background: #0f172a; color: #fff; font-weight: 700; font-size: 14px; cursor: pointer; }
     button:disabled { opacity: .5; cursor: wait; }
     #status { margin-top: 12px; font-size: 12px; line-height: 1.5; white-space: pre-wrap; }
-    .ok { color: #047857; } .err { color: #b91c1c; }
+    .ok { color: #047857; } .err { color: #b91c1c; } .warn { color: #b45309; }
     .hint { font-size: 11px; color: #94a3b8; margin-top: 4px; line-height: 1.5; }
   </style>
 </head>
 <body>
   <h1>Liên kết phiên Nhanh vào WMS</h1>
-  <p>Đăng nhập tài khoản Nhanh dịch vụ trên Chrome này trước. Extension chỉ đọc
-     cookie thuộc domain <b>nhanh.vn</b> và gửi thẳng tới WMS kèm mã ghép.
-     Cookie không được lưu trong extension.</p>
+  <p>Cách chính: bấm nút <b>Liên kết Nhanh</b> trên WMS — extension tự nhận
+     mã ghép + cấu hình và tự gửi phiên. Popup này chỉ là đường dự phòng
+     khi cần dán mã ghép/CSRF bằng tay.</p>
+  <p>Extension chỉ đọc cookie thuộc domain <b>nhanh.vn</b> và gửi thẳng tới
+     WMS. Cookie/CSRF không được lưu trong extension.</p>
 
   <label for="pairingCode">Mã ghép (tạo trong WMS, hạn 5 phút)</label>
   <input id="pairingCode" autocomplete="off" spellcheck="false" placeholder="XXXX-XXXX-XXXX-XXXX" />
@@ -32,7 +34,7 @@
   <input id="accountLabel" autocomplete="off" spellcheck="false" placeholder="vd: kho-hoan-01" />
 
   <label for="csrfToken">CSRF token Npos-Csrf-Token-V1 (chỉ dán nếu extension không tự thấy)</label>
-  <input id="csrfToken" type="password" autocomplete="off" spellcheck="false" placeholder="Để trống để extension tự tìm trong cookie" />
+  <input id="csrfToken" type="password" autocomplete="off" spellcheck="false" placeholder="Để trống để extension tự tìm" />
   <div class="hint">Nguồn CSRF trên web Nhanh chưa xác minh. Nếu liên kết báo thiếu CSRF,
     lấy giá trị header Npos-Csrf-Token-V1 trong DevTools của trang Nhanh rồi dán vào đây.
     Không gửi token này qua chat/Zalo.</div>
@@ -41,6 +43,7 @@
   <div id="status" role="status"></div>
 
   <script src="config.js"></script>
+  <script src="shared.js"></script>
   <script src="popup.js"></script>
 </body>
 </html>

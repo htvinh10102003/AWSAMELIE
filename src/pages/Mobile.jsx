@@ -147,7 +147,7 @@ const TABS = [
     { id: 'reconcile', label: 'Đối soát', icon: ClipboardList, perms: ['page.packing.dong_goi_don_hang', 'page.standalone_doi_soat'] },
     { id: 'complaint', label: 'Khiếu nại', icon: UploadCloud, perm: 'page.system_adjust.upload_video_hoan' },
     // Ban hang hoan (slice B): chi hien khi co quyen trang rieng.
-    { id: 'return-scan', label: 'Bắn hoàn', icon: ScanLine, perm: 'page.return_orders.ban_hang_hoan' },
+    { id: 'return-scan', label: 'Xử lý đơn hoàn', icon: ScanLine, perm: 'page.return_orders.ban_hang_hoan' },
     { id: 'settings', label: 'Cài đặt', icon: Settings },
 ];
 // Gom tab day mobile: 8 muc -> 5 nhom. Leaf id/deep link/quyen giu nguyen,
