@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle, CheckCircle2, Download, Link2, Loader2, PackageSearch, RefreshCw,
-  Camera, ScanBarcode, ShieldAlert, Undo2,
+  Camera, ScanBarcode, ShieldAlert, Undo2, X,
 } from 'lucide-react';
 import { SUPABASE_ANON_KEY, SUPABASE_URL, supabase } from '../lib/supabase';
 import {
@@ -291,6 +291,15 @@ export default function BanHangHoanPanel({ compact = false }) {
   const statusDataRef = useRef(null);
   useEffect(() => { statusDataRef.current = statusData; }, [statusData]);
   useEffect(() => { currentRef.current = current; }, [current]);
+  // Popup Don han che / Bien ban map tay: Esc dong, khong xo day giao dien.
+  useEffect(() => {
+    if (!showRestricted && !showHandovers) return undefined;
+    const onKey = (e) => {
+      if (e.key === 'Escape') { setShowRestricted(false); setShowHandovers(false); }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [showRestricted, showHandovers]);
   // The he mo don: huy don / mo don khac thi ket qua lookup den muon cua
   // don cu bi bo, khong ghi de don dang ban.
   const openGenRef = useRef(0);
@@ -2643,11 +2652,19 @@ export default function BanHangHoanPanel({ compact = false }) {
             <span className="text-xs font-bold px-2 py-0.5 rounded-full bg-red-100 text-red-700">
               {statusData.restrictedOrders?.length || 0} đang active
             </span>
-            <button type="button" onClick={() => setShowRestricted((v) => !v)} className="ml-auto px-3 py-1.5 rounded-lg border border-slate-300 text-sm font-bold whitespace-nowrap shrink-0">
-              {showRestricted ? 'Thu gọn' : 'Xem / thêm'}
+            <button type="button" onClick={() => setShowRestricted(true)} className="ml-auto px-3 py-1.5 rounded-lg border border-slate-300 text-sm font-bold whitespace-nowrap shrink-0">
+              Xem / thêm
             </button>
           </div>
-          {showRestricted && (<>
+          {showRestricted && (
+          <div className="fixed inset-0 z-50 flex items-start sm:items-center justify-center bg-slate-900/50 p-3 overflow-y-auto" role="dialog" aria-modal="true" aria-label="Đơn hạn chế" onClick={() => setShowRestricted(false)}>
+          <div className="w-full max-w-3xl bg-white rounded-2xl shadow-xl p-4 space-y-3 my-auto" onClick={(e) => e.stopPropagation()}>
+          <div className="flex items-center gap-2">
+            <ShieldAlert size={20} className="text-red-600 shrink-0" />
+            <span className="font-extrabold text-slate-900">Đơn hạn chế</span>
+            <span className="text-xs font-bold px-2 py-0.5 rounded-full bg-red-100 text-red-700">{statusData.restrictedOrders?.length || 0} đang active</span>
+            <button type="button" onClick={() => setShowRestricted(false)} className="ml-auto p-2 rounded-lg hover:bg-slate-100" aria-label="Đóng"><X size={18} /></button>
+          </div>
           <p className="text-xs text-slate-500 font-semibold">
             Nhập trước mã đơn gốc/trả/sàn/ID nghi ngờ. Nhân viên bắn trúng sẽ bị cảnh báo ngay, chặn auto-tick; chỉ người có quyền returns.restricted_override xác nhận ngoại lệ.
           </p>
@@ -2697,7 +2714,9 @@ export default function BanHangHoanPanel({ compact = false }) {
               ))}
             </div>
           ) : <p className="text-sm text-slate-500">{can.restrictedManage ? 'Chưa có đơn hạn chế đang active.' : 'Danh sách Đơn hạn chế chỉ hiện với quyền returns.restricted_manage.'}</p>}
-          </>)}
+          </div>
+          </div>
+          )}
         </div>
       )}
 
@@ -2711,11 +2730,19 @@ export default function BanHangHoanPanel({ compact = false }) {
             <span className="text-xs font-bold text-slate-500 shrink-0">{todayMappings.length}</span>
             {!todayMappings.length && <span className="text-xs font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 shrink-0">Chưa map</span>}
             {duplicateMappingCount > 0 && <span className="text-xs font-bold px-2 py-0.5 rounded-full bg-red-100 text-red-700 shrink-0">Trùng {duplicateMappingCount}</span>}
-            <button type="button" onClick={() => setShowHandovers((v) => !v)} className="ml-auto px-3 py-1.5 rounded-lg border border-slate-300 text-sm font-bold whitespace-nowrap shrink-0">
-              {showHandovers ? 'Thu gọn' : 'Map tay'}
+            <button type="button" onClick={() => setShowHandovers(true)} className="ml-auto px-3 py-1.5 rounded-lg border border-slate-300 text-sm font-bold whitespace-nowrap shrink-0">
+              Map tay
             </button>
           </div>
-          {showHandovers && (<>
+          {showHandovers && (
+          <div className="fixed inset-0 z-50 flex items-start sm:items-center justify-center bg-slate-900/50 p-3 overflow-y-auto" role="dialog" aria-modal="true" aria-label="Biên bản hôm nay map tay" onClick={() => setShowHandovers(false)}>
+          <div className="w-full max-w-2xl bg-white rounded-2xl shadow-xl p-4 space-y-3 my-auto" onClick={(e) => e.stopPropagation()}>
+          <div className="flex items-center gap-2">
+            <PackageSearch size={20} className="text-slate-500 shrink-0" />
+            <span className="font-extrabold text-slate-900">Biên bản hôm nay (map tay)</span>
+            <span className="text-xs font-bold text-slate-500">{todayMappings.length}</span>
+            <button type="button" onClick={() => setShowHandovers(false)} className="ml-auto p-2 rounded-lg hover:bg-slate-100" aria-label="Đóng"><X size={18} /></button>
+          </div>
           {!can.handoverMappingManage && (
             <p className="text-xs text-red-600 font-semibold">Thiếu quyền returns.handover_mapping_manage.</p>
           )}
@@ -2769,7 +2796,9 @@ export default function BanHangHoanPanel({ compact = false }) {
               Lưu biên bản hôm nay (map tay)
             </button>
           </div>
-          </>)}
+          </div>
+          </div>
+          )}
         </div>
       )}
 
