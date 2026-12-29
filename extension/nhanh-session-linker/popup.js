@@ -1,4 +1,4 @@
-// WMS Nhanh Session Linker — popup (v0.4.4 tu tick).
+// WMS Nhanh Session Linker — popup (v0.4.5 tu tick).
 // Hien trang thai ghep/san sang (da ghep chua, co tab Nhanh addreturn
 // chua, da bat CSRF chua, heartbeat/claim/job gan nhat), nut thu lai
 // (wake vong poll ngay), tai lai trang Nhanh, tai lai extension, va duong

@@ -1,4 +1,4 @@
-// Logic dung chung background + popup (v0.4.4 tu tick Nhanh).
+// Logic dung chung background + popup (v0.4.5 tu tick Nhanh).
 // Nap bang importScripts() trong service worker va <script> trong popup.
 // KHONG log/gui cookie/CSRF/ma ghep/deviceToken/anonKey ra ngoai Edge
 // allowlist; cookie + CSRF khong bao gio roi khoi trinh duyet/trang Nhanh.
@@ -15,7 +15,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.4.4';
+  var VERSION = '0.4.5';
   var WMS_ORIGIN = 'https://wms.vinhstudio.io.vn';
   // Allowlist cung: chi dung mot Edge Function nay, ke ca khi WMS gui
   // edgeUrl khac trong message LINK.
@@ -495,7 +495,7 @@
   }
 
 
-  // ---------- v0.4.4: thiet bi tu tick (khong gui cookie/CSRF ra ngoai) ----------
+  // ---------- v0.4.5: thiet bi tu tick (khong gui cookie/CSRF ra ngoai) ----------
   // Edge chi gui job da ky HMAC; extension thuc thi same-origin trong tab
   // Nhanh addreturn (cookie trinh duyet tu gan, CSRF chi dung trong trang).
   var JOB_ACTIONS = { loadhandovers: true, lookup: true, histories: true, tick: true };
@@ -865,15 +865,26 @@
   // Sau tick: xac minh bang ban ghi MOI (id chua co truoc tick) hoac dung
   // returnOrderId Nhanh tra, hoac type 16 xuat hien (truoc tick da chan
   // type 16 nen type 16 sau tick la bang chung moi). Type 17 cu khong tinh.
-  function verifyTickHistories(beforeRecords, afterRecords, returnOrderId) {
+  function verifyTickHistories(beforeRecords, afterRecords, returnOrderId, orderId) {
     var beforeIds = {};
-    (beforeRecords || []).forEach(function (r) { if (r.id) beforeIds[String(r.id)] = true; });
+    var beforeById = {};
+    (beforeRecords || []).forEach(function (r) {
+      if (r.id) { beforeIds[String(r.id)] = true; beforeById[String(r.id)] = r; }
+    });
     var after = afterRecords || [];
     // Uu tien: dung returnOrderId > type 16 > ban ghi 16/17 moi xuat hien.
+    // Don goc ma goc/Shopee xac nhan hoan: Nhanh co the khong tao type 16,
+    // chi chuyen don goc type 1 sang status 72 Da hoan (909448669).
     return after.find(function (r) { return returnOrderId && String(r.id) === String(returnOrderId); }) ||
       after.find(function (r) { return Number(r.typeId) === 16; }) ||
       after.find(function (r) {
         return r.id && !beforeIds[String(r.id)] && [16, 17].includes(Number(r.typeId));
+      }) ||
+      after.find(function (r) {
+        if (!orderId || String(r.id) !== String(orderId)) return false;
+        if (Number(r.typeId) !== 1 || Number(r.statusId) !== 72) return false;
+        var before = beforeById[String(r.id)];
+        return !before || Number(before.statusId) !== 72;
       }) || null;
   }
 

@@ -19,7 +19,7 @@ import {
   CARRIER_LABELS, RETURN_CHANNELS, SUGGEST_TYPES, applyBarcodeScan, applyManualReceive,
   buildTickLines, carrierKeyFromName, channelFromPlatformName,
   channelFromSaleChannel, depotLabel, formatAlreadyTickedMessage,
-  normalizeBarcode, normalizeOwnerSessionRows, normalizeReturnCanFlags,
+  buildTickJobExcelRows, normalizeBarcode, normalizeOwnerSessionRows, normalizeReturnCanFlags,
   ownerSessionStatusLabel, returnOrderBlockReason, selectHandover, shouldAutoTick, summarizeCount, vnDateKey,
 } from '../lib/returnWebLogic';
 
@@ -290,6 +290,7 @@ export default function BanHangHoanPanel({ compact = false }) {
   );
   const [jobs, setJobs] = useState([]);
   const [jobsCanRetry, setJobsCanRetry] = useState(false);
+  const [exportingJobs, setExportingJobs] = useState(false);
   const [busy, setBusy] = useState(false);
 
   const [scanCode, setScanCode] = useState('');
@@ -401,6 +402,40 @@ export default function BanHangHoanPanel({ compact = false }) {
     if (res.ok) {
       setJobs(res.jobs || []);
       setJobsCanRetry(Boolean(res.canRetry));
+    }
+    return res;
+  }, []);
+
+  const handleExportJobsExcel = useCallback(async () => {
+    setExportingJobs(true);
+    try {
+      const res = await edgeCall('listJobs', { limit: 1000 });
+      if (!res.ok) throw new Error(res.error || 'Không đọc được job tick hôm nay.');
+      const todayJobs = res.jobs || [];
+      setJobs(todayJobs.slice(0, 50));
+      setJobsCanRetry(Boolean(res.canRetry));
+      if (!todayJobs.length) {
+        appToast('Hôm nay chưa có job tick nào để xuất Excel.');
+        return;
+      }
+      const XLSX = await import('xlsx');
+      const rows = buildTickJobExcelRows(todayJobs);
+      const worksheet = XLSX.utils.json_to_sheet(rows);
+      worksheet['!cols'] = [
+        { wch: 20 }, { wch: 20 }, { wch: 16 }, { wch: 22 }, { wch: 22 },
+        { wch: 20 }, { wch: 12 }, { wch: 12 }, { wch: 16 }, { wch: 16 },
+        { wch: 16 }, { wch: 34 }, { wch: 24 }, { wch: 10 }, { wch: 10 },
+        { wch: 10 }, { wch: 13 }, { wch: 14 }, { wch: 20 }, { wch: 28 },
+        { wch: 36 },
+      ];
+      worksheet['!autofilter'] = { ref: worksheet['!ref'] };
+      const workbook = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(workbook, worksheet, 'Job tick hôm nay');
+      XLSX.writeFile(workbook, `job-tick-hoan-${res.dateKey || vnDateKey()}.xlsx`);
+    } catch (err) {
+      appAlert(err?.message || 'Không xuất được Excel job tick hôm nay.');
+    } finally {
+      setExportingJobs(false);
     }
   }, []);
 
@@ -2313,11 +2348,21 @@ export default function BanHangHoanPanel({ compact = false }) {
         </div>
       )}
 
-      {/* Job gan day */}
+      {/* Job tick hom nay (gio Viet Nam), qua ngay tu trong */}
       <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4">
         <div className="flex items-center gap-2">
-          <span className="font-bold text-slate-900">Job tick gần đây</span>
-          <button type="button" onClick={refreshJobs} className="ml-auto p-2 rounded-lg hover:bg-slate-100" aria-label="Làm mới job">
+          <span className="font-bold text-slate-900">Job tick hôm nay</span>
+          <span className="text-xs font-bold text-slate-500">{jobs.length} job</span>
+          <button
+            type="button"
+            onClick={handleExportJobsExcel}
+            disabled={exportingJobs || !jobs.length}
+            className="ml-auto inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 text-xs font-bold disabled:opacity-50"
+          >
+            {exportingJobs ? <Loader2 size={14} className="animate-spin" /> : <Download size={14} />}
+            Xuất Excel
+          </button>
+          <button type="button" onClick={refreshJobs} className="p-2 rounded-lg hover:bg-slate-100" aria-label="Làm mới job">
             <RefreshCw size={16} />
           </button>
         </div>
@@ -2357,7 +2402,7 @@ export default function BanHangHoanPanel({ compact = false }) {
             ))}
           </div>
         ) : (
-          <p className="text-sm text-slate-500 mt-2">Chưa có job tick nào.</p>
+          <p className="text-sm text-slate-500 mt-2">Hôm nay chưa có job tick nào.</p>
         )}
       </div>
       {compact && (

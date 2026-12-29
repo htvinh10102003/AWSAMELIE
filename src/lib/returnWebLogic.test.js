@@ -24,6 +24,7 @@ import {
   normalizeOwnerSessionRows,
   ownerSessionStatusLabel,
   formatAlreadyTickedMessage,
+  buildTickJobExcelRows,
 } from './returnWebLogic.js';
 
 test('carrier key chuan hoa tu HVC don goc', () => {
@@ -363,4 +364,34 @@ test('returnOrderBlockReason: da hoan/da huy chan, dang hoan van tick', () => {
   assert.equal(returnOrderBlockReason(71), null);
   assert.equal(returnOrderBlockReason(74), null);
   assert.equal(returnOrderBlockReason(60), null);
+});
+
+test('Excel job tick hom nay: dong moi san pham, du ma/trang thai/nguoi tick', () => {
+  const rows = buildTickJobExcelRows([{
+    createdAt: '2026-12-29T04:00:00Z', verifiedAt: '2026-12-29T04:00:05Z',
+    originalOrderId: 910237519, returnId: '4043679034630178684',
+    ecomOrderId: '058876336059614352', scannedCode: '854179531514',
+    channel: 'tiktok', depotId: 180540, carrierKey: 'JT', handoverId: 6996,
+    nhanhReturnOrderId: 913800001, status: 'ticked',
+    createdByEmail: 'kho@example.com',
+    manifest: [
+      { name: 'TIARE 709 - Hồng - M', productCode: '26AD9-TI709P-PK-M', quantity: 1, received: 1, lost: 0, receipt: 0, price: 500000 },
+      { name: 'PERNILLA 729 - Hồng - M', productCode: '26AD9-PE729P-PK-M', quantity: 2, received: 1, lost: 0, receipt: 1, price: 600000 },
+    ],
+  }, {
+    createdAt: '2026-12-29T05:00:00Z', originalOrderId: 904680981,
+    channel: 'shopee', depotId: 225005, carrierKey: 'SPX', status: 'ticked',
+    createdByEmail: 'kho2@example.com',
+    manifest: [{ name: 'SP mất', productCode: 'X1', quantity: 1, received: 0, lost: 1, receipt: 0 }],
+  }]);
+  assert.equal(rows.length, 3);
+  assert.equal(rows[0]['Thời gian tick'], '29/12/2026 11:00:05');
+  assert.equal(rows[0]['Đơn sàn'], '058876336059614352');
+  assert.equal(rows[0]['Kênh'], 'TikTok');
+  assert.equal(rows[0]['Kho'], 'AMELIE');
+  assert.equal(rows[0]['HVC gốc'], 'JT Express');
+  assert.equal(rows[1]['SL khách giữ'], 1);
+  assert.equal(rows[2]['Trạng thái'], 'Đơn tick mất hàng');
+  assert.equal(rows[2]['Biên bản'], 'Không biên bản');
+  assert.equal(rows[2]['Người tick'], 'kho2@example.com');
 });

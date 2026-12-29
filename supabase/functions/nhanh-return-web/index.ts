@@ -574,6 +574,9 @@ async function actionDeviceJobResult(admin: any, body: any) {
       const returnOrderId = result?.returnOrderId ? String(result.returnOrderId) : null;
       if (status === 'succeeded') {
         await updateJob(admin, tickJob.id, { status: 'ticked', nhanh_return_order_id: returnOrderId, verified_at: now, last_error_code: null, last_error_message: null });
+      } else if (status === 'unknown' && error?.code === 'verify_not_found'
+        && originalCompletedRecord(result?.records || [], tickJob.original_order_id)) {
+        await updateJob(admin, tickJob.id, { status: 'ticked', nhanh_return_order_id: returnOrderId || tickJob.nhanh_return_order_id, verified_at: now, last_error_code: null, last_error_message: null });
       } else if (status === 'unknown') {
         await updateJob(admin, tickJob.id, { status: 'unknown', nhanh_return_order_id: returnOrderId || tickJob.nhanh_return_order_id, last_error_code: error?.code || 'tick_unknown', last_error_message: 'Chưa rõ kết quả tick trên Nhanh. Không tự gửi lại.' });
       } else if (error?.code === 'already_ticked_on_nhanh') {
@@ -596,9 +599,10 @@ async function actionDeviceJobResult(admin: any, body: any) {
   if (job.action === 'histories' && job.purpose === 'retry_precheck' && status === 'succeeded' && job.tick_job_id) {
     const records = Array.isArray(result?.records) ? result.records : [];
     const { data: tickJob } = await admin.from('nhanh_return_tick_jobs').select('*').eq('id', job.tick_job_id).maybeSingle();
-    const found = tickJob && records.some((r: any) =>
+    const found = tickJob && (records.some((r: any) =>
       (tickJob.nhanh_return_order_id && String(r.id) === String(tickJob.nhanh_return_order_id)) ||
-      (tickJob.status === 'unknown' && [16,17].includes(Number(r.typeId))));
+      (tickJob.status === 'unknown' && [16,17].includes(Number(r.typeId))))
+      || (tickJob.status === 'unknown' && originalCompletedRecord(records, tickJob.original_order_id)));
     if (tickJob && found) {
       await updateJob(admin, tickJob.id, { status: 'ticked', verified_at: now });
     } else if (tickJob && records.some((r: any) => Number(r.typeId) === 16)) {
@@ -742,8 +746,14 @@ async function actionExtensionJobStatus(admin: any, user: EdgeUser, body: any) {
       result = { ok: false, code: 'already_ticked_on_nhanh', error: `Đơn đã được tick hoàn${receipt.id ? ` mã hoàn ${receipt.id}` : ''} trước đó. Tick chồng trên WMS rất dễ gây lỗi số lượng/biên bản nên WMS đã chặn, chưa tick thêm. Vui lòng lên Nhanh.vn xóa đơn hoàn cũ rồi thêm đơn hoàn mới theo tổng hàng thực nhận.`, priorTick: prior, records };
     } else result = { ok: true, alreadyTicked: false, records };
   } else if (job.tick_job_id) {
-    const { data: tickJob } = await admin.from('nhanh_return_tick_jobs').select('*').eq('id', job.tick_job_id).maybeSingle();
+    let { data: tickJob } = await admin.from('nhanh_return_tick_jobs').select('*').eq('id', job.tick_job_id).maybeSingle();
     const records = result.records || [];
+    if (tickJob?.status === 'unknown' && job.error?.code === 'verify_not_found'
+      && originalCompletedRecord(records, tickJob.original_order_id)) {
+      const now = new Date().toISOString();
+      await updateJob(admin, tickJob.id, { status: 'ticked', verified_at: now, last_error_code: null, last_error_message: null });
+      tickJob = { ...tickJob, status: 'ticked', verified_at: now, last_error_code: null, last_error_message: null };
+    }
     if (job.status === 'succeeded' || tickJob?.status === 'ticked') {
       const manifest = Array.isArray(tickJob?.manifest) ? tickJob.manifest : [];
       const lostOnly = manifest.length > 0
@@ -1341,6 +1351,16 @@ async function updateJob(admin: any, jobId: string, patch: Record<string, unknow
     .eq('id', jobId);
 }
 
+// Mot so don goc (ma goc/Shopee xac nhan hoan) tick xong Nhanh khong tao
+// type 16, chi chuyen don goc type 1 sang status 72 Da hoan. Day la bang
+// chung da tick, khong de unknown gia (909448669, 29/12/2026).
+function originalCompletedRecord(records: any[], originalOrderId: unknown) {
+  return (records || []).find((r: any) =>
+    String(r?.id) === String(originalOrderId)
+    && Number(r?.typeId) === 1
+    && Number(r?.statusId) === 72) || null;
+}
+
 function publicJob(job: any) {
   if (!job) return null;
   return {
@@ -1348,6 +1368,7 @@ function publicJob(job: any) {
     status: job.status,
     originalOrderId: job.original_order_id,
     returnId: job.return_id,
+    ecomOrderId: job.ecom_order_id,
     channel: job.channel,
     depotId: job.depot_id,
     carrierKey: job.carrier_key,
@@ -1789,11 +1810,21 @@ async function actionJobRetry(admin: any, user: EdgeUser, body: any) {
 
 async function actionListJobs(admin: any, user: EdgeUser, body: any) {
   if (!canViewPage(user)) return fail('forbidden', 'Bạn không có quyền xem trang Bắn hàng hoàn.', 403);
+  const limit = Math.min(1000, Math.max(1, Number(body?.limit || 50) || 50));
+  const { dateKey, validFrom, validUntil } = vnDayWindow();
   let query = admin.from('nhanh_return_tick_jobs').select('*')
-    .order('created_at', { ascending: false }).limit(50);
-  if (body?.originalOrderId) query = query.eq('original_order_id', Number(body.originalOrderId));
+    .order('created_at', { ascending: false }).limit(limit);
+  if (body?.originalOrderId) {
+    query = query.eq('original_order_id', Number(body.originalOrderId));
+  } else {
+    // Danh sach gan day tinh theo ngay hom nay gio Viet Nam; qua ngay tu trong.
+    query = query.gte('created_at', validFrom).lte('created_at', validUntil);
+  }
   const { data } = await query;
-  return json({ ok: true, jobs: (data || []).map(publicJob), canRetry: canRetryJob(user), canRetryJob: canRetryJob(user) });
+  return json({
+    ok: true, dateKey, jobs: (data || []).map(publicJob),
+    canRetry: canRetryJob(user), canRetryJob: canRetryJob(user),
+  });
 }
 
 // ---------------------------------------------------------------------------

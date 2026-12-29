@@ -110,6 +110,62 @@ export function vnDayWindow(now = new Date()) {
   };
 }
 
+export function formatVnDateTime(value) {
+  const ms = value instanceof Date ? value.getTime() : Date.parse(String(value || ''));
+  if (!Number.isFinite(ms)) return '';
+  const d = new Date(ms + 7 * 60 * 60 * 1000);
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${pad(d.getUTCDate())}/${pad(d.getUTCMonth() + 1)}/${d.getUTCFullYear()} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}:${pad(d.getUTCSeconds())}`;
+}
+
+const TICK_JOB_STATUS_LABELS = {
+  pending: 'Đang chờ PC chính chủ', queued: 'Đang chờ PC chính chủ',
+  running: 'PC chính chủ đang xử lý', sending: 'Đang gửi Nhanh',
+  verifying: 'Đang xác minh', ticked: 'Đã tick Nhanh',
+  already_ticked: 'Đã tick từ trước', blocked: 'Bị chặn',
+  failed: 'Lỗi, chưa ghi', unknown: 'Chưa rõ kết quả', cancelled: 'Đã hủy',
+};
+
+// Excel job tick hom nay: mot dong moi san pham, thong tin job lap lai de
+// loc/sap xep duoc. Ma don giu dang chuoi, khong de Excel cat so 0 dau.
+export function buildTickJobExcelRows(jobs) {
+  const rows = [];
+  for (const job of jobs || []) {
+    const lines = Array.isArray(job?.manifest) && job.manifest.length ? job.manifest : [{}];
+    const lostOnly = lines.some((l) => Number(l?.lost || 0) > 0)
+      && lines.every((l) => Number(l?.received || 0) === 0);
+    const status = job?.status === 'ticked' && lostOnly
+      ? 'Đơn tick mất hàng'
+      : (TICK_JOB_STATUS_LABELS[job?.status] || job?.status || '');
+    for (const line of lines) {
+      rows.push({
+        'Thời gian tick': formatVnDateTime(job?.verifiedAt || job?.createdAt),
+        'Thời gian tạo job': formatVnDateTime(job?.createdAt),
+        'Đơn gốc Nhanh': String(job?.originalOrderId ?? ''),
+        'Mã trả / yêu cầu trả': String(job?.returnId ?? ''),
+        'Đơn sàn': String(job?.ecomOrderId ?? ''),
+        'Mã đã bắn': String(job?.scannedCode ?? ''),
+        'Kênh': RETURN_CHANNELS[job?.channel]?.label || job?.channel || '',
+        'Kho': depotLabel(job?.depotId),
+        'HVC gốc': CARRIER_LABELS[job?.carrierKey] || job?.carrierKey || '',
+        'Biên bản': job?.handoverId ? String(job.handoverId) : 'Không biên bản',
+        'Mã hoàn Nhanh': String(job?.nhanhReturnOrderId ?? ''),
+        'Sản phẩm': line?.name || '',
+        'Barcode / mã SP': String(line?.productCode ?? ''),
+        'SL xuất': Number(line?.quantity || 0),
+        'SL nhận': Number(line?.received || 0),
+        'SL mất': Number(line?.lost || 0),
+        'SL khách giữ': Number(line?.receipt || 0),
+        'Giá': Number(line?.price || 0),
+        'Trạng thái': status,
+        'Người tick': job?.createdByEmail || '',
+        'Lỗi': job?.lastErrorMessage || '',
+      });
+    }
+  }
+  return rows;
+}
+
 function validDateKey(year, month, day) {
   const y = Number(year); const m = Number(month); const d = Number(day);
   if (!Number.isInteger(y) || !Number.isInteger(m) || !Number.isInteger(d)) return null;

@@ -63,6 +63,7 @@ const KEY_LAST_RESULT = 'lastResult'; // session: ket qua ghep gan nhat
 const KEY_CAPTURE = 'capturedHeaders'; // session: CSRF/App-Version/appId da bat
 const KEY_DIAG = 'diagnostics'; // session: metadata chan doan
 const KEY_TAB_REPAIR = 'tabRepairAttempts'; // session: {tabId: at} chong reload lap
+const KEY_MANAGED_TABS = 'managedNhanhTabs'; // session: {appId: [{tabId,createdAt}]} tab extension tu tao
 const ALARM_POLL = 'nhanh-device-poll';
 const EDGE_TIMEOUT_MS = 15000;
 const CONTENT_PING_TIMEOUT_MS = 1200;
@@ -72,7 +73,6 @@ let cycleInFlight = false;
 let cycleQueued = false;
 let cycleQueuedUrgent = false;
 const lastAutoLookupAtByAppId = {}; // appId|'unknown' -> moc kich hoat bat CSRF gan nhat
-let createdTabId = null;
 
 // ---------- storage helpers ----------
 async function localGet(key) {
@@ -356,11 +356,12 @@ function isAddReturnTab(tab) {
 // Thu tu uu tien tab chay job: addreturn dung appId > addreturn active >
 // addreturn khac > tab Nhanh active/khac. Chi tab ping duoc content
 // script + page-hook moi duoc coi la san sang chay job.
-function sortNhanhTabs(tabs, appId) {
+function sortNhanhTabs(tabs, appId, managedTabIds) {
+  const managed = managedTabIds instanceof Set ? managedTabIds : new Set(managedTabIds || []);
   const score = (tab) => {
     const add = isAddReturnTab(tab);
     const exact = appId && S.refererAppIdFromUrl(tab.url) === appId;
-    return (exact ? 0 : add ? 10 : 20) + (tab.active ? 0 : 1);
+    return (exact ? 0 : add ? 10 : 20) + (tab.active ? 0 : 2) + (managed.has(tab.id) ? 0 : 1);
   };
   return [...(tabs || [])]
     .filter((t) => t && typeof t.id === 'number')
@@ -391,8 +392,8 @@ async function pingContentScript(tab) {
   }
 }
 
-async function pingNhanhTabs(tabs, appId) {
-  const candidates = sortNhanhTabs(tabs, appId);
+async function pingNhanhTabs(tabs, appId, managedTabIds) {
+  const candidates = sortNhanhTabs(tabs, appId, managedTabIds);
   const pings = await Promise.all(candidates.map((tab) => pingContentScript(tab)));
   return candidates.map((tab, i) => ({ tab, ping: pings[i] }));
 }
@@ -400,8 +401,8 @@ async function pingNhanhTabs(tabs, appId) {
 // Ping song song nhung khong cho tab cu het timeout neu da co tab khac
 // phan hoi: cho tab uu tien cao nhat them 200ms, sau do lay tab phan hoi
 // tot nhat da thay. Tranh moi job cham 1,2s vi mot tab Nhanh cu.
-async function pingNhanhTabsFast(tabs, appId) {
-  const candidates = sortNhanhTabs(tabs, appId);
+async function pingNhanhTabsFast(tabs, appId, managedTabIds) {
+  const candidates = sortNhanhTabs(tabs, appId, managedTabIds);
   if (!candidates.length) return [];
   const results = candidates.map((tab) => ({ tab, ping: undefined }));
   let settled = 0;
@@ -430,6 +431,63 @@ async function pingNhanhTabsFast(tabs, appId) {
   return results.map((x) => ({ tab: x.tab, ping: x.ping || null }));
 }
 
+// Tab do extension tu tao, luu session de service worker khoi dong lai
+// van biet tab nao duoc phep dong khi trung. Tab nguoi dung tu mo khong
+// bao gio bi dong.
+async function getManagedTabs() {
+  const raw = (await sessionGet(KEY_MANAGED_TABS)) || {};
+  const out = {};
+  for (const [appId, rows] of Object.entries(raw)) {
+    if (!S.validRefererAppId(Number(appId)) || !Array.isArray(rows)) continue;
+    out[appId] = rows.filter((r) => r && typeof r.tabId === 'number');
+  }
+  return out;
+}
+async function managedTabIdSet() {
+  const managed = await getManagedTabs();
+  return new Set(Object.values(managed).flat().map((r) => r.tabId));
+}
+async function registerManagedTab(appId, tabId) {
+  if (!appId || typeof tabId !== 'number') return;
+  const managed = await getManagedTabs();
+  const key = String(appId);
+  managed[key] = [...(managed[key] || []).filter((r) => r.tabId !== tabId),
+    { tabId, createdAt: Date.now() }];
+  await sessionSet(KEY_MANAGED_TABS, managed);
+}
+async function forgetManagedTab(tabId) {
+  const managed = await getManagedTabs();
+  let changed = false;
+  for (const key of Object.keys(managed)) {
+    const next = managed[key].filter((r) => r.tabId !== tabId);
+    if (next.length !== managed[key].length) changed = true;
+    managed[key] = next;
+  }
+  if (changed) await sessionSet(KEY_MANAGED_TABS, managed);
+}
+// Moi kenh chi giu mot tab extension tao. keepByAppId: {appId: tabId} tab
+// dang dung; khong co thi giu tab active/moi nhat, dong cac tab thua.
+async function pruneManagedTabs(tabs, keepByAppId = {}) {
+  const managed = await getManagedTabs();
+  const byId = new Map((tabs || []).map((t) => [t.id, t]));
+  let changed = false;
+  for (const [appId, rows] of Object.entries(managed)) {
+    const alive = rows.filter((r) => byId.has(r.tabId));
+    if (alive.length !== rows.length) changed = true;
+    if (alive.length <= 1 && !keepByAppId[appId]) { managed[appId] = alive; continue; }
+    const keepId = keepByAppId[appId]
+      || (alive.find((r) => byId.get(r.tabId)?.active) || alive[alive.length - 1])?.tabId;
+    const excess = alive.filter((r) => r.tabId !== keepId);
+    for (const row of excess) {
+      try { await chrome.tabs.remove(row.tabId); } catch (e) { /* tab vua dong */ }
+    }
+    if (excess.length) changed = true;
+    managed[appId] = alive.filter((r) => r.tabId === keepId);
+  }
+  if (changed) await sessionSet(KEY_MANAGED_TABS, managed);
+  return managed;
+}
+
 async function waitForResponsiveTab(tabId, appId) {
   const startedAt = Date.now();
   let firstCompleteAt = null;
@@ -453,55 +511,84 @@ async function waitForResponsiveTab(tabId, appId) {
   return ping && ping.hookReady ? ping : null;
 }
 
-async function openAddReturnTab(appId, focus) {
-  // Co appId thi mo dung kenh do, khong theo kenh dang bat gan nhat.
+async function openAddReturnTab(appId) {
+  // Chi mo khi chua co tab nao cua kenh. Luon mo nen, khong cuop focus.
   const capture = appId ? null : await getCapture();
+  const targetAppId = appId || (capture && capture.refererAppId);
   const created = await chrome.tabs.create({
-    url: S.addReturnUrlForAppId(appId || (capture && capture.refererAppId)),
-    active: Boolean(focus),
+    url: S.addReturnUrlForAppId(targetAppId),
+    active: false,
   });
-  createdTabId = created && typeof created.id === 'number' ? created.id : null;
-  if (createdTabId == null) return null;
-  return waitForResponsiveTab(createdTabId, appId);
+  if (!created || typeof created.id !== 'number') return null;
+  await registerManagedTab(targetAppId, created.id);
+  const ready = await waitForResponsiveTab(created.id, targetAppId);
+  if (ready) await pruneManagedTabs(await queryNhanhTabs(), { [targetAppId]: created.id });
+  return ready;
 }
 
-// Tim tab chay duoc job: ping theo uu tien; khong tab nao phan hoi thi
-// reload tab addreturn cu tot nhat MOT lan, van khong duoc thi mo tab
-// addreturn moi. Co appId thi KHOA KENH: chi tab addreturn dung appId
-// do (repair/mo moi cung dung appId), tuyet doi khong dung tab kenh
-// khac. Job doc chay song song cung appId thi dung chung 1 lan repair.
-// Tra {tab,ping} hoac null.
+// Tim tab chay duoc job: tai dung mot tab/kenh. Da co tab kenh ma chua
+// phan hoi thi reload chinh tab do mot lan/2 phut, tuyet doi khong mo
+// them tab trung. Chi mo tab nen khi kenh chua co tab nao. Job song
+// song cung kenh dung chung mot lan repair/mo tab.
 const repairInFlight = new Map();
 async function findResponsiveNhanhTab(appId, opts = {}) {
   const validAppId = S.validRefererAppId(appId);
   async function search(repair) {
     const tabs = await queryNhanhTabs();
+    const managedIds = await managedTabIdSet();
     const candidates = validAppId
       ? tabs.filter((t) => isAddReturnTab(t) && S.refererAppIdFromUrl(t.url) === validAppId)
-      : tabs;
-    const checked = await pingNhanhTabsFast(candidates, validAppId);
+      : tabs.filter(isAddReturnTab);
+    const checked = await pingNhanhTabsFast(candidates, validAppId, managedIds);
     const ready = checked.find((x) => x.ping && x.ping.hookReady);
-    if (ready) return ready;
+    if (ready) {
+      const readyAppId = validAppId || S.refererAppIdFromUrl(ready.tab.url);
+      if (readyAppId) await pruneManagedTabs(tabs, { [readyAppId]: ready.tab.id });
+      return ready;
+    }
     if (!repair) return null;
 
-    const oldAddReturn = checked.find((x) => isAddReturnTab(x.tab));
-    if (oldAddReturn) {
+    const existing = checked[0];
+    if (existing) {
       const attempts = (await sessionGet(KEY_TAB_REPAIR)) || {};
-      const lastAttempt = Number(attempts[String(oldAddReturn.tab.id)] || 0);
-      // Reload tab cu toi da 1 lan/2 phut: ghep/job lien tiep khong reload
-      // lap; van khong phan hoi thi mo tab moi o duoi.
+      const lastAttempt = Number(attempts[String(existing.tab.id)] || 0);
       if (Date.now() - lastAttempt >= 120000) {
-        attempts[String(oldAddReturn.tab.id)] = Date.now();
+        attempts[String(existing.tab.id)] = Date.now();
         await sessionSet(KEY_TAB_REPAIR, attempts);
         try {
-          await chrome.tabs.reload(oldAddReturn.tab.id, { bypassCache: true });
-          const repaired = await waitForResponsiveTab(oldAddReturn.tab.id, validAppId);
-          if (repaired) return repaired;
-        } catch (e) { /* mo tab moi o duoi */ }
+          await chrome.tabs.reload(existing.tab.id, { bypassCache: true });
+          const repaired = await waitForResponsiveTab(existing.tab.id, validAppId);
+          if (repaired) {
+            const repairedAppId = validAppId || S.refererAppIdFromUrl(repaired.tab.url);
+            if (repairedAppId) await pruneManagedTabs(await queryNhanhTabs(), { [repairedAppId]: repaired.tab.id });
+            return repaired;
+          }
+        } catch (e) { /* giu nguyen tab, khong mo trung */ }
+      }
+      return null;
+    }
+
+    // Tab extension tao cua kenh nay da bi dieu huong sang trang khac:
+    // dua chinh tab do ve Nhap hoan kho o nen thay vi mo tab moi.
+    if (validAppId) {
+      const managed = await getManagedTabs();
+      const managedTab = (managed[String(validAppId)] || [])
+        .map((r) => tabs.find((t) => t.id === r.tabId)).find(Boolean);
+      if (managedTab) {
+        try {
+          await chrome.tabs.update(managedTab.id, {
+            url: S.addReturnUrlForAppId(validAppId), active: false,
+          });
+          const reused = await waitForResponsiveTab(managedTab.id, validAppId);
+          if (reused) await pruneManagedTabs(await queryNhanhTabs(), { [validAppId]: managedTab.id });
+          return reused;
+        } catch (e) {
+          return null;
+        }
       }
     }
     try {
-      return await openAddReturnTab(validAppId, false);
+      return await openAddReturnTab(validAppId);
     } catch (e) {
       return null;
     }
@@ -622,8 +709,8 @@ async function execInNhanhTab(action, payload) {
   const tabs = await queryNhanhTabs();
   const candidates = clean.appId
     ? tabs.filter((t) => isAddReturnTab(t) && S.refererAppIdFromUrl(t.url) === clean.appId)
-    : tabs;
-  const checked = await pingNhanhTabsFast(candidates, clean.appId || null);
+    : tabs.filter(isAddReturnTab);
+  const checked = await pingNhanhTabsFast(candidates, clean.appId || null, await managedTabIdSet());
   const responsive = checked.filter((x) => x.ping && x.ping.hookReady);
   for (const { tab } of responsive) {
     try {
@@ -642,7 +729,7 @@ async function execInNhanhTab(action, payload) {
   }
   return {
     transportOk: false,
-    errorCode: tabs.length ? 'no_content_script' : 'no_nhanh_tab',
+    errorCode: (await queryNhanhTabs()).length ? 'no_content_script' : 'no_nhanh_tab',
     httpStatus: null,
     parsed: null,
     meta: S.sanitizeJobMeta({ appId: clean.appId, csrfPresent: false }),
@@ -813,8 +900,7 @@ async function attemptPair(pending) {
     });
     await setBadge('OK', '#047857');
     await ensurePollAlarm();
-    // Mo san tab addreturn o nen + heartbeat/claim ngay de WMS thay san sang.
-    ensureNhanhTab(null, false).catch(() => {});
+    // Khong tu mo tab khi ghep; chi mo nen khi job cua mot kenh can tab.
     runCycle({ forceHeartbeat: true }).catch(() => {});
     return { ok: true, state: 'paired', code: null, pending: false, message: 'Đã ghép thiết bị này với WMS.' };
   }
@@ -870,8 +956,13 @@ async function readiness() {
   const tabs = await queryNhanhTabs();
   const capture = await getCapture();
   const addReturnTabs = tabs.filter(isAddReturnTab);
-  const checked = await pingNhanhTabsFast(addReturnTabs, capture.refererAppId || null);
+  await pruneManagedTabs(tabs);
+  const checked = await pingNhanhTabsFast(addReturnTabs, capture.refererAppId || null, await managedTabIdSet());
   const responsive = checked.find((x) => x.ping && x.ping.hookReady) || null;
+  if (responsive) {
+    const responsiveAppId = S.refererAppIdFromUrl(responsive.tab.url);
+    if (responsiveAppId) await pruneManagedTabs(tabs, { [responsiveAppId]: responsive.tab.id });
+  }
   const hasContentScript = checked.some((x) => Boolean(x.ping));
   return {
     paired: Boolean(device.pairedAt && device.deviceToken),
@@ -1076,7 +1167,7 @@ async function executeJob(job) {
     // giua chung): chi doc lai lich su, khong gui tick lai.
     const after = await runNhanhAction('histories', { orderId: payload.orderId, appId: payload.appId, businessId: payload.businessId });
     const records = after.kind === 'ok' ? after.data.records : [];
-    const match = after.kind === 'ok' ? S.verifyTickHistories([], records, journal.returnOrderId || null) : null;
+    const match = after.kind === 'ok' ? S.verifyTickHistories([], records, journal.returnOrderId || null, payload.orderId) : null;
     const outcome = match
       ? { status: 'succeeded', result: { returnOrderId: match.id || journal.returnOrderId || null, records, verifiedRecordId: match.id, meta: after.meta }, error: null }
       : { status: 'unknown', result: { records, meta: after.meta }, error: jobError('tick_result_unknown', [], { meta: after.meta }) };
@@ -1112,7 +1203,7 @@ async function executeJob(job) {
   async function verifyAfter(returnOrderId) {
     const after = await runNhanhAction('histories', { orderId: payload.orderId, appId: payload.appId, businessId: payload.businessId });
     if (after.kind !== 'ok') return { match: null, records: [] };
-    return { match: S.verifyTickHistories(beforeRecords, after.data.records, returnOrderId), records: after.data.records };
+    return { match: S.verifyTickHistories(beforeRecords, after.data.records, returnOrderId, payload.orderId), records: after.data.records };
   }
 
   let outcome;
@@ -1508,7 +1599,7 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   sendHeartbeat(false).catch(() => {});
 });
 if (chrome.tabs.onRemoved) {
-  chrome.tabs.onRemoved.addListener(() => { sendHeartbeat(false).catch(() => {}); });
+  chrome.tabs.onRemoved.addListener((tabId) => { forgetManagedTab(tabId).catch(() => {}); sendHeartbeat(false).catch(() => {}); });
 }
 if (chrome.tabs.onActivated) {
   chrome.tabs.onActivated.addListener(() => { sendHeartbeat(false).catch(() => {}); });

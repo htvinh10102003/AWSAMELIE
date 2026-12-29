@@ -1,5 +1,5 @@
 // ============================================================================
-// NHANH EXTENSION (v0.4.4) — hằng số + giao thức WMS <-> extension tự tick
+// NHANH EXTENSION (v0.4.5) — hằng số + giao thức WMS <-> extension tự tick
 // "WMS Nhanh Session Linker" (Chrome MV3, ID cố định nhờ key trong manifest).
 //
 // Mô hình mới: mỗi người ghép PC/extension của chính mình. Extension giữ
@@ -22,15 +22,15 @@
 // ============================================================================
 
 export const NHANH_EXTENSION_ID = 'bjajfiipokleiipgklnaomkocmmlfkee';
-export const NHANH_EXTENSION_VERSION = '0.4.4';
+export const NHANH_EXTENSION_VERSION = '0.4.5';
 export const NHANH_EXTENSION_FILE_NAME = `nhanh-session-linker-v${NHANH_EXTENSION_VERSION}.zip`;
 // File dự kiến: chỉ dùng được sau khi đóng gói + upload lên bucket
 // app-downloads. Trước lúc đó link có thể trả 404 — UI phải ghi rõ.
 export const NHANH_EXTENSION_DOWNLOAD_URL =
   `https://infljrayvhidhfimksfp.supabase.co/storage/v1/object/public/app-downloads/wms/${NHANH_EXTENSION_FILE_NAME}?download=${NHANH_EXTENSION_FILE_NAME}`;
-// SHA-256 của đúng file zip v0.4.4: PENDING cho tới khi coordinator đóng
+// SHA-256 của đúng file zip v0.4.5: PENDING cho tới khi coordinator đóng
 // gói zip + upload rồi điền hash thật vào đây (UI hiện rõ chưa có SHA).
-export const NHANH_EXTENSION_SHA256 = '6ff01e7ceffa5d111df5cdec388f1f0ddeb1c4a2d856a3067c2ca6c6804d5050';
+export const NHANH_EXTENSION_SHA256 = '098358f318b55fc91f669ae4a1b935fc0679e56af516df280bf1a4cbec0fe676';
 export const NHANH_EXTENSION_SHA256_IS_PLACEHOLDER =
   NHANH_EXTENSION_SHA256.startsWith('PENDING');
 
