@@ -1,4 +1,4 @@
-// WMS Nhanh Session Linker — background service worker (MV3, v0.3.0).
+// WMS Nhanh Session Linker — background service worker (MV3, v0.3.1).
 //
 // Luong 1 nut: WMS (https://wms.vinhstudio.io.vn) gui message ngoai
 //   PING   -> {ok, version, hasCapturedCsrf}
@@ -6,14 +6,33 @@
 //   STATUS -> trang thai lan lien ket gan nhat (de WMS poll khi dang cho)
 // Moi nhan vien tu lien ket phien Nhanh cua minh tren Chrome cua ho.
 //
-// CSRF (v0.3.0): KHONG doan tu cookie/meta/storage/HTML nua (v0.2.0 doan
-// sai nen Nhanh tu choi verify, WMS bao nham "cho dang nhap"). Background
-// nghe webRequest (chi quan sat, khong chan/sua) tren dung host nhanh.vn
-// va bat header that Npos-Csrf-Token-V1 + App-Version cua request trang
-// Nhanh gui di. Ban bat luu tam chrome.storage.session (mat khi dong
-// Chrome, han dung 30 phut, xoa sau khi lien ket xong hoac bi Nhanh tu
-// choi de buoc bat request moi). Du phong duy nhat: dan tay CSRF trong
-// popup (csrfSource='manual-popup').
+// CSRF: KHONG doan tu cookie/meta/storage/HTML nua (v0.2.0 doan sai nen
+// Nhanh tu choi verify, WMS bao nham "cho dang nhap"). Chi bat header
+// that Npos-Csrf-Token-V1 + App-Version cua request trang Nhanh gui di,
+// bang 2 duong song song (v0.3.1):
+//   1. webRequest onBeforeSendHeaders + onSendHeaders (chi quan sat,
+//      khong chan/sua) tren dung host nhanh.vn. KHONG loai tabId < 0
+//      (request qua service worker cua trang/prerender co tabId=-1);
+//      chi loai request do extension phat sinh (initiator
+//      chrome-extension://...).
+//   2. page-hook.js MAIN world document_start hook fetch/XHR, relay qua
+//      content script isolated (PAGE_CAPTURE) ve day.
+// Ban bat luu tam chrome.storage.session (mat khi dong Chrome, han dung
+// 30 phut, xoa sau khi lien ket xong hoac bi Nhanh tu choi de buoc bat
+// request moi). Du phong duy nhat: dan tay CSRF trong popup
+// (csrfSource='manual-popup'; duong bat that van bao Edge
+// csrfSource='request-header', chi tiet duong bat nam o diagnostics).
+//
+// Auto read-only lookup (v0.3.1): LINK ma chua co CSRF (da co cookie)
+// thi background nho tab Nhanh kich hoat lookup CHI DOC loadhandovers
+// bang co che cua trang (jQuery/axios + interceptor gan CSRF) de phat
+// sinh request that cho 2 duong bat tren. Khong tick addreturn. Toi da
+// 3 lan/ma ghep, cach nhau >=15s; trang khong co co che thi bao
+// metadata no-mechanism va cho thao tac tay nhu cu.
+//
+// Diagnostics (v0.3.1): chi metadata (dem/thoi diem/host/path khong
+// query/co-khong CSRF/co che) luu storage.session, hien popup + STATUS.
+// Khong bao gio chua gia tri cookie/CSRF/ma ghep (whitelist o shared.js).
 //
 // Trang thai phan biet ro (state + code + badge + popup):
 //   notLoggedIn    chua dang nhap Nhanh (khong cookie addreturn, hoac
@@ -47,6 +66,7 @@ const KEY_PENDING = 'pendingLink';
 const KEY_RUNTIME_CFG = 'runtimeConfig';
 const KEY_LAST_RESULT = 'lastResult';
 const KEY_CAPTURE = 'capturedHeaders';
+const KEY_DIAG = 'diagnostics';
 const ALARM_RETRY = 'nhanh-link-retry';
 const ALARM_EXPIRE = 'nhanh-link-expire';
 // Backoff kiem tra lai khi chua co CSRF that (giay). Alarm Chrome toi
@@ -55,9 +75,11 @@ const ALARM_EXPIRE = 'nhanh-link-expire';
 const RETRY_BACKOFF_SEC = [30, 60, 120, 120];
 
 const MSG_GUIDE_REQUEST =
-  'Hãy tải lại trang Nhanh vừa mở, hoặc thao tác nhẹ trên Nhanh ' +
-  '(mở danh sách, lọc, chuyển mục) để trang gửi request — extension ' +
-  'sẽ tự bắt CSRF từ request thật và tự gửi tiếp trong hạn mã ghép.';
+  'Extension đã tự thử kích hoạt tra cứu chỉ đọc trên trang Nhanh để bắt ' +
+  'CSRF; nếu vẫn đang chờ, hãy tải lại trang Nhanh vừa mở hoặc thao tác ' +
+  'nhẹ trên Nhanh (mở danh sách, lọc, chuyển mục) để trang gửi request ' +
+  '— extension sẽ tự bắt CSRF từ request thật và tự gửi tiếp trong hạn ' +
+  'mã ghép.';
 
 let attemptInFlight = false;
 let attemptQueued = false;
@@ -103,12 +125,74 @@ async function setLastResult(result) {
   await sessionSet(KEY_LAST_RESULT, { ...result, at: Date.now() });
 }
 
+// ---------- diagnostics metadata (khong gia tri nhay cam) ----------
+// Cache trong bo nho service worker + ghi storage.session co throttle:
+// webRequest thay moi request nhanh.vn (anh/font/HTML...) nen ghi storage
+// tung request la phi va de cham quota ghi. Su kien quan trong (bat
+// CSRF, hook-ready, lookup) ghi ngay (force). Moi cap nhat xep hang noi
+// tiep de khong de len nhau. Dau ra luon qua S.sanitizeDiagnostics().
+let diagCache = null;
+let diagDirty = false;
+let diagChain = Promise.resolve();
+let diagFlushTimer = null;
+
+async function loadDiagnostics() {
+  if (!diagCache) {
+    diagCache = S.sanitizeDiagnostics(await sessionGet(KEY_DIAG));
+  }
+  return diagCache;
+}
+
+async function flushDiagnostics() {
+  if (diagFlushTimer) {
+    clearTimeout(diagFlushTimer);
+    diagFlushTimer = null;
+  }
+  if (!diagDirty || !diagCache) return;
+  diagDirty = false;
+  await sessionSet(KEY_DIAG, diagCache);
+}
+
+function noteDiagnostics(mutator, force) {
+  diagChain = diagChain
+    .then(async () => {
+      const current = await loadDiagnostics();
+      diagCache = S.sanitizeDiagnostics(mutator(current));
+      diagDirty = true;
+      if (force) {
+        await flushDiagnostics();
+      } else if (!diagFlushTimer) {
+        diagFlushTimer = setTimeout(() => {
+          diagFlushTimer = null;
+          flushDiagnostics().catch(() => {});
+        }, 2000);
+      }
+    })
+    .catch(() => {});
+  return diagChain;
+}
+
+async function getDiagnostics() {
+  await diagChain;
+  const diag = await loadDiagnostics();
+  if (diagDirty) await flushDiagnostics().catch(() => {});
+  return S.sanitizeDiagnostics(diag);
+}
+
 // ---------- ban bat header that (CSRF + App-Version) ----------
-// Ban ghi: {csrfToken?, csrfAt?, appVersion?, appVersionAt?} o
-// storage.session. Tung phan co han dung rieng CAPTURE_TTL_MS.
+// Ban ghi: {csrfToken?, csrfAt?, csrfSource?, appVersion?,
+// appVersionAt?} o storage.session. Tung phan co han dung rieng
+// CAPTURE_TTL_MS. csrfSource o day la duong bat chi tiet
+// ('webrequest' | 'page-hook-fetch' | 'page-hook-xhr') chi de chan
+// doan; payload Edge van dung csrfSource='request-header' nhu cu.
 async function getCapture() {
   const rec = (await sessionGet(KEY_CAPTURE)) || null;
-  if (!rec) return { csrfToken: null, csrfAt: null, appVersion: null, appVersionAt: null };
+  if (!rec) {
+    return {
+      csrfToken: null, csrfAt: null, csrfSource: null,
+      appVersion: null, appVersionAt: null,
+    };
+  }
   const now = Date.now();
   const csrfFresh =
     rec.csrfToken && rec.csrfAt && now - rec.csrfAt <= S.CAPTURE_TTL_MS;
@@ -117,37 +201,44 @@ async function getCapture() {
   return {
     csrfToken: csrfFresh ? rec.csrfToken : null,
     csrfAt: csrfFresh ? rec.csrfAt : null,
+    csrfSource: csrfFresh ? rec.csrfSource || null : null,
     appVersion: appFresh ? rec.appVersion : null,
     appVersionAt: appFresh ? rec.appVersionAt : null,
   };
 }
 
-async function clearCapturedCsrf() {
-  const rec = (await sessionGet(KEY_CAPTURE)) || {};
-  delete rec.csrfToken;
-  delete rec.csrfAt;
-  await sessionSet(KEY_CAPTURE, rec);
+function clearCapturedCsrf() {
+  // Xep hang cung captureChain (khai bao ben duoi) de ban bat den muon
+  // khong ghi de len viec xoa sau khi lien ket xong/bi tu choi.
+  captureChain = captureChain
+    .then(async () => {
+      const rec = (await sessionGet(KEY_CAPTURE)) || {};
+      delete rec.csrfToken;
+      delete rec.csrfAt;
+      delete rec.csrfSource;
+      await sessionSet(KEY_CAPTURE, rec);
+    })
+    .catch(() => {});
+  return captureChain;
 }
 
-// Nghe request that toi nhanh.vn, chi rut 2 header can thiet. Khong chan,
-// khong sua request (khong xin webRequestBlocking). Chi nhan request tu
-// tab that (tabId >= 0), bo request cua chinh extension/service worker.
-chrome.webRequest.onBeforeSendHeaders.addListener(
-  (details) => {
-    if (!details || typeof details.tabId !== 'number' || details.tabId < 0) return;
-    if (!S.isNhanhUrl(details.url)) return;
-    const found = S.extractCaptureFromHeaders(details.requestHeaders);
-    if (!found) return;
-    (async () => {
+// Ghi mot ban bat (tu webRequest hoac page-hook) vao storage.session +
+// diagnostics, roi kich hoat thu lien ket neu dang cho. Cung token trong
+// 60s thi khoi ghi lai ban bat (trang goi API lien tuc), nhung van kich
+// hoat thu neu dang cho.
+let captureChain = Promise.resolve();
+function handleCapture(found, source) {
+  if (!found) return Promise.resolve();
+  captureChain = captureChain
+    .then(async () => {
       const rec = (await sessionGet(KEY_CAPTURE)) || {};
       const now = Date.now();
       let changed = false;
       if (found.csrfToken) {
-        // Trang Nhanh goi API lien tuc: cung token trong 60s thi khoi ghi
-        // lai storage, chi can kich hoat thu lien ket neu dang cho.
         if (rec.csrfToken !== found.csrfToken || now - (rec.csrfAt || 0) > 60000) {
           rec.csrfToken = found.csrfToken;
           rec.csrfAt = now;
+          rec.csrfSource = source;
           changed = true;
         }
       }
@@ -163,9 +254,49 @@ chrome.webRequest.onBeforeSendHeaders.addListener(
         const pending = await getPending();
         if (pending) scheduleAttemptSoon();
       }
-    })().catch(() => {});
-  },
-  { urls: ['https://nhanh.vn/*', 'https://*.nhanh.vn/*'] },
+    })
+    .catch(() => {});
+  return captureChain;
+}
+
+// Nghe request that toi nhanh.vn o CA hai moc: onBeforeSendHeaders
+// (header trang/extension khac gan truoc) va onSendHeaders (header cuoi
+// cung thuc su gui di, ke ca header do service worker cua trang chen
+// vao). Chi quan sat, khong chan/sua (khong xin webRequestBlocking).
+// Khong loai tabId < 0; chi loai request extension phat sinh
+// (S.shouldObserveWebRequest). Diagnostics ghi metadata moi request
+// quan sat duoc (throttle ghi storage o noteDiagnostics).
+function onWebRequestHeaders(eventName) {
+  return (details) => {
+    if (!S.shouldObserveWebRequest(details)) return;
+    const found = S.extractCaptureFromHeaders(details.requestHeaders);
+    noteDiagnostics(
+      (diag) =>
+        S.recordWebRequestDiag(diag, {
+          at: Date.now(),
+          event: eventName,
+          method: details.method,
+          url: details.url,
+          tabId: typeof details.tabId === 'number' ? details.tabId : null,
+          type: details.type,
+          hasCsrf: Boolean(found && found.csrfToken),
+          hasAppVersion: Boolean(found && found.appVersion),
+        }),
+      Boolean(found && found.csrfToken)
+    );
+    if (found) handleCapture(found, 'webrequest');
+  };
+}
+
+const WEBREQUEST_FILTER = { urls: ['https://nhanh.vn/*', 'https://*.nhanh.vn/*'] };
+chrome.webRequest.onBeforeSendHeaders.addListener(
+  onWebRequestHeaders('before-send-headers'),
+  WEBREQUEST_FILTER,
+  ['requestHeaders', 'extraHeaders']
+);
+chrome.webRequest.onSendHeaders.addListener(
+  onWebRequestHeaders('send-headers'),
+  WEBREQUEST_FILTER,
   ['requestHeaders', 'extraHeaders']
 );
 
@@ -245,6 +376,9 @@ chrome.alarms.onAlarm.addListener((alarm) => {
       // Dang cho ma khong con tab Nhanh nao (nhan vien lo dong): mo lai
       // tab addreturn o nen, khong cuop focus cua tab dang dung.
       await ensureAddReturnTab(false);
+      // Van chua co CSRF thi thu kich hoat lookup chi doc tren trang
+      // (tran 3 lan/ma ghep + khoang cach o maybeTriggerAutoLookup).
+      await maybeTriggerAutoLookup('alarm');
       const still = await getPending();
       if (still) await ensureRetryAlarms(still);
     }
@@ -330,6 +464,90 @@ async function detectLoginState() {
     }
   }
   return 'unknown';
+}
+
+// ---------- auto read-only lookup khi LINK ma chua co CSRF ----------
+// Nho tab Nhanh (uu tien tab addreturn) kich hoat lookup CHI DOC
+// loadhandovers bang co che cua trang (page-hook MAIN world dung
+// jQuery/axios + interceptor gan CSRF cua trang). Muc dich duy nhat la
+// phat sinh request that mang CSRF cho hook/webRequest bat; extension
+// khong nhan body phan hoi, khong tick addreturn, khong ghi gi len
+// Nhanh. Chi chay khi: dang co pending, chua bat duoc CSRF, da co
+// cookie Nhanh (da dang nhap), chua vuot tran lan va du khoang cach.
+// Lan gui lenh khong toi duoc tab/content (tab vua mo dang load, tab mo
+// tu truoc khi cap nhat extension) khong tinh vao tran; tabs.onUpdated
+// complete se thu lai. Ket qua metadata ve qua PAGE_LOOKUP_RESULT.
+async function maybeTriggerAutoLookup(reason) {
+  const pending = await getPending();
+  if (!pending) return { triggered: false, reason: 'no-pending' };
+  const capture = await getCapture();
+  if (capture.csrfToken) return { triggered: false, reason: 'has-csrf' };
+  const al = pending.autoLookup || { attempts: 0, lastAt: 0, lastTryAt: 0 };
+  if ((al.attempts || 0) >= S.MAX_AUTO_LOOKUP_ATTEMPTS) {
+    return { triggered: false, reason: 'max-attempts' };
+  }
+  const now = Date.now();
+  if (now - (al.lastTryAt || 0) < S.AUTO_LOOKUP_MIN_INTERVAL_MS) {
+    return { triggered: false, reason: 'too-soon' };
+  }
+  const cookies = await S.collectCookies();
+  if (!cookies.length) return { triggered: false, reason: 'no-cookies' };
+
+  const tabs = await queryNhanhTabs();
+  const target =
+    tabs.find((t) => String(t.url || '').includes('/ecommerce/manage/addreturn')) ||
+    tabs.find((t) => typeof t.id === 'number');
+  if (!target || typeof target.id !== 'number') {
+    noteDiagnostics(
+      (diag) => S.recordAutoLookupDiag(diag, { at: now, result: 'no-tab' }),
+      true
+    );
+    return { triggered: false, reason: 'no-tab' };
+  }
+
+  // Ghi lastTryAt truoc khi gui de cac kich hoat trung nhau (LINK +
+  // tab-complete + alarm) khong ban lenh lien tuc; doc lai pending moi
+  // nhat khi ghi de khong de len sends/lastRejected cua attemptLink.
+  const fresh = (await getPending()) || pending;
+  const freshAl = fresh.autoLookup || { attempts: 0, lastAt: 0, lastTryAt: 0 };
+  freshAl.lastTryAt = now;
+  fresh.autoLookup = freshAl;
+  await sessionSet(KEY_PENDING, fresh);
+
+  let resp = null;
+  try {
+    resp = await chrome.tabs.sendMessage(target.id, {
+      type: 'TRIGGER_READONLY_LOOKUP',
+      reason: reason || 'link',
+    });
+  } catch (e) {
+    resp = null;
+  }
+  if (!resp || !resp.ok) {
+    noteDiagnostics(
+      (diag) =>
+        S.recordAutoLookupDiag(diag, { at: Date.now(), result: 'no-content-script' }),
+      true
+    );
+    return { triggered: false, reason: 'no-content-script' };
+  }
+
+  const after = (await getPending()) || fresh;
+  const afterAl = after.autoLookup || { attempts: 0, lastAt: 0, lastTryAt: now };
+  afterAl.attempts = (afterAl.attempts || 0) + 1;
+  afterAl.lastAt = Date.now();
+  after.autoLookup = afterAl;
+  await sessionSet(KEY_PENDING, after);
+  noteDiagnostics(
+    (diag) =>
+      S.recordAutoLookupDiag(diag, {
+        at: afterAl.lastAt,
+        attempt: true,
+        result: resp.hookReady ? 'sent' : 'hook-not-ready',
+      }),
+    true
+  );
+  return { triggered: true, hookReady: Boolean(resp.hookReady) };
 }
 
 // ---------- mot lan thu lien ket ----------
@@ -561,6 +779,7 @@ async function startLink(input) {
     sends: 0,
     retryStep: 0,
     lastRejected: null,
+    autoLookup: { attempts: 0, lastAt: 0, lastTryAt: 0 },
   };
   // Luu pending + config runtime vao storage.session (mat khi dong Chrome).
   // Khong luu cookie o day; CSRF bat duoc nam o ban ghi rieng, han 30 phut.
@@ -574,6 +793,12 @@ async function startLink(input) {
     // Dang cho dang nhap / cho request that / cho request moi sau tu choi:
     // mo hoac focus tab addreturn de nhan vien thao tac ngay.
     await ensureAddReturnTab(true);
+    // Chua co CSRF (da co cookie): tu kich hoat lookup chi doc bang co
+    // che cua trang de phat sinh request that, khong cho nhan vien thao
+    // tac tay truoc. Tab vua mo dang load thi lenh chua toi content
+    // script; tabs.onUpdated complete se kich hoat lai. Dan tay CSRF
+    // thi khong can lookup.
+    if (!input.manualCsrf) await maybeTriggerAutoLookup('link');
   }
   return {
     ok: Boolean(outcome && outcome.state !== 'failed'),
@@ -602,11 +827,16 @@ async function buildStateResponse(extra) {
     code: last ? last.code : null,
     message: last ? last.message : null,
     lastResult: last || null,
-    // Chi bao co/khong + thoi diem bat, khong bao gio tra gia tri CSRF.
+    // Chi bao co/khong + thoi diem/duong bat, khong bao gio tra gia tri CSRF.
     hasCapturedCsrf: Boolean(capture.csrfToken),
     capturedCsrfAt: capture.csrfAt,
+    capturedCsrfSource: capture.csrfSource || null,
     hasAppVersion: Boolean(capture.appVersion),
     appVersion: capture.appVersion || null,
+    // Diagnostics chi metadata (dem/thoi diem/host/path khong query/co
+    // che), da qua whitelist sanitizeDiagnostics — popup + WMS STATUS
+    // dung de chan doan khi khong bat duoc CSRF.
+    diagnostics: await getDiagnostics(),
     ...(extra || {}),
   };
 }
@@ -673,10 +903,75 @@ chrome.runtime.onMessageExternal.addListener((message, sender, sendResponse) => 
   return false;
 });
 
-// ---------- message noi bo tu popup ----------
+// ---------- message noi bo tu popup + content script Nhanh ----------
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (!sender || sender.id !== chrome.runtime.id) return false;
   const type = message && message.type;
+
+  // Relay tu content script tren tab Nhanh (page-hook MAIN world ->
+  // content isolated -> day). Chi nhan khi sender la tab nhanh.vn that;
+  // gia tri header van qua S.sanitizeCapture truoc khi luu.
+  if (type === 'PAGE_HOOK_READY' || type === 'PAGE_CAPTURE' || type === 'PAGE_LOOKUP_RESULT') {
+    const senderUrl = (sender.tab && sender.tab.url) || sender.url || '';
+    if (!sender.tab || !S.isNhanhUrl(senderUrl)) return false;
+    const at = Date.now();
+    if (type === 'PAGE_HOOK_READY') {
+      noteDiagnostics(
+        (diag) =>
+          S.recordPageHookDiag(diag, {
+            at,
+            kind: 'ready',
+            counters: message.counters,
+            hasJquery: message.hasJquery === true,
+            hasAxios: message.hasAxios === true,
+          }),
+        true
+      );
+    } else if (type === 'PAGE_CAPTURE') {
+      const found = S.sanitizeCapture(message);
+      const via = message.via === 'xhr' ? 'xhr' : 'fetch';
+      noteDiagnostics(
+        (diag) =>
+          S.recordPageHookDiag(diag, {
+            at,
+            kind: 'capture',
+            via,
+            path: message.path,
+            counters: message.counters,
+            hasJquery: message.hasJquery === true,
+            hasAxios: message.hasAxios === true,
+            hasCsrf: Boolean(found && found.csrfToken),
+          }),
+        Boolean(found && found.csrfToken)
+      );
+      if (found) handleCapture(found, 'page-hook-' + via);
+    } else {
+      // Ket qua auto lookup: chi metadata co che/HTTP status, trang
+      // khong relay body phan hoi. Ban bat CSRF (neu co) da den rieng
+      // qua PAGE_CAPTURE/webRequest truoc khi lookup xong.
+      noteDiagnostics(
+        (diag) =>
+          S.recordPageHookDiag(
+            S.recordAutoLookupDiag(diag, {
+              at,
+              mechanism: message.mechanism,
+              result: message.result,
+              httpStatus: message.httpStatus,
+            }),
+            {
+              at,
+              kind: 'lookup-result',
+              counters: message.counters,
+              hasJquery: message.hasJquery === true,
+              hasAxios: message.hasAxios === true,
+            }
+          ),
+        true
+      );
+    }
+    return false;
+  }
+
   if (type === 'POPUP_LINK') {
     (async () => {
       // Uu tien config WMS da truyen trong phien nay; config.js chi la
@@ -727,14 +1022,19 @@ chrome.cookies.onChanged.addListener((changeInfo) => {
 });
 
 // Tab Nhanh (dac biet addreturn) load xong sau dang nhap/tai lai trang:
-// cap nhat trang thai dang nhap va thu lai neu da co CSRF bat duoc.
+// cap nhat trang thai dang nhap va thu lai neu da co CSRF bat duoc. Neu
+// van chua co CSRF thi kich hoat lookup chi doc tren trang vua load (ke
+// ca tab extension vua mo luc LINK, luc do content script chua kip nghe
+// lenh; tran lan + khoang cach o maybeTriggerAutoLookup).
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   if (!changeInfo || changeInfo.status !== 'complete') return;
   const url = (tab && tab.url) || '';
   if (!S.isNhanhUrl(url)) return;
   getPending()
-    .then((pending) => {
-      if (pending) scheduleAttemptSoon();
+    .then(async (pending) => {
+      if (!pending) return;
+      scheduleAttemptSoon();
+      await maybeTriggerAutoLookup('tab-complete');
     })
     .catch(() => {});
 });

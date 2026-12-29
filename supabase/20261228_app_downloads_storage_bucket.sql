@@ -6,7 +6,7 @@ values (
   'app-downloads',
   true,
   5242880,
-  array['application/vnd.android.package-archive']
+  array['application/vnd.android.package-archive', 'application/zip', 'application/x-zip-compressed']
 )
 on conflict (id) do update
 set public = excluded.public,

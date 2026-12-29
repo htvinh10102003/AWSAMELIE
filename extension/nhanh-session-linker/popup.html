@@ -18,6 +18,11 @@
     #stateBox { margin: 0 0 12px; padding: 10px 12px; border: 1px solid #e2e8f0;
                 border-radius: 8px; font-size: 12px; line-height: 1.5; white-space: pre-wrap; }
     #stateBox:empty { display: none; }
+    #diagBox { margin: 0 0 12px; padding: 10px 12px; border: 1px dashed #cbd5e1;
+               border-radius: 8px; font-size: 11px; color: #475569; line-height: 1.6;
+               white-space: pre-wrap; word-break: break-word; }
+    #diagBox:empty { display: none; }
+    #diagBox b { color: #0f172a; }
     #status { margin-top: 12px; font-size: 12px; line-height: 1.5; white-space: pre-wrap; }
     .ok { color: #047857; } .err { color: #b91c1c; } .warn { color: #b45309; }
     .hint { font-size: 11px; color: #94a3b8; margin-top: 4px; line-height: 1.5; }
@@ -25,18 +30,21 @@
 </head>
 <body>
   <h1>Liên kết phiên Nhanh vào WMS</h1>
-  <p class="version">WMS Nhanh Session Linker v0.3.0</p>
+  <p class="version">WMS Nhanh Session Linker v0.3.1</p>
   <p>Cách chính: bấm nút <b>Liên kết Nhanh</b> trên WMS — extension tự nhận
-     mã ghép, mở tab Nhanh và tự gửi phiên của chính bạn. Nếu extension báo
-     đang chờ, hãy đăng nhập Nhanh (nếu được hỏi) rồi <b>tải lại trang Nhanh
+     mã ghép, mở tab Nhanh, tự kích hoạt tra cứu chỉ đọc trên trang Nhanh
+     để bắt CSRF và tự gửi phiên của chính bạn. Nếu extension vẫn báo đang
+     chờ, hãy đăng nhập Nhanh (nếu được hỏi) rồi <b>tải lại trang Nhanh
      hoặc thao tác nhẹ</b> (mở danh sách, lọc, chuyển mục) để trang gửi
      request; extension tự bắt CSRF từ request thật và tự gửi tiếp.</p>
   <p>Extension chỉ đọc cookie thuộc domain <b>nhanh.vn</b> cho trang
      addreturn, bắt header CSRF/App-Version từ request thật tới Nhanh và gửi
      thẳng tới WMS. CSRF bắt được chỉ giữ tạm trong phiên Chrome, không lưu
-     lâu dài.</p>
+     lâu dài. Hộp chẩn đoán bên dưới chỉ hiện metadata (số lượng/thời
+     điểm/đường dẫn), không bao giờ hiện giá trị CSRF/cookie.</p>
 
   <div id="stateBox" role="status"></div>
+  <div id="diagBox" role="status"></div>
 
   <label for="pairingCode">Mã ghép (tạo trong WMS, hạn 5 phút)</label>
   <input id="pairingCode" autocomplete="off" spellcheck="false" placeholder="XXXX-XXXX-XXXX-XXXX" />

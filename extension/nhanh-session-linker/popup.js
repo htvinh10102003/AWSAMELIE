@@ -1,9 +1,11 @@
-// WMS Nhanh Session Linker — popup (v0.3.0).
+// WMS Nhanh Session Linker — popup (v0.3.1).
 // Duong chinh la nut "Lien ket Nhanh" tren WMS (message LINK thang vao
 // background). Popup hien trang thai phan biet ro (chua dang nhap / cho
-// request that de bat CSRF / Nhanh tu choi verify / thanh cong / loi) va
-// la duong du phong dan ma ghep/CSRF bang tay; moi logic doc cookie/bat
-// header/gui Edge deu o background (shared.js) de chi co mot duong duy nhat.
+// request that de bat CSRF / Nhanh tu choi verify / thanh cong / loi),
+// hop chan doan metadata (webRequest/page-hook/auto lookup, khong gia
+// tri CSRF/cookie) va la duong du phong dan ma ghep/CSRF bang tay; moi
+// logic doc cookie/bat header/gui Edge deu o background (shared.js) de
+// chi co mot duong duy nhat.
 //
 // Config: anonKey khong nam trong repo (config.js de trong co chu dich).
 // WMS truyen runtime khi bam nut lien ket, background luu vao
@@ -14,6 +16,7 @@
   var btn = document.getElementById('linkBtn');
   var statusEl = document.getElementById('status');
   var stateBoxEl = document.getElementById('stateBox');
+  var diagBoxEl = document.getElementById('diagBox');
   var hasRuntimeConfig = false;
 
   var STATE_LABELS = {
@@ -69,10 +72,11 @@
       lines.push(noConfigMessage());
       stateBoxEl.className = 'warn';
     }
-    // Chi hien co/khong + thoi diem bat CSRF, khong bao gio hien gia tri.
+    // Chi hien co/khong + thoi diem/duong bat CSRF, khong bao gio hien gia tri.
     if (resp.hasCapturedCsrf) {
       lines.push(
         'Đã bắt CSRF từ request thật' +
+          (resp.capturedCsrfSource ? ' qua ' + resp.capturedCsrfSource : '') +
           (resp.capturedCsrfAt
             ? ' lúc ' + new Date(resp.capturedCsrfAt).toLocaleTimeString('vi-VN')
             : '') +
@@ -83,6 +87,69 @@
       lines.push('Chưa bắt được CSRF từ request thật.');
     }
     stateBoxEl.textContent = lines.join('\n');
+    renderDiagnostics(resp.diagnostics);
+  }
+
+  function fmtTime(at) {
+    return at ? new Date(at).toLocaleTimeString('vi-VN') : '—';
+  }
+  function fmtBool(v) {
+    return v === true ? 'có' : v === false ? 'không' : 'chưa rõ';
+  }
+
+  // Hop chan doan: chi metadata background da whitelist (dem/thoi diem/
+  // host/path khong query/co che). Khong co gia tri CSRF/cookie o day.
+  function renderDiagnostics(diag) {
+    if (!diagBoxEl) return;
+    if (!diag || typeof diag !== 'object') {
+      diagBoxEl.textContent = '';
+      return;
+    }
+    var wr = diag.webRequest || {};
+    var ph = diag.pageHook || {};
+    var al = diag.autoLookup || {};
+    var lines = ['Chẩn đoán bắt CSRF (chỉ metadata):'];
+    lines.push(
+      '• webRequest: thấy ' + (wr.seen || 0) + ' lượt request Nhanh (2 mốc), ' +
+        (wr.withCsrf || 0) + ' có CSRF, ' + (wr.withAppVersion || 0) +
+        ' có App-Version' +
+        (wr.lastAt
+          ? '; gần nhất ' + fmtTime(wr.lastAt) + ' ' +
+            String(wr.lastMethod || '').toUpperCase() + ' ' +
+            (wr.lastHost || '') + (wr.lastPath || '') +
+            ' (tabId ' + (wr.lastTabId == null ? '—' : wr.lastTabId) +
+            ', CSRF: ' + fmtBool(wr.lastHasCsrf) + ')'
+          : '')
+    );
+    if (wr.lastCsrfAt) {
+      lines.push(
+        '• CSRF qua webRequest gần nhất: ' + fmtTime(wr.lastCsrfAt) +
+          ' (' + (wr.lastCsrfEvent || '—') + ' ' + (wr.lastCsrfPath || '') + ')'
+      );
+    }
+    lines.push(
+      '• Hook trong trang: ' +
+        (ph.readyAt ? 'đã cài lúc ' + fmtTime(ph.readyAt) : 'chưa thấy (tab mở trước khi cập nhật extension thì tải lại trang)') +
+        '; fetch ' + (ph.fetchSeen || 0) + ' (' + (ph.fetchWithCsrf || 0) + ' có CSRF)' +
+        ', XHR ' + (ph.xhrSeen || 0) + ' (' + (ph.xhrWithCsrf || 0) + ' có CSRF)' +
+        '; jQuery: ' + fmtBool(ph.hasJquery) + ', axios: ' + fmtBool(ph.hasAxios)
+    );
+    if (ph.lastCaptureAt) {
+      lines.push(
+        '• Bắt qua hook gần nhất: ' + fmtTime(ph.lastCaptureAt) +
+          ' qua ' + (ph.lastCaptureVia || '—') + ' ' + (ph.lastCapturePath || '')
+      );
+    }
+    lines.push(
+      '• Tự tra cứu chỉ đọc: ' + (al.attempts || 0) + ' lần trong phiên Chrome' +
+        (al.lastResult
+          ? '; kết quả gần nhất ' + al.lastResult +
+            (al.lastMechanism ? ' qua ' + al.lastMechanism : '') +
+            (al.lastHttpStatus ? ' HTTP ' + al.lastHttpStatus : '') +
+            ' lúc ' + fmtTime(al.lastResultAt || al.lastAt)
+          : ' (chưa chạy)')
+    );
+    diagBoxEl.textContent = lines.join('\n');
   }
 
   function refreshState() {

@@ -15,16 +15,27 @@
   "content_scripts": [
     {
       "js": [
+        "page-hook.js"
+      ],
+      "matches": [
+        "https://nhanh.vn/*",
+        "https://*.nhanh.vn/*"
+      ],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
+      "js": [
         "content.js"
       ],
       "matches": [
         "https://nhanh.vn/*",
         "https://*.nhanh.vn/*"
       ],
-      "run_at": "document_idle"
+      "run_at": "document_start"
     }
   ],
-  "description": "Liên kết phiên web Nhanh.vn của chính bạn vào WMS AWSAMELIE bằng một nút bấm trên WMS (mã ghép một lần). Chỉ đọc cookie nhanh.vn cho trang addreturn, bắt header CSRF/App-Version từ request thật tới nhanh.vn và gửi thẳng tới Edge Function của WMS.",
+  "description": "Liên kết phiên web Nhanh.vn của chính bạn vào WMS AWSAMELIE bằng một nút bấm trên WMS (mã ghép một lần). Chỉ đọc cookie nhanh.vn cho trang addreturn, bắt header CSRF/App-Version từ request thật tới nhanh.vn (webRequest + hook fetch/XHR trong trang), tự kích hoạt tra cứu chỉ đọc trên trang Nhanh khi chưa bắt được CSRF, và gửi thẳng tới Edge Function của WMS.",
   "externally_connectable": {
     "matches": [
       "https://wms.vinhstudio.io.vn/*"
@@ -50,5 +61,5 @@
     "webRequest",
     "alarms"
   ],
-  "version": "0.3.0"
+  "version": "0.3.1"
 }

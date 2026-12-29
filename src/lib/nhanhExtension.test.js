@@ -17,16 +17,16 @@ import {
   sendExtensionMessage,
 } from './nhanhExtension.js';
 
-test('constants: fixed id, version 0.3.0, zip name, SHA pinned, download url', () => {
+test('constants: fixed id, version 0.3.1, zip name, SHA pinned, download url', () => {
   assert.equal(NHANH_EXTENSION_ID, 'bjajfiipokleiipgklnaomkocmmlfkee');
-  assert.equal(NHANH_EXTENSION_VERSION, '0.3.0');
-  assert.equal(NHANH_EXTENSION_FILE_NAME, 'nhanh-session-linker-v0.3.0.zip');
+  assert.equal(NHANH_EXTENSION_VERSION, '0.3.1');
+  assert.equal(NHANH_EXTENSION_FILE_NAME, 'nhanh-session-linker-v0.3.1.zip');
   // Coordinator cap nhat hash that sau khi dong zip; truoc do phai la
   // placeholder ro rang, khong de hash cu cua v0.2.0 gay hieu nham.
-  assert.equal(NHANH_EXTENSION_SHA256, '488e5934a8ae540b76cc908c281e09ffb5a9da0f9fe5362dd2fe6367412bf828');
+  assert.equal(NHANH_EXTENSION_SHA256, '0f689f17caffd43f739b0a9160aa6015be3adb4614ef34960d4dbc4a3c884662');
   assert.equal(
     NHANH_EXTENSION_DOWNLOAD_URL,
-    'https://infljrayvhidhfimksfp.supabase.co/storage/v1/object/public/app-downloads/wms/nhanh-session-linker-v0.3.0.zip?download=nhanh-session-linker-v0.3.0.zip',
+    'https://infljrayvhidhfimksfp.supabase.co/storage/v1/object/public/app-downloads/wms/nhanh-session-linker-v0.3.1.zip?download=nhanh-session-linker-v0.3.1.zip',
   );
 });
 
@@ -56,7 +56,7 @@ test('classifyNhanhLinkResponse phan biet cho dang nhap / cho CSRF / Nhanh tu ch
   assert.equal(classifyNhanhLinkResponse({ pendingCsrf: true }).kind, 'pendingCsrf');
   assert.equal(classifyNhanhLinkResponse({ ok: false, code: 'pending_csrf' }).kind, 'pendingCsrf');
   assert.equal(classifyNhanhLinkResponse({ ok: false, code: 'csrf_missing' }).kind, 'pendingCsrf');
-  // Extension v0.3.0: state cu the thang pendingLogin chung.
+  // Extension v0.3.1: state cu the thang pendingLogin chung.
   assert.equal(classifyNhanhLinkResponse({ state: 'notLoggedIn', pendingLogin: true }).kind, 'pendingLogin');
   assert.equal(classifyNhanhLinkResponse({ state: 'waitingCsrf', pendingLogin: true }).kind, 'pendingCsrf');
   assert.equal(classifyNhanhLinkResponse({ state: 'verifyRejected', pendingLogin: true }).kind, 'rejectedPending');
@@ -83,7 +83,7 @@ function fakeRuntime(handler) {
 }
 
 test('ping sends WMS_NHANH_PING to fixed id and reports installed', async () => {
-  const runtime = fakeRuntime((cb) => { cb({ ok: true, version: '0.3.0' }); });
+  const runtime = fakeRuntime((cb) => { cb({ ok: true, version: '0.3.1' }); });
   const res = await pingNhanhExtension({ runtime });
   assert.equal(res.installed, true);
   assert.deepEqual(runtime.calls, [{ id: NHANH_EXTENSION_ID, message: { type: NHANH_PING_MESSAGE_TYPE } }]);

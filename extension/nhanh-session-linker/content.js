@@ -1,23 +1,128 @@
-// Content script toi thieu tren nhanh.vn (v0.3.0).
-// Chi nghe message noi bo GET_PAGE_STATE tu service worker cua chinh
-// extension nay va tra trang co o mat khau hay khong, de background phan
-// biet "chua dang nhap Nhanh" voi "da dang nhap, dang cho request that
-// de bat CSRF". KHONG doc CSRF/cookie/storage/noi dung khac, khong gui
-// gi ra ngoai. CSRF chi lay tu header request that (webRequest o
-// background), khong doan tu trang nua.
+// Content script isolated tren nhanh.vn (v0.3.1), run_at document_start.
+//
+// Ba viec, khong hon:
+// 1. Relay ban bat header that tu page-hook.js (MAIN world) ve background:
+//    chi nhan postMessage cung window/cung origin, dung marker, va chi
+//    chuyen cac truong whitelist (csrfToken/appVersion de background
+//    validate + luu tam; con lai la metadata diagnostics). Khong doc
+//    cookie/storage/DOM o day.
+// 2. Nhan lenh TRIGGER_READONLY_LOOKUP tu background (khi LINK ma chua
+//    co CSRF) va chuyen vao MAIN world de trang tu goi lookup chi doc
+//    bang co che cua trang. Content khong tu goi mang, khong tick.
+// 3. Tra GET_PAGE_STATE (trang co o mat khau hay khong) de background
+//    phan biet "chua dang nhap Nhanh" voi "da dang nhap, dang cho
+//    request that de bat CSRF".
 (function () {
   'use strict';
 
+  var MARKER = '__wmsNhanhHook';
+  var hookReady = false;
+
+  function sendToBackground(message) {
+    try {
+      var p = chrome.runtime.sendMessage(message);
+      if (p && typeof p.catch === 'function') p.catch(function () {});
+    } catch (e) {
+      /* background dang ngu/loi thi bo, webRequest van la duong song song */
+    }
+  }
+
+  function countersOf(data) {
+    var c = (data && data.counters) || {};
+    function n(v) {
+      return typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.floor(v) : 0;
+    }
+    return {
+      fetchSeen: n(c.fetchSeen),
+      xhrSeen: n(c.xhrSeen),
+      fetchWithCsrf: n(c.fetchWithCsrf),
+      xhrWithCsrf: n(c.xhrWithCsrf),
+    };
+  }
+
+  window.addEventListener('message', function (event) {
+    if (!event || event.source !== window) return;
+    if (event.origin !== window.location.origin) return;
+    var data = event.data;
+    if (!data || data[MARKER] !== 1) return;
+
+    if (data.kind === 'hook-ready') {
+      hookReady = true;
+      sendToBackground({
+        type: 'PAGE_HOOK_READY',
+        hasJquery: data.hasJquery === true,
+        hasAxios: data.hasAxios === true,
+        counters: countersOf(data),
+      });
+    } else if (data.kind === 'capture') {
+      hookReady = true;
+      sendToBackground({
+        type: 'PAGE_CAPTURE',
+        via: data.via === 'xhr' ? 'xhr' : 'fetch',
+        path: typeof data.path === 'string' ? data.path.slice(0, 160) : null,
+        // Gia tri header that: chi di thang vao background cua extension
+        // (validate + luu tam storage.session), khong log o bat ky dau.
+        csrfToken: typeof data.csrfToken === 'string' ? data.csrfToken : null,
+        appVersion: typeof data.appVersion === 'string' ? data.appVersion : null,
+        hasJquery: data.hasJquery === true,
+        hasAxios: data.hasAxios === true,
+        counters: countersOf(data),
+      });
+    } else if (data.kind === 'lookup-result') {
+      hookReady = true;
+      sendToBackground({
+        type: 'PAGE_LOOKUP_RESULT',
+        mechanism:
+          data.mechanism === 'jquery' || data.mechanism === 'axios'
+            ? data.mechanism
+            : null,
+        result: typeof data.result === 'string' ? data.result.slice(0, 32) : 'error',
+        httpStatus:
+          typeof data.httpStatus === 'number' ? data.httpStatus : null,
+        hasJquery: data.hasJquery === true,
+        hasAxios: data.hasAxios === true,
+        counters: countersOf(data),
+      });
+    }
+  });
+
+  // Bao MAIN world content da nghe: hook xa ban capture/ready bi dem tu
+  // truoc khi content kip cai (cung document_start, thu tu khong chac).
+  try {
+    var ping = { kind: 'content-ready' };
+    ping[MARKER] = 1;
+    window.postMessage(ping, window.location.origin);
+  } catch (e) {
+    /* hook-ready tu phat van toi neu content nghe kip */
+  }
+
   chrome.runtime.onMessage.addListener(function (message, sender, sendResponse) {
     if (!sender || sender.id !== chrome.runtime.id) return false;
-    if (!message || message.type !== 'GET_PAGE_STATE') return false;
-    var hasPasswordField = false;
-    try {
-      hasPasswordField = Boolean(document.querySelector('input[type="password"]'));
-    } catch (e) {
-      hasPasswordField = false;
+    if (!message) return false;
+
+    if (message.type === 'GET_PAGE_STATE') {
+      var hasPasswordField = false;
+      try {
+        hasPasswordField = Boolean(document.querySelector('input[type="password"]'));
+      } catch (e) {
+        hasPasswordField = false;
+      }
+      sendResponse({ ok: true, hasPasswordField: hasPasswordField, hookReady: hookReady });
+      return false;
     }
-    sendResponse({ ok: true, hasPasswordField: hasPasswordField });
+
+    if (message.type === 'TRIGGER_READONLY_LOOKUP') {
+      try {
+        var cmd = { kind: 'trigger-lookup' };
+        cmd[MARKER] = 1;
+        window.postMessage(cmd, window.location.origin);
+        sendResponse({ ok: true, forwarded: true, hookReady: hookReady });
+      } catch (e) {
+        sendResponse({ ok: false, forwarded: false, hookReady: hookReady });
+      }
+      return false;
+    }
+
     return false;
   });
 })();

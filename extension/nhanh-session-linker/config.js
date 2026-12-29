@@ -1,4 +1,4 @@
-// Cau hinh mac dinh cua extension lien ket phien Nhanh (v0.3.0).
+// Cau hinh mac dinh cua extension lien ket phien Nhanh (v0.3.1).
 // - edgeUrl: Edge Function nhanh-return-web cua WMS (allowlist cung trong
 //   shared.js; background tu choi moi edgeUrl khac gia tri nay).
 // - anonKey: DE TRONG CO CHU DICH. Anon key la khoa cong khai cua Supabase
