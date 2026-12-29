@@ -186,3 +186,157 @@ export function matchRestrictedOrder(rows: any[], identity: any = {}, now: Date 
     return aliases.some((alias: string) => codes.has(alias));
   }) || null;
 }
+
+// ---------------------------------------------------------------------------
+// Kiểm chứng phiên web Nhanh (29/12/2026): header AJAX giống request thật,
+// giữ cookie trùng tên/thứ tự trình duyệt, chẩn đoán không lộ giá trị.
+// ---------------------------------------------------------------------------
+export type NhanhSessionCookie = {
+  name: string;
+  value: string;
+  domain: string;
+  path: string;
+  expirationDate?: number | null;
+  secure?: boolean;
+  httpOnly?: boolean;
+  hostOnly?: boolean;
+  sameSite?: string | null;
+};
+
+export const NHANH_REFERER_APP_IDS = new Set([8195, 8855, 8142]);
+
+export function validNhanhRefererAppId(value: unknown): number | null {
+  const n = Number(value);
+  return NHANH_REFERER_APP_IDS.has(n) ? n : null;
+}
+
+// Thông điệp Nhanh có thể chứa HTML, URL query hoặc chuỗi giống token.
+// Chỉ giữ chữ đọc được cho người dùng/audit; che mọi chuỗi dài không có
+// khoảng trắng và các cặp khóa=giá trị nhạy cảm trước khi lưu/trả ra.
+export function sanitizeNhanhMessages(messages: unknown): string[] {
+  if (!Array.isArray(messages)) return [];
+  return messages
+    .map((m) => String(m ?? '')
+      .replace(/<[^>]*>/g, ' ')
+      .replace(/https?:\/\/[^\s]+/gi, '[url]')
+      .replace(/\b(cookie|csrf|token|authorization|password|passwd|secret)\b\s*[:=]\s*[^\s,;]+/gi, '$1=[redacted]')
+      .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]+/gi, 'Bearer [redacted]')
+      .replace(/[A-Za-z0-9._~+/=-]{32,}/g, '[redacted]')
+      .replace(/[\u0000-\u001f\u007f]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 300))
+    .filter(Boolean)
+    .slice(0, 5);
+}
+
+// Metadata cookie an toàn cho audit/response: tuyệt đối không có value.
+// Thứ tự mảng giữ nguyên thứ tự sẽ gửi trong header Cookie, kể cả trùng tên.
+export function nhanhCookieMetadata(cookies: NhanhSessionCookie[] = []) {
+  return (cookies || []).slice(0, 60).map((c) => ({
+    name: String(c.name || '').slice(0, 200),
+    domain: String(c.domain || '').toLowerCase().slice(0, 200),
+    path: String(c.path || '/').slice(0, 200),
+    valueLength: String(c.value || '').length,
+    secure: c.secure === true,
+    httpOnly: c.httpOnly === true,
+    hostOnly: c.hostOnly === true,
+    sameSite: typeof c.sameSite === 'string' ? c.sameSite.slice(0, 32) : null,
+    expirationDate: typeof c.expirationDate === 'number' ? c.expirationDate : null,
+  }));
+}
+
+export function buildNhanhAjaxHeaders(opts: {
+  businessId: number;
+  refererAppId?: number | null;
+  cookieHeader: string;
+  csrfToken: string;
+  appVersion?: string;
+  userAgent?: string;
+}): Record<string, string> {
+  const appId = validNhanhRefererAppId(opts.refererAppId) ?? 8195;
+  return {
+    'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+    Accept: 'application/json, text/javascript, */*; q=0.01',
+    Cookie: opts.cookieHeader,
+    'Npos-Csrf-Token-V1': opts.csrfToken,
+    ...(opts.appVersion ? { 'App-Version': opts.appVersion } : {}),
+    Origin: 'https://nhanh.vn',
+    'X-Requested-With': 'XMLHttpRequest',
+    Referer: `https://nhanh.vn/ecommerce/manage/addreturn?businessId=${opts.businessId}&appId=${appId}`,
+    'Sec-Fetch-Dest': 'empty',
+    'Sec-Fetch-Mode': 'cors',
+    'Sec-Fetch-Site': 'same-origin',
+    'User-Agent': opts.userAgent || 'Mozilla/5.0 (compatible; AWSAMELIE-WMS/1.0)',
+  };
+}
+
+function isNhanhCookieDomain(domain: unknown): boolean {
+  const d = String(domain || '').toLowerCase().replace(/^\./, '');
+  return d === 'nhanh.vn' || d.endsWith('.nhanh.vn');
+}
+
+// Trộn Set-Cookie xoay phiên theo đúng danh tính cookie của trình duyệt
+// (name + domain + path), không gộp mất cookie trùng tên ở domain/path
+// khác. Cookie mới chèn theo thứ tự header trình duyệt: path dài trước,
+// các cookie cùng độ dài path giữ thứ tự hiện có.
+export function mergeNhanhSetCookies(
+  cookies: NhanhSessionCookie[],
+  setCookies: string[],
+): { cookies: NhanhSessionCookie[]; changed: boolean } {
+  const out = [...(cookies || [])];
+  let changed = false;
+  for (const raw of setCookies || []) {
+    const parts = String(raw).split(';');
+    const pair = parts.shift() || '';
+    const eq = pair.indexOf('=');
+    if (eq <= 0) continue;
+    const name = pair.slice(0, eq).trim();
+    const value = pair.slice(eq + 1).trim();
+    if (!name) continue;
+    const attrs = new Map<string, string>();
+    for (const part of parts) {
+      const i = part.indexOf('=');
+      if (i > 0) attrs.set(part.slice(0, i).trim().toLowerCase(), part.slice(i + 1).trim());
+      else if (part.trim()) attrs.set(part.trim().toLowerCase(), '');
+    }
+    const domain = (attrs.get('domain') || 'nhanh.vn').toLowerCase();
+    if (!isNhanhCookieDomain(domain)) continue;
+    const path = attrs.get('path') || '/ecommerce/manage';
+    const maxAge = Number(attrs.get('max-age'));
+    const expires = attrs.get('expires') ? Date.parse(attrs.get('expires') || '') : NaN;
+    const deleted = !value || maxAge === 0 || (Number.isFinite(expires) && expires <= Date.now());
+    const idx = out.findIndex((c) =>
+      c.name === name &&
+      String(c.domain || '').toLowerCase().replace(/^\./, '') === domain.replace(/^\./, '') &&
+      String(c.path || '/') === path
+    );
+    if (deleted) {
+      if (idx >= 0) { out.splice(idx, 1); changed = true; }
+      continue;
+    }
+    const next: NhanhSessionCookie = {
+      name,
+      value,
+      domain,
+      path,
+      expirationDate: Number.isFinite(expires) ? Math.floor(expires / 1000) : null,
+      secure: attrs.has('secure'),
+      httpOnly: attrs.has('httponly'),
+      hostOnly: !attrs.has('domain'),
+      sameSite: attrs.get('samesite') || null,
+    };
+    if (idx >= 0) {
+      if (JSON.stringify(out[idx]) !== JSON.stringify(next)) {
+        out[idx] = { ...out[idx], ...next };
+        changed = true;
+      }
+    } else {
+      const insertAt = out.findIndex((c) => String(c.path || '/').length < path.length);
+      if (insertAt < 0) out.push(next);
+      else out.splice(insertAt, 0, next);
+      changed = true;
+    }
+  }
+  return { cookies: out, changed };
+}

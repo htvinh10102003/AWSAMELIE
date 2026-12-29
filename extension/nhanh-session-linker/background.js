@@ -1,4 +1,4 @@
-// WMS Nhanh Session Linker — background service worker (MV3, v0.3.1).
+// WMS Nhanh Session Linker — background service worker (MV3, v0.3.2).
 //
 // Luong 1 nut: WMS (https://wms.vinhstudio.io.vn) gui message ngoai
 //   PING   -> {ok, version, hasCapturedCsrf}
@@ -9,7 +9,7 @@
 // CSRF: KHONG doan tu cookie/meta/storage/HTML nua (v0.2.0 doan sai nen
 // Nhanh tu choi verify, WMS bao nham "cho dang nhap"). Chi bat header
 // that Npos-Csrf-Token-V1 + App-Version cua request trang Nhanh gui di,
-// bang 2 duong song song (v0.3.1):
+// bang 2 duong song song (v0.3.2):
 //   1. webRequest onBeforeSendHeaders + onSendHeaders (chi quan sat,
 //      khong chan/sua) tren dung host nhanh.vn. KHONG loai tabId < 0
 //      (request qua service worker cua trang/prerender co tabId=-1);
@@ -23,14 +23,14 @@
 // (csrfSource='manual-popup'; duong bat that van bao Edge
 // csrfSource='request-header', chi tiet duong bat nam o diagnostics).
 //
-// Auto read-only lookup (v0.3.1): LINK ma chua co CSRF (da co cookie)
+// Auto read-only lookup (v0.3.2): LINK ma chua co CSRF (da co cookie)
 // thi background nho tab Nhanh kich hoat lookup CHI DOC loadhandovers
 // bang co che cua trang (jQuery/axios + interceptor gan CSRF) de phat
 // sinh request that cho 2 duong bat tren. Khong tick addreturn. Toi da
 // 3 lan/ma ghep, cach nhau >=15s; trang khong co co che thi bao
 // metadata no-mechanism va cho thao tac tay nhu cu.
 //
-// Diagnostics (v0.3.1): chi metadata (dem/thoi diem/host/path khong
+// Diagnostics (v0.3.2): chi metadata (dem/thoi diem/host/path khong
 // query/co-khong CSRF/co che) luu storage.session, hien popup + STATUS.
 // Khong bao gio chua gia tri cookie/CSRF/ma ghep (whitelist o shared.js).
 //
@@ -190,7 +190,7 @@ async function getCapture() {
   if (!rec) {
     return {
       csrfToken: null, csrfAt: null, csrfSource: null,
-      appVersion: null, appVersionAt: null,
+      appVersion: null, appVersionAt: null, refererAppId: null,
     };
   }
   const now = Date.now();
@@ -204,6 +204,7 @@ async function getCapture() {
     csrfSource: csrfFresh ? rec.csrfSource || null : null,
     appVersion: appFresh ? rec.appVersion : null,
     appVersionAt: appFresh ? rec.appVersionAt : null,
+    refererAppId: csrfFresh || appFresh ? S.validRefererAppId(rec.refererAppId) : null,
   };
 }
 
@@ -249,6 +250,27 @@ function handleCapture(found, source) {
           changed = true;
         }
       }
+      const refererAppId = S.validRefererAppId(found.refererAppId);
+      if (refererAppId && rec.refererAppId !== refererAppId) {
+        rec.refererAppId = refererAppId;
+        changed = true;
+      }
+      if (found.csrfToken) {
+        const csrfHashShort = (await S.sha256Hex(found.csrfToken)).slice(0, 12);
+        const hashes = Array.isArray(rec.csrfHashShorts) ? rec.csrfHashShorts : [];
+        if (!hashes.includes(csrfHashShort)) {
+          hashes.push(csrfHashShort);
+          rec.csrfHashShorts = hashes.slice(-20);
+          changed = true;
+        }
+        noteDiagnostics(
+          (diag) => S.recordCaptureHashDiag(diag, {
+            csrfHashShort,
+            csrfDistinctCount: rec.csrfHashShorts.length,
+          }),
+          true
+        );
+      }
       if (changed) await sessionSet(KEY_CAPTURE, rec);
       if (found.csrfToken) {
         const pending = await getPending();
@@ -284,7 +306,7 @@ function onWebRequestHeaders(eventName) {
         }),
       Boolean(found && found.csrfToken)
     );
-    if (found) handleCapture(found, 'webrequest');
+    if (found) handleCapture({ ...found, refererAppId: S.refererAppIdFromUrl(details.url) }, 'webrequest');
   };
 }
 
@@ -650,6 +672,7 @@ async function attemptLink(pending, manualCsrf) {
     csrfToken,
     csrfSource,
     appVersion: capture.appVersion || undefined,
+    refererAppId: capture.refererAppId || undefined,
     userAgent: navigator.userAgent,
     cookies,
   });
@@ -676,6 +699,8 @@ async function attemptLink(pending, manualCsrf) {
         state: 'verifyRejected',
         code: result.code,
         pending: true,
+        nhanhMessages: result.messages || [],
+        edgeDiagnostics: result.diagnostics || null,
         message:
           'Nhanh từ chối kiểm chứng phiên vừa gửi (phiên hết hạn, CSRF ' +
           'không khớp cookie, hoặc chưa đăng nhập đúng tài khoản). ' +
@@ -687,6 +712,8 @@ async function attemptLink(pending, manualCsrf) {
       state: 'failed',
       code: result.code,
       pending: false,
+      nhanhMessages: result.messages || [],
+      edgeDiagnostics: result.diagnostics || null,
       message:
         'Nhanh đã từ chối kiểm chứng phiên sau ' + pending.sends +
         ' lần gửi. Đăng nhập lại Nhanh, tải lại trang addreturn rồi tạo ' +
@@ -694,7 +721,14 @@ async function attemptLink(pending, manualCsrf) {
     };
   }
 
-  return { state: 'failed', code: result.code, pending: false, message: result.error };
+  return {
+    state: 'failed',
+    code: result.code,
+    pending: false,
+    message: result.error,
+    nhanhMessages: result.messages || [],
+    edgeDiagnostics: result.diagnostics || null,
+  };
 }
 
 async function finishAttempt(outcome, prevState) {
@@ -832,6 +866,7 @@ async function buildStateResponse(extra) {
     capturedCsrfAt: capture.csrfAt,
     capturedCsrfSource: capture.csrfSource || null,
     hasAppVersion: Boolean(capture.appVersion),
+    refererAppId: capture.refererAppId || null,
     appVersion: capture.appVersion || null,
     // Diagnostics chi metadata (dem/thoi diem/host/path khong query/co
     // che), da qua whitelist sanitizeDiagnostics — popup + WMS STATUS
@@ -870,6 +905,7 @@ chrome.runtime.onMessageExternal.addListener((message, sender, sendResponse) => 
           version: S.VERSION,
           hasCapturedCsrf: Boolean(capture.csrfToken),
           hasAppVersion: Boolean(capture.appVersion),
+    refererAppId: capture.refererAppId || null,
         })
       )
       .catch(() => sendResponse({ ok: true, version: S.VERSION }));

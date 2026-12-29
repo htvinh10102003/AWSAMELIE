@@ -70,6 +70,12 @@ import {
   channelFromPlatformName,
   channelFromSaleChannel,
   selectHandover,
+  buildNhanhAjaxHeaders,
+  mergeNhanhSetCookies,
+  nhanhCookieMetadata,
+  sanitizeNhanhMessages,
+  validNhanhRefererAppId,
+  type NhanhSessionCookie,
   type TickLine,
 } from './logic.ts';
 
@@ -145,9 +151,12 @@ function aadFor(businessId: number, sessionId: string, version: number): Uint8Ar
 }
 
 type SessionPackage = {
-  cookies: Array<{ name: string; value: string; domain: string; path: string; expirationDate?: number | null }>;
+  // Giữ nguyên thứ tự extension gửi và cả cookie trùng tên/domain/path
+  // khác nhau; header Cookie được dựng đúng thứ tự này.
+  cookies: NhanhSessionCookie[];
   csrfToken: string;
   userAgent?: string;
+  refererAppId?: number;
   // App-Version extension cung cap khi link (neu co) — gui kem moi call
   // Nhanh. csrfSource chi de chan doan (cookie/manual/html/...), khong
   // phai gia tri token.
@@ -160,6 +169,7 @@ type NhanhDiagnostics = {
   httpStatus: number | null;
   contentType: string | null;
   nhanhCode: string | null;
+  nhanhMessages?: string[];
   timeout?: boolean;
 };
 
@@ -205,14 +215,6 @@ type NhanhResult =
   | { kind: 'http_error'; status: number; setCookies: string[]; diag: NhanhDiagnostics }
   | { kind: 'network_error'; timeout: boolean; diag: NhanhDiagnostics };
 
-function sanitizeMessages(messages: unknown): string[] {
-  if (!Array.isArray(messages)) return [];
-  return messages
-    .map((m) => String(m ?? '').replace(/<[^>]*>/g, '').trim().slice(0, 300))
-    .filter(Boolean)
-    .slice(0, 5);
-}
-
 async function callNhanh(
   endpoint: NhanhEndpoint,
   form: URLSearchParams,
@@ -229,16 +231,15 @@ async function callNhanh(
     const res = await fetch(NHANH_ENDPOINTS[endpoint], {
       method: 'POST',
       signal: controller.signal,
-      headers: {
-        'Content-Type': 'application/x-www-form-urlencoded',
-        Accept: 'application/json, text/plain, */*',
-        Cookie: cookieHeader,
-        'Npos-Csrf-Token-V1': pkg.csrfToken,
+      headers: buildNhanhAjaxHeaders({
+        businessId: BUSINESS_ID,
+        refererAppId: pkg.refererAppId,
+        cookieHeader,
+        csrfToken: pkg.csrfToken,
         // Chi gui khi extension da cung cap luc link (khong tu bia version).
-        ...(pkg.appVersion ? { 'App-Version': pkg.appVersion } : {}),
-        Referer: `https://nhanh.vn/ecommerce/manage/addreturn?businessId=${BUSINESS_ID}`,
-        'User-Agent': pkg.userAgent || 'Mozilla/5.0 (compatible; AWSAMELIE-WMS/1.0)',
-      },
+        appVersion: pkg.appVersion,
+        userAgent: pkg.userAgent,
+      }),
       body: form.toString(),
     });
     const setCookies = typeof (res.headers as any).getSetCookie === 'function'
@@ -254,6 +255,9 @@ async function callNhanh(
       nhanhCode: parsed && typeof parsed === 'object' && 'code' in parsed
         ? String(parsed.code).slice(0, 32)
         : null,
+      nhanhMessages: parsed && typeof parsed === 'object'
+        ? sanitizeNhanhMessages(parsed.messages)
+        : [],
     };
     if (!parsed || typeof parsed !== 'object' || !('code' in parsed)) {
       // Tra HTML thay vi JSON = chua dang nhap / phien het han / token
@@ -261,7 +265,7 @@ async function callNhanh(
       return { kind: 'session_expired', setCookies, diag };
     }
     if (Number(parsed.code) !== 1) {
-      return { kind: 'business_error', messages: sanitizeMessages(parsed.messages), setCookies, diag };
+      return { kind: 'business_error', messages: sanitizeNhanhMessages(parsed.messages), setCookies, diag };
     }
     if (!res.ok) return { kind: 'http_error', status: res.status, setCookies, diag };
     return { kind: 'ok', data: parsed, setCookies, diag };
@@ -273,34 +277,13 @@ async function callNhanh(
   }
 }
 
-// Tron Set-Cookie xoay phien vao goi (chi domain nhanh.vn, bo cookie xoa).
+// Tron Set-Cookie xoay phien theo danh tinh name+domain+path, giu cookie
+// trung ten va thu tu header. Chi domain nhanh.vn (logic.ts kiem tra).
 function mergeSetCookies(pkg: SessionPackage, setCookies: string[]): boolean {
-  let changed = false;
-  for (const raw of setCookies || []) {
-    const [pair, ...attrs] = String(raw).split(';');
-    const eq = pair.indexOf('=');
-    if (eq <= 0) continue;
-    const name = pair.slice(0, eq).trim();
-    const value = pair.slice(eq + 1).trim();
-    const attrText = attrs.join(';').toLowerCase();
-    const domainMatch = attrText.match(/domain=([^;]+)/);
-    const domain = domainMatch ? domainMatch[1].trim() : 'nhanh.vn';
-    if (!isNhanhDomain(domain)) continue;
-    const idx = pkg.cookies.findIndex((c) => c.name === name);
-    if (!value || /max-age=0\b/.test(attrText)) {
-      if (idx >= 0) { pkg.cookies.splice(idx, 1); changed = true; }
-      continue;
-    }
-    if (idx >= 0) {
-      if (pkg.cookies[idx].value !== value) { pkg.cookies[idx].value = value; changed = true; }
-    } else {
-      pkg.cookies.push({ name, value, domain, path: '/' });
-      changed = true;
-    }
-  }
-  return changed;
+  const merged = mergeNhanhSetCookies(pkg.cookies, setCookies);
+  if (merged.changed) pkg.cookies = merged.cookies;
+  return merged.changed;
 }
-
 function isNhanhDomain(domain: unknown): boolean {
   const d = String(domain || '').toLowerCase().replace(/^\./, '');
   return d === 'nhanh.vn' || d.endsWith('.nhanh.vn');
@@ -672,6 +655,10 @@ async function actionLink(admin: any, body: any) {
       domain: String(c.domain).toLowerCase(),
       path: String(c.path || '/').slice(0, 200),
       expirationDate: typeof c.expirationDate === 'number' ? c.expirationDate : null,
+      secure: c.secure === true,
+      httpOnly: c.httpOnly === true,
+      hostOnly: c.hostOnly === true,
+      sameSite: typeof c.sameSite === 'string' ? c.sameSite.slice(0, 32) : null,
     }));
   if (!cookies.length) {
     return fail('no_nhanh_cookies', 'Extension không gửi cookie nào thuộc domain nhanh.vn. Hãy đăng nhập Nhanh trên Chrome rồi thử lại.', 400);
@@ -700,23 +687,31 @@ async function actionLink(admin: any, body: any) {
     // khong ghi gia tri.
     : (cookies.some((c: any) => /csrf/i.test(c.name) && c.value === csrfToken) ? 'cookie' : 'provided');
 
+  const refererAppId = validNhanhRefererAppId(body?.refererAppId ?? body?.appId) ?? undefined;
   const pkg: SessionPackage = {
     cookies,
     csrfToken,
     userAgent: String(body?.userAgent || '').slice(0, 300) || undefined,
+    refererAppId,
     appVersion,
     csrfSource,
   };
+  const csrfHashShort = (await sha256Hex(csrfToken)).slice(0, 12);
+  const cookieMetadata = nhanhCookieMetadata(cookies);
   // Chan doan an toan dung chung cho audit + response loi (khong gia tri
   // cookie/CSRF, chi so luong/nguon/do dai).
   const safeDiag = (diag: NhanhDiagnostics) => ({
     httpStatus: diag.httpStatus,
     contentType: diag.contentType,
     nhanhCode: diag.nhanhCode,
+    nhanhMessages: diag.nhanhMessages || [],
     cookieCount: cookies.length,
+    cookieMetadata,
     csrfSource,
     csrfLength: csrfToken.length,
+    csrfHashShort,
     appVersion: appVersion ?? null,
+    refererAppId: refererAppId ?? null,
   });
 
   // Kiem chung phien bang request chi doc (list bien ban) truoc khi luu.
@@ -733,11 +728,13 @@ async function actionLink(admin: any, body: any) {
       // Nhanh tra HTML trang dang nhap thay vi JSON: chua dang nhap /
       // phien da chet. Khac han loi verify (mang/HTTP/code nghiep vu).
       return fail('nhanh_not_logged_in', 'Chưa đăng nhập Nhanh hoặc phiên đã hết hạn (Nhanh trả trang đăng nhập). Đăng nhập Nhanh trên Chrome rồi liên kết lại.', 401, {
+        messages: probe.diag.nhanhMessages || [],
         diagnostics: safeDiag(probe.diag),
       });
     }
     return fail('nhanh_session_verify_failed', 'Không kiểm chứng được phiên Nhanh (lỗi mạng/Nhanh từ chối). Chưa lưu gì cả, thử lại sau.', 502, {
       result: probe.kind,
+      messages: probe.kind === 'business_error' ? probe.messages : (probe.diag.nhanhMessages || []),
       diagnostics: safeDiag(probe.diag),
     });
   }
@@ -821,19 +818,27 @@ async function actionCheck(admin: any, user: EdgeUser) {
   const result = await callNhanh('loadhandovers', buildHandoversForm(BUSINESS_ID), loaded.pkg);
   await persistSessionAfterCall(admin, loaded.session, loaded.pkg, result);
   const session = await getOwnSession(admin, user.id);
+  const checkedMessages = result.kind === 'business_error'
+    ? result.messages
+    : (result.diag.nhanhMessages || []);
   await audit(admin, user, 'session_checked', {
     result: result.kind,
     httpStatus: result.diag.httpStatus,
     contentType: result.diag.contentType,
     nhanhCode: result.diag.nhanhCode,
+    nhanhMessages: checkedMessages,
     cookieCount: loaded.pkg.cookies.length,
+    cookieMetadata: nhanhCookieMetadata(loaded.pkg.cookies),
     csrfSource: loaded.pkg.csrfSource ?? null,
     csrfLength: loaded.pkg.csrfToken.length,
+    csrfHashShort: (await sha256Hex(loaded.pkg.csrfToken)).slice(0, 12),
     appVersion: loaded.pkg.appVersion ?? null,
+    refererAppId: loaded.pkg.refererAppId ?? null,
   });
   if (result.kind === 'session_expired') {
     return fail('nhanh_session_expired', 'Phiên Nhanh của bạn đã hết hạn. Liên kết lại phiên của chính bạn bằng extension.', 409, {
       result: result.kind,
+      messages: checkedMessages,
       session: publicSession(session || loaded.session),
     });
   }
@@ -842,7 +847,21 @@ async function actionCheck(admin: any, user: EdgeUser) {
     result: result.kind,
     session: publicSession(session || loaded.session),
     ...(result.kind !== 'ok'
-      ? { code: 'nhanh_session_verify_failed', error: 'Không kiểm chứng được phiên Nhanh của bạn (Nhanh đang lỗi hoặc từ chối).' }
+      ? {
+          code: 'nhanh_session_verify_failed',
+          error: 'Không kiểm chứng được phiên Nhanh của bạn (Nhanh đang lỗi hoặc từ chối).',
+          messages: checkedMessages,
+          diagnostics: {
+            httpStatus: result.diag.httpStatus,
+            contentType: result.diag.contentType,
+            nhanhCode: result.diag.nhanhCode,
+            nhanhMessages: checkedMessages,
+            cookieCount: loaded.pkg.cookies.length,
+            cookieMetadata: nhanhCookieMetadata(loaded.pkg.cookies),
+            csrfHashShort: (await sha256Hex(loaded.pkg.csrfToken)).slice(0, 12),
+            refererAppId: loaded.pkg.refererAppId ?? null,
+          },
+        }
       : {}),
   });
 }

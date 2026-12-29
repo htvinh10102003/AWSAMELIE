@@ -1,4 +1,4 @@
-# WMS Nhanh Session Linker (Chrome MV3) — v0.3.1
+# WMS Nhanh Session Linker (Chrome MV3) — v0.3.2
 
 Extension chuyên dụng để **mỗi nhân viên tự liên kết phiên web Nhanh của
 mình** vào WMS bằng **một nút bấm trên WMS**, trên Chrome của chính họ.
@@ -153,7 +153,7 @@ Bản unpacked (nội bộ/test):
 1. Chrome → `chrome://extensions` → bật Developer mode → **Load
    unpacked** → chọn thư mục `extension/nhanh-session-linker`.
 2. Kiểm tra ID hiện đúng `bjajfiipokleiipgklnaomkocmmlfkee` và version
-   `0.3.1`. Tab Nhanh mở từ trước khi cập nhật extension chưa có
+   `0.3.2`. Tab Nhanh mở từ trước khi cập nhật extension chưa có
    hook/content mới — tải lại trang Nhanh sau khi cập nhật.
 
 Bản ZIP cài tay: giải nén ZIP ra một thư mục cố định (đừng xóa/di chuyển
@@ -197,7 +197,7 @@ sau khi đóng gói, để tránh extension giả (logic map mục 5.2).
 - Không xin `<all_urls>`, không đọc lịch sử duyệt web, không log giá trị
   cookie/CSRF/mã ghép.
 
-## Rủi ro/giới hạn đã biết (v0.3.1)
+## Rủi ro/giới hạn đã biết (v0.3.2)
 
 - Chưa test trên Chrome thật với phiên Nhanh thật: chưa biết trang Nhanh
   gắn CSRF bằng jQuery/axios/fetch/XHR hay cơ chế khác, và auto lookup có
@@ -225,7 +225,7 @@ sau khi đóng gói, để tránh extension giả (logic map mục 5.2).
 ## File
 
 - `manifest.json` — MV3, `key` cố định ID, icons, quyền tối thiểu,
-  version 0.3.1; hai content script `document_start` trên Nhanh
+  version 0.3.2; hai content script `document_start` trên Nhanh
   (`page-hook.js` MAIN world + `content.js` isolated).
 - `background.js` — service worker: bắt header thật bằng webRequest
   (hai mốc, không loại `tabId < 0`) + relay page-hook, auto lookup chỉ
@@ -248,3 +248,15 @@ sau khi đóng gói, để tránh extension giả (logic map mục 5.2).
 - `config.js` — `edgeUrl` mặc định; `anonKey` trống có chủ đích (WMS
   truyền runtime).
 - `icons/` — PNG 16/32/48/128.
+
+
+## v0.3.2: kiểm chứng phiên
+
+- Không dedupe cookie theo tên nữa: giữ mọi cookie trùng tên ở domain/path
+  khác nhau, sắp xếp ổn định path dài trước như header Cookie của trình
+  duyệt.
+- Bắt thêm `appId` của trang Nhập hoàn kho để Edge gửi Referer đúng kênh
+  (Shopee/TikTok/Lazada).
+- Popup hiện thông điệp Nhanh đã làm sạch, cookie metadata đúng thứ tự gửi
+  (không giá trị), hash rút gọn CSRF và số CSRF khác nhau đã thấy trong
+  phiên Chrome để kiểm tra token có xoay hay không.

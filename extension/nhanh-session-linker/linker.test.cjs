@@ -1,4 +1,4 @@
-// Test logic extension v0.3.1 bang node:test (khong can Chrome that):
+// Test logic extension v0.3.2 bang node:test (khong can Chrome that):
 //   node --test extension/nhanh-session-linker/linker.test.cjs
 // File nay chi de test trong repo, KHONG dong goi vao ZIP phat hanh.
 'use strict';
@@ -21,7 +21,7 @@ function loadShared() {
 
 test('shared: version + extract/sanitize capture', () => {
   const S = loadShared();
-  assert.equal(S.VERSION, '0.3.1');
+  assert.equal(S.VERSION, '0.3.2');
   assert.deepEqual(
     JSON.parse(
       JSON.stringify(
@@ -39,6 +39,7 @@ test('shared: version + extract/sanitize capture', () => {
   assert.deepEqual(JSON.parse(JSON.stringify(S.sanitizeCapture({ csrfToken: 'token-123456', appVersion: 'bad<version>' }))), {
     csrfToken: 'token-123456',
     appVersion: null,
+    refererAppId: null,
   });
 });
 
@@ -386,4 +387,59 @@ test('background: PAGE_CAPTURE tu tab khong phai Nhanh bi bo', async () => {
   await sleep(50);
   const status = await bg.callExternal({ type: 'STATUS' });
   assert.equal(status.hasCapturedCsrf, false);
+});
+
+
+test('shared: giu cookie trung ten, sap path dai truoc, metadata khong value', () => {
+  const S = loadShared();
+  const ordered = S.orderCookiesForBrowser([
+    { name: 'sess', value: 'root-secret', domain: '.nhanh.vn', path: '/' },
+    { name: 'other', value: 'x', domain: 'nhanh.vn', path: '/ecommerce' },
+    { name: 'sess', value: 'deep-secret', domain: 'nhanh.vn', path: '/ecommerce/manage' },
+    { name: 'sess', value: 'mid-secret', domain: '.nhanh.vn', path: '/ecommerce' },
+    { name: 'bad', value: 'no', domain: 'evil.example', path: '/' },
+  ]);
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(ordered.map((c) => [c.name, c.domain, c.path, c.value]))),
+    [
+      ['sess', 'nhanh.vn', '/ecommerce/manage', 'deep-secret'],
+      ['other', 'nhanh.vn', '/ecommerce', 'x'],
+      ['sess', '.nhanh.vn', '/ecommerce', 'mid-secret'],
+      ['sess', '.nhanh.vn', '/', 'root-secret'],
+    ]
+  );
+  const meta = S.cookieMetadata(ordered);
+  assert.equal(meta.filter((c) => c.name === 'sess').length, 3);
+  assert.doesNotMatch(JSON.stringify(meta), /secret/);
+  assert.notEqual(
+    S.cookieFingerprintInput(ordered),
+    S.cookieFingerprintInput([...ordered].reverse())
+  );
+});
+
+test('shared: sanitize messages + Edge diagnostics whitelist', () => {
+  const S = loadShared();
+  const messages = S.sanitizeNhanhMessages([
+    '<b>CSRF sai</b> token=abcdefghijklmnopqrstuvwxyz123456 https://nhanh.vn/x?secret=1',
+  ]);
+  assert.deepEqual(JSON.parse(JSON.stringify(messages)), ['CSRF sai token=[redacted] [url]']);
+  const diag = S.sanitizeEdgeDiagnostics({
+    httpStatus: 200,
+    contentType: 'text/json',
+    nhanhCode: 0,
+    nhanhMessages: messages,
+    cookieCount: 3,
+    cookieMetadata: [{ name: 'sess', domain: '.nhanh.vn', path: '/', valueLength: 42, value: 'COOKIE-SECRET' }],
+    csrfSource: 'request-header',
+    csrfLength: 64,
+    csrfHashShort: '0123456789ab',
+    csrfToken: 'CSRF-SECRET',
+    appVersion: '3',
+    refererAppId: 8855,
+  });
+  assert.equal(diag.refererAppId, 8855);
+  assert.equal(diag.cookieMetadata[0].valueLength, 42);
+  assert.doesNotMatch(JSON.stringify(diag), /COOKIE-SECRET|CSRF-SECRET/);
+  assert.equal(S.refererAppIdFromUrl('https://nhanh.vn/ecommerce/manage/addreturn?appId=8855'), 8855);
+  assert.equal(S.refererAppIdFromUrl('https://nhanh.vn/x?appId=9999'), null);
 });

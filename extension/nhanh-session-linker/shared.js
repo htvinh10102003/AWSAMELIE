@@ -1,4 +1,4 @@
-// Logic dung chung cho background service worker va popup (v0.3.1).
+// Logic dung chung cho background service worker va popup (v0.3.2).
 // Nap bang importScripts() trong service worker va <script> trong popup.
 // KHONG log gia tri cookie/CSRF/ma ghep/anonKey o bat ky dau.
 //
@@ -7,10 +7,10 @@
 // App-Version) cua request trang Nhanh gui di, bat bang 2 duong song song:
 //   1. webRequest onBeforeSendHeaders + onSendHeaders (background);
 //   2. page-hook.js o MAIN world document_start hook fetch/XHR, relay qua
-//      content script isolated ve background (v0.3.1).
+//      content script isolated ve background (v0.3.2).
 // Du phong duy nhat con lai: Owner dan tay CSRF trong popup.
 //
-// v0.3.1 them diagnostics CHI metadata (dem/thoi diem/host/path khong
+// v0.3.2 them diagnostics CHI metadata (dem/thoi diem/host/path khong
 // query/co-khong CSRF/co che lookup) de chan doan khi khong bat duoc
 // CSRF. sanitizeDiagnostics() la whitelist cung: du ban ghi trong storage
 // co bi nhiem truong la (vd csrfToken) thi dau ra popup/STATUS cung
@@ -18,7 +18,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.3.1';
+  var VERSION = '0.3.2';
   var WMS_ORIGIN = 'https://wms.vinhstudio.io.vn';
   // Allowlist cung: chi dung mot Edge Function nay, ke ca khi WMS gui
   // edgeUrl khac trong message LINK.
@@ -34,7 +34,7 @@
   // qua han coi nhu chua bat, cho request moi. Ban ghi nam o
   // chrome.storage.session nen dong Chrome la mat, khong luu lau dai.
   var CAPTURE_TTL_MS = 30 * 60 * 1000;
-  // Auto read-only lookup (v0.3.1): khi LINK ma chua co CSRF, nho trang
+  // Auto read-only lookup (v0.3.2): khi LINK ma chua co CSRF, nho trang
   // Nhanh tu goi endpoint CHI DOC loadhandovers bang co che cua trang
   // (jQuery/axios + interceptor gan CSRF cua trang) de phat sinh request
   // that cho hook/webRequest bat. KHONG tick addreturn, khong ghi gi.
@@ -97,12 +97,26 @@
 
   // Chuan hoa ban bat tu page-hook relay ({csrfToken, appVersion} tho).
   // Tra null khi khong co phan nao hop le.
+  var REFERER_APP_IDS = { 8195: true, 8855: true, 8142: true };
+  function validRefererAppId(value) {
+    var n = Number(value);
+    return REFERER_APP_IDS[n] ? n : null;
+  }
+  function refererAppIdFromUrl(url) {
+    try {
+      return validRefererAppId(new URL(String(url || '')).searchParams.get('appId'));
+    } catch (e) {
+      return null;
+    }
+  }
+
   function sanitizeCapture(input) {
     if (!input || typeof input !== 'object') return null;
     var csrfToken = validCsrfToken(input.csrfToken);
     var appVersion = validAppVersion(input.appVersion);
-    if (!csrfToken && !appVersion) return null;
-    return { csrfToken: csrfToken, appVersion: appVersion };
+    var refererAppId = validRefererAppId(input.refererAppId);
+    if (!csrfToken && !appVersion && !refererAppId) return null;
+    return { csrfToken: csrfToken, appVersion: appVersion, refererAppId: refererAppId };
   }
 
   // Rut CSRF + App-Version tu header cua mot request that toi nhanh.vn.
@@ -126,7 +140,7 @@
     return { csrfToken: csrfToken, appVersion: appVersion };
   }
 
-  // --- webRequest: request nao duoc quan sat (v0.3.1) ---
+  // --- webRequest: request nao duoc quan sat (v0.3.2) ---
   // KHONG loai tabId < 0 nua: request trang Nhanh di qua service worker
   // cua trang / prerender co tabId = -1, v0.3.0 loai thang nen co the hut
   // dung request mang CSRF. Chi loai request do extension phat sinh
@@ -224,7 +238,7 @@
         attempts: 0, lastAt: null, lastMechanism: null,
         lastResult: null, lastHttpStatus: null, lastResultAt: null,
       },
-      capture: { source: null, at: null },
+      capture: { source: null, at: null, csrfHashShort: null, csrfDistinctCount: 0 },
     };
   }
 
@@ -282,6 +296,11 @@
     var cap = input.capture || {};
     out.capture.source = diagEnum(cap.source);
     out.capture.at = diagTime(cap.at);
+    out.capture.csrfHashShort =
+      typeof cap.csrfHashShort === 'string' && /^[0-9a-f]{12}$/.test(cap.csrfHashShort)
+        ? cap.csrfHashShort
+        : null;
+    out.capture.csrfDistinctCount = diagCount(cap.csrfDistinctCount);
     return out;
   }
 
@@ -308,7 +327,7 @@
       wr.lastCsrfAt = at;
       wr.lastCsrfEvent = diagEnum(m.event);
       wr.lastCsrfPath = diagPath(m.url);
-      out.capture = { source: 'webrequest', at: at };
+      out.capture = { ...out.capture, source: 'webrequest', at: at };
     }
     return sanitizeDiagnostics(out);
   }
@@ -337,6 +356,7 @@
       ph.lastCapturePath = diagPath(m.url || m.path);
       if (m.hasCsrf) {
         out.capture = {
+          ...out.capture,
           source: 'page-hook-' + (diagEnum(m.via) || 'unknown'),
           at: at,
         };
@@ -367,49 +387,59 @@
     return sanitizeDiagnostics(out);
   }
 
-  // Dedupe cookie theo ten: cung ten co the ton tai o nhieu path/domain
-  // (vd .nhanh.vn path / va nhanh.vn path /ecommerce). Trinh duyet gui
-  // cookie path dai nhat truoc; Edge dung mot gia tri moi ten nen chon
-  // dung ban trinh duyet uu tien: path dai nhat, roi domain khop nhat
-  // (hostOnly dung host addreturn > domain dai hon), roi han xa hon.
-  function dedupeCookies(cookies) {
-    var byName = {};
-    var order = [];
-    (cookies || []).forEach(function (c) {
-      if (!c || !c.name || !isNhanhDomain(c.domain)) return;
-      var prev = byName[c.name];
-      if (!prev) {
-        byName[c.name] = c;
-        order.push(c.name);
-        return;
-      }
-      if (cookieScore(c) > cookieScore(prev)) byName[c.name] = c;
-    });
-    return order.map(function (name) { return byName[name]; });
+  // Ghi hash rut gon CSRF + so token khac nhau da thay trong phien
+  // Chrome. Chi hash, khong bao gio ghi gia tri token.
+  function recordCaptureHashDiag(diag, meta) {
+    var out = sanitizeDiagnostics(diag);
+    var m = meta || {};
+    if (typeof m.csrfHashShort === 'string' && /^[0-9a-f]{12}$/.test(m.csrfHashShort)) {
+      out.capture.csrfHashShort = m.csrfHashShort;
+    }
+    out.capture.csrfDistinctCount = diagCount(m.csrfDistinctCount);
+    return sanitizeDiagnostics(out);
   }
 
-  function cookieScore(c) {
-    var domain = String(c.domain || '').toLowerCase().replace(/^\./, '');
-    var pathLen = String(c.path || '/').length;
-    var hostOnlyExact = c.hostOnly && domain === ADDRETURN_HOST ? 1 : 0;
-    var expiry = typeof c.expirationDate === 'number' ? c.expirationDate : 0;
-    // So sanh theo thu tu uu tien bang mot so duy nhat: path > hostOnly
-    // khop host > domain dai > han. expiry (epoch giay ~1.7e9) phai nam
-    // duoi mot don vi domain de khong de len cac tieu chi tren.
-    return (
-      pathLen * 100000 +
-      hostOnlyExact * 10000 +
-      domain.length * 100 +
-      Math.min(expiry / 1e12, 0.99)
-    );
+  // KHONG dedupe theo ten: trinh duyet co the gui nhieu cookie cung ten
+  // o domain/path khac nhau va Nhanh co the doc dung ban bi dedupe lam
+  // mat. Sap xep on dinh theo quy tac header Cookie: path dai truoc;
+  // cung do dai path thi giu nguyen thu tu chrome.cookies.getAll tra ve.
+  function orderCookiesForBrowser(cookies) {
+    return (cookies || [])
+      .map(function (c, index) { return { cookie: c, index: index }; })
+      .filter(function (x) {
+        return x.cookie && x.cookie.name && isNhanhDomain(x.cookie.domain);
+      })
+      .sort(function (a, b) {
+        var byPath =
+          String(b.cookie.path || '/').length - String(a.cookie.path || '/').length;
+        return byPath || a.index - b.index;
+      })
+      .map(function (x) { return x.cookie; });
+  }
+
+  // Metadata cookie an toan: khong value, giu thu tu/trung ten.
+  function cookieMetadata(cookies) {
+    return (cookies || []).slice(0, 60).map(function (c) {
+      return {
+        name: String(c.name || '').slice(0, 200),
+        domain: String(c.domain || '').toLowerCase().slice(0, 200),
+        path: String(c.path || '/').slice(0, 200),
+        valueLength: String(c.value || '').length,
+        secure: c.secure === true,
+        httpOnly: c.httpOnly === true,
+        hostOnly: c.hostOnly === true,
+        sameSite: typeof c.sameSite === 'string' ? c.sameSite.slice(0, 32) : null,
+        expirationDate:
+          typeof c.expirationDate === 'number' ? c.expirationDate : null,
+      };
+    });
   }
 
   // Chi doc cookie trinh duyet se gui kem dung URL addreturn (getAll theo
-  // url loc san domain/path/secure khop), dedupe theo ten nhu tren.
-  // Tra ve mang theo dung contract Edge.
+  // url loc san domain/path/secure khop), giu trung ten + thu tu header.
   async function collectCookies() {
     var all = await chrome.cookies.getAll({ url: ADDRETURN_URL });
-    return dedupeCookies(all || []).map(function (c) {
+    return orderCookiesForBrowser(all || []).map(function (c) {
       return {
         name: c.name,
         value: c.value,
@@ -438,10 +468,76 @@
   }
 
   function cookieFingerprintInput(cookies) {
+    // Giu thu tu gui + domain/path: doi thu tu hoac mat cookie trung ten
+    // deu la goi phien khac, khong duoc coi la cung cap da bi tu choi.
     return (cookies || [])
-      .map(function (c) { return c.name + '=' + c.value; })
-      .sort()
+      .map(function (c) {
+        return [c.name, c.domain || '', c.path || '/', c.value].join('\u0000');
+      })
       .join('\n');
+  }
+
+  // Thong diep Nhanh/Edge da lam sach de hien popup: bo HTML/URL/token dai.
+  function sanitizeNhanhMessages(messages) {
+    if (!Array.isArray(messages)) return [];
+    return messages
+      .map(function (m) {
+        return String(m == null ? '' : m)
+          .replace(/<[^>]*>/g, ' ')
+          .replace(/https?:\/\/[^\s]+/gi, '[url]')
+          .replace(/\b(cookie|csrf|token|authorization|password|passwd|secret)\b\s*[:=]\s*[^\s,;]+/gi, '$1=[redacted]')
+          .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]+/gi, 'Bearer [redacted]')
+          .replace(/[A-Za-z0-9._~+/=-]{32,}/g, '[redacted]')
+          .replace(/[\u0000-\u001f\u007f]/g, ' ')
+          .replace(/\s+/g, ' ')
+          .trim()
+          .slice(0, 300);
+      })
+      .filter(Boolean)
+      .slice(0, 5);
+  }
+
+  // Whitelist diagnostics Edge tra ve. Cookie chi metadata, CSRF chi hash
+  // rut gon/do dai/nguon; moi truong la deu bi bo.
+  function sanitizeEdgeDiagnostics(input) {
+    if (!input || typeof input !== 'object') return null;
+    var meta = Array.isArray(input.cookieMetadata)
+      ? input.cookieMetadata.slice(0, 60).map(function (c) {
+          c = c && typeof c === 'object' ? c : {};
+          return {
+            name: String(c.name || '').slice(0, 200),
+            domain: isNhanhDomain(c.domain) ? String(c.domain).toLowerCase() : null,
+            path: String(c.path || '/').slice(0, 200),
+            valueLength: diagCount(c.valueLength),
+            secure: c.secure === true,
+            httpOnly: c.httpOnly === true,
+            hostOnly: c.hostOnly === true,
+            sameSite: typeof c.sameSite === 'string' ? c.sameSite.slice(0, 32) : null,
+            expirationDate: typeof c.expirationDate === 'number' ? c.expirationDate : null,
+          };
+        })
+      : [];
+    return {
+      httpStatus:
+        Number.isInteger(input.httpStatus) && input.httpStatus >= 100 && input.httpStatus <= 599
+          ? input.httpStatus
+          : null,
+      contentType:
+        typeof input.contentType === 'string' ? input.contentType.slice(0, 100) : null,
+      nhanhCode:
+        input.nhanhCode == null ? null : String(input.nhanhCode).slice(0, 32),
+      nhanhMessages: sanitizeNhanhMessages(input.nhanhMessages),
+      cookieCount: diagCount(input.cookieCount),
+      cookieMetadata: meta,
+      csrfSource: diagEnum(input.csrfSource),
+      csrfLength: diagCount(input.csrfLength),
+      csrfHashShort:
+        typeof input.csrfHashShort === 'string' && /^[0-9a-f]{12}$/.test(input.csrfHashShort)
+          ? input.csrfHashShort
+          : null,
+      appVersion: validAppVersion(input.appVersion),
+      refererAppId: validRefererAppId(input.refererAppId),
+    };
   }
 
   // Gui goi phien toi Edge action "link". Tra {ok, status, code, error}.
@@ -466,6 +562,7 @@
           csrfToken: opts.csrfToken,
           csrfSource: opts.csrfSource || undefined,
           appVersion: opts.appVersion || undefined,
+          refererAppId: validRefererAppId(opts.refererAppId) || undefined,
           userAgent: opts.userAgent || undefined,
           cookies: opts.cookies,
         }),
@@ -476,6 +573,8 @@
         status: 0,
         code: 'network_error',
         error: 'Không gửi được tới WMS (mạng/Edge chưa deploy). Chưa có gì được lưu.',
+        messages: [],
+        diagnostics: null,
       };
     }
     var data = {};
@@ -485,7 +584,7 @@
       data = {};
     }
     if (res.ok && data && data.ok) {
-      return { ok: true, status: res.status, code: null, error: null };
+      return { ok: true, status: res.status, code: null, error: null, messages: [], diagnostics: null };
     }
     return {
       ok: false,
@@ -494,6 +593,8 @@
       error:
         (data && data.error) ||
         'Liên kết thất bại (HTTP ' + res.status + '). Tạo mã ghép mới rồi thử lại.',
+      messages: sanitizeNhanhMessages(data && data.messages),
+      diagnostics: sanitizeEdgeDiagnostics(data && data.diagnostics),
     };
   }
 
@@ -515,6 +616,8 @@
     normalizePairingCode: normalizePairingCode,
     validCsrfToken: validCsrfToken,
     validAppVersion: validAppVersion,
+    validRefererAppId: validRefererAppId,
+    refererAppIdFromUrl: refererAppIdFromUrl,
     sanitizeCapture: sanitizeCapture,
     extractCaptureFromHeaders: extractCaptureFromHeaders,
     isExtensionInitiator: isExtensionInitiator,
@@ -527,7 +630,11 @@
     recordWebRequestDiag: recordWebRequestDiag,
     recordPageHookDiag: recordPageHookDiag,
     recordAutoLookupDiag: recordAutoLookupDiag,
-    dedupeCookies: dedupeCookies,
+    recordCaptureHashDiag: recordCaptureHashDiag,
+    orderCookiesForBrowser: orderCookiesForBrowser,
+    cookieMetadata: cookieMetadata,
+    sanitizeNhanhMessages: sanitizeNhanhMessages,
+    sanitizeEdgeDiagnostics: sanitizeEdgeDiagnostics,
     collectCookies: collectCookies,
     sha256Hex: sha256Hex,
     cookieFingerprintInput: cookieFingerprintInput,

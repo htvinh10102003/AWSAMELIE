@@ -88,3 +88,14 @@ Logic map: `ban-do-lien-ket-phien-web-nhanh-xu-ly-hoan.md` mục 13–14.
   không tự retry ghi. Đã có bản ghi hoàn trên Nhanh → cảnh báo, chỉ tick
   lại khi xác nhận. Không biên bản khớp → cảnh báo rõ, vẫn tick được
   sau khi xác nhận (handoverId rỗng).
+
+
+## Kiểm chứng phiên 29/12/2026
+
+- Mọi call Nhanh gửi header AJAX giống request thật: `Origin`,
+  `X-Requested-With: XMLHttpRequest`, Referer `addreturn` kèm `appId`
+  extension bắt được, `Content-Type` có `charset=UTF-8`, `Sec-Fetch-*`.
+- Cookie trùng tên ở domain/path khác nhau được giữ nguyên thứ tự; trộn
+  `Set-Cookie` theo danh tính name+domain+path.
+- Audit/response lỗi kèm `nhanhMessages` đã làm sạch, `cookieMetadata`
+  (không value) và `csrfHashShort` để chẩn đoán mà không lộ cookie/CSRF.

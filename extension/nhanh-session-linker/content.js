@@ -1,4 +1,4 @@
-// Content script isolated tren nhanh.vn (v0.3.1), run_at document_start.
+// Content script isolated tren nhanh.vn (v0.3.2), run_at document_start.
 //
 // Ba viec, khong hon:
 // 1. Relay ban bat header that tu page-hook.js (MAIN world) ve background:
@@ -64,6 +64,7 @@
         // (validate + luu tam storage.session), khong log o bat ky dau.
         csrfToken: typeof data.csrfToken === 'string' ? data.csrfToken : null,
         appVersion: typeof data.appVersion === 'string' ? data.appVersion : null,
+        refererAppId: typeof data.refererAppId === 'number' ? data.refererAppId : null,
         hasJquery: data.hasJquery === true,
         hasAxios: data.hasAxios === true,
         counters: countersOf(data),

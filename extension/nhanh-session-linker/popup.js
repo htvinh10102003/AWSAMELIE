@@ -1,4 +1,4 @@
-// WMS Nhanh Session Linker — popup (v0.3.1).
+// WMS Nhanh Session Linker — popup (v0.3.2).
 // Duong chinh la nut "Lien ket Nhanh" tren WMS (message LINK thang vao
 // background). Popup hien trang thai phan biet ro (chua dang nhap / cho
 // request that de bat CSRF / Nhanh tu choi verify / thanh cong / loi),
@@ -86,8 +86,11 @@
     } else if (resp.pending) {
       lines.push('Chưa bắt được CSRF từ request thật.');
     }
+    if (last && Array.isArray(last.nhanhMessages) && last.nhanhMessages.length) {
+      lines.push('Nhanh trả về: ' + last.nhanhMessages.join(' | '));
+    }
     stateBoxEl.textContent = lines.join('\n');
-    renderDiagnostics(resp.diagnostics);
+    renderDiagnostics(resp.diagnostics, last && last.edgeDiagnostics);
   }
 
   function fmtTime(at) {
@@ -99,7 +102,7 @@
 
   // Hop chan doan: chi metadata background da whitelist (dem/thoi diem/
   // host/path khong query/co che). Khong co gia tri CSRF/cookie o day.
-  function renderDiagnostics(diag) {
+  function renderDiagnostics(diag, edgeDiag) {
     if (!diagBoxEl) return;
     if (!diag || typeof diag !== 'object') {
       diagBoxEl.textContent = '';
@@ -149,6 +152,36 @@
             ' lúc ' + fmtTime(al.lastResultAt || al.lastAt)
           : ' (chưa chạy)')
     );
+    var cap = diag.capture || {};
+    if (cap.csrfHashShort) {
+      lines.push(
+        '• CSRF hash rút gọn: ' + cap.csrfHashShort +
+          '; số CSRF khác nhau đã thấy trong phiên Chrome: ' +
+          (cap.csrfDistinctCount || 0)
+      );
+    }
+    if (edgeDiag && typeof edgeDiag === 'object') {
+      lines.push(
+        '• Edge kiểm chứng: HTTP ' + (edgeDiag.httpStatus || '—') +
+          ', code Nhanh ' + (edgeDiag.nhanhCode == null ? '—' : edgeDiag.nhanhCode) +
+          ', cookie ' + (edgeDiag.cookieCount || 0) +
+          (edgeDiag.csrfHashShort ? ', CSRF hash ' + edgeDiag.csrfHashShort : '') +
+          (edgeDiag.refererAppId ? ', appId ' + edgeDiag.refererAppId : '')
+      );
+      var meta = Array.isArray(edgeDiag.cookieMetadata) ? edgeDiag.cookieMetadata : [];
+      if (meta.length) {
+        lines.push(
+          '• Cookie metadata (đúng thứ tự gửi, không giá trị): ' +
+            meta.map(function (c) {
+              return c.name + '@' + (c.domain || '?') + (c.path || '/') +
+                ' len=' + (c.valueLength || 0);
+            }).join('; ')
+        );
+      }
+      if (Array.isArray(edgeDiag.nhanhMessages) && edgeDiag.nhanhMessages.length) {
+        lines.push('• Thông điệp Nhanh: ' + edgeDiag.nhanhMessages.join(' | '));
+      }
+    }
     diagBoxEl.textContent = lines.join('\n');
   }
 
