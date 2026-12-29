@@ -9,6 +9,7 @@ import {
   vnDateKey,
   returnOrderBlockReason,
   applyBarcodeScan,
+  applyManualReceive,
   summarizeCount,
   buildTickLines,
   buildAddReturnForm,
@@ -135,6 +136,24 @@ test('barcode: 1 SKU nhieu chiec ban tung chiec den du ky vong', () => {
   lines = applyBarcodeScan(lines, 'SOMIN613-XL').lines;
   assert.equal(lines[0].received, 2);
   assert.equal(applyBarcodeScan(lines, 'SOMIN613-XL').result, 'over');
+});
+
+test('nhan tay: mot bam nhan du phan con thieu, khong vuot ky vong', () => {
+  // Tem mo, dong 3 chiec ky vong hoan 2, da ban 1 -> nhan tay them 1.
+  let r = applyManualReceive([line({ quantity: 3, expectedReturn: 2, received: 1, manualReceived: 0 })], 0);
+  assert.equal(r.result, 'counted');
+  assert.equal(r.added, 1);
+  assert.equal(r.lines[0].received, 2);
+  assert.equal(r.lines[0].manualReceived, 1);
+  // Chua ban chiec nao, ky vong 3 -> nhan tay du ca 3.
+  r = applyManualReceive([line({ quantity: 3, expectedReturn: 3, received: 0 })], 0);
+  assert.equal(r.added, 3);
+  assert.equal(r.lines[0].received, 3);
+  assert.equal(r.lines[0].manualReceived, 3);
+  // Da du ky vong thi khong cong them.
+  r = applyManualReceive([line({ quantity: 2, expectedReturn: 1, received: 1 })], 0);
+  assert.equal(r.result, 'over');
+  assert.equal(r.lines[0].received, 1);
 });
 
 test('buildTickLines: du / thieu mat status2 / khach giu receipt / mat toan bo', () => {

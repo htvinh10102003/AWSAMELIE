@@ -306,6 +306,22 @@ export function applyBarcodeScan(lines, rawCode, inventoryByCode) {
   return { lines: next, result: 'counted', lineIndex: idx, code };
 }
 
+// Nhan tay khi tem/barcode mo: mot bam nhan du phan con thieu cua dong
+// (toi expectedReturn, khong vuot ky vong hoan), ghi manualReceived de
+// phan biet voi so da ban barcode. Khong co -1/+1 tung chiec.
+export function applyManualReceive(lines, lineIndex) {
+  const next = (lines || []).map((l) => ({ ...l }));
+  const line = next[lineIndex];
+  if (!line) return { lines: next, result: 'unknown', lineIndex: -1, added: 0 };
+  const expected = Number(line.expectedReturn ?? line.quantity ?? 0);
+  const received = Number(line.received || 0);
+  const added = Math.max(0, expected - received);
+  if (added === 0) return { lines: next, result: 'over', lineIndex, added: 0 };
+  line.received = received + added;
+  line.manualReceived = Number(line.manualReceived || 0) + added;
+  return { lines: next, result: 'counted', lineIndex, added };
+}
+
 // Tong ket kiem dem: complete (du moi dong), partial (thieu 1 phan),
 // lost_all (khong nhan duoc chiec nao, toan bo mat/khach giu),
 // pending (chua ban gi). Thua/sai khong nam o day (applyBarcodeScan chan).

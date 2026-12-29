@@ -16,7 +16,7 @@ import {
 import CameraScanner from './CameraScanner';
 import { appAlert, appConfirm, appToast } from './AppDialog';
 import {
-  CARRIER_LABELS, RETURN_CHANNELS, SUGGEST_TYPES, applyBarcodeScan,
+  CARRIER_LABELS, RETURN_CHANNELS, SUGGEST_TYPES, applyBarcodeScan, applyManualReceive,
   buildTickLines, carrierKeyFromName, channelFromPlatformName,
   channelFromSaleChannel, depotLabel, formatAlreadyTickedMessage,
   normalizeBarcode, normalizeOwnerSessionRows, normalizeReturnCanFlags,
@@ -1442,6 +1442,41 @@ export default function BanHangHoanPanel({ compact = false }) {
     }
   };
 
+  // Tem/barcode mo khong ban duoc: mot bam "Nhan tay" tren the san pham
+  // nhan du phan con thieu cua dong do. Du toan don + da doi chieu Nhanh
+  // thi tu tick nhu ban barcode; chua doi chieu/don han che thi giu kiem
+  // dem va cho Tick/xac nhan ngoai le nhu binh thuong.
+  const handleManualReceive = (index) => {
+    if (!current || tickingRef.current || busy || autoTicking) return;
+    if (tickUnknownBlockedRef.current) {
+      playScanSound('error');
+      setScanMessage({ tone: 'warn', text: 'Job tick của đơn này chưa rõ kết quả trên PC chính chủ. Không nhận thêm/tick lại cho tới khi kiểm tra lịch sử Nhanh và xử lý job bên dưới.' });
+      return;
+    }
+    const result = applyManualReceive(current.lines, index);
+    if (result.result !== 'counted') return;
+    const nextCurrent = { ...current, lines: result.lines };
+    const line = result.lines[result.lineIndex];
+    setCurrent(nextCurrent);
+    if (current.lookupVerified && shouldAutoTick(result.lines, {
+      canProcess: can.process,
+      handoverStatus: handoverPick?.status || 'none',
+      restricted: Boolean(current.restricted),
+    })) {
+      playScanSound('complete');
+      setScanMessage({ tone: 'ok', text: `Đã nhận tay đủ: ${line.name} (${line.received}/${line.expectedReturn}). Đang tự tick hoàn qua PC chính chủ...` });
+      doTick(nextCurrent, handoverPick?.status === 'none' ? { noHandoverAck: true } : {}, true);
+    } else {
+      playScanSound('ok');
+      setScanMessage(current.restricted && summaryComplete(result.lines)
+        ? { tone: 'error', text: `Đủ hàng nhưng ĐƠN HẠN CHẾ: ${current.restricted.reason}. Không tự tick; ${current.canOverrideRestricted ? 'bấm Tick để xác nhận ngoại lệ.' : 'báo người có quyền returns.restricted_override.'}` }
+        : !current.lookupVerified && summaryComplete(result.lines)
+          ? { tone: 'warn', text: `Đã nhận tay đủ ${line.received}/${line.expectedReturn}. Đang đối chiếu Nhanh, xong sẽ tự tick ngay.` }
+          : { tone: 'ok', text: `Đã nhận tay: ${line.name} (${line.received}/${line.expectedReturn}). Bắn/nhận tay các dòng còn thiếu, hoặc bấm Tick nếu thiếu/mất.` });
+      barcodeRef.current?.focus();
+    }
+  };
+
   const adjustLine = (index, patch) => {
     setCurrent((prev) => ({
       ...prev,
@@ -2056,6 +2091,7 @@ export default function BanHangHoanPanel({ compact = false }) {
           <div className="space-y-2">
             {current.lines.map((line, i) => {
               const missing = line.quantity - line.received;
+              const expectedMissing = Math.max(0, line.expectedReturn - line.received);
               const done = line.received >= line.expectedReturn;
               return (
                 <div key={line.orderProductId || line.productId || line.productCode || i} className={`rounded-xl border px-3 py-2.5 ${done ? 'border-emerald-200 bg-emerald-50/50' : 'border-slate-200 bg-white'}`}>
@@ -2086,6 +2122,17 @@ export default function BanHangHoanPanel({ compact = false }) {
                   </div>
                   {missing > 0 && (
                     <div className="flex flex-wrap items-center gap-2 mt-2 pl-[76px]">
+                      {expectedMissing > 0 && (
+                        <button
+                          type="button"
+                          disabled={busy || autoTicking || tickUnknownBlocked}
+                          onClick={() => handleManualReceive(i)}
+                          title="Tem/barcode mờ không bắn được: nhận đủ phần còn thiếu của dòng này"
+                          className="px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-extrabold disabled:opacity-50"
+                        >
+                          Nhận tay{expectedMissing > 1 ? ` · đủ ${expectedMissing}` : ''}
+                        </button>
+                      )}
                       <label className="text-xs font-semibold text-slate-500" htmlFor={`missing-${i}`}>Phần thiếu:</label>
                       <select
                         id={`missing-${i}`}
@@ -2120,7 +2167,7 @@ export default function BanHangHoanPanel({ compact = false }) {
           >
             {tickUnknownBlocked ? 'Job chưa rõ kết quả — không tick lại' : autoTicking ? 'Đang tự tick...' : !current.lookupVerified ? 'Đang đối chiếu Nhanh...' : busy ? 'Đang xử lý...' : current.restricted ? (current.canOverrideRestricted ? 'Tick — xác nhận ngoại lệ đơn hạn chế' : 'Đơn hạn chế — thiếu quyền override') : 'Tick'}
           </button>
-          <p className="text-xs text-slate-500 font-semibold">{current.restricted ? 'Đơn hạn chế không tự tick dù bắn đủ barcode.' : 'Bắn đủ barcode sẽ tự tick, không cần bấm Tick.'} Thiếu/mất/khách giữ hoặc ngoại lệ thì kiểm tra phân loại phần thiếu rồi bấm Tick.</p>
+          <p className="text-xs text-slate-500 font-semibold">{current.restricted ? 'Đơn hạn chế không tự tick dù bắn đủ barcode.' : 'Bắn đủ barcode sẽ tự tick, không cần bấm Tick.'} Tem/barcode mờ thì bấm Nhận tay trên thẻ sản phẩm để nhận đủ phần còn thiếu. Thiếu/mất/khách giữ hoặc ngoại lệ thì kiểm tra phân loại phần thiếu rồi bấm Tick.</p>
           {!can.process && (
             <p className="text-xs text-red-600 font-semibold">Tài khoản thiếu quyền returns.process nên không tick được.</p>
           )}
