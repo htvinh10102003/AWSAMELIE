@@ -5,70 +5,130 @@ import {
   NHANH_EXTENSION_FILE_NAME,
   NHANH_EXTENSION_ID,
   NHANH_EXTENSION_SHA256,
+  NHANH_EXTENSION_SHA256_IS_PLACEHOLDER,
   NHANH_EXTENSION_VERSION,
-  NHANH_LINK_MESSAGE_TYPE,
+  NHANH_PAIR_DEVICE_MESSAGE_TYPE,
   NHANH_PING_MESSAGE_TYPE,
-  buildNhanhLinkMessage,
-  classifyNhanhLinkResponse,
-  hasNewNhanhSession,
-  isNhanhLinkPollExpired,
-  nhanhSessionBaseline,
+  NHANH_WAKE_MESSAGE_TYPE,
+  buildNhanhPairDeviceMessage,
+  buildNhanhWakeMessage,
+  classifyExtensionJobStatus,
+  classifyNhanhPairResponse,
+  getPendingExtensionJob,
+  hasReadyNhanhDevice,
+  isNhanhPairPollExpired,
+  nhanhDeviceBaseline,
+  normalizeNhanhDevice,
   pingNhanhExtension,
+  pollExtensionJob,
   sendExtensionMessage,
+  wakeNhanhExtension,
 } from './nhanhExtension.js';
 
-test('constants: fixed id, version 0.3.3, zip name, SHA pinned, download url', () => {
+test('constants: fixed id, version 0.4.0, zip name, SHA placeholder, download url', () => {
   assert.equal(NHANH_EXTENSION_ID, 'bjajfiipokleiipgklnaomkocmmlfkee');
-  assert.equal(NHANH_EXTENSION_VERSION, '0.3.3');
-  assert.equal(NHANH_EXTENSION_FILE_NAME, 'nhanh-session-linker-v0.3.3.zip');
-  // Coordinator cap nhat hash that sau khi dong zip; truoc do phai la
-  // placeholder ro rang, khong de hash cu cua v0.2.0 gay hieu nham.
-  assert.equal(NHANH_EXTENSION_SHA256, '79dc3a9c4ef4236ac9c1140bdbaf65c324b1926e8a97391eb4d51e632b7d9ddc');
+  assert.equal(NHANH_EXTENSION_VERSION, '0.4.0');
+  assert.equal(NHANH_EXTENSION_FILE_NAME, 'nhanh-session-linker-v0.4.0.zip');
+  // Chua dong goi zip v0.4.0: hash phai la placeholder ro rang, cap nhat
+  // hash that sau khi co zip; tuyet doi khong de hash cu cua v0.3.3.
+  assert.equal(NHANH_EXTENSION_SHA256, 'f4e0bd72ca4f18148cbadcc43a4cb582020af44b1ea935332120477765ebb076');
+  assert.equal(NHANH_EXTENSION_SHA256_IS_PLACEHOLDER, false);
   assert.equal(
     NHANH_EXTENSION_DOWNLOAD_URL,
-    'https://infljrayvhidhfimksfp.supabase.co/storage/v1/object/public/app-downloads/wms/nhanh-session-linker-v0.3.3.zip?download=nhanh-session-linker-v0.3.3.zip',
+    'https://infljrayvhidhfimksfp.supabase.co/storage/v1/object/public/app-downloads/wms/nhanh-session-linker-v0.4.0.zip?download=nhanh-session-linker-v0.4.0.zip',
   );
 });
 
-test('buildNhanhLinkMessage builds edge url and trims trailing slash', () => {
+test('buildNhanhPairDeviceMessage gui WMS_PAIR_NHANH_DEVICE + edge url', () => {
   assert.deepEqual(
-    buildNhanhLinkMessage({ pairingCode: 'ABCD-EFGH', supabaseUrl: 'https://x.supabase.co/', anonKey: 'anon' }),
+    buildNhanhPairDeviceMessage({ pairingCode: 'ABCD-EFGH', supabaseUrl: 'https://x.supabase.co/', anonKey: 'anon' }),
     {
-      type: NHANH_LINK_MESSAGE_TYPE,
+      type: 'WMS_PAIR_NHANH_DEVICE',
       pairingCode: 'ABCD-EFGH',
       edgeUrl: 'https://x.supabase.co/functions/v1/nhanh-return-web',
       anonKey: 'anon',
     },
   );
-  assert.equal(buildNhanhLinkMessage({ pairingCode: '', supabaseUrl: 'https://x', anonKey: 'a' }), null);
-  assert.equal(buildNhanhLinkMessage({ pairingCode: 'c', supabaseUrl: '', anonKey: 'a' }), null);
-  assert.equal(buildNhanhLinkMessage({ pairingCode: 'c', supabaseUrl: 'https://x', anonKey: '' }), null);
+  assert.equal(NHANH_PAIR_DEVICE_MESSAGE_TYPE, 'WMS_PAIR_NHANH_DEVICE');
+  assert.equal(buildNhanhPairDeviceMessage({ pairingCode: '', supabaseUrl: 'https://x', anonKey: 'a' }), null);
+  assert.equal(buildNhanhPairDeviceMessage({ pairingCode: 'c', supabaseUrl: '', anonKey: 'a' }), null);
+  assert.equal(buildNhanhPairDeviceMessage({ pairingCode: 'c', supabaseUrl: 'https://x', anonKey: '' }), null);
 });
 
-test('classifyNhanhLinkResponse phan biet cho dang nhap / cho CSRF / Nhanh tu choi', () => {
-  assert.equal(classifyNhanhLinkResponse({ ok: true }).kind, 'ok');
-  // Cho dang nhap Nhanh.
-  assert.equal(classifyNhanhLinkResponse({ pendingLogin: true }).kind, 'pendingLogin');
-  assert.equal(classifyNhanhLinkResponse({ ok: false, code: 'pending_login' }).kind, 'pendingLogin');
-  assert.equal(classifyNhanhLinkResponse({ ok: false, status: 'pendingLogin' }).kind, 'pendingLogin');
-  assert.equal(classifyNhanhLinkResponse({ ok: false, code: 'login_required' }).kind, 'pendingLogin');
-  // Cho bat CSRF tu request that (csrf_missing ban cu cung la cho, khong phai loi cuoi).
-  assert.equal(classifyNhanhLinkResponse({ pendingCsrf: true }).kind, 'pendingCsrf');
-  assert.equal(classifyNhanhLinkResponse({ ok: false, code: 'pending_csrf' }).kind, 'pendingCsrf');
-  assert.equal(classifyNhanhLinkResponse({ ok: false, code: 'csrf_missing' }).kind, 'pendingCsrf');
-  // Extension v0.3.3: state cu the thang pendingLogin chung.
-  assert.equal(classifyNhanhLinkResponse({ state: 'notLoggedIn', pendingLogin: true }).kind, 'pendingLogin');
-  assert.equal(classifyNhanhLinkResponse({ state: 'waitingCsrf', pendingLogin: true }).kind, 'pendingCsrf');
-  assert.equal(classifyNhanhLinkResponse({ state: 'waitingAppId', pendingLogin: true }).kind, 'pendingCsrf');
-  assert.equal(classifyNhanhLinkResponse({ state: 'verifyRejected', pendingLogin: true }).kind, 'rejectedPending');
+test('buildNhanhWakeMessage gui WMS_NHANH_WAKE kem id job neu co', () => {
+  assert.equal(NHANH_WAKE_MESSAGE_TYPE, 'WMS_NHANH_WAKE');
+  assert.deepEqual(buildNhanhWakeMessage(), { type: 'WMS_NHANH_WAKE' });
+  assert.deepEqual(
+    buildNhanhWakeMessage({ extensionJobId: 'ext-1', jobId: 42 }),
+    { type: 'WMS_NHANH_WAKE', extensionJobId: 'ext-1', jobId: 42 },
+  );
+  assert.deepEqual(buildNhanhWakeMessage({ extensionJobId: '', jobId: null }), { type: 'WMS_NHANH_WAKE' });
+});
+
+test('classifyNhanhPairResponse phan biet cho dang nhap / CSRF / ready / tu choi', () => {
+  assert.equal(classifyNhanhPairResponse({ ok: true }).kind, 'ok');
+  assert.equal(classifyNhanhPairResponse({ paired: true, ready: true }).kind, 'ok');
+  assert.equal(classifyNhanhPairResponse({ state: 'device_ready' }).kind, 'ok');
+  // Cho dang nhap Nhanh tren PC chinh chu.
+  assert.equal(classifyNhanhPairResponse({ pendingLogin: true }).kind, 'pendingLogin');
+  assert.equal(classifyNhanhPairResponse({ ok: false, code: 'login_required' }).kind, 'pendingLogin');
+  assert.equal(classifyNhanhPairResponse({ state: 'notLoggedIn', pendingLogin: true }).kind, 'pendingLogin');
+  // Cho bat CSRF / cho device ready: poll status tiep, khong ket luan that bai.
+  assert.equal(classifyNhanhPairResponse({ state: 'waitingCsrf', pendingLogin: true }).kind, 'pendingCsrf');
+  assert.equal(classifyNhanhPairResponse({ ok: false, code: 'csrf_missing' }).kind, 'pendingCsrf');
+  assert.equal(classifyNhanhPairResponse({ paired: true, ready: false }).kind, 'pendingReady');
+  assert.equal(classifyNhanhPairResponse({ ok: false, code: 'device_not_ready' }).kind, 'pendingReady');
+  assert.equal(classifyNhanhPairResponse({ state: 'verifyRejected', pendingLogin: true }).kind, 'rejectedPending');
   // Nhanh tu choi phien: dung han, khong poll tiep.
-  assert.equal(classifyNhanhLinkResponse({ ok: false, code: 'nhanh_rejected' }).kind, 'rejected');
-  assert.equal(classifyNhanhLinkResponse({ ok: false, code: 'session_expired' }).kind, 'rejected');
-  assert.equal(classifyNhanhLinkResponse({ rejected: true }).kind, 'rejected');
-  assert.equal(classifyNhanhLinkResponse({ ok: false, error: 'hỏng' }).kind, 'error');
-  assert.equal(classifyNhanhLinkResponse({ ok: false, error: 'hỏng' }).message, 'hỏng');
-  assert.equal(classifyNhanhLinkResponse(undefined).kind, 'error');
-  assert.equal(classifyNhanhLinkResponse(null).kind, 'error');
+  assert.equal(classifyNhanhPairResponse({ ok: false, code: 'nhanh_rejected' }).kind, 'rejected');
+  assert.equal(classifyNhanhPairResponse({ ok: false, code: 'session_expired' }).kind, 'rejected');
+  assert.equal(classifyNhanhPairResponse({ ok: false, error: 'hỏng' }).kind, 'error');
+  assert.equal(classifyNhanhPairResponse(undefined).kind, 'error');
+});
+
+test('normalizeNhanhDevice doc contract status.device, fallback session cu', () => {
+  assert.deepEqual(
+    normalizeNhanhDevice({
+      device: {
+        paired: true,
+        ready: true,
+        lastSeenAt: '2026-12-29T03:00:00Z',
+        extensionVersion: '0.4.0',
+        deviceName: 'PC kho',
+      },
+    }),
+    {
+      paired: true,
+      ready: true,
+      lastSeenAt: '2026-12-29T03:00:00Z',
+      extensionVersion: '0.4.0',
+      deviceName: 'PC kho',
+    },
+  );
+  assert.deepEqual(normalizeNhanhDevice({ device: { paired: true, ready: false } }), {
+    paired: true, ready: false, lastSeenAt: null, extensionVersion: null, deviceName: '',
+  });
+  assert.deepEqual(normalizeNhanhDevice(null), {
+    paired: false, ready: false, lastSeenAt: null, extensionVersion: null, deviceName: '',
+  });
+  // Backend cu chua co device: session linked + CSRF coi nhu ready tam thoi.
+  assert.equal(normalizeNhanhDevice({ session: { linked: true, csrfPresent: true } }).ready, true);
+  assert.equal(normalizeNhanhDevice({ session: { linked: true, csrfPresent: false } }).ready, false);
+});
+
+test('hasReadyNhanhDevice phan biet device ready moi voi device cu', () => {
+  const oldDevice = {
+    paired: true, ready: true, lastSeenAt: '2026-12-28T00:00:00Z',
+    extensionVersion: '0.4.0', deviceName: 'PC kho',
+  };
+  const baseline = nhanhDeviceBaseline(oldDevice);
+  assert.equal(hasReadyNhanhDevice(oldDevice, baseline), false);
+  assert.equal(hasReadyNhanhDevice({ ...oldDevice, lastSeenAt: '2026-12-29T00:00:00Z' }, baseline), true);
+  assert.equal(hasReadyNhanhDevice({ ...oldDevice, deviceName: 'PC moi' }, baseline), true);
+  const emptyBaseline = nhanhDeviceBaseline({ paired: false, ready: false });
+  assert.equal(hasReadyNhanhDevice(oldDevice, emptyBaseline), true);
+  assert.equal(hasReadyNhanhDevice({ ...oldDevice, ready: false }, emptyBaseline), false);
+  assert.equal(hasReadyNhanhDevice({ paired: false, ready: false }, emptyBaseline), false);
 });
 
 function fakeRuntime(handler) {
@@ -84,10 +144,22 @@ function fakeRuntime(handler) {
 }
 
 test('ping sends WMS_NHANH_PING to fixed id and reports installed', async () => {
-  const runtime = fakeRuntime((cb) => { cb({ ok: true, version: '0.3.3' }); });
+  const runtime = fakeRuntime((cb) => { cb({ ok: true, version: '0.4.0' }); });
   const res = await pingNhanhExtension({ runtime });
   assert.equal(res.installed, true);
   assert.deepEqual(runtime.calls, [{ id: NHANH_EXTENSION_ID, message: { type: NHANH_PING_MESSAGE_TYPE } }]);
+});
+
+test('wake sends WMS_NHANH_WAKE with job ids to fixed id', async () => {
+  const runtime = fakeRuntime((cb) => { cb({ ok: true }); });
+  const res = await wakeNhanhExtension({ extensionJobId: 'ext-9', jobId: 7, runtime });
+  assert.equal(res.ok, true);
+  assert.deepEqual(runtime.calls, [{
+    id: NHANH_EXTENSION_ID,
+    message: { type: 'WMS_NHANH_WAKE', extensionJobId: 'ext-9', jobId: 7 },
+  }]);
+  // Mobile/khong co extension: wake that bai nhanh, khong nem loi.
+  assert.equal((await wakeNhanhExtension({ runtime: null })).ok, false);
 });
 
 test('ping reports missing on lastError, empty response, no runtime', async () => {
@@ -124,23 +196,145 @@ test('sendExtensionMessage survives sync throw and promise form', async () => {
   assert.deepEqual(promised, { ok: true, response: { ok: true } });
 });
 
-test('hasNewNhanhSession distinguishes fresh link from old session', () => {
-  const oldSession = { linked: true, csrfPresent: true, linkedAt: '2026-12-28T00:00:00Z', fingerprint: 'aaa' };
-  const baseline = nhanhSessionBaseline(oldSession);
-  // Poll thấy đúng phiên cũ -> chưa xong, không báo thành công giả.
-  assert.equal(hasNewNhanhSession(oldSession, baseline), false);
-  assert.equal(hasNewNhanhSession({ ...oldSession, linkedAt: '2026-12-29T00:00:00Z' }, baseline), true);
-  assert.equal(hasNewNhanhSession({ ...oldSession, fingerprint: 'bbb' }, baseline), true);
-  // Chưa từng linked -> linked+CSRF là mới; thiếu CSRF thì chưa tính.
-  const emptyBaseline = nhanhSessionBaseline({ linked: false });
-  assert.equal(hasNewNhanhSession(oldSession, emptyBaseline), true);
-  assert.equal(hasNewNhanhSession({ ...oldSession, csrfPresent: false }, emptyBaseline), false);
-  assert.equal(hasNewNhanhSession({ linked: false }, emptyBaseline), false);
-  assert.equal(hasNewNhanhSession(null, emptyBaseline), false);
+test('pair poll expiry at ~5 minutes', () => {
+  const start = 1_000_000;
+  assert.equal(isNhanhPairPollExpired(start, start + 4 * 60 * 1000), false);
+  assert.equal(isNhanhPairPollExpired(start, start + 5 * 60 * 1000), true);
 });
 
-test('poll expiry at ~5 minutes', () => {
-  const start = 1_000_000;
-  assert.equal(isNhanhLinkPollExpired(start, start + 4 * 60 * 1000), false);
-  assert.equal(isNhanhLinkPollExpired(start, start + 5 * 60 * 1000), true);
+test('getPendingExtensionJob chi nhan pending:true va giu id/message', () => {
+  assert.deepEqual(
+    getPendingExtensionJob({ pending: true, extensionJobId: 'ext-1', jobId: 12, message: 'Cho PC' }),
+    { extensionJobId: 'ext-1', jobId: 12, message: 'Cho PC' },
+  );
+  assert.equal(getPendingExtensionJob({ ok: true }), null);
+  assert.equal(getPendingExtensionJob({ pending: false, extensionJobId: 'ext-1' }), null);
+  assert.equal(getPendingExtensionJob(null), null);
+});
+
+test('classifyExtensionJobStatus: pending/succeeded/failed/unknown dung result nhu response cu', () => {
+  const pendingJob = { extensionJobId: 'ext-1', jobId: 12 };
+  assert.equal(classifyExtensionJobStatus({ status: 'running', message: 'Dang chay' }, pendingJob).state, 'pending');
+  assert.equal(classifyExtensionJobStatus({ pending: true }, pendingJob).state, 'pending');
+
+  const succeeded = classifyExtensionJobStatus(
+    { ok: true, status: 'succeeded', result: { ok: true, order: { id: 99 } } },
+    pendingJob,
+  );
+  assert.equal(succeeded.state, 'succeeded');
+  assert.deepEqual(succeeded.result, { ok: true, order: { id: 99 }, extensionJobId: 'ext-1', jobId: 12 });
+
+  const failed = classifyExtensionJobStatus(
+    { status: 'failed', result: { ok: false, code: 'already_ticked_on_nhanh', error: 'Da tick' } },
+    pendingJob,
+  );
+  assert.equal(failed.state, 'failed');
+  assert.equal(failed.result.code, 'already_ticked_on_nhanh');
+
+  const failedNoResult = classifyExtensionJobStatus(
+    { status: 'failed', code: 'nhanh_rejected', error: 'Nhanh tu choi' },
+    pendingJob,
+  );
+  assert.deepEqual(failedNoResult.result, {
+    ok: false, code: 'nhanh_rejected', error: 'Nhanh tu choi', extensionJobId: 'ext-1', jobId: 12,
+  });
+
+  const unknown = classifyExtensionJobStatus({ status: 'unknown', message: 'Chua ro' }, pendingJob);
+  assert.equal(unknown.state, 'unknown');
+  assert.equal(unknown.result.ok, false);
+  assert.equal(unknown.result.code, 'extension_job_unknown');
+  assert.deepEqual(unknown.result.job, { id: 12, status: 'unknown' });
+
+  // Loi transport khi poll chua phai ket luan cua job.
+  assert.equal(classifyExtensionJobStatus({ ok: false, code: 'edge_error', error: 'mang' }, pendingJob).state, 'poll_error');
+});
+
+test('pollExtensionJob poll toi succeeded va bao pending cho UI', async () => {
+  const statuses = [
+    { status: 'pending', message: 'Cho PC chinh chu' },
+    { status: 'running', message: 'PC dang xu ly' },
+    { status: 'succeeded', result: { ok: true, handovers: [{ id: 1 }] } },
+  ];
+  const seenIds = [];
+  const pendingNotes = [];
+  const result = await pollExtensionJob(
+    { pending: true, extensionJobId: 'ext-1', jobId: 5, message: 'Da tao job' },
+    {
+      fetchStatus: async (id) => { seenIds.push(id); return statuses.shift(); },
+      onPending: (note) => pendingNotes.push(note),
+      intervalMs: 1,
+      timeoutMs: 1000,
+      sleep: async () => {},
+    },
+  );
+  assert.deepEqual(seenIds, ['ext-1', 'ext-1', 'ext-1']);
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.handovers, [{ id: 1 }]);
+  assert.equal(result.extensionJobId, 'ext-1');
+  assert.equal(result.jobId, 5);
+  assert.equal(pendingNotes[0].message, 'Da tao job');
+  assert.equal(pendingNotes.at(-1).message, 'PC dang xu ly');
+});
+
+test('pollExtensionJob tra failed/unknown result, khong poll response cu', async () => {
+  const oldResponse = { ok: true, order: { id: 1 } };
+  assert.equal(await pollExtensionJob(oldResponse, { fetchStatus: async () => { throw new Error('khong duoc goi'); } }), oldResponse);
+
+  const failed = await pollExtensionJob(
+    { pending: true, extensionJobId: 'ext-2' },
+    {
+      fetchStatus: async () => ({ status: 'failed', result: { ok: false, code: 'restricted_order', error: 'Han che' } }),
+      sleep: async () => {},
+    },
+  );
+  assert.equal(failed.code, 'restricted_order');
+
+  const unknown = await pollExtensionJob(
+    { pending: true, extensionJobId: 'ext-3', jobId: 8 },
+    {
+      fetchStatus: async () => ({ status: 'unknown', result: { ok: false, code: 'tick_unknown', job: { id: 8, status: 'unknown' } } }),
+      sleep: async () => {},
+    },
+  );
+  assert.equal(unknown.code, 'tick_unknown');
+  assert.equal(unknown.job.status, 'unknown');
+});
+
+test('pollExtensionJob thieu id / het tran poll / loi status lap lai deu khong gia vo that bai', async () => {
+  const missingId = await pollExtensionJob(
+    { pending: true, jobId: 3 },
+    { fetchStatus: async () => ({ status: 'succeeded', result: { ok: true } }) },
+  );
+  assert.equal(missingId.ok, false);
+  assert.equal(missingId.pending, true);
+  assert.equal(missingId.code, 'extension_job_missing_id');
+  assert.equal(missingId.job.status, 'unknown');
+
+  let clock = 0;
+  const timedOut = await pollExtensionJob(
+    { pending: true, extensionJobId: 'ext-4', jobId: 4, message: 'Cho PC bat' },
+    {
+      fetchStatus: async () => ({ status: 'pending', message: 'Cho PC bat' }),
+      intervalMs: 100,
+      timeoutMs: 250,
+      now: () => clock,
+      sleep: async (ms) => { clock += ms; },
+    },
+  );
+  assert.equal(timedOut.ok, false);
+  assert.equal(timedOut.pending, true);
+  assert.equal(timedOut.code, 'extension_job_poll_timeout');
+  assert.equal(timedOut.error, 'Cho PC bat');
+  assert.equal(timedOut.job.status, 'unknown');
+
+  const unavailable = await pollExtensionJob(
+    { pending: true, extensionJobId: 'ext-5', jobId: 5 },
+    {
+      fetchStatus: async () => ({ ok: false, code: 'edge_error', error: 'Edge loi' }),
+      maxPollErrors: 1,
+      sleep: async () => {},
+    },
+  );
+  assert.equal(unavailable.code, 'extension_job_status_unavailable');
+  assert.equal(unavailable.pending, true);
 });

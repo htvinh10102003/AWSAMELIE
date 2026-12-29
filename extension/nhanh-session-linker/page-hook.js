@@ -1,6 +1,6 @@
-// Page hook MAIN world tren nhanh.vn (v0.3.3), run_at document_start.
+// Page hook MAIN world tren nhanh.vn (v0.4.0), run_at document_start.
 //
-// Muc dich duy nhat: thay header that Npos-Csrf-Token-V1 (+ App-Version)
+// Hai muc dich: (1) thay header that Npos-Csrf-Token-V1 (+ App-Version)
 // ma chinh trang Nhanh gan vao request fetch/XHR cua no, relay ve
 // content script isolated (content.js) -> background. Day la duong bat
 // bo sung cho webRequest: neu header duoc gan trong JS trang thi hook
@@ -178,8 +178,8 @@
   }
 
   // ---------- hook fetch ----------
-  if (typeof W.fetch === 'function') {
-    var originalFetch = W.fetch;
+  var originalFetch = typeof W.fetch === 'function' ? W.fetch : null;
+  if (originalFetch) {
     W.fetch = function () {
       try {
         var input = arguments[0];
@@ -356,6 +356,186 @@
     post({ kind: 'lookup-result', mechanism: null, result: 'no-mechanism', httpStatus: null });
   }
 
+
+  // ---------- thuc thi job same-origin trong tab addreturn (v0.4.0) ----------
+  // Lenh den tu content script (background da verify HMAC + allowlist).
+  // Hook tu dung URL/body tu payload da validate lai o day: chi 2 endpoint
+  // addreturn/loadorderdata, chi 4 action. Fetch credentials:'include' de
+  // trinh duyet tu gan cookie (cookie khong bi doc/gui ra ngoai); CSRF la
+  // header da bat tu request that (background truyen vao, trang von da nam
+  // CSRF cua chinh no). Khong co CSRF thi dung jQuery/axios cua trang de
+  // interceptor cua trang tu gan CSRF. Ket qua tra ve content script kem
+  // requestId; background loc du lieu truoc khi gui Edge.
+  var JOB_TIMEOUT_MS = 20000;
+  var SUGGEST_TYPES = { returnIdOrReturnTrackingNumber: true, trackingNumber: true };
+
+  function posInt(v) {
+    var n = Number(v);
+    return Number.isInteger(n) && n > 0 && n <= 999999999 ? n : null;
+  }
+  function nonNeg(v) {
+    var n = Number(v);
+    return Number.isFinite(n) && n >= 0 && n <= 1e12 ? n : null;
+  }
+
+  function buildJobRequest(action, payload) {
+    var p = payload && typeof payload === 'object' ? payload : {};
+    var businessId = posInt(p.businessId) || 176023;
+    var form = new URLSearchParams();
+    var url;
+    if (action === 'loadhandovers') {
+      form.set('types[0]', '1'); form.set('mode', '16');
+      form.set('act', 'loadhandovers'); form.set('businessId', String(businessId));
+      url = '/ecommerce/manage/loadorderdata?act=loadhandovers&businessId=' + businessId;
+    } else if (action === 'lookup') {
+      var appId = [8195, 8855, 8142].indexOf(Number(p.appId)) >= 0 ? Number(p.appId) : null;
+      var keyword = String(p.keyword || '').trim().slice(0, 100);
+      if (!appId || !SUGGEST_TYPES[String(p.suggestType || '')] || !keyword) return null;
+      form.set('appId', String(appId)); form.set('suggestType', String(p.suggestType));
+      form.set('keyword', keyword); form.set('tab', 'suggestorder');
+      form.set('businessId', String(businessId));
+      url = '/ecommerce/manage/addreturn?businessId=' + businessId;
+    } else if (action === 'histories') {
+      var orderId = posInt(p.orderId != null ? p.orderId : p.originalOrderId);
+      var handoverId = posInt(p.handoverId);
+      if (!orderId && !handoverId) return null;
+      if (handoverId) form.set('handoverId', String(handoverId));
+      else form.set('orderId', String(orderId));
+      form.set('tab', 'loadOrderReturnHistories');
+      form.set('businessId', String(businessId));
+      url = '/ecommerce/manage/addreturn?businessId=' + businessId;
+    } else if (action === 'tick') {
+      var tickAppId = [8195, 8855, 8142].indexOf(Number(p.appId)) >= 0 ? Number(p.appId) : null;
+      var tickOrderId = posInt(p.orderId != null ? p.orderId : p.originalOrderId);
+      var tickHandoverId = posInt(p.handoverId);
+      var lines = Array.isArray(p.lines) ? p.lines : [];
+      if (!tickAppId || !tickOrderId || !lines.length || lines.length > 50) return null;
+      form.set('appId', String(tickAppId)); form.set('id', String(tickOrderId));
+      form.set('handoverId', tickHandoverId ? String(tickHandoverId) : '');
+      for (var i = 0; i < lines.length; i++) {
+        var l = lines[i] || {};
+        var op = posInt(l.orderProductId); var pr = posInt(l.productId);
+        var lost = nonNeg(l.lost); var receipt = nonNeg(l.receipt); var price = nonNeg(l.price);
+        var status = Number(l.status);
+        if (!op || !pr || lost == null || receipt == null || price == null ||
+            !Number.isInteger(status) || status < 0 || status > 100) return null;
+        form.set('products[' + i + '][orderProductId]', String(op));
+        form.set('products[' + i + '][productId]', String(pr));
+        form.set('products[' + i + '][lost]', String(lost));
+        form.set('products[' + i + '][receipt]', String(receipt));
+        form.set('products[' + i + '][price]', String(price));
+        form.set('products[' + i + '][status]', String(status));
+      }
+      form.set('businessId', String(businessId));
+      url = '/ecommerce/manage/addreturn?businessId=' + businessId;
+    } else return null;
+    return { url: url, body: form.toString() };
+  }
+
+  function postJobResult(requestId, result) {
+    result.kind = 'job-result';
+    result.requestId = requestId;
+    post(result);
+  }
+
+  function executeJob(data) {
+    var requestId = String(data.requestId || '');
+    if (!requestId) return;
+    var req = buildJobRequest(String(data.action || ''), data.payload);
+    if (!req) {
+      postJobResult(requestId, { transportOk: false, errorCode: 'payload_invalid', httpStatus: null, parsed: null });
+      return;
+    }
+    var csrfToken = typeof data.csrfToken === 'string' && data.csrfToken.trim().length >= 8
+      ? data.csrfToken.trim() : null;
+    var appVersion = typeof data.appVersion === 'string' && data.appVersion.trim()
+      ? data.appVersion.trim().slice(0, 128) : null;
+    var m = mechanisms();
+
+    function parseAndPost(mechanism, httpStatus, text) {
+      var parsed = null;
+      try { parsed = JSON.parse(String(text || '').slice(0, 1048576)); } catch (e) { parsed = null; }
+      postJobResult(requestId, {
+        transportOk: true, mechanism: mechanism,
+        httpStatus: typeof httpStatus === 'number' ? httpStatus : null,
+        parsed: parsed,
+      });
+    }
+    function networkPost(mechanism, timeout) {
+      postJobResult(requestId, {
+        transportOk: false, mechanism: mechanism, errorCode: timeout ? 'timeout' : 'network_error',
+        httpStatus: null, parsed: null,
+      });
+    }
+
+    if (csrfToken && originalFetch) {
+      var controller = typeof AbortController === 'function' ? new AbortController() : null;
+      var timer = controller ? setTimeout(function () { try { controller.abort(); } catch (e) {} }, JOB_TIMEOUT_MS) : null;
+      var headers = {
+        'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+        Accept: 'application/json, text/javascript, */*; q=0.01',
+        'X-Requested-With': 'XMLHttpRequest',
+        'Npos-Csrf-Token-V1': csrfToken,
+      };
+      if (appVersion) headers['App-Version'] = appVersion;
+      // Dung fetch goc (khong qua hook) de khong tu relay capture cua
+      // chinh job; cookie do trinh duyet tu gan nho credentials include.
+      originalFetch.call(W, req.url, {
+        method: 'POST', credentials: 'include', headers: headers,
+        body: req.body, signal: controller ? controller.signal : undefined,
+      }).then(function (resp) {
+        return resp.text().then(function (text) {
+          if (timer) clearTimeout(timer);
+          parseAndPost('fetch', resp.status, text);
+        });
+      }).catch(function (err) {
+        if (timer) clearTimeout(timer);
+        networkPost('fetch', Boolean(err && err.name === 'AbortError'));
+      });
+      return;
+    }
+
+    if (m.hasJquery) {
+      try {
+        var jq = W.jQuery || W.$;
+        var jqReq = jq.ajax({
+          url: req.url, method: 'POST', data: req.body,
+          contentType: 'application/x-www-form-urlencoded; charset=UTF-8',
+          dataType: 'text', timeout: JOB_TIMEOUT_MS,
+        });
+        if (jqReq && typeof jqReq.done === 'function') {
+          jqReq.done(function (text, textStatus, jqXHR) {
+            parseAndPost('jquery', jqXHR && jqXHR.status, typeof text === 'string' ? text : JSON.stringify(text));
+          });
+          jqReq.fail(function (jqXHR, textStatus) {
+            if (jqXHR && jqXHR.status) parseAndPost('jquery', jqXHR.status, jqXHR.responseText || '');
+            else networkPost('jquery', textStatus === 'timeout');
+          });
+        } else networkPost('jquery', false);
+      } catch (e) { networkPost('jquery', false); }
+      return;
+    }
+
+    if (m.hasAxios) {
+      try {
+        W.axios.post(req.url, req.body, {
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          timeout: JOB_TIMEOUT_MS, transformResponse: [function (x) { return x; }],
+        }).then(function (resp) {
+          parseAndPost('axios', resp && resp.status, typeof resp.data === 'string' ? resp.data : JSON.stringify(resp.data));
+        }).catch(function (err) {
+          if (err && err.response) parseAndPost('axios', err.response.status, typeof err.response.data === 'string' ? err.response.data : JSON.stringify(err.response.data || ''));
+          else networkPost('axios', Boolean(err && err.code === 'ECONNABORTED'));
+        });
+      } catch (e) { networkPost('axios', false); }
+      return;
+    }
+
+    postJobResult(requestId, {
+      transportOk: false, errorCode: 'csrf_missing', httpStatus: null, parsed: null,
+    });
+  }
+
   // ---------- lenh tu content script isolated ----------
   W.addEventListener('message', function (event) {
     try {
@@ -370,6 +550,8 @@
         if (queuedCapture) { post(queuedCapture); queuedCapture = null; }
       } else if (data.kind === 'trigger-lookup') {
         runReadonlyLookup();
+      } else if (data.kind === 'execute-job') {
+        executeJob(data);
       }
     } catch (e) { /* bo qua */ }
   });

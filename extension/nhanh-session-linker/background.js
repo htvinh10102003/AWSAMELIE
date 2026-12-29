@@ -1,91 +1,81 @@
-// WMS Nhanh Session Linker — background service worker (MV3, v0.3.3).
+// WMS Nhanh Session Linker — background service worker (MV3, v0.4.0).
 //
-// Luong 1 nut: WMS (https://wms.vinhstudio.io.vn) gui message ngoai
-//   PING   -> {ok, version, hasCapturedCsrf}
-//   LINK   -> {pairingCode, edgeUrl, anonKey, accountLabel}
-//   STATUS -> trang thai lan lien ket gan nhat (de WMS poll khi dang cho)
-// Moi nhan vien tu lien ket phien Nhanh cua minh tren Chrome cua ho.
+// v0.4.0 TU TICK TRONG TRINH DUYET: extension KHONG con doc/gui cookie
+// hay CSRF len Edge/WMS nua (bo quyen "cookies"). Edge nhanh-return-web
+// chi gui job da ky; extension thuc thi same-origin trong tab Nhanh
+// addreturn cua chinh nhan vien (cookie trinh duyet tu gan nho
+// credentials:'include', CSRF bat tu header request that chi dung lam
+// header trong trang).
 //
-// CSRF: KHONG doan tu cookie/meta/storage/HTML nua (v0.2.0 doan sai nen
-// Nhanh tu choi verify, WMS bao nham "cho dang nhap"). Chi bat header
-// that Npos-Csrf-Token-V1 + App-Version cua request trang Nhanh gui di,
-// bang 2 duong song song (v0.3.3):
-//   1. webRequest onBeforeSendHeaders + onSendHeaders (chi quan sat,
-//      khong chan/sua) tren dung host nhanh.vn. KHONG loai tabId < 0
-//      (request qua service worker cua trang/prerender co tabId=-1);
-//      chi loai request do extension phat sinh (initiator
-//      chrome-extension://...).
-//   2. page-hook.js MAIN world document_start hook fetch/XHR, relay qua
-//      content script isolated (PAGE_CAPTURE) ve day.
-// Ban bat luu tam chrome.storage.session (mat khi dong Chrome, han dung
-// 30 phut, xoa sau khi lien ket xong hoac bi Nhanh tu choi de buoc bat
-// request moi). Du phong duy nhat: dan tay CSRF trong popup
-// (csrfSource='manual-popup'; duong bat that van bao Edge
-// csrfSource='request-header', chi tiet duong bat nam o diagnostics).
+// Contract Edge (du kien):
+//   WMS -> extension (externally_connectable, chi wms.vinhstudio.io.vn):
+//     {type:'WMS_PAIR_NHANH_DEVICE', pairingCode, edgeUrl, anonKey, deviceName?}
+//     {type:'WMS_NHANH_WAKE', edgeUrl, anonKey}
+//     PING/STATUS (tuong thich); LINK cu = alias pair, khong gui cookie.
+//   Extension -> Edge POST {action, ...} (apikey + Bearer anonKey):
+//     devicePair      {pairingCode, deviceToken, deviceName, extensionVersion}
+//     deviceClaim     {deviceToken}            -> {ok, job|null} (chap nhan
+//                                                ca {jobs:[...]} neu Edge tra mang)
+//     deviceHeartbeat {deviceToken, extensionVersion, ready, hasNhanhTab,
+//                      hasCapturedCsrf, refererAppId}
+//     deviceJobResult {deviceToken, jobId, status:'succeeded'|'failed'|'unknown',
+//                      result, error}
+//   Job: {id, action, payload, payloadHash, signature, expiresAt};
+//   verify HMAC-SHA256(deviceToken, "id|action|payloadHash|expiresAt") hex
+//   + payloadHash = sha256 JSON chuan hoa cua payload + con han +
+//   allowlist loadhandovers/lookup/histories/tick (shared.js verifyJob).
 //
-// Auto read-only lookup (v0.3.3): LINK ma chua co CSRF (da co cookie)
-// thi background nho tab Nhanh kich hoat lookup CHI DOC loadhandovers
-// bang co che cua trang (jQuery/axios + interceptor gan CSRF) de phat
-// sinh request that cho 2 duong bat tren. Khong tick addreturn. Toi da
-// 3 lan/ma ghep, cach nhau >=15s; trang khong co co che thi bao
-// metadata no-mechanism va cho thao tac tay nhu cu.
+// deviceToken tu sinh (32 byte hex) luu chrome.storage.local cung
+// edgeUrl/anonKey (anonKey la khoa cong khai) de alarm poll 30s song qua
+// khoi dong lai Chrome. Ma ghep chi luu storage.session, han 5 phut.
 //
-// Diagnostics (v0.3.3): chi metadata (dem/thoi diem/host/path khong
-// query/co-khong CSRF/co che) luu storage.session, hien popup + STATUS.
-// Khong bao gio chua gia tri cookie/CSRF/ma ghep (whitelist o shared.js).
+// Tick an toan: truoc tick doc histories chan type 16 (da tick hoan);
+// ghi journal "tick-sent" vao storage.local TRUOC khi gui tick de job bi
+// claim lai khong tick trung; sau tick doc lai histories xac minh ban ghi
+// moi/returnOrderId; timeout/mat mang khi tick -> 'unknown' (khong tu
+// gui lai), ket qua chua gui duoc Edge thi luu pendingResult gui lai o
+// vong poll sau truoc khi claim job moi.
 //
-// Trang thai phan biet ro (state + code + badge + popup):
-//   notLoggedIn    chua dang nhap Nhanh (khong cookie addreturn, hoac
-//                  tab Nhanh dang o trang dang nhap/co o mat khau)
-//   waitingCsrf    da co cookie nhung chua bat duoc CSRF tu request that
-//                  -> mo/focus tab addreturn, huong dan tai lai trang
-//                  hoac thao tac nhe tren Nhanh de phat sinh request
-//   verifyRejected Nhanh tu choi kiem chung phien da gui; con luot thi
-//                  cho request moi (CSRF/cookie phai doi moi gui lai),
-//                  het luot thi failed voi code session_verify_failed
-//   linked         thanh cong
-//   failed         loi chung cuoc (ma ghep sai/het han, mang, het luot)
-// Cac trang thai dang cho deu tra pendingLogin=true de WMS (ban cu) tiep
-// tuc poll phien moi, kem state/code de WMS moi hien dung thong diep.
-//
-// Retry trong han ma ghep 5 phut: su kien bat duoc CSRF / cookie doi /
-// tab Nhanh load xong kich hoat thu lai ngay (debounce), dong thoi alarm
-// backoff 30s -> 60s -> 120s kiem tra lai + alarm het han ma ghep. Alarm
-// song qua viec service worker bi Chrome tat; setTimeout chi de debounce.
-// Toi da 3 lan gui Edge cho mot ma ghep, chi gui khi co CSRF that/dan tay.
-//
-// Bao mat: chi nhan message ngoai tu dung origin WMS; edgeUrl phai khop
-// allowlist cung; khong log gia tri cookie/CSRF/ma ghep/anonKey o bat ky
-// dau; pending chi luu dau van tay SHA-256 cua CSRF/cookie bi tu choi.
+// CSRF: bat header that Npos-Csrf-Token-V1 + App-Version bang webRequest
+// (2 moc, khong loai tabId<0, loai request extension phat sinh) va
+// page-hook MAIN world relay qua content script. Chua co CSRF khi chay
+// job thi kich hoat tra cuu chi doc loadhandovers bang co che trang
+// (jQuery/axios + interceptor gan CSRF) roi cho bat; van khong co thi
+// page-hook thu dung co che trang, cuoi cung bao csrf_missing.
 importScripts('config.js', 'shared.js');
 
 const S = globalThis.WMS_LINKER_SHARED;
 const DEFAULT_CFG = globalThis.WMS_LINKER_CONFIG || {};
 
-const KEY_PENDING = 'pendingLink';
-const KEY_RUNTIME_CFG = 'runtimeConfig';
-const KEY_LAST_RESULT = 'lastResult';
-const KEY_CAPTURE = 'capturedHeaders';
-const KEY_DIAG = 'diagnostics';
-const ALARM_RETRY = 'nhanh-link-retry';
-const ALARM_EXPIRE = 'nhanh-link-expire';
-// Backoff kiem tra lai khi chua co CSRF that (giay). Alarm Chrome toi
-// thieu ~30s nen buoc dau tien la 30; su kien that (bat CSRF, dang nhap
-// xong) van kich hoat thu lai ngay, khong phai cho alarm.
-const RETRY_BACKOFF_SEC = [30, 60, 120, 120];
+const KEY_DEVICE = 'nhanhDevice'; // local: {deviceToken, deviceName, pairedAt}
+const KEY_EDGE_CFG = 'edgeConfig'; // local: {edgeUrl, anonKey, savedAt}
+const KEY_DEVICE_STATE = 'deviceState'; // local: moc heartbeat/claim/job gan nhat
+const KEY_PENDING_RESULT = 'pendingJobResult'; // local: ket qua chua gui duoc Edge
+const KEY_JOB_JOURNAL = 'jobJournal'; // local: {jobId: {phase, status, result, error, at}}
+const KEY_PENDING_PAIR = 'pendingPair'; // session: ma ghep dang cho thu lai
+const KEY_LAST_RESULT = 'lastResult'; // session: ket qua ghep gan nhat
+const KEY_CAPTURE = 'capturedHeaders'; // session: CSRF/App-Version/appId da bat
+const KEY_DIAG = 'diagnostics'; // session: metadata chan doan
+const ALARM_POLL = 'nhanh-device-poll';
+const EDGE_TIMEOUT_MS = 15000;
+const CSRF_WAIT_MS = 8000;
 
-const MSG_GUIDE_REQUEST =
-  'Extension đã tự thử kích hoạt tra cứu chỉ đọc trên trang Nhanh để bắt ' +
-  'CSRF; nếu vẫn đang chờ, hãy tải lại trang Nhanh vừa mở hoặc thao tác ' +
-  'nhẹ trên Nhanh (mở danh sách, lọc, chuyển mục) để trang gửi request ' +
-  '— extension sẽ tự bắt CSRF từ request thật và tự gửi tiếp trong hạn ' +
-  'mã ghép.';
+let cycleInFlight = false;
+let cycleQueued = false;
+let lastAutoLookupAt = 0;
+let createdTabId = null;
 
-let attemptInFlight = false;
-let attemptQueued = false;
-let debounceTimer = null;
-
-// ---------- storage.session helpers (chi phien trinh duyet) ----------
+// ---------- storage helpers ----------
+async function localGet(key) {
+  const obj = await chrome.storage.local.get(key);
+  return obj ? obj[key] : undefined;
+}
+async function localSet(key, value) {
+  await chrome.storage.local.set({ [key]: value });
+}
+async function localRemove(key) {
+  await chrome.storage.local.remove(key);
+}
 async function sessionGet(key) {
   const obj = await chrome.storage.session.get(key);
   return obj ? obj[key] : undefined;
@@ -102,24 +92,7 @@ async function setBadge(text, color) {
     await chrome.action.setBadgeText({ text: text || '' });
     if (color) await chrome.action.setBadgeBackgroundColor({ color });
   } catch (e) {
-    /* badge la phu, loi thi bo qua */
-  }
-}
-
-function badgeForOutcome(outcome) {
-  switch (outcome.state) {
-    case 'linked':
-      return setBadge('OK', '#047857');
-    case 'notLoggedIn':
-      return setBadge('…', '#b45309');
-    case 'waitingCsrf':
-      return setBadge('CSRF', '#b45309');
-    case 'waitingAppId':
-      return setBadge('APP', '#b45309');
-    case 'verifyRejected':
-      return setBadge('!', '#c2410c');
-    default:
-      return setBadge('!', '#b91c1c');
+    /* badge la phu */
   }
 }
 
@@ -127,24 +100,23 @@ async function setLastResult(result) {
   await sessionSet(KEY_LAST_RESULT, { ...result, at: Date.now() });
 }
 
+async function patchDeviceState(patch) {
+  const current = (await localGet(KEY_DEVICE_STATE)) || {};
+  const next = { ...current, ...patch };
+  await localSet(KEY_DEVICE_STATE, next);
+  return next;
+}
+
 // ---------- diagnostics metadata (khong gia tri nhay cam) ----------
-// Cache trong bo nho service worker + ghi storage.session co throttle:
-// webRequest thay moi request nhanh.vn (anh/font/HTML...) nen ghi storage
-// tung request la phi va de cham quota ghi. Su kien quan trong (bat
-// CSRF, hook-ready, lookup) ghi ngay (force). Moi cap nhat xep hang noi
-// tiep de khong de len nhau. Dau ra luon qua S.sanitizeDiagnostics().
 let diagCache = null;
 let diagDirty = false;
 let diagChain = Promise.resolve();
 let diagFlushTimer = null;
 
 async function loadDiagnostics() {
-  if (!diagCache) {
-    diagCache = S.sanitizeDiagnostics(await sessionGet(KEY_DIAG));
-  }
+  if (!diagCache) diagCache = S.sanitizeDiagnostics(await sessionGet(KEY_DIAG));
   return diagCache;
 }
-
 async function flushDiagnostics() {
   if (diagFlushTimer) {
     clearTimeout(diagFlushTimer);
@@ -154,16 +126,14 @@ async function flushDiagnostics() {
   diagDirty = false;
   await sessionSet(KEY_DIAG, diagCache);
 }
-
 function noteDiagnostics(mutator, force) {
   diagChain = diagChain
     .then(async () => {
       const current = await loadDiagnostics();
       diagCache = S.sanitizeDiagnostics(mutator(current));
       diagDirty = true;
-      if (force) {
-        await flushDiagnostics();
-      } else if (!diagFlushTimer) {
+      if (force) await flushDiagnostics();
+      else if (!diagFlushTimer) {
         diagFlushTimer = setTimeout(() => {
           diagFlushTimer = null;
           flushDiagnostics().catch(() => {});
@@ -173,7 +143,6 @@ function noteDiagnostics(mutator, force) {
     .catch(() => {});
   return diagChain;
 }
-
 async function getDiagnostics() {
   await diagChain;
   const diag = await loadDiagnostics();
@@ -181,29 +150,20 @@ async function getDiagnostics() {
   return S.sanitizeDiagnostics(diag);
 }
 
-// ---------- ban bat header that (CSRF + App-Version) ----------
-// Ban ghi: {csrfToken?, csrfAt?, csrfSource?, appVersion?,
-// appVersionAt?} o storage.session. Tung phan co han dung rieng
-// CAPTURE_TTL_MS. csrfSource o day la duong bat chi tiet
-// ('webrequest' | 'page-hook-fetch' | 'page-hook-xhr') chi de chan
-// doan; payload Edge van dung csrfSource='request-header' nhu cu.
+// ---------- ban bat header that (CSRF + App-Version + appId) ----------
 async function getCapture() {
   const rec = (await sessionGet(KEY_CAPTURE)) || null;
-  if (!rec) {
-    return {
-      csrfToken: null, csrfAt: null, csrfSource: null,
-      appVersion: null, appVersionAt: null,
-      refererAppId: null, refererAppIdAt: null, refererAppIdSource: null,
-    };
-  }
+  const empty = {
+    csrfToken: null, csrfAt: null, csrfSource: null,
+    appVersion: null, appVersionAt: null,
+    refererAppId: null, refererAppIdAt: null, refererAppIdSource: null,
+  };
+  if (!rec) return empty;
   const now = Date.now();
-  const csrfFresh =
-    rec.csrfToken && rec.csrfAt && now - rec.csrfAt <= S.CAPTURE_TTL_MS;
-  const appFresh =
-    rec.appVersion && rec.appVersionAt && now - rec.appVersionAt <= S.CAPTURE_TTL_MS;
+  const csrfFresh = rec.csrfToken && rec.csrfAt && now - rec.csrfAt <= S.CAPTURE_TTL_MS;
+  const appFresh = rec.appVersion && rec.appVersionAt && now - rec.appVersionAt <= S.CAPTURE_TTL_MS;
   const refererAppId = S.validRefererAppId(rec.refererAppId);
-  const refererFresh =
-    refererAppId && rec.refererAppIdAt && now - rec.refererAppIdAt <= S.CAPTURE_TTL_MS;
+  const refererFresh = refererAppId && rec.refererAppIdAt && now - rec.refererAppIdAt <= S.CAPTURE_TTL_MS;
   return {
     csrfToken: csrfFresh ? rec.csrfToken : null,
     csrfAt: csrfFresh ? rec.csrfAt : null,
@@ -212,31 +172,10 @@ async function getCapture() {
     appVersionAt: appFresh ? rec.appVersionAt : null,
     refererAppId: refererFresh ? refererAppId : null,
     refererAppIdAt: refererFresh ? rec.refererAppIdAt : null,
-    refererAppIdSource: refererFresh
-      ? S.validRefererAppIdSource(rec.refererAppIdSource)
-      : null,
+    refererAppIdSource: refererFresh ? S.validRefererAppIdSource(rec.refererAppIdSource) : null,
   };
 }
 
-function clearCapturedCsrf() {
-  // Xep hang cung captureChain (khai bao ben duoi) de ban bat den muon
-  // khong ghi de len viec xoa sau khi lien ket xong/bi tu choi.
-  captureChain = captureChain
-    .then(async () => {
-      const rec = (await sessionGet(KEY_CAPTURE)) || {};
-      delete rec.csrfToken;
-      delete rec.csrfAt;
-      delete rec.csrfSource;
-      await sessionSet(KEY_CAPTURE, rec);
-    })
-    .catch(() => {});
-  return captureChain;
-}
-
-// Ghi mot ban bat (tu webRequest hoac page-hook) vao storage.session +
-// diagnostics, roi kich hoat thu lien ket neu dang cho. Cung token trong
-// 60s thi khoi ghi lai ban bat (trang goi API lien tuc), nhung van kich
-// hoat thu neu dang cho.
 let captureChain = Promise.resolve();
 function handleCapture(found, source) {
   if (!found) return Promise.resolve();
@@ -245,42 +184,23 @@ function handleCapture(found, source) {
       const rec = (await sessionGet(KEY_CAPTURE)) || {};
       const now = Date.now();
       let changed = false;
-      if (found.csrfToken) {
-        if (rec.csrfToken !== found.csrfToken || now - (rec.csrfAt || 0) > 60000) {
-          rec.csrfToken = found.csrfToken;
-          rec.csrfAt = now;
-          rec.csrfSource = source;
-          changed = true;
-        }
+      if (found.csrfToken && (rec.csrfToken !== found.csrfToken || now - (rec.csrfAt || 0) > 60000)) {
+        rec.csrfToken = found.csrfToken;
+        rec.csrfAt = now;
+        rec.csrfSource = source;
+        changed = true;
       }
-      if (found.appVersion) {
-        if (rec.appVersion !== found.appVersion || now - (rec.appVersionAt || 0) > 60000) {
-          rec.appVersion = found.appVersion;
-          rec.appVersionAt = now;
-          changed = true;
-        }
+      if (found.appVersion && (rec.appVersion !== found.appVersion || now - (rec.appVersionAt || 0) > 60000)) {
+        rec.appVersion = found.appVersion;
+        rec.appVersionAt = now;
+        changed = true;
       }
       const refererAppId = S.validRefererAppId(found.refererAppId);
-      const refererAppIdSource = refererAppId
-        ? S.validRefererAppIdSource(found.refererAppIdSource)
-        : null;
-      if (refererAppId) {
-        if (
-          rec.refererAppId !== refererAppId ||
-          rec.refererAppIdSource !== refererAppIdSource ||
-          now - (rec.refererAppIdAt || 0) > 60000
-        ) {
-          rec.refererAppId = refererAppId;
-          rec.refererAppIdAt = now;
-          rec.refererAppIdSource = refererAppIdSource;
-          changed = true;
-        }
-      } else if (found.csrfToken && rec.refererAppIdAt && now - rec.refererAppIdAt > 5 * 60 * 1000) {
-        // CSRF moi ma khong kem ngu canh kenh: appId cu qua 5 phut co the
-        // la kenh khac, bo di de attemptLink lay lai tu tab dang mo.
-        delete rec.refererAppId;
-        delete rec.refererAppIdAt;
-        delete rec.refererAppIdSource;
+      const refererAppIdSource = refererAppId ? S.validRefererAppIdSource(found.refererAppIdSource) : null;
+      if (refererAppId && (rec.refererAppId !== refererAppId || rec.refererAppIdSource !== refererAppIdSource || now - (rec.refererAppIdAt || 0) > 60000)) {
+        rec.refererAppId = refererAppId;
+        rec.refererAppIdAt = now;
+        rec.refererAppIdSource = refererAppIdSource;
         changed = true;
       }
       if (found.csrfToken) {
@@ -292,30 +212,16 @@ function handleCapture(found, source) {
           changed = true;
         }
         noteDiagnostics(
-          (diag) => S.recordCaptureHashDiag(diag, {
-            csrfHashShort,
-            csrfDistinctCount: rec.csrfHashShorts.length,
-          }),
+          (diag) => S.recordCaptureHashDiag(diag, { csrfHashShort, csrfDistinctCount: rec.csrfHashShorts.length }),
           true
         );
       }
       if (changed) await sessionSet(KEY_CAPTURE, rec);
-      if (found.csrfToken || refererAppId) {
-        const pending = await getPending();
-        if (pending) scheduleAttemptSoon();
-      }
     })
     .catch(() => {});
   return captureChain;
 }
 
-// Nghe request that toi nhanh.vn o CA hai moc: onBeforeSendHeaders
-// (header trang/extension khac gan truoc) va onSendHeaders (header cuoi
-// cung thuc su gui di, ke ca header do service worker cua trang chen
-// vao). Chi quan sat, khong chan/sua (khong xin webRequestBlocking).
-// Khong loai tabId < 0; chi loai request extension phat sinh
-// (S.shouldObserveWebRequest). Diagnostics ghi metadata moi request
-// quan sat duoc (throttle ghi storage o noteDiagnostics).
 function onWebRequestHeaders(eventName) {
   return (details) => {
     if (!S.shouldObserveWebRequest(details)) return;
@@ -327,19 +233,18 @@ function onWebRequestHeaders(eventName) {
       refererAppIdSource: context ? context.refererAppIdSource : null,
     };
     noteDiagnostics(
-      (diag) =>
-        S.recordWebRequestDiag(diag, {
-          at: Date.now(),
-          event: eventName,
-          method: details.method,
-          url: details.url,
-          tabId: typeof details.tabId === 'number' ? details.tabId : null,
-          type: details.type,
-          hasCsrf: Boolean(found && found.csrfToken),
-          hasAppVersion: Boolean(found && found.appVersion),
-          refererAppId: capture.refererAppId,
-          refererAppIdSource: capture.refererAppIdSource,
-        }),
+      (diag) => S.recordWebRequestDiag(diag, {
+        at: Date.now(),
+        event: eventName,
+        method: details.method,
+        url: details.url,
+        tabId: typeof details.tabId === 'number' ? details.tabId : null,
+        type: details.type,
+        hasCsrf: Boolean(found && found.csrfToken),
+        hasAppVersion: Boolean(found && found.appVersion),
+        refererAppId: capture.refererAppId,
+        refererAppIdSource: capture.refererAppIdSource,
+      }),
       Boolean(found && found.csrfToken)
     );
     const isAddReturnPage =
@@ -348,18 +253,11 @@ function onWebRequestHeaders(eventName) {
     if (found || (capture.refererAppId && isAddReturnPage)) {
       handleCapture(capture, 'webrequest');
     }
-    // Request CSRF khong kem Referer/document appId: hoi dung tab phat
-    // sinh request. attemptLink con doi chieu lai tab truoc khi gui.
     if (found && found.csrfToken && !capture.refererAppId && details.tabId >= 0) {
       chrome.tabs.get(details.tabId)
         .then((tab) => {
           const appId = S.refererAppIdFromUrl(tab && tab.url);
-          if (appId) {
-            return handleCapture(
-              { refererAppId: appId, refererAppIdSource: 'tab' },
-              'webrequest-tab'
-            );
-          }
+          if (appId) return handleCapture({ refererAppId: appId, refererAppIdSource: 'tab' }, 'webrequest-tab');
           return null;
         })
         .catch(() => {});
@@ -369,628 +267,656 @@ function onWebRequestHeaders(eventName) {
 
 const WEBREQUEST_FILTER = { urls: ['https://nhanh.vn/*', 'https://*.nhanh.vn/*'] };
 chrome.webRequest.onBeforeSendHeaders.addListener(
-  onWebRequestHeaders('before-send-headers'),
-  WEBREQUEST_FILTER,
-  ['requestHeaders', 'extraHeaders']
+  onWebRequestHeaders('before-send-headers'), WEBREQUEST_FILTER, ['requestHeaders', 'extraHeaders']
 );
 chrome.webRequest.onSendHeaders.addListener(
-  onWebRequestHeaders('send-headers'),
-  WEBREQUEST_FILTER,
-  ['requestHeaders', 'extraHeaders']
+  onWebRequestHeaders('send-headers'), WEBREQUEST_FILTER, ['requestHeaders', 'extraHeaders']
 );
 
-// ---------- pending + alarm retry/backoff ----------
-async function getPending() {
-  const pending = await sessionGet(KEY_PENDING);
+// ---------- tab Nhanh ----------
+async function queryNhanhTabs() {
+  try {
+    return (await chrome.tabs.query({ url: ['https://nhanh.vn/*', 'https://*.nhanh.vn/*'] })) || [];
+  } catch (e) {
+    return [];
+  }
+}
+function isAddReturnTab(tab) {
+  return String((tab && tab.url) || '').includes('/ecommerce/manage/addreturn');
+}
+
+// Chon tab chay job: addreturn dung appId kenh > addreturn bat ky > tab
+// Nhanh bat ky. Chua co thi mo tab addreturn o nen (khong cuop focus).
+async function ensureNhanhTab(appId, focus) {
+  const tabs = await queryNhanhTabs();
+  const addReturnTabs = tabs.filter(isAddReturnTab);
+  let target = null;
+  if (appId) target = addReturnTabs.find((t) => S.refererAppIdFromUrl(t.url) === appId) || null;
+  if (!target) target = addReturnTabs.find((t) => t.active) || addReturnTabs[0] || tabs.find((t) => t.active) || tabs[0] || null;
+  if (target && typeof target.id === 'number') {
+    if (focus) {
+      try {
+        await chrome.tabs.update(target.id, { active: true });
+        if (typeof target.windowId === 'number') await chrome.windows.update(target.windowId, { focused: true });
+      } catch (e) { /* tab vua dong */ }
+    }
+    return target;
+  }
+  try {
+    const capture = await getCapture();
+    const created = await chrome.tabs.create({
+      url: S.addReturnUrlForAppId(appId || capture.refererAppId),
+      active: Boolean(focus),
+    });
+    createdTabId = created && typeof created.id === 'number' ? created.id : null;
+    // Cho tab load xong (toi da ~15s) de content/page-hook kip cai.
+    if (createdTabId != null) {
+      for (let i = 0; i < 30; i++) {
+        const tab = await chrome.tabs.get(createdTabId).catch(() => null);
+        if (!tab) break;
+        if (tab.status === 'complete') return tab;
+        await sleep(500);
+      }
+      return chrome.tabs.get(createdTabId).catch(() => created);
+    }
+    return created;
+  } catch (e) {
+    return null;
+  }
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+// Kich hoat tra cuu chi doc tren tab de trang tu gui request mang CSRF
+// (toi da 1 lan/15s), roi cho ban bat toi da CSRF_WAIT_MS.
+async function ensureCsrf(tab) {
+  let capture = await getCapture();
+  if (capture.csrfToken) return capture;
+  if (!tab || typeof tab.id !== 'number') return capture;
+  const now = Date.now();
+  if (now - lastAutoLookupAt >= S.AUTO_LOOKUP_MIN_INTERVAL_MS) {
+    lastAutoLookupAt = now;
+    let resp = null;
+    try {
+      resp = await chrome.tabs.sendMessage(tab.id, { type: 'TRIGGER_READONLY_LOOKUP', reason: 'job' });
+    } catch (e) {
+      resp = null;
+    }
+    noteDiagnostics(
+      (diag) => S.recordAutoLookupDiag(diag, {
+        at: now,
+        attempt: Boolean(resp && resp.ok),
+        result: resp && resp.ok ? (resp.hookReady ? 'sent' : 'hook-not-ready') : 'no-content-script',
+      }),
+      true
+    );
+  }
+  const deadline = Date.now() + CSRF_WAIT_MS;
+  while (Date.now() < deadline) {
+    await sleep(500);
+    capture = await getCapture();
+    if (capture.csrfToken) return capture;
+  }
+  return capture;
+}
+
+// Gui 1 action vao tab Nhanh thuc thi same-origin. Tra ban ghi tho tu
+// content script: {transportOk, mechanism, errorCode, httpStatus, parsed}.
+async function execInNhanhTab(action, payload) {
+  const clean = S.validateJobPayload(action, payload);
+  if (!clean) return { transportOk: false, errorCode: 'payload_invalid', httpStatus: null, parsed: null };
+  const tab = await ensureNhanhTab(clean.appId || null, false);
+  if (!tab || typeof tab.id !== 'number') {
+    return { transportOk: false, errorCode: 'no_nhanh_tab', httpStatus: null, parsed: null };
+  }
+  const capture = await ensureCsrf(tab);
+  const requestId = S.generateDeviceToken().slice(0, 32);
+  try {
+    const resp = await chrome.tabs.sendMessage(tab.id, {
+      type: 'EXECUTE_NHANH_JOB',
+      requestId,
+      action,
+      payload: clean,
+      // CSRF chi di vao trang Nhanh (trang von nam CSRF cua chinh no),
+      // khong gui Edge/WMS/log o bat ky dau.
+      csrfToken: capture.csrfToken || null,
+      appVersion: capture.appVersion || null,
+    });
+    if (!resp || typeof resp !== 'object') {
+      return { transportOk: false, errorCode: 'no_response', httpStatus: null, parsed: null };
+    }
+    return resp;
+  } catch (e) {
+    // Tab mo truoc khi cai/cap nhat extension: content script chua co.
+    // Tab do extension tu mo thi tai lai 1 lan roi thu lai.
+    if (tab.id === createdTabId) {
+      try {
+        await chrome.tabs.reload(tab.id, { bypassCache: true });
+        await sleep(2500);
+        const capture2 = await ensureCsrf(tab);
+        const resp2 = await chrome.tabs.sendMessage(tab.id, {
+          type: 'EXECUTE_NHANH_JOB',
+          requestId: S.generateDeviceToken().slice(0, 32),
+          action,
+          payload: clean,
+          csrfToken: capture2.csrfToken || null,
+          appVersion: capture2.appVersion || null,
+        });
+        if (resp2 && typeof resp2 === 'object') return resp2;
+      } catch (e2) { /* roi xuong loi duoi */ }
+    }
+    return { transportOk: false, errorCode: 'no_content_script', httpStatus: null, parsed: null };
+  }
+}
+
+// Chay 1 action + phan loai. Tra {kind:'ok'|'business_error'|
+// 'session_expired'|'http_error'|'transport', messages, data, errorCode,
+// httpStatus, mechanism}. data da loc truong theo action.
+async function runNhanhAction(action, payload) {
+  const resp = await execInNhanhTab(action, payload);
+  if (!resp.transportOk) {
+    return {
+      kind: 'transport',
+      errorCode: resp.errorCode || 'network_error',
+      httpStatus: resp.httpStatus || null,
+      mechanism: resp.mechanism || null,
+      messages: [],
+      data: null,
+    };
+  }
+  const classified = S.classifyNhanhResponse(resp.httpStatus, resp.parsed);
+  return {
+    kind: classified.kind,
+    errorCode: classified.kind === 'ok' ? null : classified.kind,
+    httpStatus: resp.httpStatus || null,
+    mechanism: resp.mechanism || null,
+    messages: classified.messages,
+    data: classified.kind === 'ok' ? S.sanitizeNhanhData(action, resp.parsed) : null,
+  };
+}
+
+// ---------- Edge ----------
+async function getEdgeConfig() {
+  const cfg = (await localGet(KEY_EDGE_CFG)) || {};
+  return {
+    edgeUrl: S.validateEdgeUrl(cfg.edgeUrl || DEFAULT_CFG.edgeUrl),
+    anonKey: String(cfg.anonKey || DEFAULT_CFG.anonKey || '').trim(),
+  };
+}
+
+async function saveEdgeConfig(edgeUrl, anonKey) {
+  const valid = S.validateEdgeUrl(edgeUrl || DEFAULT_CFG.edgeUrl);
+  if (!valid) return null;
+  const key = String(anonKey || '').trim();
+  const current = await getEdgeConfig();
+  const next = { edgeUrl: valid, anonKey: key || current.anonKey, savedAt: Date.now() };
+  await localSet(KEY_EDGE_CFG, next);
+  return next;
+}
+
+async function postEdge(action, fields) {
+  const cfg = await getEdgeConfig();
+  if (!cfg.edgeUrl) return { ok: false, status: 0, code: 'edge_url_not_allowed', data: null };
+  if (!cfg.anonKey) return { ok: false, status: 0, code: 'missing_anon_key', data: null };
+  const controller = typeof AbortController === 'function' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => { try { controller.abort(); } catch (e) {} }, EDGE_TIMEOUT_MS) : null;
+  try {
+    const res = await fetch(cfg.edgeUrl, {
+      method: 'POST',
+      signal: controller ? controller.signal : undefined,
+      headers: {
+        'Content-Type': 'application/json',
+        apikey: cfg.anonKey,
+        Authorization: 'Bearer ' + cfg.anonKey,
+      },
+      body: JSON.stringify({ action, ...fields }),
+    });
+    let data = null;
+    try { data = await res.json(); } catch (e) { data = null; }
+    if (res.ok && data && data.ok !== false) return { ok: true, status: res.status, code: null, data };
+    return {
+      ok: false,
+      status: res.status,
+      code: (data && data.code) || 'edge_error',
+      error: (data && data.error) || null,
+      data,
+    };
+  } catch (e) {
+    return { ok: false, status: 0, code: 'network_error', data: null };
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+async function getDevice() {
+  const device = (await localGet(KEY_DEVICE)) || {};
+  return {
+    deviceToken: S.validDeviceToken(device.deviceToken),
+    deviceName: S.sanitizeDeviceName(device.deviceName),
+    pairedAt: device.pairedAt || null,
+  };
+}
+
+// Token sinh 1 lan, luu local truoc khi gui devicePair de thu lai cung
+// ma ghep la idempotent (Edge thay cung thiet bi).
+async function ensureDeviceToken(deviceName) {
+  const device = await getDevice();
+  if (device.deviceToken) {
+    if (deviceName && deviceName !== device.deviceName) {
+      await localSet(KEY_DEVICE, { ...device, deviceName });
+      return { ...device, deviceName };
+    }
+    return device;
+  }
+  const fresh = {
+    deviceToken: S.generateDeviceToken(),
+    deviceName: S.sanitizeDeviceName(deviceName),
+    pairedAt: null,
+  };
+  await localSet(KEY_DEVICE, fresh);
+  return fresh;
+}
+
+async function ensurePollAlarm() {
+  try {
+    const existing = await chrome.alarms.get(ALARM_POLL);
+    if (!existing) {
+      await chrome.alarms.create(ALARM_POLL, { periodInMinutes: S.POLL_PERIOD_MINUTES });
+    }
+  } catch (e) {
+    /* alarm la phu; wake/popup van kich hoat vong poll */
+  }
+}
+
+// ---------- ghep thiet bi ----------
+async function getPendingPair() {
+  const pending = await sessionGet(KEY_PENDING_PAIR);
   if (!pending) return null;
   if (Date.now() > pending.expiresAt) {
-    const last = await sessionGet(KEY_LAST_RESULT);
-    await clearPending();
-    const waitingWhat =
-      last && last.state === 'waitingCsrf'
-        ? 'khi đang chờ request thật trên Nhanh để bắt CSRF'
-        : last && last.state === 'verifyRejected'
-          ? 'sau khi Nhanh từ chối kiểm chứng phiên'
-          : 'trước khi hoàn tất đăng nhập Nhanh';
+    await sessionRemove(KEY_PENDING_PAIR);
     await setLastResult({
       state: 'failed',
-      code: 'pending_expired',
-      pending: false,
-      message:
-        'Mã ghép đã hết hạn 5 phút ' + waitingWhat +
-        '. Bấm lại nút Liên kết Nhanh trên WMS để tạo mã mới.',
+      code: 'pairing_expired',
+      message: 'Mã ghép đã hết hạn 5 phút. Bấm lại nút ghép thiết bị trên WMS để tạo mã mới.',
     });
-    await setBadge('!', '#b91c1c');
     return null;
   }
   return pending;
 }
 
-async function clearPending() {
-  await sessionRemove(KEY_PENDING);
-  if (debounceTimer) {
-    clearTimeout(debounceTimer);
-    debounceTimer = null;
+async function attemptPair(pending) {
+  const device = await ensureDeviceToken(pending.deviceName);
+  pending.sends = (pending.sends || 0) + 1;
+  await sessionSet(KEY_PENDING_PAIR, pending);
+  const result = await postEdge('devicePair', {
+    pairingCode: pending.pairingCode,
+    deviceToken: device.deviceToken,
+    deviceName: device.deviceName,
+    extensionVersion: S.VERSION,
+  });
+  if (result.ok) {
+    await localSet(KEY_DEVICE, { ...device, pairedAt: Date.now() });
+    await sessionRemove(KEY_PENDING_PAIR);
+    await setLastResult({
+      state: 'paired',
+      code: null,
+      message: 'Đã ghép thiết bị này với WMS. Extension sẽ tự nhận job tick khi có tab Nhanh đăng nhập.',
+    });
+    await setBadge('OK', '#047857');
+    await ensurePollAlarm();
+    // Mo san tab addreturn o nen + heartbeat/claim ngay de WMS thay san sang.
+    ensureNhanhTab(null, false).catch(() => {});
+    runCycle({ forceHeartbeat: true }).catch(() => {});
+    return { ok: true, state: 'paired', code: null, pending: false, message: 'Đã ghép thiết bị này với WMS.' };
   }
-  try {
-    await chrome.alarms.clear(ALARM_RETRY);
-    await chrome.alarms.clear(ALARM_EXPIRE);
-  } catch (e) {
-    /* alarm la phu, loi thi bo qua */
+  const retryable = result.status === 0 || result.status >= 500;
+  if (retryable && pending.sends < S.MAX_SENDS) {
+    await setLastResult({
+      state: 'waitingPair',
+      code: result.code,
+      message: 'Chưa ghép được do mạng/Edge (sẽ tự thử lại trong hạn mã ghép). Bấm Thử lại trong popup để thử ngay.',
+    });
+    await setBadge('…', '#b45309');
+    return { ok: false, state: 'waitingPair', code: result.code, pending: true, message: 'Chưa ghép được do mạng/Edge, extension sẽ tự thử lại trong hạn mã ghép.' };
   }
+  await sessionRemove(KEY_PENDING_PAIR);
+  await setLastResult({
+    state: 'failed',
+    code: result.code,
+    message: result.error || 'Ghép thiết bị thất bại (mã ghép sai/hết hạn/đã dùng). Tạo mã mới trên WMS rồi thử lại.',
+  });
+  await setBadge('!', '#b91c1c');
+  return { ok: false, state: 'failed', code: result.code, pending: false, message: result.error || 'Ghép thiết bị thất bại. Tạo mã mới trên WMS rồi thử lại.' };
 }
 
-// Dat alarm kiem tra lai theo backoff + alarm het han ma ghep. Goi lai
-// nhieu lan khong day lui lich: chi dat khi chua co lich hoac lich da qua.
-async function ensureRetryAlarms(pending) {
+async function startPair(input) {
+  const pairingCode = S.normalizePairingCode(input.pairingCode);
+  if (pairingCode.length < 12) {
+    return { ok: false, state: 'failed', code: 'pairing_code_invalid', message: 'Mã ghép không hợp lệ. Tạo mã mới trong WMS rồi thử lại.' };
+  }
+  const cfg = await saveEdgeConfig(input.edgeUrl, input.anonKey);
+  if (!cfg) {
+    return { ok: false, state: 'failed', code: 'edge_url_not_allowed', message: 'Địa chỉ Edge Function không thuộc allowlist của extension. Đã từ chối gửi.' };
+  }
+  if (!cfg.anonKey) {
+    return { ok: false, state: 'failed', code: 'missing_anon_key', message: 'Chưa có cấu hình từ WMS. Hãy bấm nút ghép thiết bị trên WMS để extension nhận cấu hình.' };
+  }
+  const now = Date.now();
+  const pending = {
+    pairingCode,
+    deviceName: S.sanitizeDeviceName(input.deviceName || input.accountLabel),
+    createdAt: now,
+    expiresAt: now + S.PENDING_TTL_MS,
+    sends: 0,
+  };
+  await sessionSet(KEY_PENDING_PAIR, pending);
+  await ensurePollAlarm();
+  const outcome = await attemptPair(pending);
+  return { ...outcome, version: S.VERSION, expiresAt: pending.expiresAt };
+}
+
+// ---------- san sang / heartbeat / claim ----------
+async function readiness() {
+  const device = await getDevice();
+  const tabs = await queryNhanhTabs();
+  const capture = await getCapture();
+  const hasAddReturnTab = tabs.some(isAddReturnTab);
+  return {
+    paired: Boolean(device.pairedAt && device.deviceToken),
+    deviceName: device.deviceName,
+    pairedAt: device.pairedAt,
+    hasNhanhTab: tabs.length > 0,
+    hasAddReturnTab,
+    hasCapturedCsrf: Boolean(capture.csrfToken),
+    refererAppId: capture.refererAppId,
+    ready: Boolean(device.pairedAt && hasAddReturnTab && capture.csrfToken),
+  };
+}
+
+async function sendHeartbeat(force) {
+  const device = await getDevice();
+  if (!device.pairedAt || !device.deviceToken) return { ok: false, code: 'not_paired' };
+  const state = (await localGet(KEY_DEVICE_STATE)) || {};
+  if (!force && state.lastHeartbeatAt && Date.now() - state.lastHeartbeatAt < S.HEARTBEAT_MIN_INTERVAL_MS) {
+    return { ok: true, skipped: true };
+  }
+  const ready = await readiness();
+  const result = await postEdge('deviceHeartbeat', {
+    deviceToken: device.deviceToken,
+    extensionVersion: S.VERSION,
+    ready: ready.ready,
+    hasNhanhTab: ready.hasNhanhTab,
+    hasAddReturnTab: ready.hasAddReturnTab,
+    hasCapturedCsrf: ready.hasCapturedCsrf,
+    refererAppId: ready.refererAppId || undefined,
+  });
+  if (result.ok) {
+    await patchDeviceState({ lastHeartbeatAt: Date.now(), lastError: null });
+    await setBadge(ready.ready ? 'OK' : '…', ready.ready ? '#047857' : '#b45309');
+  } else {
+    await patchDeviceState({ lastError: result.code });
+  }
+  return result;
+}
+
+async function submitJobResult(jobId, status, result, error) {
+  const device = await getDevice();
+  const payload = { jobId, status, result: result || null, error: error || null };
+  const resp = await postEdge('deviceJobResult', { deviceToken: device.deviceToken, ...payload });
+  if (resp.ok) {
+    const pending = await localGet(KEY_PENDING_RESULT);
+    if (pending && pending.jobId === jobId) await localRemove(KEY_PENDING_RESULT);
+    await patchDeviceState({ lastJobId: jobId, lastJobStatus: status, lastJobAt: Date.now(), lastError: null });
+  } else {
+    // Giu ket qua gui lai vong sau; job tick khong chay lai nho journal.
+    await localSet(KEY_PENDING_RESULT, { ...payload, at: Date.now() });
+    await patchDeviceState({ lastError: resp.code });
+  }
+  return resp;
+}
+
+async function getJournal() {
+  return (await localGet(KEY_JOB_JOURNAL)) || {};
+}
+async function patchJournal(jobId, entry) {
+  const journal = await getJournal();
+  journal[jobId] = { ...(journal[jobId] || {}), ...entry, at: Date.now() };
+  const ids = Object.keys(journal).sort((a, b) => (journal[b].at || 0) - (journal[a].at || 0));
+  ids.slice(20).forEach((id) => delete journal[id]);
+  await localSet(KEY_JOB_JOURNAL, journal);
+}
+
+function jobError(code, messages, extra) {
+  return { code, messages: S.sanitizeNhanhMessages(messages || []), ...(extra || {}) };
+}
+
+// Thuc thi 1 job da claim. Tra {status, result, error} de submit.
+async function executeJob(job) {
+  const device = await getDevice();
+  const verified = await S.verifyJob(job, device.deviceToken);
+  if (!verified.ok) {
+    return { status: 'failed', result: null, error: jobError(verified.code) };
+  }
+  const action = verified.action;
+  const payload = S.validateJobPayload(action, job.payload);
+  if (!payload) {
+    return { status: 'failed', result: null, error: jobError('payload_invalid') };
+  }
+  await patchDeviceState({ lastJobId: verified.id, lastJobAction: action, lastJobAt: Date.now() });
+
+  const journal = (await getJournal())[verified.id];
+  if (journal && journal.phase === 'done') {
+    // Da chay xong nhung ket qua chua toi Edge: gui lai ket qua cu,
+    // tuyet doi khong chay lai (dac biet tick).
+    return { status: journal.status, result: journal.result || null, error: journal.error || null };
+  }
+
+  if (action !== 'tick') {
+    const r = await runNhanhAction(action, payload);
+    if (r.kind === 'ok') return { status: 'succeeded', result: r.data, error: null };
+    return {
+      status: 'failed',
+      result: null,
+      error: jobError(r.kind === 'transport' ? r.errorCode : r.kind, r.messages, { httpStatus: r.httpStatus }),
+    };
+  }
+
+  // --- tick: histories truoc (chan type 16) -> tick -> histories sau ---
+  if (journal && journal.phase === 'tick-sent') {
+    // Lan truoc da gui tick nhung chua co ket qua (service worker bi tat
+    // giua chung): chi doc lai lich su, khong gui tick lai.
+    const after = await runNhanhAction('histories', { orderId: payload.orderId, appId: payload.appId, businessId: payload.businessId });
+    const records = after.kind === 'ok' ? after.data.records : [];
+    const match = after.kind === 'ok' ? S.verifyTickHistories([], records, journal.returnOrderId || null) : null;
+    const outcome = match
+      ? { status: 'succeeded', result: { returnOrderId: match.id || journal.returnOrderId || null, records, verifiedRecordId: match.id }, error: null }
+      : { status: 'unknown', result: { records }, error: jobError('tick_result_unknown') };
+    await patchJournal(verified.id, { phase: 'done', ...outcome });
+    return outcome;
+  }
+
+  const before = await runNhanhAction('histories', { orderId: payload.orderId, appId: payload.appId, businessId: payload.businessId });
+  if (before.kind !== 'ok') {
+    // Khong doc duoc lich su thi dung an toan, chua tick.
+    return {
+      status: 'failed',
+      result: null,
+      error: jobError('return_history_check_failed', before.messages, { cause: before.kind === 'transport' ? before.errorCode : before.kind }),
+    };
+  }
+  const beforeRecords = before.data.records;
+  const type16 = S.findType16Record(beforeRecords);
+  if (type16) {
+    const outcome = {
+      status: 'failed',
+      result: { alreadyTicked: true, records: beforeRecords.filter((r) => [16, 17].includes(Number(r.typeId))) },
+      error: jobError('already_ticked_on_nhanh'),
+    };
+    await patchJournal(verified.id, { phase: 'done', ...outcome });
+    return outcome;
+  }
+
+  // Ghi journal TRUOC khi gui tick: tu day job nay khong bao gio tick lai.
+  await patchJournal(verified.id, { phase: 'tick-sent', orderId: payload.orderId });
+  const tick = await runNhanhAction('tick', payload);
+
+  async function verifyAfter(returnOrderId) {
+    const after = await runNhanhAction('histories', { orderId: payload.orderId, appId: payload.appId, businessId: payload.businessId });
+    if (after.kind !== 'ok') return { match: null, records: [] };
+    return { match: S.verifyTickHistories(beforeRecords, after.data.records, returnOrderId), records: after.data.records };
+  }
+
+  let outcome;
+  if (tick.kind === 'ok') {
+    const returnOrderId = tick.data.returnOrderId;
+    await patchJournal(verified.id, { phase: 'tick-sent', returnOrderId });
+    const { match, records } = await verifyAfter(returnOrderId);
+    outcome = match
+      ? { status: 'succeeded', result: { returnOrderId: returnOrderId || match.id, records, verifiedRecordId: match.id }, error: null }
+      : { status: 'unknown', result: { returnOrderId, records }, error: jobError('verify_not_found') };
+  } else if (tick.kind === 'business_error' || tick.kind === 'session_expired') {
+    // Nhanh tu choi ro rang / phien het han: chua ghi tick.
+    outcome = {
+      status: 'failed',
+      result: null,
+      error: jobError(tick.kind === 'session_expired' ? 'nhanh_session_expired' : 'nhanh_rejected', tick.messages, { httpStatus: tick.httpStatus }),
+    };
+  } else {
+    // Timeout/mat mang/HTTP loi sau khi da gui: chua ro Nhanh da ghi
+    // chua -> doc lai lich su, thay ban ghi moi thi succeeded, con lai
+    // unknown (khong tu gui lai).
+    const { match, records } = await verifyAfter(null);
+    outcome = match
+      ? { status: 'succeeded', result: { returnOrderId: match.id, records, verifiedRecordId: match.id }, error: null }
+      : { status: 'unknown', result: { records }, error: jobError('tick_result_unknown', tick.messages, { cause: tick.kind === 'transport' ? tick.errorCode : tick.kind }) };
+  }
+  await patchJournal(verified.id, { phase: 'done', ...outcome });
+  return outcome;
+}
+
+function extractClaimedJob(data) {
+  if (!data || typeof data !== 'object') return null;
+  if (data.job && typeof data.job === 'object') return data.job;
+  if (Array.isArray(data.jobs) && data.jobs.length) return data.jobs[0];
+  if (data.id && data.action) return data;
+  return null;
+}
+
+// Mot vong poll: thu lai pair dang cho -> gui pendingResult -> heartbeat
+// -> claim + chay toi da MAX_JOBS_PER_CYCLE job.
+async function runCycle(opts) {
+  if (cycleInFlight) {
+    cycleQueued = true;
+    return { ok: true, queued: true };
+  }
+  cycleInFlight = true;
   try {
-    await chrome.alarms.create(ALARM_EXPIRE, { when: pending.expiresAt + 1000 });
-    const existing = await chrome.alarms.get(ALARM_RETRY);
-    if (existing && existing.scheduledTime > Date.now()) return;
-    const step = Math.min(pending.retryStep || 0, RETRY_BACKOFF_SEC.length - 1);
-    const when = Math.min(
-      Date.now() + RETRY_BACKOFF_SEC[step] * 1000,
-      pending.expiresAt
-    );
-    await chrome.alarms.create(ALARM_RETRY, { when });
-  } catch (e) {
-    /* alarm la phu; su kien bat CSRF/cookie/tab van kich hoat thu lai */
+    const pendingPair = await getPendingPair();
+    if (pendingPair) {
+      const outcome = await attemptPair(pendingPair);
+      if (!outcome.ok) return outcome;
+    }
+    const device = await getDevice();
+    if (!device.pairedAt || !device.deviceToken) return { ok: false, code: 'not_paired' };
+
+    const pendingResult = await localGet(KEY_PENDING_RESULT);
+    if (pendingResult && pendingResult.jobId) {
+      const resp = await submitJobResult(pendingResult.jobId, pendingResult.status, pendingResult.result, pendingResult.error);
+      if (!resp.ok) return { ok: false, code: resp.code };
+    }
+
+    await sendHeartbeat(Boolean(opts && opts.forceHeartbeat));
+
+    let ran = 0;
+    while (ran < S.MAX_JOBS_PER_CYCLE) {
+      const claim = await postEdge('deviceClaim', { deviceToken: device.deviceToken });
+      await patchDeviceState({ lastClaimAt: Date.now(), lastError: claim.ok ? null : claim.code });
+      if (!claim.ok) return { ok: false, code: claim.code, ran };
+      const job = extractClaimedJob(claim.data);
+      if (!job) break;
+      ran += 1;
+      let outcome;
+      try {
+        outcome = await executeJob(job);
+      } catch (e) {
+        outcome = { status: job.action === 'tick' ? 'unknown' : 'failed', result: null, error: jobError('extension_internal_error') };
+      }
+      const jobId = String(job.id == null ? '' : job.id);
+      if (jobId) {
+        const resp = await submitJobResult(jobId, outcome.status, outcome.result, outcome.error);
+        if (!resp.ok) break; // pendingResult se gui lai vong sau
+      }
+    }
+    return { ok: true, ran };
+  } finally {
+    cycleInFlight = false;
+    if (cycleQueued) {
+      cycleQueued = false;
+      runCycle({ forceHeartbeat: true }).catch(() => {});
+    }
   }
 }
 
 chrome.alarms.onAlarm.addListener((alarm) => {
-  if (!alarm) return;
-  if (alarm.name === ALARM_EXPIRE) {
-    getPending().catch(() => {}); // getPending tu danh dau het han
-    return;
-  }
-  if (alarm.name !== ALARM_RETRY) return;
-  (async () => {
-    const pending = await getPending();
-    if (!pending) return;
-    pending.retryStep = (pending.retryStep || 0) + 1;
-    await sessionSet(KEY_PENDING, pending);
-    const outcome = await runAttempt(null);
-    if (outcome && outcome.pending) {
-      // Dang cho ma khong con tab Nhanh nao (nhan vien lo dong): mo lai
-      // tab addreturn o nen, khong cuop focus cua tab dang dung.
-      await ensureAddReturnTab(false);
-      // Van chua co CSRF thi thu kich hoat lookup chi doc tren trang
-      // (tran 3 lan/ma ghep + khoang cach o maybeTriggerAutoLookup).
-      await maybeTriggerAutoLookup('alarm');
-      const still = await getPending();
-      if (still) await ensureRetryAlarms(still);
-    }
-  })().catch(() => {});
+  if (!alarm || alarm.name !== ALARM_POLL) return;
+  runCycle({}).catch(() => {});
 });
-
-function scheduleAttemptSoon() {
-  if (debounceTimer) clearTimeout(debounceTimer);
-  debounceTimer = setTimeout(() => {
-    debounceTimer = null;
-    runAttempt(null).catch(() => {});
-  }, 800);
-}
-
-// ---------- tab Nhanh / trang thai dang nhap ----------
-async function queryNhanhTabs() {
-  try {
-    // host_permissions nhanh.vn cho phep query theo URL + doc tab.url cua
-    // tab Nhanh ma khong can quyen "tabs" rong hon.
-    return (
-      (await chrome.tabs.query({
-        url: ['https://nhanh.vn/*', 'https://*.nhanh.vn/*'],
-      })) || []
-    );
-  } catch (e) {
-    return [];
-  }
-}
-
-// Lay appId kenh tu tab Nhap hoan kho dang mo khi ban bat CSRF chua kem
-// ngu canh. Uu tien tab active; nhieu tab khac kenh ma khong tab nao
-// active thi tra null (khong doan). Content script la du phong khi URL
-// tab bi rut gon nhung location trang van con appId.
-async function resolveRefererAppIdFromTabs() {
-  const tabs = await queryNhanhTabs();
-  const candidates = [];
-  for (const tab of tabs) {
-    if (!String(tab.url || '').includes('/ecommerce/manage/addreturn')) continue;
-    let appId = S.refererAppIdFromUrl(tab.url);
-    let source = appId ? 'tab' : null;
-    if (!appId && typeof tab.id === 'number') {
-      try {
-        const resp = await chrome.tabs.sendMessage(tab.id, { type: 'GET_PAGE_STATE' });
-        appId = S.validRefererAppId(resp && resp.refererAppId);
-        source = appId ? S.validRefererAppIdSource(resp.refererAppIdSource) || 'content-script' : null;
-      } catch (e) {
-        /* tab mo truoc khi cap nhat extension */
-      }
-    }
-    if (appId) candidates.push({ appId, source, active: Boolean(tab.active), lastAccessed: tab.lastAccessed || 0 });
-  }
-  if (!candidates.length) return null;
-  const active = candidates.find((c) => c.active);
-  if (active) return active;
-  const distinct = [...new Set(candidates.map((c) => c.appId))];
-  if (distinct.length !== 1) return null;
-  return candidates.sort((a, b) => b.lastAccessed - a.lastAccessed)[0];
-}
-
-// Mo tab addreturn neu chua co; focus=true thi dua tab len truoc.
-// Tra true neu sau khi goi da co tab Nhanh.
-async function ensureAddReturnTab(focus) {
-  const tabs = await queryNhanhTabs();
-  const addReturn = tabs.find((t) =>
-    String(t.url || '').includes('/ecommerce/manage/addreturn')
-  );
-  const target = addReturn || tabs[0];
-  if (target && typeof target.id === 'number') {
-    if (focus) {
-      try {
-        await chrome.tabs.update(target.id, { active: true });
-        if (typeof target.windowId === 'number') {
-          await chrome.windows.update(target.windowId, { focused: true });
-        }
-      } catch (e) {
-        /* tab vua dong, roi xuong tao moi ben duoi neu can */
-        return ensureAddReturnTab(false);
-      }
-    }
-    return true;
-  }
-  try {
-    const capture = await getCapture();
-    await chrome.tabs.create({
-      url: S.addReturnUrlForAppId(capture.refererAppId),
-      active: Boolean(focus),
-    });
-    return true;
-  } catch (e) {
-    return false;
-  }
-}
-
-// Phan biet "chua dang nhap" voi "da dang nhap, cho request that":
-// tab Nhanh o URL dang nhap hoac co o mat khau (content script bao) thi
-// chua dang nhap. Khong co tab/khong hoi duoc thi tra 'unknown' — ben
-// goi mac dinh coi la waitingCsrf kem huong dan dang nhap neu bi hoi.
-async function detectLoginState() {
-  const tabs = await queryNhanhTabs();
-  if (!tabs.length) return 'unknown';
-  if (tabs.some((t) => S.isLoginUrl(t.url))) return 'notLoggedIn';
-  const sorted = tabs.slice().sort((a, b) => {
-    const score = (t) =>
-      (String(t.url || '').includes('/ecommerce/manage/addreturn') ? 2 : 0) +
-      (t.active ? 1 : 0);
-    return score(b) - score(a);
+if (chrome.runtime.onStartup) {
+  chrome.runtime.onStartup.addListener(() => {
+    ensurePollAlarm().catch(() => {});
+    runCycle({ forceHeartbeat: true }).catch(() => {});
   });
-  for (const tab of sorted) {
-    if (typeof tab.id !== 'number') continue;
-    try {
-      const resp = await chrome.tabs.sendMessage(tab.id, { type: 'GET_PAGE_STATE' });
-      if (resp && resp.ok) {
-        return resp.hasPasswordField ? 'notLoggedIn' : 'loggedIn';
-      }
-    } catch (e) {
-      /* tab mo truoc khi cai/cap nhat extension -> thu tab khac */
-    }
-  }
-  return 'unknown';
 }
-
-// ---------- auto read-only lookup khi LINK ma chua co CSRF ----------
-// Nho tab Nhanh (uu tien tab addreturn) kich hoat lookup CHI DOC
-// loadhandovers bang co che cua trang (page-hook MAIN world dung
-// jQuery/axios + interceptor gan CSRF cua trang). Muc dich duy nhat la
-// phat sinh request that mang CSRF cho hook/webRequest bat; extension
-// khong nhan body phan hoi, khong tick addreturn, khong ghi gi len
-// Nhanh. Chi chay khi: dang co pending, chua bat duoc CSRF, da co
-// cookie Nhanh (da dang nhap), chua vuot tran lan va du khoang cach.
-// Lan gui lenh khong toi duoc tab/content (tab vua mo dang load, tab mo
-// tu truoc khi cap nhat extension) khong tinh vao tran; tabs.onUpdated
-// complete se thu lai. Ket qua metadata ve qua PAGE_LOOKUP_RESULT.
-async function maybeTriggerAutoLookup(reason) {
-  const pending = await getPending();
-  if (!pending) return { triggered: false, reason: 'no-pending' };
-  const capture = await getCapture();
-  if (capture.csrfToken) return { triggered: false, reason: 'has-csrf' };
-  const al = pending.autoLookup || { attempts: 0, lastAt: 0, lastTryAt: 0 };
-  if ((al.attempts || 0) >= S.MAX_AUTO_LOOKUP_ATTEMPTS) {
-    return { triggered: false, reason: 'max-attempts' };
-  }
-  const now = Date.now();
-  if (now - (al.lastTryAt || 0) < S.AUTO_LOOKUP_MIN_INTERVAL_MS) {
-    return { triggered: false, reason: 'too-soon' };
-  }
-  const cookies = await S.collectCookies();
-  if (!cookies.length) return { triggered: false, reason: 'no-cookies' };
-
-  const tabs = await queryNhanhTabs();
-  const target =
-    tabs.find((t) => String(t.url || '').includes('/ecommerce/manage/addreturn')) ||
-    tabs.find((t) => typeof t.id === 'number');
-  if (!target || typeof target.id !== 'number') {
-    noteDiagnostics(
-      (diag) => S.recordAutoLookupDiag(diag, { at: now, result: 'no-tab' }),
-      true
-    );
-    return { triggered: false, reason: 'no-tab' };
-  }
-
-  // Ghi lastTryAt truoc khi gui de cac kich hoat trung nhau (LINK +
-  // tab-complete + alarm) khong ban lenh lien tuc; doc lai pending moi
-  // nhat khi ghi de khong de len sends/lastRejected cua attemptLink.
-  const fresh = (await getPending()) || pending;
-  const freshAl = fresh.autoLookup || { attempts: 0, lastAt: 0, lastTryAt: 0 };
-  freshAl.lastTryAt = now;
-  fresh.autoLookup = freshAl;
-  await sessionSet(KEY_PENDING, fresh);
-
-  let resp = null;
-  try {
-    resp = await chrome.tabs.sendMessage(target.id, {
-      type: 'TRIGGER_READONLY_LOOKUP',
-      reason: reason || 'link',
-    });
-  } catch (e) {
-    resp = null;
-  }
-  if (!resp || !resp.ok) {
-    noteDiagnostics(
-      (diag) =>
-        S.recordAutoLookupDiag(diag, { at: Date.now(), result: 'no-content-script' }),
-      true
-    );
-    return { triggered: false, reason: 'no-content-script' };
-  }
-
-  const after = (await getPending()) || fresh;
-  const afterAl = after.autoLookup || { attempts: 0, lastAt: 0, lastTryAt: now };
-  afterAl.attempts = (afterAl.attempts || 0) + 1;
-  afterAl.lastAt = Date.now();
-  after.autoLookup = afterAl;
-  await sessionSet(KEY_PENDING, after);
-  noteDiagnostics(
-    (diag) =>
-      S.recordAutoLookupDiag(diag, {
-        at: afterAl.lastAt,
-        attempt: true,
-        result: resp.hookReady ? 'sent' : 'hook-not-ready',
-      }),
-    true
-  );
-  return { triggered: true, hookReady: Boolean(resp.hookReady) };
-}
-
-// ---------- mot lan thu lien ket ----------
-// Tra outcome {state, code, message, pending}. Chi gui Edge khi co ca
-// cookie lan CSRF (that hoac dan tay); moi lan gui tinh vao MAX_SENDS.
-async function attemptLink(pending, manualCsrf) {
-  const cookies = await S.collectCookies();
-  if (!cookies.length) {
-    return {
-      state: 'notLoggedIn',
-      code: 'no_nhanh_cookies',
-      pending: true,
-      message:
-        'Chưa đăng nhập Nhanh trên Chrome này (chưa có cookie cho trang ' +
-        'addreturn). Đăng nhập tài khoản Nhanh của bạn ở tab vừa mở, ' +
-        'extension sẽ tự gửi tiếp trong hạn mã ghép.',
-    };
-  }
-
-  const capture = await getCapture();
-  const csrfToken = manualCsrf || capture.csrfToken;
-  const csrfSource = manualCsrf ? 'manual-popup' : 'request-header';
-
-  if (!csrfToken) {
-    if (pending.lastRejected) {
-      return {
-        state: 'verifyRejected',
-        code: 'session_verify_failed',
-        pending: true,
-        message:
-          'Nhanh đã từ chối kiểm chứng phiên vừa gửi. ' + MSG_GUIDE_REQUEST +
-          ' Nếu trang Nhanh đòi đăng nhập lại thì đăng nhập xong tải lại trang.',
-      };
-    }
-    const login = await detectLoginState();
-    if (login === 'notLoggedIn') {
-      return {
-        state: 'notLoggedIn',
-        code: 'not_logged_in',
-        pending: true,
-        message:
-          'Chưa đăng nhập Nhanh. Đăng nhập tài khoản Nhanh của bạn ở tab ' +
-          'vừa mở; đăng nhập xong extension sẽ tự bắt CSRF từ request thật ' +
-          'và tự gửi tiếp trong hạn mã ghép.',
-      };
-    }
-    return {
-      state: 'waitingCsrf',
-      code: 'waiting_csrf_capture',
-      pending: true,
-      message:
-        'Đã có cookie Nhanh nhưng chưa bắt được CSRF từ request thật. ' +
-        MSG_GUIDE_REQUEST,
-    };
-  }
-
-  let refererAppId = capture.refererAppId;
-  let refererAppIdSource = capture.refererAppIdSource;
-  if (!refererAppId) {
-    const fromTab = await resolveRefererAppIdFromTabs();
-    if (fromTab) {
-      refererAppId = fromTab.appId;
-      refererAppIdSource = fromTab.source;
-      await handleCapture(
-        { refererAppId, refererAppIdSource },
-        'tab-resolve'
-      );
-    }
-  }
-  if (!refererAppId) {
-    return {
-      state: 'waitingAppId',
-      code: 'waiting_referer_app_id',
-      pending: true,
-      message:
-        'Đã bắt CSRF nhưng chưa xác định được kênh Shopee/TikTok/Lazada ' +
-        'đang mở trên Nhanh nên extension chưa gửi phiên (không đoán kênh). ' +
-        'Mở trang Nhập hoàn kho đúng kênh, tải lại trang hoặc thao tác nhẹ ' +
-        'để extension bắt appId từ Referer/tab rồi tự gửi tiếp.',
-    };
-  }
-
-  // Khong gui lai dung cap CSRF+cookie vua bi Nhanh tu choi (ket qua se
-  // y het, chi ton luot gui + attempt cua ma ghep). Cho CSRF moi hoac
-  // cookie doi (dang nhap lai) roi moi gui tiep.
-  const csrfHash = await S.sha256Hex(csrfToken);
-  const cookieHash = await S.sha256Hex(S.cookieFingerprintInput(cookies));
-  if (
-    pending.lastRejected &&
-pending.lastRejected.csrfHash === csrfHash &&
-    pending.lastRejected.cookieHash === cookieHash &&
-    pending.lastRejected.refererAppId === refererAppId
-  ) {
-    return {
-      state: 'verifyRejected',
-      code: 'session_verify_failed',
-      pending: true,
-      message:
-        'Nhanh đã từ chối kiểm chứng đúng phiên này nên extension chưa gửi ' +
-        'lại. ' + MSG_GUIDE_REQUEST +
-        ' Nếu vẫn bị từ chối, đăng nhập lại Nhanh rồi tải lại trang.',
-    };
-  }
-
-  if (pending.sends >= S.MAX_SENDS) {
-    return {
-      state: 'failed',
-      code: pending.lastRejected ? 'session_verify_failed' : 'max_sends_reached',
-      pending: false,
-      message: pending.lastRejected
-        ? 'Nhanh đã từ chối kiểm chứng phiên sau ' + S.MAX_SENDS +
-          ' lần gửi. Đăng nhập lại Nhanh, tải lại trang addreturn rồi tạo ' +
-          'mã ghép mới trên WMS và bấm liên kết lại.'
-        : 'Đã thử gửi ' + S.MAX_SENDS +
-          ' lần chưa thành công. Tạo mã ghép mới trên WMS rồi bấm liên kết lại.',
-    };
-  }
-
-  pending.sends += 1;
-  await sessionSet(KEY_PENDING, pending);
-
-  const result = await S.sendLinkToEdge({
-    edgeUrl: pending.edgeUrl,
-    anonKey: pending.anonKey,
-    pairingCode: pending.pairingCode,
-    accountLabel: pending.accountLabel,
-    csrfToken,
-    csrfSource,
-    appVersion: capture.appVersion || undefined,
-    refererAppId,
-    refererAppIdSource: refererAppIdSource || undefined,
-    userAgent: navigator.userAgent,
-    cookies,
+if (chrome.runtime.onInstalled) {
+  chrome.runtime.onInstalled.addListener(() => {
+    ensurePollAlarm().catch(() => {});
   });
-
-  if (result.ok) {
-    // Lien ket xong thi xoa CSRF da bat, khong giu lai trong phien.
-    await clearCapturedCsrf();
-    return {
-      state: 'linked',
-      code: null,
-      pending: false,
-      message: 'Đã liên kết phiên Nhanh vào WMS.',
-    };
-  }
-
-  if (result.code === 'session_verify_failed') {
-    // Ghi dau van tay cap vua bi tu choi + xoa CSRF da bat de buoc bat
-    // request moi; con luot gui thi giu pending cho request/cookie moi.
-    pending.lastRejected = { csrfHash, cookieHash, refererAppId, at: Date.now() };
-    await sessionSet(KEY_PENDING, pending);
-    if (csrfSource === 'request-header') await clearCapturedCsrf();
-    if (pending.sends < S.MAX_SENDS) {
-      return {
-        state: 'verifyRejected',
-        code: result.code,
-        pending: true,
-        nhanhMessages: result.messages || [],
-        edgeDiagnostics: result.diagnostics || null,
-        message:
-          'Nhanh từ chối kiểm chứng phiên vừa gửi (phiên hết hạn, CSRF ' +
-          'không khớp cookie, hoặc chưa đăng nhập đúng tài khoản). ' +
-          MSG_GUIDE_REQUEST +
-          ' Nếu trang Nhanh đòi đăng nhập lại thì đăng nhập xong tải lại trang.',
-      };
-    }
-    return {
-      state: 'failed',
-      code: result.code,
-      pending: false,
-      nhanhMessages: result.messages || [],
-      edgeDiagnostics: result.diagnostics || null,
-      message:
-        'Nhanh đã từ chối kiểm chứng phiên sau ' + pending.sends +
-        ' lần gửi. Đăng nhập lại Nhanh, tải lại trang addreturn rồi tạo ' +
-        'mã ghép mới trên WMS và bấm liên kết lại.',
-    };
-  }
-
-  return {
-    state: 'failed',
-    code: result.code,
-    pending: false,
-    message: result.error,
-    nhanhMessages: result.messages || [],
-    edgeDiagnostics: result.diagnostics || null,
-  };
 }
+ensurePollAlarm().catch(() => {});
 
-async function finishAttempt(outcome, prevState) {
-  await setLastResult(outcome);
-  await badgeForOutcome(outcome);
-  if (outcome.pending) {
-    const pending = await getPending();
-    if (pending) await ensureRetryAlarms(pending);
-    // Vua chuyen sang bi tu choi: dua tab Nhanh len truoc mot lan de nhan
-    // vien tai lai/thao tac ngay, cac lan sau khong cuop focus nua.
-    if (outcome.state === 'verifyRejected' && prevState !== 'verifyRejected') {
-      await ensureAddReturnTab(true);
-    }
-  } else {
-    await clearPending();
-  }
-  return outcome;
-}
-
-async function runAttempt(manualCsrf) {
-  if (attemptInFlight) {
-    // Co su kien moi (vd vua bat CSRF) trong luc dang gui: chay lai mot
-    // luot sau khi luot hien tai xong, khong bo sot.
-    attemptQueued = true;
-    return null;
-  }
-  const pending = await getPending();
-  if (!pending) return null;
-  attemptInFlight = true;
-  try {
-    const prev = await sessionGet(KEY_LAST_RESULT);
-    const outcome = await attemptLink(pending, manualCsrf);
-    return await finishAttempt(outcome, prev && prev.state);
-  } finally {
-    attemptInFlight = false;
-    if (attemptQueued) {
-      attemptQueued = false;
-      scheduleAttemptSoon();
-    }
-  }
-}
-
-// ---------- bat dau mot phien lien ket (tu WMS hoac popup) ----------
-async function startLink(input) {
-  const pairingCode = S.normalizePairingCode(input.pairingCode);
-  if (pairingCode.length < 12) {
-    return {
-      ok: false,
-      state: 'failed',
-      code: 'pairing_code_invalid',
-      message: 'Mã ghép không hợp lệ. Tạo mã mới trong WMS rồi thử lại.',
-    };
-  }
-  const edgeUrl = S.validateEdgeUrl(input.edgeUrl || DEFAULT_CFG.edgeUrl);
-  if (!edgeUrl) {
-    return {
-      ok: false,
-      state: 'failed',
-      code: 'edge_url_not_allowed',
-      message: 'Địa chỉ Edge Function không thuộc allowlist của extension. Đã từ chối gửi.',
-    };
-  }
-  const anonKey = String(input.anonKey || '').trim();
-  if (!anonKey) {
-    return {
-      ok: false,
-      state: 'failed',
-      code: 'missing_anon_key',
-      message:
-        'Chưa có cấu hình từ WMS. Hãy bấm nút Liên kết Nhanh trên WMS để extension nhận cấu hình, rồi thử lại.',
-    };
-  }
-
-  const now = Date.now();
-  const pending = {
-    pairingCode,
-    edgeUrl,
-    anonKey,
-    accountLabel: String(input.accountLabel || '').trim().slice(0, 64) || undefined,
-    createdAt: now,
-    expiresAt: now + S.PENDING_TTL_MS,
-    sends: 0,
-    retryStep: 0,
-    lastRejected: null,
-    autoLookup: { attempts: 0, lastAt: 0, lastTryAt: 0 },
-  };
-  // Luu pending + config runtime vao storage.session (mat khi dong Chrome).
-  // Khong luu cookie o day; CSRF bat duoc nam o ban ghi rieng, han 30 phut.
-  await sessionSet(KEY_PENDING, pending);
-  await sessionSet(KEY_RUNTIME_CFG, { edgeUrl, anonKey, savedAt: now });
-  await setBadge('…', '#b45309');
-  await ensureRetryAlarms(pending);
-
-  const outcome = await runAttempt(input.manualCsrf || null);
-  if (outcome && outcome.pending) {
-    // Dang cho dang nhap / cho request that / cho request moi sau tu choi:
-    // mo hoac focus tab addreturn de nhan vien thao tac ngay.
-    await ensureAddReturnTab(true);
-    // Chua co CSRF (da co cookie): tu kich hoat lookup chi doc bang co
-    // che cua trang de phat sinh request that, khong cho nhan vien thao
-    // tac tay truoc. Tab vua mo dang load thi lenh chua toi content
-    // script; tabs.onUpdated complete se kich hoat lai. Dan tay CSRF
-    // thi khong can lookup.
-    if (!input.manualCsrf) await maybeTriggerAutoLookup('link');
-  }
-  return {
-    ok: Boolean(outcome && outcome.state !== 'failed'),
-    state: outcome ? outcome.state : 'waitingCsrf',
-    code: outcome ? outcome.code : 'waiting_csrf_capture',
-    message: outcome ? outcome.message : 'Đang chờ request thật trên Nhanh để bắt CSRF.',
-    // pendingLogin giu cho WMS ban cu tiep tuc poll; state/code phan biet
-    // ro chua dang nhap / cho CSRF / bi tu choi cho WMS ban moi + popup.
-    pendingLogin: Boolean(outcome && outcome.pending),
-    pending: Boolean(outcome && outcome.pending),
-    expiresAt: pending.expiresAt,
-  };
-}
-
+// ---------- trang thai tra WMS/popup (khong token/CSRF/cookie) ----------
 async function buildStateResponse(extra) {
-  const pending = await getPending();
+  const ready = await readiness();
   const last = await sessionGet(KEY_LAST_RESULT);
+  const pendingPair = await getPendingPair();
+  const deviceState = (await localGet(KEY_DEVICE_STATE)) || {};
   const capture = await getCapture();
-  if (pending) await ensureRetryAlarms(pending);
+  const cfg = await getEdgeConfig();
   return {
     ok: true,
     version: S.VERSION,
-    pending: Boolean(pending),
-    pendingExpiresAt: pending ? pending.expiresAt : null,
-    state: last ? last.state : null,
+    paired: ready.paired,
+    ready: ready.ready,
+    deviceName: ready.deviceName,
+    pairedAt: ready.pairedAt,
+    hasNhanhTab: ready.hasNhanhTab,
+    hasAddReturnTab: ready.hasAddReturnTab,
+    hasCapturedCsrf: ready.hasCapturedCsrf,
+    capturedCsrfAt: capture.csrfAt,
+    capturedCsrfSource: capture.csrfSource,
+    hasAppVersion: Boolean(capture.appVersion),
+    appVersion: capture.appVersion,
+    refererAppId: ready.refererAppId,
+    refererAppIdSource: capture.refererAppIdSource,
+    pendingPair: Boolean(pendingPair),
+    pendingPairExpiresAt: pendingPair ? pendingPair.expiresAt : null,
+    // Tuong thich WMS cu: pending/pendingLogin khi dang cho ghep.
+    pending: Boolean(pendingPair),
+    pendingLogin: Boolean(pendingPair),
+    state: last ? last.state : ready.paired ? 'paired' : null,
     code: last ? last.code : null,
     message: last ? last.message : null,
     lastResult: last || null,
-    // Chi bao co/khong + thoi diem/duong bat, khong bao gio tra gia tri CSRF.
-    hasCapturedCsrf: Boolean(capture.csrfToken),
-    capturedCsrfAt: capture.csrfAt,
-    capturedCsrfSource: capture.csrfSource || null,
-    hasAppVersion: Boolean(capture.appVersion),
-    refererAppId: capture.refererAppId || null,
-    refererAppIdSource: capture.refererAppIdSource || null,
-    appVersion: capture.appVersion || null,
-    // Diagnostics chi metadata (dem/thoi diem/host/path khong query/co
-    // che), da qua whitelist sanitizeDiagnostics — popup + WMS STATUS
-    // dung de chan doan khi khong bat duoc CSRF.
+    lastHeartbeatAt: deviceState.lastHeartbeatAt || null,
+    lastClaimAt: deviceState.lastClaimAt || null,
+    lastJobAt: deviceState.lastJobAt || null,
+    lastJobId: deviceState.lastJobId || null,
+    lastJobAction: deviceState.lastJobAction || null,
+    lastJobStatus: deviceState.lastJobStatus || null,
+    lastError: deviceState.lastError || null,
+    hasRuntimeConfig: Boolean(cfg.anonKey),
     diagnostics: await getDiagnostics(),
     ...(extra || {}),
   };
@@ -998,16 +924,11 @@ async function buildStateResponse(extra) {
 
 // ---------- message tu WMS (externally_connectable) ----------
 function isFromWms(sender) {
-  const origin =
-    sender && sender.origin
-      ? sender.origin
-      : (() => {
-          try {
-            return new URL(sender.url).origin;
-          } catch (e) {
-            return null;
-          }
-        })();
+  const origin = sender && sender.origin
+    ? sender.origin
+    : (() => {
+        try { return new URL(sender.url).origin; } catch (e) { return null; }
+      })();
   return origin === S.WMS_ORIGIN;
 }
 
@@ -1018,42 +939,41 @@ chrome.runtime.onMessageExternal.addListener((message, sender, sendResponse) => 
   }
   const type = message && message.type;
   if (type === 'PING' || type === 'WMS_NHANH_PING') {
-    getCapture()
-      .then((capture) =>
-        sendResponse({
-          ok: true,
-          version: S.VERSION,
-          hasCapturedCsrf: Boolean(capture.csrfToken),
-          hasAppVersion: Boolean(capture.appVersion),
-    refererAppId: capture.refererAppId || null,
-          refererAppIdSource: capture.refererAppIdSource || null,
-        })
-      )
+    buildStateResponse()
+      .then((state) => sendResponse({
+        ok: true, version: S.VERSION, paired: state.paired, ready: state.ready,
+        hasCapturedCsrf: state.hasCapturedCsrf, refererAppId: state.refererAppId,
+      }))
       .catch(() => sendResponse({ ok: true, version: S.VERSION }));
     return true;
   }
   if (type === 'STATUS' || type === 'WMS_NHANH_STATUS') {
-    buildStateResponse()
-      .then(sendResponse)
-      .catch(() => sendResponse({ ok: false, code: 'internal_error' }));
+    buildStateResponse().then(sendResponse).catch(() => sendResponse({ ok: false, code: 'internal_error' }));
     return true;
   }
-  if (type === 'LINK' || type === 'WMS_LINK_NHANH') {
-    startLink({
+  if (type === 'WMS_PAIR_NHANH_DEVICE' || type === 'WMS_NHANH_PAIR' || type === 'LINK' || type === 'WMS_LINK_NHANH') {
+    startPair({
       pairingCode: message.pairingCode,
       edgeUrl: message.edgeUrl,
       anonKey: message.anonKey,
+      deviceName: message.deviceName,
       accountLabel: message.accountLabel,
     })
       .then(sendResponse)
-      .catch(() =>
-        sendResponse({
-          ok: false,
-          state: 'failed',
-          code: 'internal_error',
-          message: 'Extension gặp lỗi nội bộ khi liên kết. Thử lại sau.',
-        })
-      );
+      .catch(() => sendResponse({ ok: false, state: 'failed', code: 'internal_error', message: 'Extension gặp lỗi nội bộ khi ghép thiết bị. Thử lại sau.' }));
+    return true;
+  }
+  if (type === 'WMS_NHANH_WAKE') {
+    (async () => {
+      const cfg = await saveEdgeConfig(message.edgeUrl, message.anonKey);
+      if (!cfg) {
+        sendResponse({ ok: false, code: 'edge_url_not_allowed', message: 'Địa chỉ Edge Function không thuộc allowlist của extension.' });
+        return;
+      }
+      await ensurePollAlarm();
+      const cycle = await runCycle({ forceHeartbeat: true });
+      sendResponse(await buildStateResponse({ cycle }));
+    })().catch(() => sendResponse({ ok: false, code: 'internal_error' }));
     return true;
   }
   sendResponse({ ok: false, code: 'unknown_message' });
@@ -1065,9 +985,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (!sender || sender.id !== chrome.runtime.id) return false;
   const type = message && message.type;
 
-  // Relay tu content script tren tab Nhanh (page-hook MAIN world ->
-  // content isolated -> day). Chi nhan khi sender la tab nhanh.vn that;
-  // gia tri header van qua S.sanitizeCapture truoc khi luu.
   if (type === 'PAGE_HOOK_READY' || type === 'PAGE_CAPTURE' || type === 'PAGE_LOOKUP_RESULT') {
     const senderUrl = (sender.tab && sender.tab.url) || sender.url || '';
     if (!sender.tab || !S.isNhanhUrl(senderUrl)) return false;
@@ -1080,16 +997,11 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       : S.validRefererAppIdSource(message.refererAppIdSource) || (messageAppId ? 'content-script' : null);
     if (type === 'PAGE_HOOK_READY') {
       noteDiagnostics(
-        (diag) =>
-          S.recordPageHookDiag(diag, {
-            at,
-            kind: 'ready',
-            counters: message.counters,
-            hasJquery: message.hasJquery === true,
-            hasAxios: message.hasAxios === true,
-            refererAppId,
-            refererAppIdSource,
-          }),
+        (diag) => S.recordPageHookDiag(diag, {
+          at, kind: 'ready', counters: message.counters,
+          hasJquery: message.hasJquery === true, hasAxios: message.hasAxios === true,
+          refererAppId, refererAppIdSource,
+        }),
         true
       );
       if (refererAppId) handleCapture({ refererAppId, refererAppIdSource }, 'page-hook-ready');
@@ -1097,45 +1009,26 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       const found = S.sanitizeCapture({ ...message, refererAppId, refererAppIdSource });
       const via = message.via === 'xhr' ? 'xhr' : 'fetch';
       noteDiagnostics(
-        (diag) =>
-          S.recordPageHookDiag(diag, {
-            at,
-            kind: 'capture',
-            via,
-            path: message.path,
-            counters: message.counters,
-            hasJquery: message.hasJquery === true,
-            hasAxios: message.hasAxios === true,
-            hasCsrf: Boolean(found && found.csrfToken),
-            refererAppId,
-            refererAppIdSource,
-          }),
+        (diag) => S.recordPageHookDiag(diag, {
+          at, kind: 'capture', via, path: message.path, counters: message.counters,
+          hasJquery: message.hasJquery === true, hasAxios: message.hasAxios === true,
+          hasCsrf: Boolean(found && found.csrfToken), refererAppId, refererAppIdSource,
+        }),
         Boolean(found && found.csrfToken)
       );
       if (found) handleCapture(found, 'page-hook-' + via);
     } else {
-      // Ket qua auto lookup: chi metadata co che/HTTP status, trang
-      // khong relay body phan hoi. Ban bat CSRF (neu co) da den rieng
-      // qua PAGE_CAPTURE/webRequest truoc khi lookup xong.
       noteDiagnostics(
-        (diag) =>
-          S.recordPageHookDiag(
-            S.recordAutoLookupDiag(diag, {
-              at,
-              mechanism: message.mechanism,
-              result: message.result,
-              httpStatus: message.httpStatus,
-            }),
-            {
-              at,
-              kind: 'lookup-result',
-              counters: message.counters,
-              hasJquery: message.hasJquery === true,
-              hasAxios: message.hasAxios === true,
-              refererAppId,
-              refererAppIdSource,
-            }
-          ),
+        (diag) => S.recordPageHookDiag(
+          S.recordAutoLookupDiag(diag, {
+            at, mechanism: message.mechanism, result: message.result, httpStatus: message.httpStatus,
+          }),
+          {
+            at, kind: 'lookup-result', counters: message.counters,
+            hasJquery: message.hasJquery === true, hasAxios: message.hasAxios === true,
+            refererAppId, refererAppIdSource,
+          }
+        ),
         true
       );
     }
@@ -1146,107 +1039,54 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     (async () => {
       const tabs = await queryNhanhTabs();
       const target =
-        tabs.find((t) => t.active && String(t.url || '').includes('/ecommerce/manage/addreturn')) ||
-        tabs.find((t) => String(t.url || '').includes('/ecommerce/manage/addreturn')) ||
+        tabs.find((t) => t.active && isAddReturnTab(t)) ||
+        tabs.find(isAddReturnTab) ||
         tabs.find((t) => t.active) ||
         tabs[0];
       if (target && typeof target.id === 'number') {
         await chrome.tabs.reload(target.id, { bypassCache: true });
         await chrome.tabs.update(target.id, { active: true });
-        if (typeof target.windowId === 'number') {
-          await chrome.windows.update(target.windowId, { focused: true });
-        }
+        if (typeof target.windowId === 'number') await chrome.windows.update(target.windowId, { focused: true });
         sendResponse({ ok: true, reloaded: true });
         return;
       }
-      await ensureAddReturnTab(true);
+      await ensureNhanhTab(null, true);
       sendResponse({ ok: true, reloaded: false, opened: true });
     })().catch(() => sendResponse({ ok: false, code: 'reload_nhanh_failed' }));
     return true;
   }
 
-  if (type === 'POPUP_RETRY_LINK') {
+  if (type === 'POPUP_RETRY') {
     (async () => {
-      const pending = await getPending();
-      if (!pending) {
-        sendResponse({
-          ok: false,
-          state: 'failed',
-          code: 'no_pending_link',
-          message: 'Chưa có mã ghép đang chờ. Bấm Liên kết Nhanh trên WMS để tạo mã mới, hoặc dán mã ghép thủ công bên dưới.',
-        });
-        return;
-      }
-      const outcome = await runAttempt(null);
-      if (!outcome || outcome.pending) {
-        await ensureAddReturnTab(true);
-        await maybeTriggerAutoLookup('popup-retry');
-      }
-      sendResponse(outcome || {
-        ok: true,
-        state: 'waitingCsrf',
-        code: 'waiting_csrf_capture',
-        pending: true,
-        message: 'Đang thử liên kết lại, extension sẽ tự gửi khi bắt đủ CSRF và appId kênh.',
-      });
-    })().catch(() => sendResponse({ ok: false, state: 'failed', code: 'internal_error', message: 'Extension gặp lỗi nội bộ khi thử lại.' }));
+      await ensurePollAlarm();
+      const cycle = await runCycle({ forceHeartbeat: true });
+      sendResponse(await buildStateResponse({ cycle }));
+    })().catch(() => sendResponse({ ok: false, code: 'internal_error', message: 'Extension gặp lỗi nội bộ khi thử lại.' }));
     return true;
   }
 
-  if (type === 'POPUP_LINK') {
+  if (type === 'POPUP_PAIR') {
     (async () => {
-      // Uu tien config WMS da truyen trong phien nay; config.js chi la
-      // mac dinh edgeUrl (anonKey trong file de trong co chu dich).
-      const runtimeCfg = (await sessionGet(KEY_RUNTIME_CFG)) || {};
-      const outcome = await startLink({
+      const cfg = await getEdgeConfig();
+      const outcome = await startPair({
         pairingCode: message.pairingCode,
-        edgeUrl: runtimeCfg.edgeUrl || DEFAULT_CFG.edgeUrl,
-        anonKey: runtimeCfg.anonKey || DEFAULT_CFG.anonKey,
-        accountLabel: message.accountLabel,
-        manualCsrf: String(message.csrfToken || '').trim() || null,
+        edgeUrl: cfg.edgeUrl,
+        anonKey: cfg.anonKey,
+        deviceName: message.deviceName,
       });
       sendResponse(outcome);
-    })().catch(() =>
-      sendResponse({
-        ok: false,
-        state: 'failed',
-        code: 'internal_error',
-        message: 'Extension gặp lỗi nội bộ khi liên kết. Thử lại sau.',
-      })
-    );
+    })().catch(() => sendResponse({ ok: false, state: 'failed', code: 'internal_error', message: 'Extension gặp lỗi nội bộ khi ghép thiết bị.' }));
     return true;
   }
+
   if (type === 'POPUP_STATE') {
-    (async () => {
-      const runtimeCfg = (await sessionGet(KEY_RUNTIME_CFG)) || {};
-      sendResponse(
-        await buildStateResponse({ hasRuntimeConfig: Boolean(runtimeCfg.anonKey) })
-      );
-    })().catch(() => sendResponse({ ok: false, code: 'internal_error' }));
+    buildStateResponse().then(sendResponse).catch(() => sendResponse({ ok: false, code: 'internal_error' }));
     return true;
   }
   return false;
 });
 
-// ---------- kich hoat thu lai theo su kien that ----------
-// Cookie Nhanh thay doi (dang nhap xong thuong set cookie phien moi; cung
-// la dau hieu cookie da doi sau khi bi tu choi).
-chrome.cookies.onChanged.addListener((changeInfo) => {
-  const cookie = changeInfo && changeInfo.cookie;
-  if (!cookie || changeInfo.removed) return;
-  if (!S.isNhanhDomain(cookie.domain)) return;
-  getPending()
-    .then((pending) => {
-      if (pending) scheduleAttemptSoon();
-    })
-    .catch(() => {});
-});
-
-// Tab Nhanh (dac biet addreturn) load xong sau dang nhap/tai lai trang:
-// cap nhat trang thai dang nhap va thu lai neu da co CSRF bat duoc. Neu
-// van chua co CSRF thi kich hoat lookup chi doc tren trang vua load (ke
-// ca tab extension vua mo luc LINK, luc do content script chua kip nghe
-// lenh; tran lan + khoang cach o maybeTriggerAutoLookup).
+// Tab Nhanh load xong: cap nhat appId kenh tu URL addreturn.
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   if (!changeInfo || changeInfo.status !== 'complete') return;
   const url = (tab && tab.url) || '';
@@ -1255,11 +1095,4 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   if (appId && url.includes('/ecommerce/manage/addreturn')) {
     handleCapture({ refererAppId: appId, refererAppIdSource: 'tab' }, 'tab-updated');
   }
-  getPending()
-    .then(async (pending) => {
-      if (!pending) return;
-      scheduleAttemptSoon();
-      await maybeTriggerAutoLookup('tab-complete');
-    })
-    .catch(() => {});
 });

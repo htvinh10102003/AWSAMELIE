@@ -1,4 +1,4 @@
-// Content script isolated tren nhanh.vn (v0.3.3), run_at document_start.
+// Content script isolated tren nhanh.vn (v0.4.0), run_at document_start.
 //
 // Ba viec, khong hon:
 // 1. Relay ban bat header that tu page-hook.js (MAIN world) ve background:
@@ -9,7 +9,11 @@
 // 2. Nhan lenh TRIGGER_READONLY_LOOKUP tu background (khi LINK ma chua
 //    co CSRF) va chuyen vao MAIN world de trang tu goi lookup chi doc
 //    bang co che cua trang. Content khong tu goi mang, khong tick.
-// 3. Tra GET_PAGE_STATE (trang co o mat khau hay khong) de background
+// 3. Relay lenh EXECUTE_NHANH_JOB tu background vao MAIN world (job da
+//    verify HMAC o background) va tra ket qua theo requestId. Content
+//    khong tu goi mang, khong doc cookie; CSRF background truyen chi di
+//    vao trang Nhanh (trang von nam CSRF cua chinh no).
+// 4. Tra GET_PAGE_STATE (trang co o mat khau hay khong) de background
 //    phan biet "chua dang nhap Nhanh" voi "da dang nhap, dang cho
 //    request that de bat CSRF".
 (function () {
@@ -17,6 +21,7 @@
 
   var MARKER = '__wmsNhanhHook';
   var hookReady = false;
+  var pendingJobs = {}; // requestId -> {resolve, timer}
 
   function pageRefererAppId() {
     try {
@@ -81,6 +86,23 @@
         hasAxios: data.hasAxios === true,
         counters: countersOf(data),
       });
+    } else if (data.kind === 'job-result') {
+      hookReady = true;
+      var pending = pendingJobs[String(data.requestId || '')];
+      if (pending) {
+        delete pendingJobs[String(data.requestId || '')];
+        clearTimeout(pending.timer);
+        pending.resolve({
+          ok: true,
+          transportOk: data.transportOk === true,
+          mechanism: typeof data.mechanism === 'string' ? data.mechanism.slice(0, 16) : null,
+          errorCode: typeof data.errorCode === 'string' ? data.errorCode.slice(0, 64) : null,
+          httpStatus: typeof data.httpStatus === 'number' ? data.httpStatus : null,
+          // parsed la JSON Nhanh tra ve (da cap 1MB o page-hook); background
+          // loc truong theo action truoc khi gui Edge.
+          parsed: data.parsed && typeof data.parsed === 'object' ? data.parsed : null,
+        });
+      }
     } else if (data.kind === 'lookup-result') {
       hookReady = true;
       sendToBackground({
@@ -130,6 +152,38 @@
         refererAppIdSource: pageRefererAppId() ? 'content-script' : null,
       });
       return false;
+    }
+
+    if (message.type === 'EXECUTE_NHANH_JOB') {
+      var requestId = String(message.requestId || '');
+      if (!requestId || pendingJobs[requestId]) {
+        sendResponse({ ok: false, transportOk: false, errorCode: 'request_id_invalid' });
+        return false;
+      }
+      pendingJobs[requestId] = {
+        resolve: sendResponse,
+        timer: setTimeout(function () {
+          delete pendingJobs[requestId];
+          sendResponse({ ok: false, transportOk: false, errorCode: 'timeout', httpStatus: null, parsed: null });
+        }, 25000),
+      };
+      try {
+        var cmd = {
+          kind: 'execute-job',
+          requestId: requestId,
+          action: String(message.action || ''),
+          payload: message.payload && typeof message.payload === 'object' ? message.payload : {},
+          csrfToken: typeof message.csrfToken === 'string' ? message.csrfToken : null,
+          appVersion: typeof message.appVersion === 'string' ? message.appVersion : null,
+        };
+        cmd[MARKER] = 1;
+        window.postMessage(cmd, window.location.origin);
+      } catch (e) {
+        clearTimeout(pendingJobs[requestId].timer);
+        delete pendingJobs[requestId];
+        sendResponse({ ok: false, transportOk: false, errorCode: 'relay_failed' });
+      }
+      return true; // sendResponse bat dong bo khi hook tra job-result
     }
 
     if (message.type === 'TRIGGER_READONLY_LOOKUP') {

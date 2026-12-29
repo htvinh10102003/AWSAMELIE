@@ -7,7 +7,7 @@
       "48": "icons/icon48.png"
     },
     "default_popup": "popup.html",
-    "default_title": "Liên kết phiên Nhanh vào WMS"
+    "default_title": "WMS Nhanh — ghép thiết bị / tự tick hoàn"
   },
   "background": {
     "service_worker": "background.js"
@@ -35,7 +35,7 @@
       "run_at": "document_start"
     }
   ],
-  "description": "Liên kết phiên web Nhanh.vn của chính bạn vào WMS AWSAMELIE. Bắt cookie/CSRF/App-Version/appId kênh từ request thật và tab Nhập hoàn kho, không đoán kênh; popup có nút thử liên kết lại, tải lại trang Nhanh và tải lại extension.",
+  "description": "Ghép thiết bị Chrome này với WMS AWSAMELIE để tự tick hoàn ngay trong tab Nhanh addreturn của chính bạn. Cookie/CSRF không rời khỏi trình duyệt; extension chỉ nhận job đã ký HMAC từ WMS (loadhandovers/lookup/histories/tick).",
   "externally_connectable": {
     "matches": [
       "https://wms.vinhstudio.io.vn/*"
@@ -56,10 +56,9 @@
   "manifest_version": 3,
   "name": "WMS Nhanh Session Linker",
   "permissions": [
-    "cookies",
     "storage",
     "webRequest",
     "alarms"
   ],
-  "version": "0.3.3"
+  "version": "0.4.0"
 }

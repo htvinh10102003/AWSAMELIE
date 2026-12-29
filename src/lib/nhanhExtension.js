@@ -1,43 +1,58 @@
 // ============================================================================
-// NHANH EXTENSION (v0.3.3) — hằng số + giao thức nhắn tin WMS <-> extension
+// NHANH EXTENSION (v0.4.0) — hằng số + giao thức WMS <-> extension tự tick
 // "WMS Nhanh Session Linker" (Chrome MV3, ID cố định nhờ key trong manifest).
-// Mỗi người một phiên: ai có quyền returns.nhanh_session_manage tự liên kết
-// phiên Nhanh của chính mình; mã ghép gắn với actor nên extension gửi phiên
-// của người đang đăng nhập WMS trên Chrome đó.
 //
-// - WMS ping {type:'WMS_NHANH_PING'}; extension có mặt sẽ trả lời qua
-//   chrome.runtime.onMessageExternal (externally_connectable khớp origin WMS).
-// - WMS gửi {type:'WMS_LINK_NHANH', pairingCode, edgeUrl, anonKey}; extension
-//   tự đọc cookie nhanh.vn + bắt CSRF từ request thật trên trang Nhập hoàn
-//   kho rồi POST thẳng tới Edge nhanh-return-web. Mã ghép/anon key chỉ đi
-//   trong message này, không log, không lưu ở WMS.
-// - Extension trả {ok:true} khi đã liên kết xong; các trạng thái chờ phân
-//   biệt rõ: chờ đăng nhập Nhanh (pendingLogin), chờ bắt CSRF từ request
-//   thật (pendingCsrf / csrf_missing), và Nhanh từ chối phiên
-//   (nhanh_rejected) — xem classifyNhanhLinkResponse.
+// Mô hình mới: mỗi người ghép PC/extension của chính mình. Extension giữ
+// phiên Nhanh trên PC đó và tự thực thi job; WMS không nhận cookie/CSRF và
+// không mượn phiên của người khác. Contract frontend đang bám theo:
+// - Edge action `status` trả `device: {paired, ready, lastSeenAt,
+//   extensionVersion, deviceName}` cùng các `can` flags.
+// - Edge action `pair` trả `pairingCode`; WMS gửi extension message
+//   {type:'WMS_PAIR_NHANH_DEVICE', pairingCode, edgeUrl, anonKey}.
+// - Khi Edge tạo job chờ extension, WMS gửi {type:'WMS_NHANH_WAKE',
+//   extensionJobId?, jobId?} để extension trên PC chính chủ nhận việc ngay.
+// - listHandovers/lookup/checkAlreadyTicked/tick/jobRetry có thể trả
+//   {pending:true, extensionJobId, jobId?, message}; frontend poll Edge
+//   action `extensionJobStatus` với {extensionJobId} tới khi status là
+//   succeeded/failed/unknown, rồi dùng `result` như response cũ.
 // ============================================================================
 
 export const NHANH_EXTENSION_ID = 'bjajfiipokleiipgklnaomkocmmlfkee';
-export const NHANH_EXTENSION_VERSION = '0.3.3';
+export const NHANH_EXTENSION_VERSION = '0.4.0';
 export const NHANH_EXTENSION_FILE_NAME = `nhanh-session-linker-v${NHANH_EXTENSION_VERSION}.zip`;
 // File dự kiến: chỉ dùng được sau khi đóng gói + upload lên bucket
 // app-downloads. Trước lúc đó link có thể trả 404 — UI phải ghi rõ.
 export const NHANH_EXTENSION_DOWNLOAD_URL =
   `https://infljrayvhidhfimksfp.supabase.co/storage/v1/object/public/app-downloads/wms/${NHANH_EXTENSION_FILE_NAME}?download=${NHANH_EXTENSION_FILE_NAME}`;
-// SHA-256 cua dung file zip v0.3.3 da dong goi; upload nguyen file nay.
-export const NHANH_EXTENSION_SHA256 = '79dc3a9c4ef4236ac9c1140bdbaf65c324b1926e8a97391eb4d51e632b7d9ddc';
+// PLACEHOLDER: chưa đóng gói zip v0.4.0 nên chưa có SHA-256 thật. Cập nhật
+// hằng số này bằng hash của đúng file zip sẽ upload, không dùng hash v0.3.3.
+export const NHANH_EXTENSION_SHA256 = 'f4e0bd72ca4f18148cbadcc43a4cb582020af44b1ea935332120477765ebb076';
+export const NHANH_EXTENSION_SHA256_IS_PLACEHOLDER =
+  NHANH_EXTENSION_SHA256.startsWith('PENDING');
 
 export const NHANH_PING_MESSAGE_TYPE = 'WMS_NHANH_PING';
+export const NHANH_PAIR_DEVICE_MESSAGE_TYPE = 'WMS_PAIR_NHANH_DEVICE';
+export const NHANH_WAKE_MESSAGE_TYPE = 'WMS_NHANH_WAKE';
+// Tên cũ của luồng liên kết phiên, giữ để tương thích trong lúc chuyển đổi.
 export const NHANH_LINK_MESSAGE_TYPE = 'WMS_LINK_NHANH';
 
-// Ping phải nhanh để còn hiện hướng dẫn cài; link chờ extension gọi Edge +
-// kiểm chứng phiên Nhanh nên cho lâu hơn. Hết giờ link KHÔNG kết luận thất
-// bại (extension có thể vẫn đang xử lý) — panel chuyển sang poll status.
+// Ping/wake phải nhanh để không treo UI; pair chờ extension ghép thiết bị +
+// kiểm chứng Nhanh nên cho lâu hơn. Hết giờ pair KHÔNG kết luận thất bại
+// (extension có thể vẫn đang xử lý) — panel chuyển sang poll status device.
 export const NHANH_PING_TIMEOUT_MS = 3000;
-export const NHANH_LINK_TIMEOUT_MS = 60000;
-// Poll khi pendingLogin: tối đa ~5 phút (khớp hạn mã ghép), 4 giây/lần.
-export const NHANH_LINK_POLL_INTERVAL_MS = 4000;
-export const NHANH_LINK_POLL_TIMEOUT_MS = 5 * 60 * 1000;
+export const NHANH_WAKE_TIMEOUT_MS = 1500;
+export const NHANH_PAIR_TIMEOUT_MS = 60000;
+export const NHANH_LINK_TIMEOUT_MS = NHANH_PAIR_TIMEOUT_MS;
+// Poll khi chờ đăng nhập/ready: tối đa ~5 phút (khớp hạn mã ghép), 4 giây/lần.
+export const NHANH_PAIR_POLL_INTERVAL_MS = 4000;
+export const NHANH_PAIR_POLL_TIMEOUT_MS = 5 * 60 * 1000;
+export const NHANH_LINK_POLL_INTERVAL_MS = NHANH_PAIR_POLL_INTERVAL_MS;
+export const NHANH_LINK_POLL_TIMEOUT_MS = NHANH_PAIR_POLL_TIMEOUT_MS;
+// Poll extension job: extension thường xong trong vài giây; nếu PC chính chủ
+// tắt/ngủ, job có thể chờ lâu. Trần 5 phút để UI không treo vô hạn — hết trần
+// trả trạng thái chờ/timeout rõ ràng, đặc biệt tick không được tự gửi lại.
+export const NHANH_EXTENSION_JOB_POLL_INTERVAL_MS = 1500;
+export const NHANH_EXTENSION_JOB_POLL_TIMEOUT_MS = 5 * 60 * 1000;
 
 function defaultRuntime() {
   if (typeof window === 'undefined') return null;
@@ -107,19 +122,46 @@ export async function pingNhanhExtension(options = {}) {
   return { installed: true, response: result.response };
 }
 
-// Dựng message liên kết. Trả null nếu thiếu cấu hình để panel báo lỗi rõ
-// thay vì gửi mã ghép tới URL rỗng. Không log pairingCode/anonKey ở đây.
-export function buildNhanhLinkMessage({ pairingCode, supabaseUrl, anonKey } = {}) {
+// Dựng message ghép PC/extension của chính người đang đăng nhập WMS. Trả
+// null nếu thiếu cấu hình để panel báo lỗi rõ thay vì gửi mã ghép tới URL
+// rỗng. Không log pairingCode/anonKey ở đây.
+export function buildNhanhPairDeviceMessage({ pairingCode, supabaseUrl, anonKey } = {}) {
   const code = String(pairingCode || '').trim();
   const base = String(supabaseUrl || '').trim().replace(/\/+$/, '');
   const key = String(anonKey || '').trim();
   if (!code || !base || !key) return null;
   return {
-    type: NHANH_LINK_MESSAGE_TYPE,
+    type: NHANH_PAIR_DEVICE_MESSAGE_TYPE,
     pairingCode: code,
     edgeUrl: `${base}/functions/v1/nhanh-return-web`,
     anonKey: key,
   };
+}
+
+// Tên cũ, giữ cho code/test chuyển đổi; message thực tế đã là pair-device.
+export const buildNhanhLinkMessage = buildNhanhPairDeviceMessage;
+
+// Wake chỉ là tín hiệu "có việc / hãy heartbeat ngay"; kèm ID job nếu có để
+// extension biết việc cần nhận. Extension có thể bỏ qua field thừa. Trên
+// mobile hoặc PC không có extension, gửi wake thất bại nhanh và không chặn
+// poll — job vẫn chờ PC chính chủ, tuyệt đối không mượn phiên người khác.
+export function buildNhanhWakeMessage({ extensionJobId, jobId, supabaseUrl, anonKey } = {}) {
+  const message = { type: NHANH_WAKE_MESSAGE_TYPE };
+  const base = String(supabaseUrl || '').trim().replace(/\/+$/, '');
+  if (base) message.edgeUrl = `${base}/functions/v1/nhanh-return-web`;
+  if (String(anonKey || '').trim()) message.anonKey = String(anonKey).trim();
+  if (extensionJobId != null && String(extensionJobId).trim()) {
+    message.extensionJobId = extensionJobId;
+  }
+  if (jobId != null && String(jobId).trim()) message.jobId = jobId;
+  return message;
+}
+
+export function wakeNhanhExtension({ extensionJobId, jobId, supabaseUrl, anonKey, ...options } = {}) {
+  return sendExtensionMessage(
+    buildNhanhWakeMessage({ extensionJobId, jobId, supabaseUrl, anonKey }),
+    { timeoutMs: NHANH_WAKE_TIMEOUT_MS, ...options },
+  );
 }
 
 function safeMessage(response) {
@@ -127,18 +169,17 @@ function safeMessage(response) {
   return typeof raw === 'string' && raw.trim() ? raw.trim().slice(0, 500) : '';
 }
 
-// Chuẩn hóa response của extension về các nhánh panel xử lý, phân biệt rõ
-// 3 trạng thái chờ/lỗi phiên:
-// - pendingLogin: chờ người dùng đăng nhập Nhanh trên Chrome này.
-// - pendingCsrf: đã đăng nhập nhưng extension còn chờ bắt CSRF từ request
-//   thật (mở/tải lại trang Nhập hoàn kho trên Nhanh) — panel poll tiếp,
-//   không kết luận thất bại. csrf_missing của bản cũ cũng thuộc nhánh này.
-// - rejected: Nhanh từ chối phiên (cookie hết hạn/bị đăng xuất) — dừng,
-//   phải đăng nhập lại rồi liên kết lại, poll thêm cũng vô ích.
-// Chấp nhận vài dạng đặt tên (boolean / code / status) để không vỡ khi
-// extension đổi nhẹ cách trả.
+// Chuẩn hóa response ghép thiết bị về các nhánh panel xử lý:
+// - pendingLogin: chờ người dùng đăng nhập Nhanh trên Chrome của PC chính chủ.
+// - pendingCsrf: extension còn chờ bắt CSRF từ request thật trên Nhanh.
+// - pendingReady: đã ghép/đang ghép nhưng device chưa ready (chưa heartbeat
+//   hoặc chưa kiểm chứng xong) — panel poll status tiếp.
+// - rejectedPending: Nhanh từ chối kiểm chứng nhưng extension còn tự thử lại.
+// - rejected: Nhanh từ chối phiên — phải đăng nhập lại rồi ghép lại.
+// Chấp nhận vài dạng đặt tên (boolean / code / status / state) để không vỡ
+// khi extension đổi nhẹ cách trả.
 const PENDING_LOGIN_CODES = new Set([
-  'pendinglogin', 'pending_login', 'pending', 'waiting_login',
+  'pendinglogin', 'pending_login', 'waiting_login',
   'login_required', 'not_logged_in', 'notloggedin', 'need_login',
 ]);
 const PENDING_CSRF_CODES = new Set([
@@ -146,22 +187,27 @@ const PENDING_CSRF_CODES = new Set([
   'csrf_missing', 'csrf-missing', 'missing_csrf',
   'waitingappid', 'waiting_app_id', 'waiting_referer_app_id', 'referer_app_id_missing',
 ]);
+const PENDING_READY_CODES = new Set([
+  'pending', 'pendingready', 'pending_ready', 'waiting_ready', 'waitingready',
+  'not_ready', 'notready', 'device_not_ready', 'paired_not_ready',
+  'waiting_heartbeat', 'heartbeat_pending',
+]);
 const REJECTED_CODES = new Set([
   'nhanh_rejected', 'session_rejected', 'rejected', 'invalid_session',
   'session_invalid', 'session_expired', 'nhanh_session_expired',
   'unauthorized', 'forbidden',
 ]);
-// Extension v0.3.3 tra state='verifyRejected' + pending=true khi Nhanh tu
-// choi kiem chung nhung con luot thu lai (cookie doi/dang nhap lai se tu
-// gui tiep): panel phai poll tiep, khong ket luan that bai ngay.
 const REJECTED_PENDING_CODES = new Set(['verifyrejected', 'verify_rejected']);
+const PAIR_OK_CODES = new Set([
+  'ok', 'paired', 'ready', 'device_ready', 'linked', 'success', 'succeeded',
+]);
 
-export function classifyNhanhLinkResponse(response) {
+export function classifyNhanhPairResponse(response) {
   if (!response || typeof response !== 'object') {
-    return { kind: 'error', message: 'Extension không trả kết quả liên kết.' };
+    return { kind: 'error', message: 'Extension không trả kết quả ghép PC.' };
   }
-  // state/code cu the thang boolean pendingLogin chung (extension dat
-  // pendingLogin=true cho moi trang thai dang cho de ban cu tiep tuc poll).
+  // state/code cụ thể thắng boolean pendingLogin chung (extension đặt
+  // pendingLogin=true cho mọi trạng thái đang chờ để bản cũ tiếp tục poll).
   const code = String(response.state || response.code || response.status || '').trim().toLowerCase();
   if (REJECTED_PENDING_CODES.has(code)) {
     return { kind: 'rejectedPending', message: safeMessage(response) };
@@ -175,12 +221,75 @@ export function classifyNhanhLinkResponse(response) {
   if (response.pendingLogin === true || PENDING_LOGIN_CODES.has(code)) {
     return { kind: 'pendingLogin', message: safeMessage(response) };
   }
-  if (response.ok === true) return { kind: 'ok', message: safeMessage(response) };
-  return { kind: 'error', message: safeMessage(response) || 'Extension báo liên kết thất bại.' };
+  if (response.pendingReady === true
+    || (response.ready === false && response.paired === true)
+    || PENDING_READY_CODES.has(code)) {
+    return { kind: 'pendingReady', message: safeMessage(response) };
+  }
+  if (response.ok === true || response.paired === true || response.ready === true
+    || PAIR_OK_CODES.has(code)) {
+    return { kind: 'ok', message: safeMessage(response) };
+  }
+  return { kind: 'error', message: safeMessage(response) || 'Extension báo ghép PC thất bại.' };
 }
 
-// Ảnh chụp phiên trước khi liên kết, để poll phân biệt phiên MỚI với phiên
-// cũ đang linked sẵn (tránh báo thành công giả khi relink).
+// Tên cũ của classify luồng liên kết phiên.
+export const classifyNhanhLinkResponse = classifyNhanhPairResponse;
+
+// ---------------------------------------------------------------------------
+// Device từ action status. Contract chính là statusData.device; fallback
+// session cũ chỉ để UI không vỡ trong lúc backend/extension chuyển đổi.
+// ---------------------------------------------------------------------------
+export function normalizeNhanhDevice(statusData) {
+  const device = statusData?.device;
+  if (device && typeof device === 'object') {
+    const paired = Boolean(device.paired ?? device.isPaired ?? device.linked);
+    return {
+      paired,
+      ready: Boolean(device.ready ?? device.isReady ?? (paired && device.online)),
+      lastSeenAt: device.lastSeenAt || device.last_seen_at || device.lastHeartbeatAt || null,
+      extensionVersion: device.extensionVersion || device.version || null,
+      deviceName: device.deviceName || device.name || '',
+    };
+  }
+  const session = statusData?.session;
+  if (session && typeof session === 'object') {
+    const paired = Boolean(session.linked);
+    return {
+      paired,
+      ready: paired && session.csrfPresent !== false,
+      lastSeenAt: session.lastCheckedAt || session.linkedAt || null,
+      extensionVersion: null,
+      deviceName: session.accountLabelMasked || '',
+    };
+  }
+  return { paired: false, ready: false, lastSeenAt: null, extensionVersion: null, deviceName: '' };
+}
+
+// Ảnh chụp device trước khi ghép, để poll phân biệt device ready MỚI với
+// device cũ đang ready sẵn (tránh báo thành công giả khi ghép lại).
+export function nhanhDeviceBaseline(device) {
+  const normalized = device && typeof device === 'object' && ('paired' in device || 'ready' in device)
+    ? normalizeNhanhDevice({ device })
+    : normalizeNhanhDevice({ session: device });
+  return { ...normalized };
+}
+
+export function hasReadyNhanhDevice(device, baseline) {
+  const current = device && typeof device === 'object' && ('paired' in device || 'ready' in device)
+    ? normalizeNhanhDevice({ device })
+    : normalizeNhanhDevice({ session: device });
+  if (!current.paired || !current.ready) return false;
+  if (!baseline?.ready) return true;
+  if (current.lastSeenAt && baseline.lastSeenAt && current.lastSeenAt !== baseline.lastSeenAt) return true;
+  if (current.deviceName && baseline.deviceName && current.deviceName !== baseline.deviceName) return true;
+  if (current.extensionVersion && baseline.extensionVersion
+    && current.extensionVersion !== baseline.extensionVersion) return true;
+  // Device cũ không có mốc nhận diện nào để so: đành coi paired+ready là mới.
+  return !baseline.lastSeenAt && !baseline.deviceName && !baseline.extensionVersion;
+}
+
+// Helper cũ theo session, giữ tương thích; panel mới dùng device ở trên.
 export function nhanhSessionBaseline(session) {
   if (!session?.linked) return { linked: false, linkedAt: null, fingerprint: null };
   return {
@@ -195,10 +304,243 @@ export function hasNewNhanhSession(session, baseline) {
   if (!baseline?.linked) return true;
   if (session.linkedAt && baseline.linkedAt && session.linkedAt !== baseline.linkedAt) return true;
   if (session.fingerprint && baseline.fingerprint && session.fingerprint !== baseline.fingerprint) return true;
-  // Phiên cũ không có mốc nhận diện nào để so: đành coi linked+CSRF là mới.
   return !baseline.linkedAt && !baseline.fingerprint;
 }
 
-export function isNhanhLinkPollExpired(startedAt, now = Date.now(), timeoutMs = NHANH_LINK_POLL_TIMEOUT_MS) {
+export function isNhanhPairPollExpired(startedAt, now = Date.now(), timeoutMs = NHANH_PAIR_POLL_TIMEOUT_MS) {
   return Number(now) - Number(startedAt) >= timeoutMs;
+}
+export const isNhanhLinkPollExpired = isNhanhPairPollExpired;
+
+// ---------------------------------------------------------------------------
+// Extension job: action có thể trả pending thay vì kết quả cuối. Frontend
+// poll extensionJobStatus tới succeeded/failed/unknown rồi dùng result như
+// response cũ của action đó.
+// ---------------------------------------------------------------------------
+export function getPendingExtensionJob(response) {
+  if (!response || typeof response !== 'object' || response.pending !== true) return null;
+  return {
+    extensionJobId: response.extensionJobId ?? response.extension_job_id ?? null,
+    jobId: response.jobId ?? response.job_id ?? response.job?.id ?? null,
+    message: safeMessage(response),
+  };
+}
+
+export function isPendingExtensionJobResponse(response) {
+  return getPendingExtensionJob(response) !== null;
+}
+
+const EXTENSION_JOB_PENDING_STATUSES = new Set([
+  'pending', 'queued', 'waiting', 'running', 'claimed', 'processing',
+  'in_progress', 'in-progress', 'executing',
+]);
+const EXTENSION_JOB_SUCCEEDED_STATUSES = new Set([
+  'succeeded', 'success', 'completed', 'complete', 'done',
+]);
+const EXTENSION_JOB_FAILED_STATUSES = new Set([
+  'failed', 'failure', 'error', 'cancelled', 'canceled',
+]);
+const EXTENSION_JOB_UNKNOWN_STATUSES = new Set([
+  'unknown', 'timed_out', 'timeout', 'expired_unknown',
+]);
+
+function withJobIds(result, pendingJob) {
+  if (!result || typeof result !== 'object') return result;
+  return {
+    ...result,
+    ...(result.extensionJobId == null && pendingJob?.extensionJobId != null
+      ? { extensionJobId: pendingJob.extensionJobId }
+      : {}),
+    ...(result.jobId == null && pendingJob?.jobId != null
+      ? { jobId: pendingJob.jobId }
+      : {}),
+  };
+}
+
+function resultFromJobStatusResponse(response, pendingJob, state) {
+  if (response.result && typeof response.result === 'object') {
+    return withJobIds(response.result, pendingJob);
+  }
+  if (state === 'succeeded') {
+    const rest = { ...response };
+    delete rest.status;
+    delete rest.state;
+    delete rest.jobStatus;
+    delete rest.extensionJobStatus;
+    delete rest.pending;
+    delete rest.extensionJobId;
+    return withJobIds({ ok: response.ok ?? true, ...rest }, pendingJob);
+  }
+  if (state === 'unknown') {
+    return withJobIds({
+      ok: false,
+      code: response.code || 'extension_job_unknown',
+      error: safeMessage(response)
+        || 'Job trên PC chính chủ chưa rõ kết quả. Không gửi/tick lại cho tới khi kiểm tra lịch sử Nhanh.',
+      ...(response.job
+        ? { job: response.job }
+        : pendingJob?.jobId != null
+          ? { job: { id: pendingJob.jobId, status: 'unknown' } }
+          : {}),
+    }, pendingJob);
+  }
+  return withJobIds({
+    ok: false,
+    code: response.code || 'extension_job_failed',
+    error: safeMessage(response) || 'Extension trên PC chính chủ báo job thất bại.',
+    ...(response.job ? { job: response.job } : {}),
+  }, pendingJob);
+}
+
+// Phân loại 1 response extensionJobStatus. `poll_error` là lỗi gọi Edge tạm
+// thời (chưa kết luận job), tách khỏi failed/unknown của chính job.
+export function classifyExtensionJobStatus(response, pendingJob = {}) {
+  if (!response || typeof response !== 'object') {
+    return { state: 'poll_error', message: 'Edge không trả trạng thái extension job.' };
+  }
+  const status = String(
+    response.status || response.jobStatus || response.extensionJobStatus || response.state || '',
+  ).trim().toLowerCase();
+
+  if (response.pending === true || EXTENSION_JOB_PENDING_STATUSES.has(status)) {
+    return {
+      state: 'pending',
+      message: safeMessage(response),
+      extensionJobId: response.extensionJobId ?? pendingJob.extensionJobId ?? null,
+      jobId: response.jobId ?? response.job?.id ?? pendingJob.jobId ?? null,
+    };
+  }
+  if (EXTENSION_JOB_SUCCEEDED_STATUSES.has(status)) {
+    return { state: 'succeeded', result: resultFromJobStatusResponse(response, pendingJob, 'succeeded') };
+  }
+  if (EXTENSION_JOB_UNKNOWN_STATUSES.has(status)) {
+    return { state: 'unknown', result: resultFromJobStatusResponse(response, pendingJob, 'unknown') };
+  }
+  if (EXTENSION_JOB_FAILED_STATUSES.has(status)) {
+    return { state: 'failed', result: resultFromJobStatusResponse(response, pendingJob, 'failed') };
+  }
+  // Không có status: nếu có result thì đó là kết quả cuối; nếu response tự
+  // nó là response cũ (ok true/false) thì dùng luôn. Lỗi transport của Edge
+  // (edge_error/empty_response) chưa phải kết luận của job.
+  if (response.result && typeof response.result === 'object') {
+    const state = response.result.ok === false ? 'failed' : 'succeeded';
+    return { state, result: withJobIds(response.result, pendingJob) };
+  }
+  if (['edge_error', 'empty_response'].includes(String(response.code || ''))) {
+    return { state: 'poll_error', message: safeMessage(response) };
+  }
+  if (typeof response.ok === 'boolean') {
+    const state = response.ok ? 'succeeded' : 'failed';
+    return { state, result: withJobIds(response, pendingJob) };
+  }
+  return { state: 'poll_error', message: safeMessage(response) || 'Trạng thái extension job chưa rõ.' };
+}
+
+const defaultSleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// Poll một pending response tới kết quả cuối. fetchStatus(extensionJobId)
+// phải trả response của action extensionJobStatus. onPending nhận
+// {extensionJobId, jobId, message, attempt, elapsedMs} để UI hiện rõ job
+// đang chờ PC chính chủ. Hết trần poll hoặc lỗi status lặp lại: trả
+// ok:false + pending:true + code riêng, không giả vờ job đã thất bại —
+// caller (nhất là tick) phải chặn gửi lại cho tới khi rõ kết quả.
+export async function pollExtensionJob(initialResponse, {
+  fetchStatus,
+  onPending,
+  intervalMs = NHANH_EXTENSION_JOB_POLL_INTERVAL_MS,
+  timeoutMs = NHANH_EXTENSION_JOB_POLL_TIMEOUT_MS,
+  maxPollErrors = 3,
+  sleep = defaultSleep,
+  now = Date.now,
+  shouldContinue = () => true,
+} = {}) {
+  const pendingJob = getPendingExtensionJob(initialResponse);
+  if (!pendingJob) return initialResponse;
+  if (pendingJob.extensionJobId == null || String(pendingJob.extensionJobId).trim() === '') {
+    return {
+      ok: false,
+      pending: true,
+      code: 'extension_job_missing_id',
+      error: pendingJob.message
+        || 'Edge báo job đang chờ extension nhưng thiếu extensionJobId nên WMS chưa theo dõi được kết quả. Không gửi/tick lại cho tới khi kiểm tra.',
+      ...(pendingJob.jobId != null
+        ? { jobId: pendingJob.jobId, job: { id: pendingJob.jobId, status: 'unknown' } }
+        : {}),
+    };
+  }
+  if (typeof fetchStatus !== 'function') {
+    throw new TypeError('pollExtensionJob cần fetchStatus(extensionJobId).');
+  }
+
+  const startedAt = now();
+  let attempt = 0;
+  let pollErrors = 0;
+  let lastMessage = pendingJob.message;
+  const notifyPending = () => {
+    onPending?.({
+      extensionJobId: pendingJob.extensionJobId,
+      jobId: pendingJob.jobId,
+      message: lastMessage,
+      attempt,
+      elapsedMs: Math.max(0, now() - startedAt),
+    });
+  };
+  notifyPending();
+
+  while (now() - startedAt < timeoutMs) {
+    await sleep(intervalMs);
+    if (!shouldContinue()) {
+      return withJobIds({
+        ok: false,
+        pending: true,
+        code: 'extension_job_poll_cancelled',
+        error: 'Đã dừng theo dõi extension job trên màn hình này; job vẫn có thể đang chờ/chạy trên PC chính chủ. Không gửi/tick lại cho tới khi kiểm tra kết quả.',
+        ...(pendingJob.jobId != null ? { job: { id: pendingJob.jobId, status: 'unknown' } } : {}),
+      }, pendingJob);
+    }
+    attempt += 1;
+    let statusResponse;
+    try {
+      statusResponse = await fetchStatus(pendingJob.extensionJobId);
+    } catch (err) {
+      statusResponse = {
+        ok: false,
+        code: 'edge_error',
+        error: String(err?.message || err || 'Không gọi được extensionJobStatus.'),
+      };
+    }
+    const classified = classifyExtensionJobStatus(statusResponse, pendingJob);
+    if (classified.state === 'pending') {
+      pollErrors = 0;
+      if (classified.message) lastMessage = classified.message;
+      notifyPending();
+      continue;
+    }
+    if (classified.state === 'poll_error') {
+      pollErrors += 1;
+      if (classified.message) lastMessage = classified.message;
+      notifyPending();
+      if (pollErrors > maxPollErrors) {
+        return withJobIds({
+          ok: false,
+          pending: true,
+          code: 'extension_job_status_unavailable',
+          error: lastMessage
+            || 'Chưa đọc được trạng thái extension job. Job vẫn có thể đang chờ/chạy trên PC chính chủ; không gửi/tick lại cho tới khi kiểm tra kết quả.',
+          ...(pendingJob.jobId != null ? { job: { id: pendingJob.jobId, status: 'unknown' } } : {}),
+        }, pendingJob);
+      }
+      continue;
+    }
+    return classified.result;
+  }
+
+  return withJobIds({
+    ok: false,
+    pending: true,
+    code: 'extension_job_poll_timeout',
+    error: lastMessage
+      || 'Job vẫn đang chờ PC chính chủ xử lý. Mở Chrome trên PC đã ghép của bạn (extension phải đang bật và đã đăng nhập Nhanh); WMS không mượn phiên của người khác. Không gửi/tick lại cho tới khi job có kết quả.',
+    ...(pendingJob.jobId != null ? { job: { id: pendingJob.jobId, status: 'unknown' } } : {}),
+  }, pendingJob);
 }

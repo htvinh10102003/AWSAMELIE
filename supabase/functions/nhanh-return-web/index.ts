@@ -209,102 +209,6 @@ async function decryptPackage(
   return JSON.parse(dec.decode(plain)) as SessionPackage;
 }
 
-// ---------------------------------------------------------------------------
-// Goi Nhanh (allowlist) + phan loai ket qua, khong log secret
-// ---------------------------------------------------------------------------
-type NhanhResult =
-  | { kind: 'ok'; data: any; setCookies: string[]; diag: NhanhDiagnostics }
-  | { kind: 'session_expired'; setCookies: string[]; diag: NhanhDiagnostics }
-  | { kind: 'business_error'; messages: string[]; setCookies: string[]; diag: NhanhDiagnostics }
-  | { kind: 'http_error'; status: number; setCookies: string[]; diag: NhanhDiagnostics }
-  | { kind: 'network_error'; timeout: boolean; diag: NhanhDiagnostics };
-
-async function callNhanh(
-  endpoint: NhanhEndpoint,
-  form: URLSearchParams,
-  pkg: SessionPackage,
-  opts: { refererAppId?: number | null; refererAppIdSource?: string | null } = {},
-): Promise<NhanhResult> {
-  const refererAppId = validNhanhRefererAppId(opts.refererAppId ?? pkg.refererAppId);
-  const refererAppIdSource = refererAppId
-    ? validNhanhRefererAppIdSource(
-        opts.refererAppId != null ? opts.refererAppIdSource || 'request-url' : pkg.refererAppIdSource,
-      )
-    : null;
-  // FAIL-CLOSED: thieu CSRF trong goi phien thi khong goi Nhanh.
-  if (!pkg.csrfToken) {
-    return { kind: 'business_error', messages: ['csrf_missing'], setCookies: [], diag: { httpStatus: null, contentType: null, nhanhCode: null, refererAppId, refererAppIdSource } };
-  }
-  const cookieHeader = pkg.cookies.map((c) => `${c.name}=${c.value}`).join('; ');
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), NHANH_TIMEOUT_MS);
-  try {
-    const res = await fetch(NHANH_ENDPOINTS[endpoint], {
-      method: 'POST',
-      signal: controller.signal,
-      headers: buildNhanhAjaxHeaders({
-        businessId: BUSINESS_ID,
-        refererAppId,
-        cookieHeader,
-        csrfToken: pkg.csrfToken,
-        // Chi gui khi extension da cung cap luc link (khong tu bia version).
-        appVersion: pkg.appVersion,
-        userAgent: pkg.userAgent,
-      }),
-      body: form.toString(),
-    });
-    const setCookies = typeof (res.headers as any).getSetCookie === 'function'
-      ? (res.headers as any).getSetCookie()
-      : (res.headers.get('set-cookie') ? [res.headers.get('set-cookie')] : []);
-    const text = await res.text();
-    let parsed: any = null;
-    try { parsed = JSON.parse(text); } catch { /* HTML trang app/dang nhap */ }
-    // Chan doan an toan: chi status/content-type/code, khong HTML/cookie.
-    const diag: NhanhDiagnostics = {
-      httpStatus: res.status,
-      contentType: (res.headers.get('content-type') || '').split(';')[0].trim().slice(0, 100) || null,
-      nhanhCode: parsed && typeof parsed === 'object' && 'code' in parsed
-        ? String(parsed.code).slice(0, 32)
-        : null,
-      nhanhMessages: parsed && typeof parsed === 'object'
-        ? sanitizeNhanhMessages(parsed.messages)
-        : [],
-      refererAppId,
-      refererAppIdSource,
-    };
-    if (!parsed || typeof parsed !== 'object' || !('code' in parsed)) {
-      // Tra HTML thay vi JSON = chua dang nhap / phien het han / token
-      // khong phai phien web (bang chung probe 03/11/2026). Khong luu HTML.
-      return { kind: 'session_expired', setCookies, diag };
-    }
-    if (Number(parsed.code) !== 1) {
-      return { kind: 'business_error', messages: sanitizeNhanhMessages(parsed.messages), setCookies, diag };
-    }
-    if (!res.ok) return { kind: 'http_error', status: res.status, setCookies, diag };
-    return { kind: 'ok', data: parsed, setCookies, diag };
-  } catch (e) {
-    const timeout = (e as Error)?.name === 'AbortError';
-    return { kind: 'network_error', timeout, diag: { httpStatus: null, contentType: null, nhanhCode: null, timeout, refererAppId, refererAppIdSource } };
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-// Tron Set-Cookie xoay phien theo danh tinh name+domain+path, giu cookie
-// trung ten va thu tu header. Chi domain nhanh.vn (logic.ts kiem tra).
-function mergeSetCookies(pkg: SessionPackage, setCookies: string[]): boolean {
-  const merged = mergeNhanhSetCookies(pkg.cookies, setCookies);
-  if (merged.changed) pkg.cookies = merged.cookies;
-  return merged.changed;
-}
-function isNhanhDomain(domain: unknown): boolean {
-  const d = String(domain || '').toLowerCase().replace(/^\./, '');
-  return d === 'nhanh.vn' || d.endsWith('.nhanh.vn');
-}
-
-// ---------------------------------------------------------------------------
-// Doc/ghi phien da ma hoa
-// ---------------------------------------------------------------------------
 type SessionRow = {
   id: string;
   business_id: number;
@@ -355,92 +259,6 @@ async function getLinkedSessionForUser(admin: any, userId: string): Promise<Sess
     .maybeSingle();
   return (data as SessionRow) || null;
 }
-
-// Tai + giai ma goi phien CUA CHINH ACTOR. Khong co fallback phien nguoi
-// khac du actor la Owner/Manager. Tra { session, pkg } hoac { error }.
-async function loadSessionPackage(admin: any, user: EdgeUser): Promise<
-  { session: SessionRow; pkg: SessionPackage } | { error: Response }
-> {
-  const session = await getLinkedSessionForUser(admin, user.id);
-  if (!session) {
-    const latest = await getOwnSession(admin, user.id);
-    if (latest && (latest.status === 'expired' || latest.status === 'error')) {
-      return { error: fail('nhanh_session_expired', 'Phiên Nhanh của bạn đã hết hạn. Liên kết lại phiên của chính bạn bằng extension.', 409) };
-    }
-    return { error: fail('nhanh_session_not_linked', 'Bạn chưa liên kết phiên Nhanh của chính mình. Tạo mã ghép và liên kết bằng extension trước khi bắn hoàn.', 409) };
-  }
-  const key = await loadEncKey();
-  if (!key) {
-    return { error: fail('enc_key_missing', 'Edge chưa cấu hình khóa mã hóa phiên (NHANH_WEB_SESSION_ENC_KEY). Đã dừng an toàn, không gọi Nhanh.', 503) };
-  }
-  if (session.key_version !== KEY_VERSION) {
-    return { error: fail('enc_key_version_mismatch', 'Phiên được mã hóa bằng phiên bản khóa khác. Cần liên kết lại hoặc xoay khóa trong Edge.', 503) };
-  }
-  const { data: secret } = await admin
-    .from('nhanh_web_session_secrets')
-    .select('ciphertext, nonce')
-    .eq('session_id', session.id)
-    .maybeSingle();
-  if (!secret) {
-    return { error: fail('session_secret_missing', 'Không tìm thấy gói phiên đã mã hóa của bạn. Liên kết lại phiên của chính bạn.', 409) };
-  }
-  let pkg: SessionPackage;
-  try {
-    pkg = await decryptPackage(key, secret.ciphertext, secret.nonce, session.business_id, session.id, session.version);
-  } catch {
-    return { error: fail('session_decrypt_failed', 'Không giải mã được gói phiên của bạn. Liên kết lại phiên của chính bạn.', 503) };
-  }
-  if (!pkg.csrfToken) {
-    return { error: fail('csrf_missing', 'Gói phiên của bạn thiếu CSRF token (Npos-Csrf-Token-V1). Đã dừng an toàn, không gọi Nhanh. Liên kết lại bằng extension có kèm CSRF.', 409) };
-  }
-  if (!Array.isArray(pkg.cookies) || !pkg.cookies.length) {
-    return { error: fail('session_cookie_missing', 'Gói phiên của bạn không có cookie. Liên kết lại phiên của chính bạn.', 409) };
-  }
-  return { session, pkg };
-}
-
-// Sau moi call Nhanh: xoay cookie neu co Set-Cookie + cap nhat moc kiem tra.
-async function persistSessionAfterCall(
-  admin: any,
-  session: SessionRow,
-  pkg: SessionPackage,
-  result: NhanhResult,
-): Promise<void> {
-  const now = new Date().toISOString();
-  const patch: Record<string, unknown> = {
-    last_checked_at: now,
-    updated_at: now,
-    // Chan doan an toan cua lan goi gan nhat (khong cookie/CSRF/HTML).
-    last_verify_http_status: result.diag.httpStatus,
-    last_verify_content_type: result.diag.contentType,
-    last_verify_nhanh_code: result.diag.nhanhCode,
-  };
-  if (result.kind === 'ok') patch.last_success_at = now;
-  if (result.kind === 'session_expired') patch.status = 'expired';
-  try {
-    if (result.kind !== 'network_error' && mergeSetCookies(pkg, result.setCookies)) {
-      const key = await loadEncKey();
-      if (key) {
-        const version = session.version + 1;
-        const sealed = await encryptPackage(key, pkg, session.business_id, session.id, version);
-        await admin.from('nhanh_web_session_secrets').update({
-          ciphertext: sealed.ciphertext,
-          nonce: sealed.nonce,
-          key_version: KEY_VERSION,
-          updated_at: now,
-        }).eq('session_id', session.id);
-        patch.version = version;
-        patch.cookie_count = pkg.cookies.length;
-        patch.fingerprint = (await sha256Hex(pkg.cookies.map((c) => `${c.name}=${c.value}`).join(';'))).slice(0, 16);
-      }
-    }
-    await admin.from('nhanh_web_sessions').update(patch).eq('id', session.id);
-  } catch {
-    // Cap nhat metadata that bai khong duoc lam hong ket qua nghiep vu;
-    // lan call sau se kiem tra lai phien tu dau.
-  }
-}
-
 async function audit(admin: any, user: EdgeUser | null, action: string, details: Record<string, unknown>) {
   try {
     await admin.from('admin_action_logs').insert({
@@ -532,6 +350,292 @@ function canRetryJob(user: EdgeUser): boolean {
   return canProcess(user) && hasPermission(user, 'returns.job_retry');
 }
 
+
+// ---------------------------------------------------------------------------
+// Extension executor: job ky HMAC bang device token, thuc thi same-origin
+// trong Chrome cua chinh nhan vien. Edge khong nhan/luu cookie/CSRF nua.
+// ---------------------------------------------------------------------------
+function canonicalJson(value: any): string {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value);
+  if (Array.isArray(value)) return '[' + value.map(canonicalJson).join(',') + ']';
+  return '{' + Object.keys(value).sort().map((k) => JSON.stringify(k) + ':' + canonicalJson(value[k])).join(',') + '}';
+}
+async function hmacHex(key: string, message: string): Promise<string> {
+  const cryptoKey = await crypto.subtle.importKey('raw', enc.encode(key), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const sig = await crypto.subtle.sign('HMAC', cryptoKey, enc.encode(message));
+  return [...new Uint8Array(sig)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+function publicDevice(device: any) {
+  if (!device) return { paired: false, ready: false, status: 'not_paired' };
+  const fresh = device.last_seen_at && Date.now() - new Date(device.last_seen_at).getTime() < 120000;
+  return {
+    paired: device.status === 'active', ready: Boolean(device.ready && fresh),
+    status: device.status, deviceId: device.id, deviceName: device.device_name,
+    userId: device.user_id, userEmail: device.user_email,
+    extensionVersion: device.extension_version, pairedAt: device.paired_at,
+    lastSeenAt: device.last_seen_at, lastReadyAt: device.last_ready_at,
+    hasNhanhTab: device.has_nhanh_tab, hasAddReturnTab: device.has_add_return_tab,
+    hasCapturedCsrf: device.has_captured_csrf, refererAppId: device.referer_app_id,
+  };
+}
+async function getActiveDevice(admin: any, userId: string) {
+  const { data } = await admin.from('nhanh_extension_devices').select('*')
+    .eq('business_id', BUSINESS_ID).eq('user_id', userId).eq('status', 'active')
+    .order('paired_at', { ascending: false }).limit(1).maybeSingle();
+  return data || null;
+}
+async function createExtensionJob(admin: any, user: EdgeUser, action: string, payload: any, opts: any = {}) {
+  const device = await getActiveDevice(admin, user.id);
+  if (!device) return { error: fail('extension_not_paired', 'Bạn chưa ghép PC/extension của chính mình. Ghép thiết bị trước khi bắn hoàn; WMS không mượn phiên người khác.', 409) };
+  const payloadHash = await sha256Hex(canonicalJson(payload));
+  const { data, error } = await admin.from('nhanh_extension_jobs').insert({
+    business_id: BUSINESS_ID, user_id: user.id, user_email: user.email ?? null,
+    device_id: device.id, tick_job_id: opts.tickJobId || null,
+    parent_job_id: opts.parentJobId || null, action, purpose: opts.purpose || action,
+    context: opts.context || {}, payload, payload_hash: payloadHash,
+    expires_at: new Date(Date.now() + 30 * 60 * 1000).toISOString(),
+  }).select('*').single();
+  if (error || !data) return { error: fail('extension_job_create_failed', 'Không tạo được việc cho extension trên PC của bạn. Kiểm tra migration extension executor.', 500) };
+  return { job: data, device };
+}
+function pendingExtensionResponse(created: any, message = 'Đang chờ PC chính chủ xử lý bằng phiên Nhanh của chính bạn.') {
+  return json({
+    ok: true, pending: true, extensionJobId: created.job.id,
+    jobId: created.job.tick_job_id || undefined, message,
+    device: publicDevice(created.device),
+  }, 202);
+}
+function sanitizeExtensionValue(value: any, depth = 0): any {
+  if (depth > 6) return null;
+  if (Array.isArray(value)) return value.slice(0, 200).map((v) => sanitizeExtensionValue(v, depth + 1));
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value).slice(0, 100)) {
+      if (/cookie|csrf|token|authorization|password|secret/i.test(k)) continue;
+      out[k.slice(0, 100)] = sanitizeExtensionValue(v, depth + 1);
+    }
+    return out;
+  }
+  if (typeof value === 'string') return value.slice(0, 2000);
+  return value;
+}
+async function deviceFromToken(admin: any, body: any) {
+  const token = String(body?.deviceToken || '');
+  if (!/^[0-9a-f]{64}$/i.test(token)) return null;
+  const { data } = await admin.from('nhanh_extension_devices').select('*')
+    .eq('token_hash', await sha256Hex(token)).eq('status', 'active').maybeSingle();
+  return data ? { device: data, token } : null;
+}
+async function actionDevicePair(admin: any, body: any) {
+  const code = String(body?.pairingCode || '').replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+  const token = String(body?.deviceToken || '');
+  if (code.length < 12 || !/^[0-9a-f]{64}$/i.test(token)) return fail('pairing_code_invalid', 'Mã ghép hoặc device token không hợp lệ.', 401);
+  const tokenHash = await sha256Hex(token);
+  const { data: existing } = await admin.from('nhanh_extension_devices').select('*')
+    .eq('token_hash', tokenHash).maybeSingle();
+  const { data: pairing } = await admin.from('nhanh_web_pairing_codes').select('*')
+    .eq('code_hash', await sha256Hex(code)).maybeSingle();
+  if (!pairing || new Date(pairing.expires_at).getTime() < Date.now() || (pairing.used_at && !existing)) {
+    return fail('pairing_code_invalid', 'Mã ghép sai, đã dùng hoặc đã hết hạn 5 phút. Tạo mã mới trong WMS.', 401);
+  }
+  const ownerUserId = pairing.user_id || pairing.created_by;
+  const ownerEmail = pairing.user_email || pairing.created_by_email;
+  if (!ownerUserId) return fail('pairing_code_no_owner', 'Mã ghép không gắn người dùng WMS.', 401);
+  if (existing && existing.user_id !== ownerUserId) return fail('device_token_owner_mismatch', 'Thiết bị đã ghép với người dùng khác.', 409);
+  const now = new Date().toISOString();
+  await admin.from('nhanh_extension_devices').update({ status: 'revoked', revoked_at: now, ready: false, updated_at: now })
+    .eq('business_id', BUSINESS_ID).eq('user_id', ownerUserId).eq('status', 'active').neq('token_hash', tokenHash);
+  let device = existing;
+  const fields = {
+    business_id: BUSINESS_ID, user_id: ownerUserId, user_email: ownerEmail,
+    device_name: String(body?.deviceName || 'Chrome Nhanh device').slice(0, 120),
+    extension_version: String(body?.extensionVersion || '').slice(0, 32) || null,
+    status: 'active', paired_at: existing?.paired_at || now, last_seen_at: now,
+    revoked_at: null, updated_at: now,
+  };
+  if (existing) {
+    const { data } = await admin.from('nhanh_extension_devices').update(fields).eq('id', existing.id).select('*').single();
+    device = data;
+  } else {
+    const { data, error } = await admin.from('nhanh_extension_devices')
+      .insert({ ...fields, token_hash: tokenHash }).select('*').single();
+    if (error || !data) return fail('device_pair_failed', 'Không ghép được thiết bị. Kiểm tra migration extension executor.', 500);
+    device = data;
+  }
+  await admin.from('nhanh_web_pairing_codes').update({ used_at: now }).eq('id', pairing.id);
+  await audit(admin, { id: ownerUserId, email: ownerEmail } as EdgeUser, 'extension_device_paired', { deviceId: device.id, extensionVersion: device.extension_version });
+  return json({ ok: true, device: publicDevice(device), userId: ownerUserId, userEmail: ownerEmail });
+}
+async function actionDeviceHeartbeat(admin: any, body: any) {
+  const auth = await deviceFromToken(admin, body);
+  if (!auth) return fail('device_not_paired', 'Thiết bị chưa ghép hoặc đã bị thu hồi.', 401);
+  const now = new Date().toISOString();
+  const ready = body?.ready === true;
+  const { data } = await admin.from('nhanh_extension_devices').update({
+    ready, has_nhanh_tab: body?.hasNhanhTab === true,
+    has_add_return_tab: body?.hasAddReturnTab === true,
+    has_captured_csrf: body?.hasCapturedCsrf === true,
+    referer_app_id: validNhanhRefererAppId(body?.refererAppId),
+    extension_version: String(body?.extensionVersion || '').slice(0, 32) || auth.device.extension_version,
+    last_seen_at: now, last_ready_at: ready ? now : auth.device.last_ready_at, updated_at: now,
+  }).eq('id', auth.device.id).select('*').single();
+  return json({ ok: true, device: publicDevice(data || auth.device) });
+}
+async function actionDeviceClaim(admin: any, body: any) {
+  const auth = await deviceFromToken(admin, body);
+  if (!auth) return fail('device_not_paired', 'Thiết bị chưa ghép hoặc đã bị thu hồi.', 401);
+  const now = new Date();
+  await admin.from('nhanh_extension_devices').update({ last_seen_at: now.toISOString(), updated_at: now.toISOString() }).eq('id', auth.device.id);
+  const { data: stale } = await admin.from('nhanh_extension_jobs').select('*')
+    .eq('user_id', auth.device.user_id).eq('status', 'claimed').lt('lease_expires_at', now.toISOString()).limit(20);
+  for (const job of stale || []) {
+    if (job.action === 'tick') {
+      await admin.from('nhanh_extension_jobs').update({ status: 'unknown', finished_at: now.toISOString(), updated_at: now.toISOString(), error: { code: 'claim_lease_expired' } }).eq('id', job.id);
+      if (job.tick_job_id) await updateJob(admin, job.tick_job_id, { status: 'unknown', last_error_code: 'extension_lease_expired', last_error_message: 'Extension mất kết nối sau khi nhận job tick; chưa rõ Nhanh đã ghi hay chưa. Không tự gửi lại.' });
+    } else {
+      await admin.from('nhanh_extension_jobs').update({ status: 'queued', lease_expires_at: null, updated_at: now.toISOString() }).eq('id', job.id);
+    }
+  }
+  await admin.from('nhanh_extension_jobs').update({ status: 'expired', finished_at: now.toISOString(), updated_at: now.toISOString() })
+    .eq('user_id', auth.device.user_id).eq('status', 'queued').lt('expires_at', now.toISOString());
+  const { data: candidates } = await admin.from('nhanh_extension_jobs').select('*')
+    .eq('user_id', auth.device.user_id).eq('device_id', auth.device.id).eq('status', 'queued')
+    .gt('expires_at', now.toISOString()).order('created_at', { ascending: true }).limit(1);
+  const candidate = candidates?.[0];
+  if (!candidate) return json({ ok: true, job: null });
+  const lease = new Date(Date.now() + 2 * 60 * 1000).toISOString();
+  const { data: claimed } = await admin.from('nhanh_extension_jobs').update({
+    status: 'claimed', attempts: Number(candidate.attempts || 0) + 1,
+    claimed_at: now.toISOString(), lease_expires_at: lease, updated_at: now.toISOString(),
+  }).eq('id', candidate.id).eq('status', 'queued').select('*').maybeSingle();
+  if (!claimed) return json({ ok: true, job: null });
+  const signature = await hmacHex(auth.token, `${claimed.id}|${claimed.action}|${claimed.payload_hash}|${claimed.expires_at}`);
+  return json({ ok: true, job: {
+    id: claimed.id, action: claimed.action, payload: claimed.payload,
+    payloadHash: claimed.payload_hash, signature, expiresAt: claimed.expires_at,
+  } });
+}
+async function actionDeviceJobResult(admin: any, body: any) {
+  const auth = await deviceFromToken(admin, body);
+  if (!auth) return fail('device_not_paired', 'Thiết bị chưa ghép hoặc đã bị thu hồi.', 401);
+  const jobId = String(body?.jobId || '');
+  const { data: job } = await admin.from('nhanh_extension_jobs').select('*').eq('id', jobId).maybeSingle();
+  if (!job || job.user_id !== auth.device.user_id || job.device_id !== auth.device.id) return fail('extension_job_not_found', 'Không tìm thấy job của thiết bị này.', 404);
+  if (['succeeded','failed','unknown','expired','cancelled'].includes(job.status)) return json({ ok: true, duplicate: true, status: job.status });
+  const status = ['succeeded','failed','unknown'].includes(body?.status) ? body.status : 'failed';
+  const result = sanitizeExtensionValue(body?.result || null);
+  const error = sanitizeExtensionValue(body?.error || null);
+  const now = new Date().toISOString();
+  await admin.from('nhanh_extension_jobs').update({
+    status, result, error, finished_at: now, updated_at: now, lease_expires_at: null,
+  }).eq('id', job.id);
+  await admin.from('nhanh_extension_devices').update({ last_seen_at: now, updated_at: now }).eq('id', auth.device.id);
+  const actor = { id: job.user_id, email: job.user_email } as EdgeUser;
+  if (job.tick_job_id && job.action === 'tick') {
+    const { data: tickJob } = await admin.from('nhanh_return_tick_jobs').select('*').eq('id', job.tick_job_id).maybeSingle();
+    if (tickJob) {
+      const returnOrderId = result?.returnOrderId ? String(result.returnOrderId) : null;
+      if (status === 'succeeded') {
+        await updateJob(admin, tickJob.id, { status: 'ticked', nhanh_return_order_id: returnOrderId, verified_at: now, last_error_code: null, last_error_message: null });
+      } else if (status === 'unknown') {
+        await updateJob(admin, tickJob.id, { status: 'unknown', nhanh_return_order_id: returnOrderId || tickJob.nhanh_return_order_id, last_error_code: error?.code || 'tick_unknown', last_error_message: 'Chưa rõ kết quả tick trên Nhanh. Không tự gửi lại.' });
+      } else if (error?.code === 'already_ticked_on_nhanh') {
+        await updateJob(admin, tickJob.id, { status: 'already_ticked', last_error_code: error.code, last_error_message: 'Đơn đã tick hoàn trước đó; WMS chặn tick chồng.' });
+      } else {
+        await updateJob(admin, tickJob.id, { status: 'failed', last_error_code: error?.code || 'extension_tick_failed', last_error_message: (error?.messages || []).join('; ').slice(0, 500) || 'Extension/Nhanh từ chối tick hoàn.' });
+      }
+      await scanHistory(admin, actor, {
+        job_id: tickJob.id, scanned_code: tickJob.scanned_code, scan_kind: tickJob.scan_kind,
+        original_order_id: tickJob.original_order_id, return_id: tickJob.return_id,
+        channel: tickJob.channel, depot_id: tickJob.depot_id, carrier_key: tickJob.carrier_key,
+        handover_id: tickJob.handover_id,
+        result: status === 'succeeded' ? 'ticked' : status === 'unknown' ? 'unknown' : error?.code === 'already_ticked_on_nhanh' ? 'already_ticked_blocked' : 'failed',
+        detail: { nhanhReturnOrderId: returnOrderId, extensionJobId: job.id, errorCode: error?.code || null },
+      });
+      await audit(admin, actor, 'extension_tick_result', { jobId: tickJob.id, extensionJobId: job.id, status, nhanhReturnOrderId: returnOrderId });
+    }
+  }
+  // Retry: histories precheck xong va chua co ban ghi -> xep job tick noi tiep.
+  if (job.action === 'histories' && job.purpose === 'retry_precheck' && status === 'succeeded' && job.tick_job_id) {
+    const records = Array.isArray(result?.records) ? result.records : [];
+    const { data: tickJob } = await admin.from('nhanh_return_tick_jobs').select('*').eq('id', job.tick_job_id).maybeSingle();
+    const found = tickJob && records.some((r: any) =>
+      (tickJob.nhanh_return_order_id && String(r.id) === String(tickJob.nhanh_return_order_id)) ||
+      (tickJob.status === 'unknown' && [16,17].includes(Number(r.typeId))));
+    if (tickJob && found) {
+      await updateJob(admin, tickJob.id, { status: 'ticked', verified_at: now });
+    } else if (tickJob && records.some((r: any) => Number(r.typeId) === 16)) {
+      await updateJob(admin, tickJob.id, { status: 'already_ticked', last_error_code: 'already_ticked_on_nhanh' });
+    } else if (tickJob && job.context?.confirmUnknownRetry !== true && tickJob.status === 'unknown') {
+      await updateJob(admin, tickJob.id, { status: 'unknown', last_error_code: 'unknown_retry_needs_confirm' });
+    } else if (tickJob) {
+      const payload = {
+        appId: Number(tickJob.app_id), orderId: Number(tickJob.original_order_id),
+        handoverId: tickJob.handover_id ? Number(tickJob.handover_id) : null,
+        lines: tickJob.manifest || [], businessId: BUSINESS_ID,
+      };
+      const created = await createExtensionJob(admin, actor, 'tick', payload, {
+        tickJobId: tickJob.id, parentJobId: job.id, purpose: 'tick_retry',
+      });
+      if (!('error' in created)) {
+        await updateJob(admin, tickJob.id, { status: 'sending', attempts: Number(tickJob.attempts || 0) + 1, sent_at: now, extension_device_id: auth.device.id, session_user_id: actor.id });
+      }
+    }
+  }
+  return json({ ok: true, status });
+}
+async function actionExtensionJobStatus(admin: any, user: EdgeUser, body: any) {
+  let jobId = String(body?.extensionJobId || body?.jobId || '');
+  let job: any = null;
+  for (let depth = 0; depth < 5; depth++) {
+    const { data } = await admin.from('nhanh_extension_jobs').select('*').eq('id', jobId).maybeSingle();
+    job = data;
+    if (!job) return fail('extension_job_not_found', 'Không tìm thấy việc extension.', 404);
+    if (job.user_id !== user.id && !isOwnerUser(user)) return fail('forbidden', 'Job thuộc PC của người khác.', 403);
+    const { data: child } = await admin.from('nhanh_extension_jobs').select('*')
+      .eq('parent_job_id', job.id).order('created_at', { ascending: false }).limit(1).maybeSingle();
+    if (!child) break;
+    jobId = child.id;
+  }
+  if (['queued','claimed'].includes(job.status)) {
+    return json({ ok: true, pending: true, status: job.status, extensionJobId: job.id, jobId: job.tick_job_id || undefined, message: 'Đang chờ PC chính chủ xử lý bằng phiên Nhanh của chính bạn.' });
+  }
+  let result: any = job.result || {};
+  if (job.action === 'loadhandovers' && job.status === 'succeeded') {
+    const { data: mappings } = await admin.from('nhanh_return_handover_mappings').select('*')
+      .order('channel').order('depot_id').order('carrier_key');
+    result = { ok: true, handovers: (result.handovers || []).map((h: any) => ({ ...h, carrierKey: carrierKeyFromName(h.carrierName) })), mappings: mappings || [] };
+  } else if (job.action === 'lookup' && job.status === 'succeeded') {
+    const order = result.order || {};
+    if (order.carrier) order.carrier = { ...order.carrier, carrierKey: carrierKeyFromName(order.carrier.name) };
+    result = { ok: true, order };
+  } else if (job.action === 'histories' && job.purpose === 'check_already_ticked' && job.status === 'succeeded') {
+    const records = (result.records || []).filter((r: any) => [16,17].includes(Number(r.typeId)));
+    const receipt = records.find((r: any) => Number(r.typeId) === 16);
+    if (receipt) {
+      const prior = { source: 'nhanh_history', jobId: null, status: receipt.statusName || 'Đã tick hoàn', returnOrderId: receipt.id || null, handoverId: receipt.handoverId || null, tickedAt: receipt.createdAt || null, tickedBy: receipt.createdBy || null, records };
+      result = { ok: false, code: 'already_ticked_on_nhanh', error: `Đơn đã được tick hoàn${receipt.id ? ` mã hoàn ${receipt.id}` : ''} trước đó. Tick chồng trên WMS rất dễ gây lỗi số lượng/biên bản nên WMS đã chặn, chưa tick thêm. Vui lòng lên Nhanh.vn xóa đơn hoàn cũ rồi thêm đơn hoàn mới theo tổng hàng thực nhận.`, priorTick: prior, records };
+    } else result = { ok: true, alreadyTicked: false, records };
+  } else if (job.tick_job_id) {
+    const { data: tickJob } = await admin.from('nhanh_return_tick_jobs').select('*').eq('id', job.tick_job_id).maybeSingle();
+    const records = result.records || [];
+    if (job.status === 'succeeded' || tickJob?.status === 'ticked') {
+      result = { ok: true, code: 'ticked', job: publicJob(tickJob), histories: records };
+    } else if (job.status === 'unknown' || tickJob?.status === 'unknown') {
+      result = { ok: false, code: tickJob?.last_error_code === 'unknown_retry_needs_confirm' ? 'unknown_retry_needs_confirm' : 'tick_unknown', error: tickJob?.last_error_code === 'unknown_retry_needs_confirm' ? 'Job chưa rõ kết quả và chưa thấy bản ghi hoàn khi đọc lại. Xác nhận đã kiểm tra tay trên Nhanh rồi mới gửi lại.' : 'Chưa rõ kết quả tick trên Nhanh. Kiểm tra lịch sử trước khi thử lại.', job: publicJob(tickJob), histories: records };
+    } else if (job.error?.code === 'already_ticked_on_nhanh' || tickJob?.status === 'already_ticked') {
+      const receipt = records.find((r: any) => Number(r.typeId) === 16) || records[0] || {};
+      const prior = { source: 'nhanh_history', jobId: tickJob?.id || null, status: receipt.statusName || 'Đã tick hoàn', returnOrderId: receipt.id || tickJob?.nhanh_return_order_id || null, handoverId: receipt.handoverId || tickJob?.handover_id || null, tickedAt: receipt.createdAt || tickJob?.verified_at || tickJob?.created_at || null, tickedBy: receipt.createdBy || tickJob?.created_by_email || null, records };
+      result = { ok: false, code: 'already_ticked_on_nhanh', error: `Đơn đã được tick hoàn${prior.returnOrderId ? ` mã hoàn ${prior.returnOrderId}` : ''} trước đó. Tick chồng trên WMS rất dễ gây lỗi số lượng/biên bản nên WMS đã chặn, chưa tick thêm. Vui lòng lên Nhanh.vn xóa đơn hoàn cũ rồi thêm đơn hoàn mới theo tổng hàng thực nhận.`, priorTick: prior, records, job: publicJob(tickJob) };
+    } else {
+      result = { ok: false, code: job.error?.code || 'extension_job_failed', error: (job.error?.messages || [])[0] || 'Extension trên PC chính chủ báo job thất bại.', messages: job.error?.messages || [], job: publicJob(tickJob), histories: records };
+    }
+  } else if (job.status !== 'succeeded') {
+    result = { ok: false, code: job.error?.code || 'extension_job_failed', error: (job.error?.messages || [])[0] || 'Extension trên PC chính chủ báo job thất bại.', messages: job.error?.messages || [] };
+  } else if (result.ok == null) result = { ok: true, ...result };
+  return json({ ok: true, pending: false, status: job.status, extensionJobId: job.id, jobId: job.tick_job_id || undefined, result });
+}
+
 // ---------------------------------------------------------------------------
 // Actions: status / pair / link / check / revoke
 // ---------------------------------------------------------------------------
@@ -541,6 +645,7 @@ async function actionStatus(admin: any, user: EdgeUser) {
   }
   // session = phien cua CHINH actor (moi trang thai, de FE biet het han).
   const session = await getOwnSession(admin, user.id);
+  const device = await getActiveDevice(admin, user.id);
   const { data: mappings } = await admin
     .from('nhanh_return_handover_mappings')
     .select('*')
@@ -570,7 +675,8 @@ async function actionStatus(admin: any, user: EdgeUser) {
   return json({
     ok: true,
     session: publicSession(session),
-    ...(owner ? { sessions } : {}),
+    device: publicDevice(device),
+    ...(owner ? { sessions, devices: await (async () => { const { data } = await admin.from('nhanh_extension_devices').select('*').eq('business_id', BUSINESS_ID).eq('status','active').order('paired_at',{ascending:false}).limit(100); return (data||[]).map(publicDevice); })() } : {}),
     isOwner: owner,
     // Can flags gom 1 object cho FE moi + field phang cho FE cu.
     can: {
@@ -578,6 +684,7 @@ async function actionStatus(admin: any, user: EdgeUser) {
       restrictedManage: canManageRestricted(user),
       restrictedOverride: canOverrideRestricted(user),
       sessionManage: canManageSession(user),
+      deviceManage: canManageSession(user),
       handoverMappingManage: canManageMapping(user),
       jobRetry: canRetryJob(user),
       isOwner: owner,
@@ -623,288 +730,14 @@ async function actionPair(admin: any, user: EdgeUser) {
   return json({ ok: true, pairingCode: display, expiresAt, ttlSeconds: PAIR_TTL_MS / 1000, userId: user.id });
 }
 
-async function actionLink(admin: any, body: any) {
-  // Duong extension: khong co JWT user, bao ve bang ma ghep 1 lan/5 phut.
-  const code = String(body?.pairingCode || '').replace(/[^A-Za-z0-9]/g, '').toUpperCase();
-  if (code.length < 12) return fail('pairing_code_invalid', 'Mã ghép không hợp lệ.', 401);
-  const codeHash = await sha256Hex(code);
-  const { data: pairing } = await admin
-    .from('nhanh_web_pairing_codes')
-    .select('*')
-    .eq('code_hash', codeHash)
-    .maybeSingle();
-  if (!pairing || pairing.used_at || new Date(pairing.expires_at).getTime() < Date.now()) {
-    if (pairing && !pairing.used_at) {
-      await admin.from('nhanh_web_pairing_codes')
-        .update({ attempts: Number(pairing.attempts || 0) + 1 })
-        .eq('id', pairing.id);
-    }
-    return fail('pairing_code_invalid', 'Mã ghép sai, đã dùng hoặc đã hết hạn 5 phút. Tạo mã mới trong WMS.', 401);
-  }
-  if (Number(pairing.attempts || 0) >= 10) {
-    return fail('pairing_code_locked', 'Mã ghép đã bị khóa do thử sai nhiều lần. Tạo mã mới.', 429);
-  }
-  // Chu phien = nguoi tao ma ghep. Ma cu khong gan nguoi -> tu choi
-  // (fail-closed), khong doan chu phien.
-  const ownerUserId: string | null = pairing.user_id || pairing.created_by || null;
-  const ownerEmail: string | null = pairing.user_email || pairing.created_by_email || null;
-  if (!ownerUserId) {
-    return fail('pairing_code_no_owner', 'Mã ghép không gắn người dùng WMS. Tạo mã ghép mới trong WMS rồi liên kết lại.', 401);
-  }
-
-  const key = await loadEncKey();
-  if (!key) {
-    return fail('enc_key_missing', 'Edge chưa cấu hình khóa mã hóa phiên (NHANH_WEB_SESSION_ENC_KEY). Chưa lưu gì cả.', 503);
-  }
-
-  // Loc cookie: chi domain nhanh.vn, gioi han so luong/kich thuoc.
-  const incoming = Array.isArray(body?.cookies) ? body.cookies : [];
-  const cookies = incoming
-    .filter((c: any) => c && typeof c.name === 'string' && typeof c.value === 'string' && isNhanhDomain(c.domain))
-    .slice(0, 60)
-    .map((c: any) => ({
-      name: String(c.name).slice(0, 200),
-      value: String(c.value).slice(0, 8192),
-      domain: String(c.domain).toLowerCase(),
-      path: String(c.path || '/').slice(0, 200),
-      expirationDate: typeof c.expirationDate === 'number' ? c.expirationDate : null,
-      secure: c.secure === true,
-      httpOnly: c.httpOnly === true,
-      hostOnly: c.hostOnly === true,
-      sameSite: typeof c.sameSite === 'string' ? c.sameSite.slice(0, 32) : null,
-    }));
-  if (!cookies.length) {
-    return fail('no_nhanh_cookies', 'Extension không gửi cookie nào thuộc domain nhanh.vn. Hãy đăng nhập Nhanh trên Chrome rồi thử lại.', 400);
-  }
-  const totalSize = cookies.reduce((sum: number, c: any) => sum + c.name.length + c.value.length, 0);
-  if (totalSize > 64 * 1024) return fail('cookies_too_large', 'Gói cookie quá lớn, đã từ chối lưu.', 400);
-
-  // CSRF: extension tu tim cookie csrf hoac nguoi dung dan tay trong popup.
-  // Thieu CSRF van luu phien nhung moi call Nhanh se fail-closed; o day
-  // khong the kiem chung phien neu thieu CSRF -> tu choi luu de tranh
-  // phien "da lien ket" ma khong dung duoc.
-  const csrfToken = String(body?.csrfToken || '').trim().slice(0, 4096);
-  if (!csrfToken) {
-    return fail('csrf_missing', 'Chưa có CSRF token (Npos-Csrf-Token-V1). Extension không tự thấy thì dán token vào ô CSRF trong popup rồi gửi lại. Chưa lưu gì cả.', 400);
-  }
-
-  // App-Version + nguon CSRF: chi nhan khi extension cung cap, lam sach
-  // chat (khong nhan gia tri tuy y dai/la). Khong co thi de trong.
-  const rawAppVersion = String(body?.appVersion || body?.app_version || body?.extensionVersion || '').trim();
-  const appVersion = /^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$/.test(rawAppVersion) ? rawAppVersion : undefined;
-  const rawCsrfSource = String(body?.csrfSource || body?.csrf_source || '').trim().toLowerCase();
-  const csrfSource = /^[a-z0-9][a-z0-9_-]{0,31}$/.test(rawCsrfSource)
-    ? rawCsrfSource
-    // Extension cu khong gui nguon: suy tu cookie co ten chua csrf trung
-    // gia tri token thi 'cookie', con lai 'provided'. Chi ghi nhan nguon,
-    // khong ghi gia tri.
-    : (cookies.some((c: any) => /csrf/i.test(c.name) && c.value === csrfToken) ? 'cookie' : 'provided');
-
-  const refererAppId = validNhanhRefererAppId(body?.refererAppId ?? body?.appId) ?? undefined;
-  const refererAppIdSource = refererAppId
-    ? validNhanhRefererAppIdSource(body?.refererAppIdSource) ?? undefined
-    : undefined;
-  const pkg: SessionPackage = {
-    cookies,
-    csrfToken,
-    userAgent: String(body?.userAgent || '').slice(0, 300) || undefined,
-    refererAppId,
-    refererAppIdSource,
-    appVersion,
-    csrfSource,
-  };
-  const csrfHashShort = (await sha256Hex(csrfToken)).slice(0, 12);
-  const cookieMetadata = nhanhCookieMetadata(cookies);
-  // Chan doan an toan dung chung cho audit + response loi (khong gia tri
-  // cookie/CSRF, chi so luong/nguon/do dai).
-  const safeDiag = (diag: NhanhDiagnostics) => ({
-    httpStatus: diag.httpStatus,
-    contentType: diag.contentType,
-    nhanhCode: diag.nhanhCode,
-    nhanhMessages: diag.nhanhMessages || [],
-    cookieCount: cookies.length,
-    cookieMetadata,
-    csrfSource,
-    csrfLength: csrfToken.length,
-    csrfHashShort,
-    appVersion: appVersion ?? null,
-    refererAppId: diag.refererAppId ?? refererAppId ?? null,
-    refererAppIdSource: diag.refererAppIdSource ?? refererAppIdSource ?? null,
-  });
-
-  if (!refererAppId) {
-    const diag = {
-      httpStatus: null,
-      contentType: null,
-      nhanhCode: null,
-      nhanhMessages: [],
-      refererAppId: null,
-      refererAppIdSource: null,
-    };
-    await audit(admin, { id: ownerUserId, email: ownerEmail } as EdgeUser, 'session_link_app_id_missing', {
-      result: 'referer_app_id_missing',
-      ...safeDiag(diag),
-    });
-    return fail(
-      'referer_app_id_missing',
-      'Extension chưa xác định được kênh Shopee/TikTok/Lazada đang mở trên Nhanh nên WMS chưa kiểm chứng/lưu phiên (không đoán kênh). Cập nhật extension, mở trang Nhập hoàn kho đúng kênh rồi liên kết lại.',
-      400,
-      { diagnostics: safeDiag(diag) },
-    );
-  }
-
-  // Kiem chung phien bang request chi doc (list bien ban) truoc khi luu.
-  const probe = await callNhanh('loadhandovers', buildHandoversForm(BUSINESS_ID), pkg);
-  if (probe.kind !== 'ok') {
-    await admin.from('nhanh_web_pairing_codes')
-      .update({ attempts: Number(pairing.attempts || 0) + 1 })
-      .eq('id', pairing.id);
-    await audit(admin, { id: ownerUserId, email: ownerEmail } as EdgeUser, 'session_link_verify_failed', {
-      result: probe.kind,
-      ...safeDiag(probe.diag),
-    });
-    if (probe.kind === 'session_expired') {
-      // Nhanh tra HTML trang dang nhap thay vi JSON: chua dang nhap /
-      // phien da chet. Khac han loi verify (mang/HTTP/code nghiep vu).
-      return fail('nhanh_not_logged_in', 'Chưa đăng nhập Nhanh hoặc phiên đã hết hạn (Nhanh trả trang đăng nhập). Đăng nhập Nhanh trên Chrome rồi liên kết lại.', 401, {
-        messages: probe.diag.nhanhMessages || [],
-        diagnostics: safeDiag(probe.diag),
-      });
-    }
-    return fail('nhanh_session_verify_failed', 'Không kiểm chứng được phiên Nhanh (lỗi mạng/Nhanh từ chối). Chưa lưu gì cả, thử lại sau.', 502, {
-      result: probe.kind,
-      messages: probe.kind === 'business_error' ? probe.messages : (probe.diag.nhanhMessages || []),
-      diagnostics: safeDiag(probe.diag),
-    });
-  }
-  mergeSetCookies(pkg, probe.setCookies);
-
-  // Thay phien cu CUA CHINH chu phien nay (xoa ciphertext) roi ghi ban
-  // moi. Phien cua nguoi khac khong bi dung toi.
-  const old = await getLinkedSessionForUser(admin, ownerUserId);
-  if (old) {
-    await admin.from('nhanh_web_session_secrets').delete().eq('session_id', old.id);
-    await admin.from('nhanh_web_sessions')
-      .update({ status: 'revoked', updated_at: new Date().toISOString() })
-      .eq('id', old.id);
-  }
-
-  const expirations = cookies
-    .map((c: any) => c.expirationDate)
-    .filter((v: any) => typeof v === 'number' && v > 0);
-  const now = new Date().toISOString();
-  const { data: session, error: sessionError } = await admin
-    .from('nhanh_web_sessions')
-    .insert({
-      business_id: BUSINESS_ID,
-      user_id: ownerUserId,
-      user_email: ownerEmail,
-      status: 'linked',
-      account_label_masked: maskLabel(body?.accountLabel),
-      linked_by: ownerUserId,
-      linked_by_email: ownerEmail,
-      linked_at: now,
-      last_checked_at: now,
-      last_success_at: now,
-      cookie_expires_at: expirations.length ? new Date(Math.min(...expirations) * 1000).toISOString() : null,
-      fingerprint: (await sha256Hex(cookies.map((c: any) => `${c.name}=${c.value}`).join(';'))).slice(0, 16),
-      csrf_present: true,
-      csrf_source: csrfSource,
-      csrf_length: csrfToken.length,
-      app_version: appVersion ?? null,
-      last_verify_http_status: probe.diag.httpStatus,
-      last_verify_content_type: probe.diag.contentType,
-      last_verify_nhanh_code: probe.diag.nhanhCode,
-      cookie_count: cookies.length,
-      cookie_domains: [...new Set(cookies.map((c: any) => c.domain))],
-      key_version: KEY_VERSION,
-      version: 1,
-    })
-    .select('*')
-    .single();
-  if (sessionError || !session) {
-    return fail('session_save_failed', 'Không lưu được metadata phiên. Kiểm tra migration đã chạy chưa.', 500);
-  }
-  const sealed = await encryptPackage(key, pkg, BUSINESS_ID, session.id, 1);
-  const { error: secretError } = await admin.from('nhanh_web_session_secrets').insert({
-    session_id: session.id,
-    ciphertext: sealed.ciphertext,
-    nonce: sealed.nonce,
-    algorithm: 'AES-256-GCM',
-    key_version: KEY_VERSION,
-    aad_version: 1,
-  });
-  if (secretError) {
-    await admin.from('nhanh_web_sessions').delete().eq('id', session.id);
-    return fail('session_save_failed', 'Không lưu được gói phiên đã mã hóa.', 500);
-  }
-  await admin.from('nhanh_web_pairing_codes')
-    .update({ used_at: now, used_session_id: session.id })
-    .eq('id', pairing.id);
-  await audit(admin, { id: ownerUserId, email: ownerEmail } as EdgeUser, 'session_linked', {
-    replacedPrevious: Boolean(old),
-    ...safeDiag(probe.diag),
-  });
-  return json({ ok: true, session: publicSession(session as SessionRow) });
-}
 
 async function actionCheck(admin: any, user: EdgeUser) {
-  if (!canManageSession(user)) {
-    return fail('forbidden', 'Bạn không có quyền kiểm tra phiên Nhanh của chính mình (returns.nhanh_session_manage).', 403);
-  }
-  const loaded = await loadSessionPackage(admin, user);
-  if ('error' in loaded) return loaded.error;
-  const result = await callNhanh('loadhandovers', buildHandoversForm(BUSINESS_ID), loaded.pkg);
-  await persistSessionAfterCall(admin, loaded.session, loaded.pkg, result);
-  const session = await getOwnSession(admin, user.id);
-  const checkedMessages = result.kind === 'business_error'
-    ? result.messages
-    : (result.diag.nhanhMessages || []);
-  await audit(admin, user, 'session_checked', {
-    result: result.kind,
-    httpStatus: result.diag.httpStatus,
-    contentType: result.diag.contentType,
-    nhanhCode: result.diag.nhanhCode,
-    nhanhMessages: checkedMessages,
-    cookieCount: loaded.pkg.cookies.length,
-    cookieMetadata: nhanhCookieMetadata(loaded.pkg.cookies),
-    csrfSource: loaded.pkg.csrfSource ?? null,
-    csrfLength: loaded.pkg.csrfToken.length,
-    csrfHashShort: (await sha256Hex(loaded.pkg.csrfToken)).slice(0, 12),
-    appVersion: loaded.pkg.appVersion ?? null,
-    refererAppId: result.diag.refererAppId ?? loaded.pkg.refererAppId ?? null,
-    refererAppIdSource: result.diag.refererAppIdSource ?? loaded.pkg.refererAppIdSource ?? null,
-  });
-  if (result.kind === 'session_expired') {
-    return fail('nhanh_session_expired', 'Phiên Nhanh của bạn đã hết hạn. Liên kết lại phiên của chính bạn bằng extension.', 409, {
-      result: result.kind,
-      messages: checkedMessages,
-      session: publicSession(session || loaded.session),
-    });
-  }
-  return json({
-    ok: result.kind === 'ok',
-    result: result.kind,
-    session: publicSession(session || loaded.session),
-    ...(result.kind !== 'ok'
-      ? {
-          code: 'nhanh_session_verify_failed',
-          error: 'Không kiểm chứng được phiên Nhanh của bạn (Nhanh đang lỗi hoặc từ chối).',
-          messages: checkedMessages,
-          diagnostics: {
-            httpStatus: result.diag.httpStatus,
-            contentType: result.diag.contentType,
-            nhanhCode: result.diag.nhanhCode,
-            nhanhMessages: checkedMessages,
-            cookieCount: loaded.pkg.cookies.length,
-            cookieMetadata: nhanhCookieMetadata(loaded.pkg.cookies),
-            csrfHashShort: (await sha256Hex(loaded.pkg.csrfToken)).slice(0, 12),
-            refererAppId: result.diag.refererAppId ?? loaded.pkg.refererAppId ?? null,
-            refererAppIdSource: result.diag.refererAppIdSource ?? loaded.pkg.refererAppIdSource ?? null,
-          },
-        }
-      : {}),
-  });
+  if (!canManageSession(user)) return fail('forbidden', 'Bạn không có quyền kiểm tra PC/extension của chính mình.', 403);
+  const device = await getActiveDevice(admin, user.id);
+  if (!device) return fail('extension_not_paired', 'Bạn chưa ghép PC/extension của chính mình.', 409, { device: publicDevice(null) });
+  const pub = publicDevice(device);
+  return json({ ok: pub.ready, result: pub.ready ? 'ready' : 'not_ready', device: pub, session: pub,
+    ...(pub.ready ? {} : { code: 'extension_not_ready', error: 'PC chính chủ chưa sẵn sàng: mở Chrome, bật extension và đăng nhập Nhanh.' }) });
 }
 
 // Thu hoi 1 ban ghi phien (xoa ciphertext + danh dau revoked).
@@ -917,21 +750,14 @@ async function revokeSessionRow(admin: any, session: SessionRow): Promise<void> 
 
 // revoke: thu hoi phien CUA CHINH actor.
 async function actionRevoke(admin: any, user: EdgeUser) {
-  if (!canManageSession(user)) {
-    return fail('forbidden', 'Bạn không có quyền thu hồi phiên Nhanh của chính mình (returns.nhanh_session_manage).', 403);
-  }
+  if (!canManageSession(user)) return fail('forbidden', 'Bạn không có quyền thu hồi PC/extension của chính mình.', 403);
+  const device = await getActiveDevice(admin, user.id);
+  const now = new Date().toISOString();
+  if (device) await admin.from('nhanh_extension_devices').update({ status:'revoked', ready:false, revoked_at:now, updated_at:now }).eq('id', device.id);
   const session = await getOwnSession(admin, user.id);
-  if (!session || session.status === 'revoked') {
-    return json({ ok: true, revoked: false, session: publicSession(session) });
-  }
-  await revokeSessionRow(admin, session);
-  await audit(admin, user, 'session_revoked', { sessionId: session.id });
-  return json({
-    ok: true,
-    revoked: true,
-    session: publicSession({ ...session, status: 'revoked' }),
-    note: 'Đã xóa bản sao phiên của bạn trong WMS. Muốn thu hồi thật, hãy đăng xuất/đổi mật khẩu tài khoản Nhanh của bạn.',
-  });
+  if (session && session.status !== 'revoked') await revokeSessionRow(admin, session);
+  await audit(admin, user, 'extension_device_revoked', { deviceId: device?.id || null });
+  return json({ ok: true, revoked: Boolean(device), device: publicDevice(null), session: publicDevice(null) });
 }
 
 // revokeUserSession {userId} (hoac {sessionId} cho phien cu khong ro chu):
@@ -942,6 +768,11 @@ async function actionRevokeUserSession(admin: any, user: EdgeUser, body: any) {
     return fail('forbidden', 'Chỉ Owner mới thu hồi được phiên Nhanh của người khác.', 403);
   }
   const targetUserId = String(body?.userId || '').trim();
+  if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(targetUserId)) {
+    const now = new Date().toISOString();
+    await admin.from('nhanh_extension_devices').update({ status:'revoked', ready:false, revoked_at:now, updated_at:now })
+      .eq('business_id', BUSINESS_ID).eq('user_id', targetUserId).eq('status','active');
+  }
   const targetSessionId = String(body?.sessionId || '').trim();
   let session: SessionRow | null = null;
   if (targetSessionId) {
@@ -1147,32 +978,9 @@ async function actionListHandovers(admin: any, user: EdgeUser) {
   if (!canManageSession(user) || (!canProcessReturns(user) && !canManageMapping(user))) {
     return fail('forbidden', 'Bạn không có quyền xem biên bản hàng hoàn.', 403);
   }
-  const loaded = await loadSessionPackage(admin, user);
-  if ('error' in loaded) return loaded.error;
-  const result = await callNhanh('loadhandovers', buildHandoversForm(BUSINESS_ID), loaded.pkg);
-  await persistSessionAfterCall(admin, loaded.session, loaded.pkg, result);
-  if (result.kind === 'session_expired') {
-    return fail('nhanh_session_expired', 'Phiên Nhanh của bạn đã hết hạn. Liên kết lại phiên của chính bạn bằng extension.', 409, { result: result.kind });
-  }
-  if (result.kind !== 'ok') {
-    return fail('nhanh_handovers_failed', 'Không lấy được danh sách biên bản từ Nhanh (Nhanh đang lỗi hoặc từ chối).', 502, { result: result.kind });
-  }
-  const rows = Array.isArray(result.data?.data) ? result.data.data : [];
-  const handovers = rows.map((h: any) => ({
-    id: Number(h.id),
-    type: Number(h.type),
-    description: String(h.description || ''),
-    depotName: String(h.depotName || ''),
-    carrierName: String(h.carrierName || ''),
-    carrierKey: carrierKeyFromName(h.carrierName),
-    createdDate: String(h.createdDate || ''),
-    label: String(h.label || h.id),
-  })).filter((h: any) => Number.isInteger(h.id) && h.id > 0);
-  const { data: mappings } = await admin
-    .from('nhanh_return_handover_mappings')
-    .select('*')
-    .order('channel').order('depot_id').order('carrier_key');
-  return json({ ok: true, handovers, mappings: mappings || [] });
+  const created = await createExtensionJob(admin, user, 'loadhandovers', { businessId: BUSINESS_ID }, { purpose: 'list_handovers' });
+  if ('error' in created) return created.error;
+  return pendingExtensionResponse(created, 'Đang chờ PC chính chủ lấy danh sách biên bản từ Nhanh.');
 }
 
 async function actionSaveMapping(admin: any, user: EdgeUser, body: any) {
@@ -1236,88 +1044,17 @@ async function actionLookup(admin: any, user: EdgeUser, body: any) {
     return fail('invalid_suggest_type', 'Loại mã chưa được xác minh payload (chỉ mã trả / mã vận đơn gốc).');
   }
   if (!keyword) return fail('invalid_keyword', 'Thiếu mã cần tra cứu.');
-  const loaded = await loadSessionPackage(admin, user);
-  if ('error' in loaded) return loaded.error;
-  const result = await callNhanh(
-    'addreturn',
-    buildLookupForm({ appId, suggestType, keyword, businessId: BUSINESS_ID }),
-    loaded.pkg,
-    { refererAppId: appId, refererAppIdSource: 'request-url' },
-  );
-  await persistSessionAfterCall(admin, loaded.session, loaded.pkg, result);
-  if (result.kind === 'session_expired') {
-    return fail('nhanh_session_expired', 'Phiên Nhanh của bạn đã hết hạn. Liên kết lại phiên của chính bạn bằng extension.', 409);
-  }
-  if (result.kind !== 'ok') {
-    return fail('nhanh_lookup_failed', 'Nhanh không trả kết quả tra cứu cho mã này.', 502, {
-      result: result.kind,
-      messages: result.kind === 'business_error' ? result.messages : [],
-    });
-  }
-  const d = result.data?.data || {};
-  // Chi tra truong can cho kiem dem/tick; bo thong tin khach.
-  return json({
-    ok: true,
-    order: {
-      id: Number(d.id),
-      businessId: Number(d.businessId || BUSINESS_ID),
-      status: d.statusInfor ? { id: Number(d.statusInfor.id), name: String(d.statusInfor.name || '') } : null,
-      carrier: d.carrierInfor ? {
-        id: Number(d.carrierInfor.id),
-        name: String(d.carrierInfor.name || ''),
-        trackingNumber: String(d.carrierInfor.trackingNumber || ''),
-        carrierKey: carrierKeyFromName(d.carrierInfor.name),
-      } : null,
-      products: (Array.isArray(d.productInfor) ? d.productInfor : []).map((p: any) => ({
-        orderProductId: Number(p.orderProductId),
-        productId: Number(p.productId),
-        name: String(p.name || ''),
-        quantity: Number(p.quantity || 0),
-        price: Number(p.price || 0),
-        image: String(p.image || ''),
-      })),
-      totalMoney: Number(d.totalMoney || 0),
-      createdAt: String(d.createdAt || ''),
-    },
-  });
+  const created = await createExtensionJob(admin, user, 'lookup', {
+    appId, suggestType, keyword, businessId: BUSINESS_ID,
+  }, { purpose: 'lookup' });
+  if ('error' in created) return created.error;
+  return pendingExtensionResponse(created, 'Đang chờ PC chính chủ tra cứu đơn trên Nhanh.');
 }
 
 // ---------------------------------------------------------------------------
 // Tick hoan: job ben vung + idempotency + doc lai lich su de xac minh
 // ---------------------------------------------------------------------------
-async function fetchHistories(
-  admin: any,
-  session: SessionRow,
-  pkg: SessionPackage,
-  opts: { orderId?: number; handoverId?: number | null; appId?: number | null },
-): Promise<{ ok: boolean; records: any[] }> {
-  const result = await callNhanh(
-    'addreturn',
-    buildHistoriesForm({ orderId: opts.orderId, handoverId: opts.handoverId, businessId: BUSINESS_ID }),
-    pkg,
-    { refererAppId: opts.appId, refererAppIdSource: opts.appId ? 'request-url' : null },
-  );
-  await persistSessionAfterCall(admin, session, pkg, result);
-  if (result.kind !== 'ok') return { ok: false, records: [] };
-  const rows = Array.isArray(result.data?.data) ? result.data.data : [];
-  return {
-    ok: true,
-    records: rows.map((r: any) => ({
-      id: String(r.id ?? ''),
-      typeId: Number(r.typeInfor?.id || 0),
-      typeName: String(r.typeInfor?.name || ''),
-      statusId: Number(r.statusInfor?.id || 0),
-      statusName: String(r.statusInfor?.name || ''),
-      totalQuantity: Number(r.totalQuantity || 0),
-      totalProductValue: Number(r.totalProductValue || 0),
-      createdAt: String(r.createdAt || r.createdDate || ''),
-      handoverId: Number(r.handoverId || r.handoverIds?.[0] || 0) || null,
-      createdBy: String(
-        r.createdByName || r.createdByEmail || r.createdBy || r.userName || r.username || '',
-      ).slice(0, 200) || null,
-    })),
-  };
-}
+
 
 async function updateJob(admin: any, jobId: string, patch: Record<string, unknown>) {
   await admin.from('nhanh_return_tick_jobs')
@@ -1414,88 +1151,16 @@ async function findPriorTick(
     .limit(5);
   const priorScan = (scans || []).find((row: any) => row.job_id !== opts.excludeJobId) || null;
 
-  let loaded = opts.loaded || null;
-  if (!loaded) {
-    const result = await loadSessionPackage(admin, user);
-    if ('error' in result) {
-      // Da co bang chung WMS thi van chan duoc ke ca khi phien het han.
-      if (priorJob) return { ok: true, prior: priorTickFromJob(priorJob), records: [], loaded: null as any };
-      if (priorScan) {
-        return {
-          ok: true,
-          records: [],
-          loaded: null as any,
-          prior: {
-            source: 'wms_scan_history',
-            jobId: priorScan.job_id,
-            status: 'ticked',
-            returnOrderId: priorScan.detail?.nhanhReturnOrderId || null,
-            handoverId: priorScan.handover_id || null,
-            tickedAt: priorScan.created_at,
-            tickedBy: priorScan.actor_email || null,
-            records: [],
-          },
-        };
-      }
-      return { ok: false, error: result.error };
-    }
-    loaded = result;
-  }
-
-  const histories = await fetchHistories(admin, loaded.session, loaded.pkg, {
-    orderId: opts.originalOrderId,
-    appId: opts.appId,
-  });
-  if (!histories.ok) {
-    if (priorJob) return { ok: true, prior: priorTickFromJob(priorJob), records: [], loaded };
-    return {
-      ok: false,
-      error: fail(
-        'return_history_check_failed',
-        'Không đọc được lịch sử hoàn trên Nhanh để kiểm tra tick chồng. WMS đã dừng an toàn, chưa tick. Kiểm tra trực tiếp trên Nhanh.vn rồi thử lại.',
-        502,
-      ),
-    };
-  }
-  const records = histories.records.filter((r) => [16, 17].includes(r.typeId));
-  if (priorJob) return { ok: true, prior: priorTickFromJob(priorJob, records), records, loaded };
+  if (priorJob) return { ok: true, prior: priorTickFromJob(priorJob), records: [], loaded: null as any };
   if (priorScan) {
-    const record = records.find((r) => String(r.id) === String(priorScan.detail?.nhanhReturnOrderId || '')) || records[0] || null;
-    return {
-      ok: true,
-      records,
-      loaded,
-      prior: {
-        source: 'wms_scan_history',
-        jobId: priorScan.job_id,
-        status: 'ticked',
-        returnOrderId: priorScan.detail?.nhanhReturnOrderId || record?.id || null,
-        handoverId: priorScan.handover_id || record?.handoverId || null,
-        tickedAt: priorScan.created_at || record?.createdAt || null,
-        tickedBy: priorScan.actor_email || record?.createdBy || null,
-        records,
-      },
-    };
+    return { ok: true, records: [], loaded: null as any, prior: {
+      source: 'wms_scan_history', jobId: priorScan.job_id, status: 'ticked',
+      returnOrderId: priorScan.detail?.nhanhReturnOrderId || null,
+      handoverId: priorScan.handover_id || null, tickedAt: priorScan.created_at,
+      tickedBy: priorScan.actor_email || null, records: [],
+    } };
   }
-  const receiptRecord = records.find((r) => r.typeId === 16) || null;
-  if (receiptRecord) {
-    return {
-      ok: true,
-      records,
-      loaded,
-      prior: {
-        source: 'nhanh_history',
-        jobId: null,
-        status: receiptRecord.statusName || 'Đã tick hoàn',
-        returnOrderId: receiptRecord.id || null,
-        handoverId: receiptRecord.handoverId || null,
-        tickedAt: receiptRecord.createdAt || null,
-        tickedBy: receiptRecord.createdBy || null,
-        records,
-      },
-    };
-  }
-  return { ok: true, prior: null, records, loaded };
+  return { ok: true, prior: null, records: [], loaded: null as any };
 }
 
 function alreadyTickedResponse(prior: any, records: any[] = []) {
@@ -1531,131 +1196,15 @@ async function actionCheckAlreadyTicked(admin: any, user: EdgeUser, body: any) {
     });
     return alreadyTickedResponse(checked.prior, checked.records);
   }
-  return json({ ok: true, alreadyTicked: false, records: checked.records });
+  const created = await createExtensionJob(admin, user, 'histories', {
+    orderId: originalOrderId, appId, businessId: BUSINESS_ID,
+  }, { purpose: 'check_already_ticked', context: { scannedCode: body?.scannedCode || null, returnId: body?.returnId || null } });
+  if ('error' in created) return created.error;
+  return pendingExtensionResponse(created, 'Đang chờ PC chính chủ kiểm tra lịch sử hoàn trên Nhanh.');
 }
 
 // Gui 1 job da co (tick moi hoac retry). Khong tu retry khi unknown:
 // ham nay chi duoc goi tu tick dau tien hoac jobRetry da qua cong xac nhan.
-async function executeTickJob(admin: any, user: EdgeUser, job: any): Promise<Response> {
-  // Phien cua ACTOR dang tick/retry — khong dung phien nguoi tao job hay
-  // bat ky ai khac neu actor chua lien ket/het han.
-  const loaded = await loadSessionPackage(admin, user);
-  if ('error' in loaded) {
-    await updateJob(admin, job.id, { status: 'blocked', last_error_code: 'session_unavailable' });
-    return loaded.error;
-  }
-  const lines = (job.manifest || []) as TickLine[];
-  await updateJob(admin, job.id, {
-    status: 'sending',
-    session_user_id: user.id,
-    session_id: loaded.session.id,
-    attempts: Number(job.attempts || 0) + 1,
-    sent_at: new Date().toISOString(),
-    last_error_code: null,
-    last_error_message: null,
-  });
-
-  const form = buildAddReturnForm({
-    appId: Number(job.app_id),
-    orderId: Number(job.original_order_id),
-    handoverId: job.handover_id ? Number(job.handover_id) : null,
-    lines,
-    businessId: BUSINESS_ID,
-  });
-  const result = await callNhanh('addreturn', form, loaded.pkg, {
-    refererAppId: Number(job.app_id),
-    refererAppIdSource: 'request-url',
-  });
-  await persistSessionAfterCall(admin, loaded.session, loaded.pkg, result);
-
-  if (result.kind === 'network_error') {
-    // Da gui nhung khong ro Nhanh da ghi hay chua: unknown, khong retry mu.
-    await updateJob(admin, job.id, {
-      status: 'unknown',
-      last_error_code: result.timeout ? 'nhanh_timeout' : 'nhanh_network_error',
-      last_error_message: 'Đã gửi nhưng mất kết nối/timeout, chưa rõ Nhanh đã ghi hay chưa. Không tự gửi lại.',
-    });
-    await scanHistory(admin, user, {
-      job_id: job.id, scanned_code: job.scanned_code, scan_kind: job.scan_kind,
-      original_order_id: job.original_order_id, return_id: job.return_id,
-      channel: job.channel, depot_id: job.depot_id, carrier_key: job.carrier_key,
-      handover_id: job.handover_id, result: 'unknown', detail: {},
-    });
-    const { data: fresh } = await admin.from('nhanh_return_tick_jobs').select('*').eq('id', job.id).single();
-    return json({ ok: false, code: 'tick_unknown', error: 'Chưa rõ kết quả tick trên Nhanh. Kiểm tra lịch sử trước khi thử lại.', job: publicJob(fresh) }, 202);
-  }
-
-  if (result.kind === 'session_expired') {
-    await updateJob(admin, job.id, {
-      status: 'failed',
-      last_error_code: 'nhanh_session_expired',
-      last_error_message: 'Phiên Nhanh của bạn đã hết hạn, Nhanh chưa ghi tick này. Liên kết lại phiên của chính bạn rồi thử lại job.',
-    });
-    const { data: fresh } = await admin.from('nhanh_return_tick_jobs').select('*').eq('id', job.id).single();
-    return fail('nhanh_session_expired', 'Phiên Nhanh của bạn đã hết hạn. Liên kết lại phiên của chính bạn.', 409, { job: publicJob(fresh) });
-  }
-
-  if (result.kind !== 'ok') {
-    const messages = result.kind === 'business_error' ? result.messages : [];
-    await updateJob(admin, job.id, {
-      status: 'failed',
-      last_error_code: 'nhanh_rejected',
-      last_error_message: messages.join('; ').slice(0, 500) || 'Nhanh từ chối tick hoàn.',
-    });
-    const { data: fresh } = await admin.from('nhanh_return_tick_jobs').select('*').eq('id', job.id).single();
-    return fail('nhanh_rejected', messages[0] || 'Nhanh từ chối tick hoàn.', 422, { job: publicJob(fresh), messages });
-  }
-
-  const returnOrderId = result.data?.data?.returnOrderId != null
-    ? String(result.data.data.returnOrderId)
-    : null;
-  await updateJob(admin, job.id, {
-    status: 'verifying',
-    nhanh_return_order_id: returnOrderId,
-  });
-
-  // Doc lai lich su de xac minh (khong ket luan chi bang response tick).
-  const histories = await fetchHistories(admin, loaded.session, loaded.pkg, {
-    orderId: Number(job.original_order_id),
-    handoverId: job.handover_id ? Number(job.handover_id) : null,
-    appId: Number(job.app_id),
-  });
-  const verified = histories.ok && histories.records.some((r) =>
-    (returnOrderId && r.id === returnOrderId) || [16, 17].includes(r.typeId)
-  );
-  if (verified) {
-    await updateJob(admin, job.id, { status: 'ticked', verified_at: new Date().toISOString() });
-  } else {
-    await updateJob(admin, job.id, {
-      status: 'unknown',
-      last_error_code: 'verify_not_found',
-      last_error_message: 'Nhanh báo cập nhật thành công nhưng chưa thấy bản ghi hoàn khi đọc lại lịch sử. Không tự gửi lại.',
-    });
-  }
-  await scanHistory(admin, user, {
-    job_id: job.id, scanned_code: job.scanned_code, scan_kind: job.scan_kind,
-    original_order_id: job.original_order_id, return_id: job.return_id,
-    channel: job.channel, depot_id: job.depot_id, carrier_key: job.carrier_key,
-    handover_id: job.handover_id,
-    result: verified ? 'ticked' : 'unknown',
-    detail: { nhanhReturnOrderId: returnOrderId },
-  });
-  await audit(admin, user, 'tick_executed', {
-    jobId: job.id,
-    originalOrderId: job.original_order_id,
-    handoverId: job.handover_id,
-    verified,
-    nhanhReturnOrderId: returnOrderId,
-  });
-  const { data: fresh } = await admin.from('nhanh_return_tick_jobs').select('*').eq('id', job.id).single();
-  return json({
-    ok: verified,
-    code: verified ? 'ticked' : 'tick_unknown',
-    ...(verified ? {} : { error: 'Nhanh đã nhận nhưng chưa xác minh được bản ghi hoàn. Không tự gửi lại.' }),
-    job: publicJob(fresh),
-    histories: histories.records,
-  }, verified ? 200 : 202);
-}
 
 async function actionTick(admin: any, user: EdgeUser, body: any) {
   if (!canProcess(user)) return fail('forbidden', 'Bạn không có quyền bắn/tick hàng hoàn.', 403);
@@ -1853,7 +1402,6 @@ async function actionTick(admin: any, user: EdgeUser, body: any) {
     appId: channelInfo.appId,
   });
   if (!checked.ok) return checked.error;
-  const loaded = checked.loaded;
   if (checked.prior) {
     await scanHistory(admin, user, {
       scanned_code: String(body?.scannedCode || '').slice(0, 100) || null,
@@ -1886,7 +1434,7 @@ async function actionTick(admin: any, user: EdgeUser, body: any) {
       scanned_code: String(body?.scannedCode || '').slice(0, 100) || null,
       scan_kind: String(body?.scanKind || '').slice(0, 50) || null,
       session_user_id: user.id,
-      session_id: loaded.session.id,
+      session_id: null,
       created_by: user.id,
       created_by_email: user.email ?? null,
     })
@@ -1896,7 +1444,15 @@ async function actionTick(admin: any, user: EdgeUser, body: any) {
     // Unique index chong trung (cung don + bien ban dang song/da tick).
     return fail('duplicate_live_job', 'Đơn này đã có job tick đang xử lý hoặc đã tick vào biên bản này. Không tạo job trùng.', 409);
   }
-  return executeTickJob(admin, user, job);
+  const created = await createExtensionJob(admin, user, 'tick', {
+    appId: channelInfo.appId, orderId: originalOrderId, handoverId, lines, businessId: BUSINESS_ID,
+  }, { tickJobId: job.id, purpose: 'tick' });
+  if ('error' in created) {
+    await updateJob(admin, job.id, { status: 'blocked', last_error_code: 'extension_not_paired' });
+    return created.error;
+  }
+  await updateJob(admin, job.id, { status: 'sending', attempts: 1, sent_at: new Date().toISOString(), extension_device_id: created.device.id });
+  return pendingExtensionResponse(created, 'Đang chờ PC chính chủ tick hoàn trên Nhanh bằng tài khoản của chính bạn.');
 }
 
 async function actionJobRetry(admin: any, user: EdgeUser, body: any) {
@@ -1932,40 +1488,17 @@ async function actionJobRetry(admin: any, user: EdgeUser, body: any) {
     return fail('restricted_check_failed', 'Không kiểm tra được danh sách Đơn hạn chế. Đã dừng an toàn.', 503);
   }
 
-  // Truoc khi gui lai: doc lich su. Da co ban ghi khop thi danh dau ticked,
-  // khong gui nua. Job unknown ma chua thay ban ghi: doi xac nhan ro rang.
-  const loaded = await loadSessionPackage(admin, user);
-  if ('error' in loaded) return loaded.error;
-  const histories = await fetchHistories(admin, loaded.session, loaded.pkg, {
-    orderId: Number(job.original_order_id),
-    handoverId: job.handover_id ? Number(job.handover_id) : null,
-    appId: Number(job.app_id),
-  });
-  const found = histories.ok && histories.records.some((r) =>
-    (job.nhanh_return_order_id && r.id === String(job.nhanh_return_order_id)) ||
-    (job.status === 'unknown' && [16, 17].includes(r.typeId))
-  );
-  if (found) {
-    await updateJob(admin, job.id, { status: 'ticked', verified_at: new Date().toISOString() });
-    const { data: fresh } = await admin.from('nhanh_return_tick_jobs').select('*').eq('id', job.id).single();
-    return json({ ok: true, code: 'ticked', job: publicJob(fresh), histories: histories.records });
-  }
   const otherPrior = await findPriorTick(admin, user, {
-    originalOrderId: Number(job.original_order_id),
-    appId: Number(job.app_id),
-    loaded,
-    excludeJobId: job.id,
+    originalOrderId: Number(job.original_order_id), appId: Number(job.app_id), excludeJobId: job.id,
   });
   if (!otherPrior.ok) return otherPrior.error;
   if (otherPrior.prior) return alreadyTickedResponse(otherPrior.prior, otherPrior.records);
-  if (job.status === 'unknown' && body?.confirmUnknownRetry !== true) {
-    return fail('unknown_retry_needs_confirm', 'Job chưa rõ kết quả và chưa thấy bản ghi hoàn khi đọc lại. Xác nhận đã kiểm tra tay trên Nhanh rồi mới gửi lại.', 409, {
-      job: publicJob(job),
-      histories: histories.records,
-    });
-  }
   await audit(admin, user, 'job_retry', { jobId: job.id, previousStatus: job.status });
-  return executeTickJob(admin, user, job);
+  const created = await createExtensionJob(admin, user, 'histories', {
+    orderId: Number(job.original_order_id), appId: Number(job.app_id), businessId: BUSINESS_ID,
+  }, { tickJobId: job.id, purpose: 'retry_precheck', context: { confirmUnknownRetry: body?.confirmUnknownRetry === true } });
+  if ('error' in created) return created.error;
+  return pendingExtensionResponse(created, 'Đang chờ PC chính chủ kiểm tra lịch sử trước khi thử lại job.');
 }
 
 async function actionListJobs(admin: any, user: EdgeUser, body: any) {
@@ -1995,7 +1528,11 @@ serve(async (req: Request) => {
 
   // 'link' la duong extension (ma ghep thay JWT user). Gateway van doi
   // verify_jwt=true nen extension gui anon key lam Bearer + apikey.
-  if (action === 'link') return actionLink(admin, body);
+  if (action === 'devicePair') return actionDevicePair(admin, body);
+  if (action === 'deviceHeartbeat') return actionDeviceHeartbeat(admin, body);
+  if (action === 'deviceClaim') return actionDeviceClaim(admin, body);
+  if (action === 'deviceJobResult') return actionDeviceJobResult(admin, body);
+  if (action === 'link') return fail('cookie_link_disabled', 'Luồng gửi cookie lên WMS đã tắt. Cập nhật extension v0.4.0 để ghép PC và tự tick trong Chrome của bạn.', 410);
 
   const user = await getUserFromReq(req, admin);
   if (!user) return fail('unauthorized', 'Không thể xác thực phiên đăng nhập!', 401);
@@ -2014,6 +1551,7 @@ serve(async (req: Request) => {
     case 'tick': return actionTick(admin, user, body);
     case 'listJobs': return actionListJobs(admin, user, body);
     case 'jobRetry': return actionJobRetry(admin, user, body);
+    case 'extensionJobStatus': return actionExtensionJobStatus(admin, user, body);
     case 'checkRestricted': return actionCheckRestricted(admin, user, body);
     case 'saveRestricted': return actionSaveRestricted(admin, user, body);
     case 'revokeRestricted': return actionRevokeRestricted(admin, user, body);

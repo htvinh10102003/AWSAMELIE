@@ -1,24 +1,21 @@
-// Logic dung chung cho background service worker va popup (v0.3.3).
+// Logic dung chung background + popup (v0.4.0 tu tick Nhanh).
 // Nap bang importScripts() trong service worker va <script> trong popup.
-// KHONG log gia tri cookie/CSRF/ma ghep/anonKey o bat ky dau.
+// KHONG log/gui cookie/CSRF/ma ghep/deviceToken/anonKey ra ngoai Edge
+// allowlist; cookie + CSRF khong bao gio roi khoi trinh duyet/trang Nhanh.
 //
-// CSRF KHONG doan tu cookie/meta/storage/HTML (v0.2.0 doan sai nen Nhanh
-// tu choi verify). Chi lay tu header that Npos-Csrf-Token-V1 (+
-// App-Version) cua request trang Nhanh gui di, bat bang 2 duong song song:
-//   1. webRequest onBeforeSendHeaders + onSendHeaders (background);
-//   2. page-hook.js o MAIN world document_start hook fetch/XHR, relay qua
-//      content script isolated ve background (v0.3.3).
-// Du phong duy nhat con lai: Owner dan tay CSRF trong popup.
+// CSRF chi lay tu header that Npos-Csrf-Token-V1 (+ App-Version) cua
+// request trang Nhanh gui di (webRequest + page-hook MAIN world), dung
+// lam header cho fetch same-origin trong tab addreturn. Khong doan tu
+// cookie/meta/storage/HTML (bai hoc v0.2.0).
 //
-// v0.3.3 them diagnostics CHI metadata (dem/thoi diem/host/path khong
-// query/co-khong CSRF/co che lookup) de chan doan khi khong bat duoc
-// CSRF. sanitizeDiagnostics() la whitelist cung: du ban ghi trong storage
-// co bi nhiem truong la (vd csrfToken) thi dau ra popup/STATUS cung
-// khong bao gio chua gia tri nhay cam.
+// Job tu Edge nhanh-return-web: allowlist loadhandovers/lookup/
+// histories/tick, verify HMAC-SHA256(deviceToken,
+// "id|action|payloadHash|expiresAt") + payloadHash + han truoc khi chay.
+// Diagnostics chi metadata (whitelist sanitizeDiagnostics).
 (function () {
   'use strict';
 
-  var VERSION = '0.3.3';
+  var VERSION = '0.4.0';
   var WMS_ORIGIN = 'https://wms.vinhstudio.io.vn';
   // Allowlist cung: chi dung mot Edge Function nay, ke ca khi WMS gui
   // edgeUrl khac trong message LINK.
@@ -29,12 +26,12 @@
   var ADDRETURN_HOST = 'nhanh.vn';
   var BUSINESS_ID_DEFAULT = 176023;
   var PENDING_TTL_MS = 5 * 60 * 1000; // khop han ma ghep 5 phut phia Edge
-  var MAX_SENDS = 3; // toi da 3 lan gui Edge cho mot pending (ke ca lan dau)
+  var MAX_SENDS = 3; // toi da 3 lan thu devicePair cho mot ma ghep
   // CSRF/App-Version bat duoc chi dung trong 30 phut ke tu request that;
   // qua han coi nhu chua bat, cho request moi. Ban ghi nam o
   // chrome.storage.session nen dong Chrome la mat, khong luu lau dai.
   var CAPTURE_TTL_MS = 30 * 60 * 1000;
-  // Auto read-only lookup (v0.3.3): khi LINK ma chua co CSRF, nho trang
+  // Auto read-only lookup: khi chay job ma chua co CSRF, nho trang
   // Nhanh tu goi endpoint CHI DOC loadhandovers bang co che cua trang
   // (jQuery/axios + interceptor gan CSRF cua trang) de phat sinh request
   // that cho hook/webRequest bat. KHONG tick addreturn, khong ghi gi.
@@ -203,7 +200,7 @@
     };
   }
 
-  // --- webRequest: request nao duoc quan sat (v0.3.3) ---
+  // --- webRequest: request nao duoc quan sat ---
   // KHONG loai tabId < 0 nua: request trang Nhanh di qua service worker
   // cua trang / prerender co tabId = -1, v0.3.0 loai thang nen co the hut
   // dung request mang CSRF. Chi loai request do extension phat sinh
@@ -497,85 +494,219 @@
     return sanitizeDiagnostics(out);
   }
 
-  // KHONG dedupe theo ten: trinh duyet co the gui nhieu cookie cung ten
-  // o domain/path khac nhau va Nhanh co the doc dung ban bi dedupe lam
-  // mat. Sap xep on dinh theo quy tac header Cookie: path dai truoc;
-  // cung do dai path thi giu nguyen thu tu chrome.cookies.getAll tra ve.
-  function orderCookiesForBrowser(cookies) {
-    return (cookies || [])
-      .map(function (c, index) { return { cookie: c, index: index }; })
-      .filter(function (x) {
-        return x.cookie && x.cookie.name && isNhanhDomain(x.cookie.domain);
-      })
-      .sort(function (a, b) {
-        var byPath =
-          String(b.cookie.path || '/').length - String(a.cookie.path || '/').length;
-        return byPath || a.index - b.index;
-      })
-      .map(function (x) { return x.cookie; });
+
+  // ---------- v0.4.0: thiet bi tu tick (khong gui cookie/CSRF ra ngoai) ----------
+  // Edge chi gui job da ky HMAC; extension thuc thi same-origin trong tab
+  // Nhanh addreturn (cookie trinh duyet tu gan, CSRF chi dung trong trang).
+  var JOB_ACTIONS = { loadhandovers: true, lookup: true, histories: true, tick: true };
+  var SUGGEST_TYPES = {
+    returnIdOrReturnTrackingNumber: true,
+    trackingNumber: true,
+  };
+  var POLL_PERIOD_MINUTES = 0.5; // alarm 30s
+  var HEARTBEAT_MIN_INTERVAL_MS = 60 * 1000;
+  var MAX_JOBS_PER_CYCLE = 5;
+
+  function isJobAction(action) { return JOB_ACTIONS[String(action || '')] === true; }
+
+  function sanitizeDeviceName(value) {
+    var v = String(value || '').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 64);
+    return v || 'Chrome Nhanh device';
   }
 
-  // Metadata cookie an toan: khong value, giu thu tu/trung ten.
-  function cookieMetadata(cookies) {
-    return (cookies || []).slice(0, 60).map(function (c) {
-      return {
-        name: String(c.name || '').slice(0, 200),
-        domain: String(c.domain || '').toLowerCase().slice(0, 200),
-        path: String(c.path || '/').slice(0, 200),
-        valueLength: String(c.value || '').length,
-        secure: c.secure === true,
-        httpOnly: c.httpOnly === true,
-        hostOnly: c.hostOnly === true,
-        sameSite: typeof c.sameSite === 'string' ? c.sameSite.slice(0, 32) : null,
-        expirationDate:
-          typeof c.expirationDate === 'number' ? c.expirationDate : null,
-      };
-    });
+  function validDeviceToken(value) {
+    return typeof value === 'string' && /^[A-Za-z0-9._~-]{32,256}$/.test(value) ? value : null;
   }
 
-  // Chi doc cookie trinh duyet se gui kem dung URL addreturn (getAll theo
-  // url loc san domain/path/secure khop), giu trung ten + thu tu header.
-  async function collectCookies() {
-    var all = await chrome.cookies.getAll({ url: ADDRETURN_URL });
-    return orderCookiesForBrowser(all || []).map(function (c) {
-      return {
-        name: c.name,
-        value: c.value,
-        domain: c.domain,
-        path: c.path || '/',
-        expirationDate:
-          typeof c.expirationDate === 'number' ? c.expirationDate : null,
-        secure: Boolean(c.secure),
-        httpOnly: Boolean(c.httpOnly),
-        hostOnly: Boolean(c.hostOnly),
-        sameSite: c.sameSite || null,
-      };
-    });
+  // Token thiet bi: 32 byte ngau nhien hex, sinh trong extension, luu
+  // chrome.storage.local; chi gui toi Edge allowlist (devicePair/Claim/
+  // Heartbeat/JobResult), khong bao gio gui cho WMS/trang Nhanh.
+  function generateDeviceToken() {
+    var bytes = new Uint8Array(32);
+    crypto.getRandomValues(bytes);
+    return Array.from(bytes).map(function (b) { return b.toString(16).padStart(2, '0'); }).join('');
   }
 
-  // Bam SHA-256 (hex) de ghi dau van tay CSRF/cookie da bi Nhanh tu choi
-  // ma khong luu gia tri that vao pending.
   async function sha256Hex(text) {
-    var digest = await crypto.subtle.digest(
-      'SHA-256',
-      new TextEncoder().encode(String(text || ''))
+    var digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(String(text == null ? '' : text)));
+    return Array.from(new Uint8Array(digest)).map(function (b) { return b.toString(16).padStart(2, '0'); }).join('');
+  }
+
+  // JSON chuan hoa: khoa sap xep de quy, mang giu thu tu. Dung de kiem
+  // payloadHash cua job (Edge tinh sha256 hex tren chuoi nay; extension
+  // chap nhan ca JSON.stringify thuong de khong lech contract vi thu tu khoa).
+  function canonicalJson(value) {
+    if (value === null || typeof value !== 'object') return JSON.stringify(value === undefined ? null : value);
+    if (Array.isArray(value)) return '[' + value.map(canonicalJson).join(',') + ']';
+    var keys = Object.keys(value).filter(function (k) { return value[k] !== undefined; }).sort();
+    return '{' + keys.map(function (k) { return JSON.stringify(k) + ':' + canonicalJson(value[k]); }).join(',') + '}';
+  }
+
+  async function payloadHashMatches(payload, payloadHash) {
+    var expected = String(payloadHash || '').toLowerCase();
+    if (!/^[0-9a-f]{64}$/.test(expected)) return false;
+    var candidates = [];
+    if (typeof payload === 'string') candidates.push(payload);
+    candidates.push(canonicalJson(payload == null ? {} : payload));
+    try { candidates.push(JSON.stringify(payload == null ? {} : payload)); } catch (e) { /* bo qua */ }
+    for (var i = 0; i < candidates.length; i++) {
+      if ((await sha256Hex(candidates[i])) === expected) return true;
+    }
+    return false;
+  }
+
+  function timingSafeEqualHex(a, b) {
+    var x = String(a || ''); var y = String(b || '');
+    if (x.length !== y.length) return false;
+    var diff = 0;
+    for (var i = 0; i < x.length; i++) diff |= x.charCodeAt(i) ^ y.charCodeAt(i);
+    return diff === 0;
+  }
+
+  async function hmacSha256Hex(key, text) {
+    var cryptoKey = await crypto.subtle.importKey(
+      'raw', new TextEncoder().encode(String(key || '')),
+      { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']
     );
-    return Array.from(new Uint8Array(digest))
-      .map(function (b) { return b.toString(16).padStart(2, '0'); })
-      .join('');
+    var sig = await crypto.subtle.sign('HMAC', cryptoKey, new TextEncoder().encode(String(text || '')));
+    return Array.from(new Uint8Array(sig)).map(function (b) { return b.toString(16).padStart(2, '0'); }).join('');
   }
 
-  function cookieFingerprintInput(cookies) {
-    // Giu thu tu gui + domain/path: doi thu tu hoac mat cookie trung ten
-    // deu la goi phien khac, khong duoc coi la cung cap da bi tu choi.
-    return (cookies || [])
-      .map(function (c) {
-        return [c.name, c.domain || '', c.path || '/', c.value].join('\u0000');
-      })
-      .join('\n');
+  // expiresAt chap nhan ISO string hoac epoch ms/giay; canonical HMAC dung
+  // nguyen van gia tri Edge gui (String(expiresAt)).
+  function jobExpiresAtMs(expiresAt) {
+    if (typeof expiresAt === 'number' && Number.isFinite(expiresAt)) {
+      return expiresAt < 1e12 ? expiresAt * 1000 : expiresAt;
+    }
+    var t = Date.parse(String(expiresAt || ''));
+    return Number.isFinite(t) ? t : null;
   }
 
-  // Thong diep Nhanh/Edge da lam sach de hien popup: bo HTML/URL/token dai.
+  // Kiem job truoc khi thuc thi: allowlist action, con han, payloadHash
+  // khop payload, chu ky HMAC-SHA256(deviceToken,
+  // "id|action|payloadHash|expiresAt") hex. Tra {ok} hoac {ok:false,code}.
+  async function verifyJob(job, deviceToken, nowMs) {
+    if (!job || typeof job !== 'object') return { ok: false, code: 'job_invalid' };
+    var id = String(job.id == null ? '' : job.id).trim();
+    if (!id || id.length > 128) return { ok: false, code: 'job_id_invalid' };
+    if (!isJobAction(job.action)) return { ok: false, code: 'job_action_not_allowed' };
+    var expiresMs = jobExpiresAtMs(job.expiresAt);
+    if (expiresMs == null) return { ok: false, code: 'job_expiry_invalid' };
+    if (expiresMs <= (nowMs || Date.now())) return { ok: false, code: 'job_expired' };
+    var payloadHash = String(job.payloadHash || '').toLowerCase();
+    if (!/^[0-9a-f]{64}$/.test(payloadHash)) return { ok: false, code: 'job_payload_hash_invalid' };
+    if (!(await payloadHashMatches(job.payload, payloadHash))) {
+      return { ok: false, code: 'job_payload_hash_mismatch' };
+    }
+    var signature = String(job.signature || '').toLowerCase();
+    if (!/^[0-9a-f]{64}$/.test(signature)) return { ok: false, code: 'job_signature_invalid' };
+    var canonical = id + '|' + job.action + '|' + payloadHash + '|' + String(job.expiresAt);
+    var expected = await hmacSha256Hex(deviceToken, canonical);
+    if (!timingSafeEqualHex(expected, signature)) return { ok: false, code: 'job_signature_mismatch' };
+    return { ok: true, id: id, action: job.action, expiresMs: expiresMs };
+  }
+
+  function posInt(value) {
+    var n = Number(value);
+    return Number.isInteger(n) && n > 0 && n <= 999999999 ? n : null;
+  }
+  function nonNegNumber(value) {
+    var n = Number(value);
+    return Number.isFinite(n) && n >= 0 && n <= 1e12 ? n : null;
+  }
+
+  // Chuan hoa + validate payload tung action (allowlist truong). Tra
+  // payload sach hoac null. Dung o background truoc khi gui vao tab va
+  // page-hook lap lai kiem tra tuong duong o MAIN world.
+  function validateJobPayload(action, payload) {
+    var p = payload && typeof payload === 'object' ? payload : {};
+    var businessId = validateBusinessId(p.businessId);
+    if (action === 'loadhandovers') return { businessId: businessId };
+    if (action === 'lookup') {
+      var appId = validRefererAppId(p.appId);
+      var keyword = String(p.keyword || '').trim().slice(0, 100);
+      if (!appId || !SUGGEST_TYPES[String(p.suggestType || '')] || !keyword) return null;
+      return { appId: appId, suggestType: String(p.suggestType), keyword: keyword, businessId: businessId };
+    }
+    if (action === 'histories') {
+      var orderId = posInt(p.orderId != null ? p.orderId : p.originalOrderId);
+      var handoverId = posInt(p.handoverId);
+      if (!orderId && !handoverId) return null;
+      return {
+        orderId: orderId, handoverId: handoverId,
+        appId: validRefererAppId(p.appId), businessId: businessId,
+      };
+    }
+    if (action === 'tick') {
+      var tickAppId = validRefererAppId(p.appId);
+      var tickOrderId = posInt(p.orderId != null ? p.orderId : p.originalOrderId);
+      var tickHandoverId = posInt(p.handoverId);
+      var linesIn = Array.isArray(p.lines) ? p.lines : [];
+      if (!tickAppId || !tickOrderId || !linesIn.length || linesIn.length > 50) return null;
+      var lines = [];
+      for (var i = 0; i < linesIn.length; i++) {
+        var l = linesIn[i] || {};
+        var orderProductId = posInt(l.orderProductId);
+        var productId = posInt(l.productId);
+        var lost = nonNegNumber(l.lost);
+        var receipt = nonNegNumber(l.receipt);
+        var price = nonNegNumber(l.price);
+        var status = Number(l.status);
+        if (!orderProductId || !productId || lost == null || receipt == null || price == null ||
+            !Number.isInteger(status) || status < 0 || status > 100) return null;
+        lines.push({
+          orderProductId: orderProductId, productId: productId,
+          lost: lost, receipt: receipt, price: price, status: status,
+        });
+      }
+      return {
+        appId: tickAppId, orderId: tickOrderId, handoverId: tickHandoverId,
+        lines: lines, businessId: businessId,
+      };
+    }
+    return null;
+  }
+
+  // Form body + URL same-origin tung action (mau payload da bat, trung
+  // Edge logic.ts build*Form). Chi 2 endpoint nay, khong nhan URL tu job.
+  function buildNhanhRequest(action, payload) {
+    var p = validateJobPayload(action, payload);
+    if (!p) return null;
+    var form = new URLSearchParams();
+    var url;
+    if (action === 'loadhandovers') {
+      form.set('types[0]', '1'); form.set('mode', '16');
+      form.set('act', 'loadhandovers'); form.set('businessId', String(p.businessId));
+      url = '/ecommerce/manage/loadorderdata?act=loadhandovers&businessId=' + p.businessId;
+    } else if (action === 'lookup') {
+      form.set('appId', String(p.appId)); form.set('suggestType', p.suggestType);
+      form.set('keyword', p.keyword); form.set('tab', 'suggestorder');
+      form.set('businessId', String(p.businessId));
+      url = '/ecommerce/manage/addreturn?businessId=' + p.businessId;
+    } else if (action === 'histories') {
+      if (p.handoverId) form.set('handoverId', String(p.handoverId));
+      else form.set('orderId', String(p.orderId));
+      form.set('tab', 'loadOrderReturnHistories');
+      form.set('businessId', String(p.businessId));
+      url = '/ecommerce/manage/addreturn?businessId=' + p.businessId;
+    } else if (action === 'tick') {
+      form.set('appId', String(p.appId)); form.set('id', String(p.orderId));
+      form.set('handoverId', p.handoverId ? String(p.handoverId) : '');
+      p.lines.forEach(function (l, i) {
+        form.set('products[' + i + '][orderProductId]', String(l.orderProductId));
+        form.set('products[' + i + '][productId]', String(l.productId));
+        form.set('products[' + i + '][lost]', String(l.lost));
+        form.set('products[' + i + '][receipt]', String(l.receipt));
+        form.set('products[' + i + '][price]', String(l.price));
+        form.set('products[' + i + '][status]', String(l.status));
+      });
+      form.set('businessId', String(p.businessId));
+      url = '/ecommerce/manage/addreturn?businessId=' + p.businessId;
+    } else return null;
+    return { url: url, body: form.toString(), payload: p };
+  }
+
+  // Thong diep Nhanh da lam sach de tra Edge/popup: bo HTML/URL/token dai.
   function sanitizeNhanhMessages(messages) {
     if (!Array.isArray(messages)) return [];
     return messages
@@ -595,111 +726,114 @@
       .slice(0, 5);
   }
 
-  // Whitelist diagnostics Edge tra ve. Cookie chi metadata, CSRF chi hash
-  // rut gon/do dai/nguon; moi truong la deu bi bo.
-  function sanitizeEdgeDiagnostics(input) {
-    if (!input || typeof input !== 'object') return null;
-    var meta = Array.isArray(input.cookieMetadata)
-      ? input.cookieMetadata.slice(0, 60).map(function (c) {
-          c = c && typeof c === 'object' ? c : {};
-          return {
-            name: String(c.name || '').slice(0, 200),
-            domain: isNhanhDomain(c.domain) ? String(c.domain).toLowerCase() : null,
-            path: String(c.path || '/').slice(0, 200),
-            valueLength: diagCount(c.valueLength),
-            secure: c.secure === true,
-            httpOnly: c.httpOnly === true,
-            hostOnly: c.hostOnly === true,
-            sameSite: typeof c.sameSite === 'string' ? c.sameSite.slice(0, 32) : null,
-            expirationDate: typeof c.expirationDate === 'number' ? c.expirationDate : null,
-          };
-        })
-      : [];
-    return {
-      httpStatus:
-        Number.isInteger(input.httpStatus) && input.httpStatus >= 100 && input.httpStatus <= 599
-          ? input.httpStatus
-          : null,
-      contentType:
-        typeof input.contentType === 'string' ? input.contentType.slice(0, 100) : null,
-      nhanhCode:
-        input.nhanhCode == null ? null : String(input.nhanhCode).slice(0, 32),
-      nhanhMessages: sanitizeNhanhMessages(input.nhanhMessages),
-      cookieCount: diagCount(input.cookieCount),
-      cookieMetadata: meta,
-      csrfSource: diagEnum(input.csrfSource),
-      csrfLength: diagCount(input.csrfLength),
-      csrfHashShort:
-        typeof input.csrfHashShort === 'string' && /^[0-9a-f]{12}$/.test(input.csrfHashShort)
-          ? input.csrfHashShort
-          : null,
-      appVersion: validAppVersion(input.appVersion),
-      refererAppId: validRefererAppId(input.refererAppId),
-      refererAppIdSource: validRefererAppId(input.refererAppId)
-        ? validRefererAppIdSource(input.refererAppIdSource)
-        : null,
-    };
+  // Phan loai response Nhanh (trung Edge callNhanh): JSON co code=1 la ok,
+  // code khac la business_error, khong phai JSON/code (HTML dang nhap) la
+  // session_expired. network/timeout do ben goi gan.
+  function classifyNhanhResponse(httpStatus, parsed) {
+    if (!parsed || typeof parsed !== 'object' || !('code' in parsed)) {
+      return { kind: 'session_expired', messages: [] };
+    }
+    if (Number(parsed.code) !== 1) {
+      return { kind: 'business_error', messages: sanitizeNhanhMessages(parsed.messages) };
+    }
+    if (httpStatus && (httpStatus < 200 || httpStatus >= 300)) {
+      return { kind: 'http_error', messages: sanitizeNhanhMessages(parsed.messages) };
+    }
+    return { kind: 'ok', messages: sanitizeNhanhMessages(parsed.messages) };
   }
 
-  // Gui goi phien toi Edge action "link". Tra {ok, status, code, error}.
-  // csrfSource giu nguyen contract cu: 'request-header' (bat tu request
-  // that, du qua webRequest hay page-hook) hoac 'manual-popup' (dan tay);
-  // duong bat chi tiet nam o diagnostics.capture.source. appVersion chi
-  // gui khi bat duoc. Khong nem loi ra ngoai, khong log payload.
-  async function sendLinkToEdge(opts) {
-    var res;
-    try {
-      res = await fetch(opts.edgeUrl, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          apikey: opts.anonKey,
-          Authorization: 'Bearer ' + opts.anonKey,
-        },
-        body: JSON.stringify({
-          action: 'link',
-          pairingCode: opts.pairingCode,
-          accountLabel: opts.accountLabel || undefined,
-          csrfToken: opts.csrfToken,
-          csrfSource: opts.csrfSource || undefined,
-          appVersion: opts.appVersion || undefined,
-          refererAppId: validRefererAppId(opts.refererAppId) || undefined,
-          refererAppIdSource: validRefererAppId(opts.refererAppId)
-            ? validRefererAppIdSource(opts.refererAppIdSource) || undefined
-            : undefined,
-          userAgent: opts.userAgent || undefined,
-          cookies: opts.cookies,
-        }),
-      });
-    } catch (e) {
+  function sanitizeHistoryRecords(data) {
+    var rows = data && Array.isArray(data.data) ? data.data : [];
+    return rows.slice(0, 100).map(function (r) {
+      r = r && typeof r === 'object' ? r : {};
       return {
-        ok: false,
-        status: 0,
-        code: 'network_error',
-        error: 'Không gửi được tới WMS (mạng/Edge chưa deploy). Chưa có gì được lưu.',
-        messages: [],
-        diagnostics: null,
+        id: String(r.id == null ? '' : r.id).slice(0, 64),
+        typeId: Number((r.typeInfor && r.typeInfor.id) || 0),
+        typeName: String((r.typeInfor && r.typeInfor.name) || '').slice(0, 200),
+        statusId: Number((r.statusInfor && r.statusInfor.id) || 0),
+        statusName: String((r.statusInfor && r.statusInfor.name) || '').slice(0, 200),
+        totalQuantity: Number(r.totalQuantity || 0),
+        totalProductValue: Number(r.totalProductValue || 0),
+        createdAt: String(r.createdAt || r.createdDate || '').slice(0, 64),
+        handoverId: Number(r.handoverId || (Array.isArray(r.handoverIds) ? r.handoverIds[0] : 0) || 0) || null,
+        createdBy: String(r.createdByName || r.createdByEmail || r.createdBy || r.userName || r.username || '').slice(0, 200) || null,
+      };
+    });
+  }
+
+  // Loc du lieu Nhanh tra ve Edge theo tung action (trung shape Edge cu
+  // tra frontend; bo thong tin khach/truong la).
+  function sanitizeNhanhData(action, data) {
+    var d = data && typeof data === 'object' ? data.data : null;
+    if (action === 'loadhandovers') {
+      var rows = Array.isArray(d) ? d : [];
+      return {
+        handovers: rows.slice(0, 200).map(function (h) {
+          h = h && typeof h === 'object' ? h : {};
+          return {
+            id: Number(h.id), type: Number(h.type),
+            description: String(h.description || '').slice(0, 300),
+            depotName: String(h.depotName || '').slice(0, 200),
+            carrierName: String(h.carrierName || '').slice(0, 200),
+            createdDate: String(h.createdDate || '').slice(0, 64),
+            label: String(h.label || h.id || '').slice(0, 300),
+          };
+        }).filter(function (h) { return Number.isInteger(h.id) && h.id > 0; }),
       };
     }
-    var data = {};
-    try {
-      data = await res.json();
-    } catch (e) {
-      data = {};
+    if (action === 'lookup') {
+      var o = d && typeof d === 'object' ? d : {};
+      return {
+        order: {
+          id: Number(o.id),
+          businessId: Number(o.businessId || BUSINESS_ID_DEFAULT),
+          status: o.statusInfor ? { id: Number(o.statusInfor.id), name: String(o.statusInfor.name || '').slice(0, 200) } : null,
+          carrier: o.carrierInfor ? {
+            id: Number(o.carrierInfor.id),
+            name: String(o.carrierInfor.name || '').slice(0, 200),
+            trackingNumber: String(o.carrierInfor.trackingNumber || '').slice(0, 100),
+          } : null,
+          products: (Array.isArray(o.productInfor) ? o.productInfor : []).slice(0, 100).map(function (pr) {
+            pr = pr && typeof pr === 'object' ? pr : {};
+            return {
+              orderProductId: Number(pr.orderProductId), productId: Number(pr.productId),
+              name: String(pr.name || '').slice(0, 300),
+              quantity: Number(pr.quantity || 0), price: Number(pr.price || 0),
+              image: String(pr.image || '').slice(0, 500),
+            };
+          }),
+          totalMoney: Number(o.totalMoney || 0),
+          createdAt: String(o.createdAt || '').slice(0, 64),
+        },
+      };
     }
-    if (res.ok && data && data.ok) {
-      return { ok: true, status: res.status, code: null, error: null, messages: [], diagnostics: null };
+    if (action === 'histories') return { records: sanitizeHistoryRecords(data) };
+    if (action === 'tick') {
+      return {
+        returnOrderId: d && d.returnOrderId != null ? String(d.returnOrderId).slice(0, 64) : null,
+      };
     }
-    return {
-      ok: false,
-      status: res.status,
-      code: (data && data.code) || 'link_failed',
-      error:
-        (data && data.error) ||
-        'Liên kết thất bại (HTTP ' + res.status + '). Tạo mã ghép mới rồi thử lại.',
-      messages: sanitizeNhanhMessages(data && data.messages),
-      diagnostics: sanitizeEdgeDiagnostics(data && data.diagnostics),
-    };
+    return {};
+  }
+
+  // Truoc tick: co ban ghi type 16 = da tick hoan -> chan tick chong.
+  function findType16Record(records) {
+    return (records || []).find(function (r) { return Number(r.typeId) === 16; }) || null;
+  }
+
+  // Sau tick: xac minh bang ban ghi MOI (id chua co truoc tick) hoac dung
+  // returnOrderId Nhanh tra, hoac type 16 xuat hien (truoc tick da chan
+  // type 16 nen type 16 sau tick la bang chung moi). Type 17 cu khong tinh.
+  function verifyTickHistories(beforeRecords, afterRecords, returnOrderId) {
+    var beforeIds = {};
+    (beforeRecords || []).forEach(function (r) { if (r.id) beforeIds[String(r.id)] = true; });
+    var after = afterRecords || [];
+    // Uu tien: dung returnOrderId > type 16 > ban ghi 16/17 moi xuat hien.
+    return after.find(function (r) { return returnOrderId && String(r.id) === String(returnOrderId); }) ||
+      after.find(function (r) { return Number(r.typeId) === 16; }) ||
+      after.find(function (r) {
+        return r.id && !beforeIds[String(r.id)] && [16, 17].includes(Number(r.typeId));
+      }) || null;
   }
 
   globalThis.WMS_LINKER_SHARED = {
@@ -738,13 +872,27 @@
     recordPageHookDiag: recordPageHookDiag,
     recordAutoLookupDiag: recordAutoLookupDiag,
     recordCaptureHashDiag: recordCaptureHashDiag,
-    orderCookiesForBrowser: orderCookiesForBrowser,
-    cookieMetadata: cookieMetadata,
     sanitizeNhanhMessages: sanitizeNhanhMessages,
-    sanitizeEdgeDiagnostics: sanitizeEdgeDiagnostics,
-    collectCookies: collectCookies,
     sha256Hex: sha256Hex,
-    cookieFingerprintInput: cookieFingerprintInput,
-    sendLinkToEdge: sendLinkToEdge,
+    JOB_ACTIONS: JOB_ACTIONS,
+    POLL_PERIOD_MINUTES: POLL_PERIOD_MINUTES,
+    HEARTBEAT_MIN_INTERVAL_MS: HEARTBEAT_MIN_INTERVAL_MS,
+    MAX_JOBS_PER_CYCLE: MAX_JOBS_PER_CYCLE,
+    isJobAction: isJobAction,
+    sanitizeDeviceName: sanitizeDeviceName,
+    validDeviceToken: validDeviceToken,
+    generateDeviceToken: generateDeviceToken,
+    canonicalJson: canonicalJson,
+    payloadHashMatches: payloadHashMatches,
+    hmacSha256Hex: hmacSha256Hex,
+    jobExpiresAtMs: jobExpiresAtMs,
+    verifyJob: verifyJob,
+    validateJobPayload: validateJobPayload,
+    buildNhanhRequest: buildNhanhRequest,
+    classifyNhanhResponse: classifyNhanhResponse,
+    sanitizeHistoryRecords: sanitizeHistoryRecords,
+    sanitizeNhanhData: sanitizeNhanhData,
+    findType16Record: findType16Record,
+    verifyTickHistories: verifyTickHistories,
   };
 })();

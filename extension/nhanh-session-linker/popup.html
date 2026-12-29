@@ -2,7 +2,7 @@
 <html lang="vi">
 <head>
   <meta charset="utf-8" />
-  <title>Liên kết phiên Nhanh vào WMS</title>
+  <title>WMS Nhanh — ghép thiết bị / tự tick hoàn</title>
   <style>
     body { font-family: system-ui, sans-serif; width: 340px; margin: 0; padding: 16px; color: #0f172a; }
     h1 { font-size: 15px; margin: 0 0 4px; }
@@ -25,29 +25,25 @@
                border-radius: 8px; font-size: 11px; color: #475569; line-height: 1.6;
                white-space: pre-wrap; word-break: break-word; }
     #diagBox:empty { display: none; }
-    #diagBox b { color: #0f172a; }
     #status { margin-top: 12px; font-size: 12px; line-height: 1.5; white-space: pre-wrap; }
     .ok { color: #047857; } .err { color: #b91c1c; } .warn { color: #b45309; }
     .hint { font-size: 11px; color: #94a3b8; margin-top: 4px; line-height: 1.5; }
   </style>
 </head>
 <body>
-  <h1>Liên kết phiên Nhanh vào WMS</h1>
-  <p class="version">WMS Nhanh Session Linker v0.3.3</p>
-  <p>Cách chính: bấm nút <b>Liên kết Nhanh</b> trên WMS — extension tự nhận
-     mã ghép, mở tab Nhanh, tự kích hoạt tra cứu chỉ đọc trên trang Nhanh
-     để bắt CSRF và tự gửi phiên của chính bạn. Nếu extension vẫn báo đang
-     chờ, hãy đăng nhập Nhanh (nếu được hỏi) rồi <b>tải lại trang Nhanh
-     hoặc thao tác nhẹ</b> (mở danh sách, lọc, chuyển mục) để trang gửi
-     request; extension tự bắt CSRF từ request thật và tự gửi tiếp.</p>
-  <p>Extension chỉ đọc cookie thuộc domain <b>nhanh.vn</b> cho trang
-     addreturn, bắt header CSRF/App-Version từ request thật tới Nhanh và gửi
-     thẳng tới WMS. CSRF bắt được chỉ giữ tạm trong phiên Chrome, không lưu
-     lâu dài. Hộp chẩn đoán bên dưới chỉ hiện metadata (số lượng/thời
-     điểm/đường dẫn), không bao giờ hiện giá trị CSRF/cookie.</p>
+  <h1>WMS Nhanh — tự tick hoàn</h1>
+  <p class="version">WMS Nhanh Session Linker v0.4.0</p>
+  <p>Cách chính: bấm nút <b>ghép thiết bị</b> trên WMS — extension tự sinh
+     mã thiết bị, ghép với WMS rồi tự nhận job tick (kiểm tra chữ ký HMAC)
+     và thực thi ngay trong tab <b>Nhập hoàn kho</b> trên Nhanh của chính
+     bạn. Hãy giữ Chrome mở và đăng nhập Nhanh; extension tự kiểm tra job
+     mỗi 30 giây và khi WMS đánh thức.</p>
+  <p><b>Cookie và CSRF không rời khỏi trình duyệt này</b> — extension không
+     đọc/gửi cookie lên WMS nữa. Hộp chẩn đoán chỉ hiện metadata (số
+     lượng/thời điểm/đường dẫn), không bao giờ hiện giá trị CSRF/cookie.</p>
 
   <div class="actions">
-    <button id="retryLinkBtn" class="primary" type="button">Thử liên kết lại</button>
+    <button id="retryBtn" class="primary" type="button">Thử lại (kiểm tra job ngay)</button>
     <button id="reloadNhanhBtn" type="button">Tải lại trang Nhanh</button>
     <button id="reloadExtensionBtn" type="button">Tải lại extension</button>
   </div>
@@ -55,19 +51,16 @@
   <div id="stateBox" role="status"></div>
   <div id="diagBox" role="status"></div>
 
-  <label for="pairingCode">Mã ghép (tạo trong WMS, hạn 5 phút)</label>
+  <label for="pairingCode">Mã ghép thủ công (tạo trong WMS, hạn 5 phút)</label>
   <input id="pairingCode" autocomplete="off" spellcheck="false" placeholder="XXXX-XXXX-XXXX-XXXX" />
 
-  <label for="accountLabel">Nhãn tài khoản dịch vụ (tùy chọn, WMS sẽ che)</label>
-  <input id="accountLabel" autocomplete="off" spellcheck="false" placeholder="vd: kho-hoan-01" />
+  <label for="deviceName">Tên thiết bị (tùy chọn)</label>
+  <input id="deviceName" autocomplete="off" spellcheck="false" placeholder="vd: Chrome kho hoàn 01" />
+  <div class="hint">Chỉ dùng khi ghép tay bằng mã ở trên và extension đã
+    nhận cấu hình từ WMS trong các lần bấm nút trước. Cách chính vẫn là
+    nút ghép trên WMS.</div>
 
-  <label for="csrfToken">CSRF token Npos-Csrf-Token-V1 (chỉ dán nếu extension chưa bắt được)</label>
-  <input id="csrfToken" type="password" autocomplete="off" spellcheck="false" placeholder="Để trống để dùng CSRF bắt từ request thật" />
-  <div class="hint">Đường dự phòng dán tay: lấy giá trị header Npos-Csrf-Token-V1
-    trong DevTools của trang Nhanh rồi dán vào đây. Không gửi token này qua
-    chat/Zalo.</div>
-
-  <button id="linkBtn" type="button">Gửi phiên vào WMS</button>
+  <button id="pairBtn" type="button">Ghép thiết bị bằng mã</button>
   <div id="status" role="status"></div>
 
   <script src="config.js"></script>

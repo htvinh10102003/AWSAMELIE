@@ -6,19 +6,20 @@ import {
 import { SUPABASE_ANON_KEY, SUPABASE_URL, supabase } from '../lib/supabase';
 import {
   NHANH_EXTENSION_DOWNLOAD_URL, NHANH_EXTENSION_ID, NHANH_EXTENSION_SHA256,
-  NHANH_EXTENSION_VERSION,
-  NHANH_LINK_POLL_INTERVAL_MS, NHANH_LINK_TIMEOUT_MS, buildNhanhLinkMessage,
-  classifyNhanhLinkResponse, hasNewNhanhSession, isNhanhLinkPollExpired,
-  nhanhSessionBaseline, pingNhanhExtension, sendExtensionMessage,
+  NHANH_EXTENSION_SHA256_IS_PLACEHOLDER, NHANH_EXTENSION_VERSION,
+  NHANH_PAIR_POLL_INTERVAL_MS, NHANH_PAIR_TIMEOUT_MS,
+  buildNhanhPairDeviceMessage, classifyNhanhPairResponse,
+  getPendingExtensionJob, hasReadyNhanhDevice, isNhanhPairPollExpired,
+  nhanhDeviceBaseline, normalizeNhanhDevice, pingNhanhExtension,
+  pollExtensionJob, sendExtensionMessage, wakeNhanhExtension,
 } from '../lib/nhanhExtension';
 import CameraScanner from './CameraScanner';
 import { appAlert, appConfirm, appToast } from './AppDialog';
 import {
   CARRIER_LABELS, RETURN_CHANNELS, SUGGEST_TYPES, applyBarcodeScan,
   buildTickLines, carrierKeyFromName, channelFromPlatformName,
-  channelFromSaleChannel, depotLabel, formatAlreadyTickedMessage, isNhanhSessionErrorCode,
-  isNhanhSessionUsable, nhanhSessionErrorText, normalizeBarcode,
-  normalizeOwnerSessionRows, normalizeReturnCanFlags,
+  channelFromSaleChannel, depotLabel, formatAlreadyTickedMessage,
+  normalizeBarcode, normalizeOwnerSessionRows, normalizeReturnCanFlags,
   ownerSessionStatusLabel, selectHandover, shouldAutoTick, summarizeCount,
 } from '../lib/returnWebLogic';
 
@@ -33,14 +34,20 @@ import {
 //   product_code tung chiec; du / thieu / mat (status 2 Dang khieu nai) /
 //   khach giu (receipt) / hoan mot phan.
 // - Moi thao tac Nhanh di qua Edge nhanh-return-web; frontend khong bao
-//   gio thay cookie/CSRF.
-// - Moi nguoi mot phien (29/12/2026): status tra phien cua chinh actor +
-//   can flags; pair/link/check/revoke la phien cua minh, Owner thay
-//   sessions[] metadata + thu hoi tung nguoi (revokeUserSession).
+//   gio thay cookie/CSRF. Extension tren PC chinh chu tu thuc thi job bang
+//   phien Nhanh cua chinh nguoi dung, khong muon phien nguoi khac.
+// - Contract device (29/12/2026): status tra device {paired, ready,
+//   lastSeenAt, extensionVersion, deviceName} + can flags; pair tra
+//   pairingCode, WMS gui extension WMS_PAIR_NHANH_DEVICE. Action
+//   listHandovers/lookup/checkAlreadyTicked/tick/jobRetry co the tra
+//   {pending:true, extensionJobId, jobId?, message}: WMS gui
+//   WMS_NHANH_WAKE roi poll extensionJobStatus {extensionJobId} toi
+//   succeeded/failed/unknown va dung result nhu response cu. Mobile ban
+//   duoc khi PC chua ready, job cho PC chinh chu va UI noi ro dieu do.
 //   Gate UI theo can: PC nut khoa kem ly do, mobile an quan tri (don han
-//   che/mapping/job retry/danh sach phien Owner), giu canh bao + camera.
-// - Phien tot thi khoi lien ket tu thu gon con trang thai + nut Quan ly;
-//   chi mo lai khi chua lien ket / thieu CSRF / het han / loi phien.
+//   che/mapping/job retry/danh sach Owner), giu canh bao + camera.
+// - Device ready thi khoi ghep/extension tu thu gon con trang thai gon +
+//   nut Quan ly; chi mo lai khi chua ghep / het ready / loi device.
 // ============================================================================
 
 async function edgeCall(action, body = {}) {
@@ -59,8 +66,58 @@ async function edgeCall(action, body = {}) {
   return data || { ok: false, code: 'empty_response', error: 'Edge không trả dữ liệu.' };
 }
 
+// Loi do PC/extension cua chinh actor chua ghep/chua ready hoac phien Nhanh
+// tren PC do het han. Giu ma cu de tuong thich trong luc backend chuyen doi.
+const NHANH_DEVICE_ERROR_CODES = new Set([
+  'nhanh_session_not_linked', 'nhanh_session_expired',
+  'nhanh_device_not_paired', 'device_not_paired', 'extension_not_paired',
+  'nhanh_device_not_ready', 'device_not_ready', 'extension_not_ready',
+  'nhanh_extension_not_ready', 'pc_not_ready',
+]);
+
+function isNhanhDeviceErrorCode(code) {
+  return NHANH_DEVICE_ERROR_CODES.has(String(code || '').trim());
+}
+
+function nhanhDeviceErrorText(res) {
+  const code = String(res?.code || '').trim();
+  if (code.includes('not_paired')) {
+    return 'PC chính chủ của bạn chưa được ghép extension nên chưa tra cứu/tick được. Ghép PC của chính bạn trước khi bắn tiếp; WMS không mượn phiên của người khác.';
+  }
+  if (code.includes('not_ready')) {
+    return 'PC chính chủ của bạn đã ghép nhưng extension chưa sẵn sàng. Mở Chrome trên PC đó, bật extension và đăng nhập Nhanh; job sẽ chờ PC của bạn, không mượn phiên của người khác.';
+  }
+  if (code === 'nhanh_session_not_linked') {
+    return 'PC chính chủ của bạn chưa được ghép extension nên chưa tra cứu/tick được. Bấm Ghép lại PC để ghép PC của chính bạn trước khi bắn tiếp.';
+  }
+  return 'Phiên Nhanh trên PC chính chủ của bạn đã hết hạn hoặc bị Nhanh từ chối nên chưa tra cứu/tick được. Đăng nhập lại Nhanh trên Chrome của PC đó rồi bấm Ghép lại PC.';
+}
+
+const EXTENSION_JOB_ACTION_LABEL = {
+  listHandovers: 'lấy danh sách biên bản',
+  lookup: 'tra cứu đơn trên Nhanh',
+  checkAlreadyTicked: 'kiểm tra lịch sử tick trên Nhanh',
+  tick: 'tick hoàn trên Nhanh',
+  jobRetry: 'thử lại job tick',
+};
+
+// Job chua ro ket qua (unknown/timeout poll/thieu id): cam tick lai cung don
+// cho toi khi kiem tra lich su Nhanh, tranh tick chong.
+function isExtensionJobUnknownResult(res) {
+  if (!res || res.ok) return false;
+  return res.pending === true
+    || res.job?.status === 'unknown'
+    || [
+      'extension_job_unknown', 'extension_job_poll_timeout',
+      'extension_job_missing_id', 'extension_job_status_unavailable',
+      'extension_job_poll_cancelled', 'tick_unknown',
+    ].includes(String(res.code || ''));
+}
+
 const JOB_STATUS_LABEL = {
-  queued: 'Đang chờ gửi',
+  pending: 'Đang chờ PC chính chủ',
+  queued: 'Đang chờ PC chính chủ',
+  running: 'PC chính chủ đang xử lý',
   sending: 'Đang gửi Nhanh',
   verifying: 'Đang xác minh',
   ticked: 'Đã tick Nhanh',
@@ -101,21 +158,26 @@ export default function BanHangHoanPanel({ compact = false }) {
   const [statusData, setStatusData] = useState(null);
   const [statusError, setStatusError] = useState('');
   const [pairing, setPairing] = useState(null);
-  // Lien ket Nhanh 1 cham qua extension: linkBusy = dang ping/tao ma/gui,
-  // linkPending = extension dang cho dang nhap, panel poll status toi ~5 phut.
-  const [linkBusy, setLinkBusy] = useState(false);
-  const [linkPending, setLinkPending] = useState(false);
-  // Phan biet trang thai cho: 'login' | 'csrf' | 'unknown' (extension chua
-  // phan hoi). Nut lien ket + thong diep doi theo tung trang thai.
-  const [linkPendingKind, setLinkPendingKind] = useState('login');
-  const [linkMessage, setLinkMessage] = useState(null); // {tone, text}
+  // Ghep PC/extension 1 cham: pairBusy = dang ping/tao ma/gui,
+  // pairPending = dang cho dang nhap/ready, panel poll status toi ~5 phut.
+  const [pairBusy, setPairBusy] = useState(false);
+  const [pairPending, setPairPending] = useState(false);
+  // Phan biet trang thai cho: 'login' | 'csrf' | 'ready' | 'unknown'.
+  // Nut ghep + thong diep doi theo tung trang thai.
+  const [pairPendingKind, setPairPendingKind] = useState('login');
+  const [pairMessage, setPairMessage] = useState(null); // {tone, text}
   const [showInstallHelp, setShowInstallHelp] = useState(false);
-  // Loi phien cua actor (tick/lookup tra nhanh_session_not_linked/expired):
-  // giu banner + nut Lien ket lai, dong thoi mo lai khoi lien ket.
-  const [sessionError, setSessionError] = useState(null); // {code, text}
-  // Phien tot thi thu gon; nut Quan ly mo kiem tra/thu hoi/tai extension
-  // (+ danh sach phien Owner tren PC).
-  const [showSessionManage, setShowSessionManage] = useState(false);
+  // Loi device cua actor (chua ghep/chua ready/phien tren PC het han):
+  // giu banner + nut Ghep lai PC, dong thoi mo lai khoi ghep/extension.
+  const [deviceError, setDeviceError] = useState(null); // {code, text}
+  // Device ready thi thu gon; nut Quan ly mo ghep lai/thu hoi/tai extension
+  // (+ danh sach Owner tren PC neu backend tra).
+  const [showDeviceManage, setShowDeviceManage] = useState(false);
+  // Job dang cho extension tren PC chinh chu: {action, extensionJobId,
+  // jobId, message}. Banner rieng, khong bi scanMessage ghi de.
+  const [extensionJobWait, setExtensionJobWait] = useState(null);
+  // Tick unknown: khoa tick lai cung don cho toi khi huy don/kiem tra tay.
+  const [tickUnknownBlocked, setTickUnknownBlocked] = useState(false);
   const [revokingUserId, setRevokingUserId] = useState(null);
   const [handovers, setHandovers] = useState([]);
   const [jobs, setJobs] = useState([]);
@@ -138,47 +200,60 @@ export default function BanHangHoanPanel({ compact = false }) {
   const scanRef = useRef(null);
   const barcodeRef = useRef(null);
   const tickingRef = useRef(false);
+  const tickUnknownBlockedRef = useRef(false);
+  useEffect(() => { tickUnknownBlockedRef.current = tickUnknownBlocked; }, [tickUnknownBlocked]);
   const lastBarcodeRef = useRef({ code: '', at: 0, orderId: null });
   const [autoTicking, setAutoTicking] = useState(false);
   const [cameraOpen, setCameraOpen] = useState(false);
   const currentRef = useRef(null);
   useEffect(() => { currentRef.current = current; }, [current]);
   const mountedRef = useRef(true);
-  const linkPollTimerRef = useRef(null);
-  const linkPollGenRef = useRef(0);
-  // Unmount: huy poll lien ket, chan moi setState/toast den muon.
+  const pairPollTimerRef = useRef(null);
+  const pairPollGenRef = useRef(0);
+  // Unmount: huy poll ghep device, chan moi setState/toast den muon.
+  // Poll extension job tu dung qua shouldContinue=mountedRef.
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
-      linkPollGenRef.current += 1;
-      if (linkPollTimerRef.current) clearTimeout(linkPollTimerRef.current);
-      linkPollTimerRef.current = null;
+      pairPollGenRef.current += 1;
+      if (pairPollTimerRef.current) clearTimeout(pairPollTimerRef.current);
+      pairPollTimerRef.current = null;
     };
   }, []);
 
-  const session = statusData?.session;
+  // Device cua chinh actor tu status.device {paired, ready, lastSeenAt,
+  // extensionVersion, deviceName}; normalize co fallback session cu.
+  const device = useMemo(() => normalizeNhanhDevice(statusData), [statusData]);
   const mappings = useMemo(() => statusData?.mappings || [], [statusData]);
-  // Gate theo can flags cua status (fallback field cu trong luc chuyen doi).
-  const can = useMemo(
-    () => normalizeReturnCanFlags(statusData, jobsCanRetry),
-    [statusData, jobsCanRetry],
-  );
+  // Gate theo can flags cua status. deviceManage chap nhan ca ten moi
+  // (deviceManage/pairDevice/extensionManage) lan sessionManage cu.
+  const can = useMemo(() => {
+    const base = normalizeReturnCanFlags(statusData, jobsCanRetry);
+    const raw = statusData?.can || {};
+    return {
+      ...base,
+      deviceManage: Boolean(
+        raw.deviceManage ?? raw.pairDevice ?? raw.extensionManage ?? base.sessionManage,
+      ),
+    };
+  }, [statusData, jobsCanRetry]);
   const ownerSessions = useMemo(
     () => normalizeOwnerSessionRows(statusData?.sessions),
     [statusData],
   );
-  // Phien tot + khong loi phien -> thu gon khoi lien ket (ca PC/mobile).
-  const sessionUsable = Boolean(statusData) && isNhanhSessionUsable(session) && !sessionError;
-  const sessionExpanded = Boolean(statusData) && (!sessionUsable || showSessionManage);
+  // Device ready + khong loi device -> thu gon khoi ghep/extension, chi
+  // trang thai gon + Quan ly (ca PC/mobile). Chua ghep/het ready thi mo.
+  const deviceReady = Boolean(statusData) && device.paired && device.ready && !deviceError;
+  const deviceExpanded = Boolean(statusData) && (!deviceReady || showDeviceManage);
 
-  // Loi do phien cua minh: hien ro + mo khoi lien ket de bam Lien ket lai.
-  // Khong tu xoa khi refresh status (backend co the van bao linked trong
-  // khi Nhanh da tu choi) — chi xoa khi lien ket/kiem tra thanh cong.
-  const noteSessionError = useCallback((res) => {
-    if (!isNhanhSessionErrorCode(res?.code)) return false;
-    setSessionError({ code: res.code, text: nhanhSessionErrorText(res) });
-    setShowSessionManage(true);
+  // Loi do device cua minh: hien ro + mo khoi ghep de bam Ghep lai PC.
+  // Khong tu xoa khi refresh status (device co the ready nhung Nhanh van
+  // tu choi phien) — chi xoa khi ghep/job thanh cong.
+  const noteDeviceError = useCallback((res) => {
+    if (!isNhanhDeviceErrorCode(res?.code)) return false;
+    setDeviceError({ code: res.code, text: nhanhDeviceErrorText(res) });
+    setShowDeviceManage(true);
     return true;
   }, []);
 
@@ -188,8 +263,9 @@ export default function BanHangHoanPanel({ compact = false }) {
       setStatusData(res);
       setStatusError('');
     } else {
-      setStatusError(res.error || 'Không đọc được trạng thái phiên Nhanh.');
+      setStatusError(res.error || 'Không đọc được trạng thái PC/extension Nhanh.');
     }
+    return res;
   }, []);
 
   const refreshJobs = useCallback(async () => {
@@ -197,6 +273,53 @@ export default function BanHangHoanPanel({ compact = false }) {
     if (res.ok) {
       setJobs(res.jobs || []);
       setJobsCanRetry(Boolean(res.canRetry));
+    }
+  }, []);
+
+  // Action co the chay qua extension tren PC chinh chu: neu Edge tra
+  // {pending:true, extensionJobId, jobId?, message} thi gui WMS_NHANH_WAKE
+  // (tren mobile wake khong toi PC, job van cho PC chinh chu) roi poll
+  // extensionJobStatus toi succeeded/failed/unknown; result tra ve dung
+  // nhu response cu cua action. Khong pending thi tra nguyen response.
+  const edgeCallWithExtensionJob = useCallback(async (action, body = {}) => {
+    const initial = await edgeCall(action, body);
+    const pendingJob = getPendingExtensionJob(initial);
+    if (!pendingJob) return initial;
+    if (mountedRef.current) {
+      setExtensionJobWait({
+        action,
+        extensionJobId: pendingJob.extensionJobId,
+        jobId: pendingJob.jobId,
+        message: pendingJob.message,
+      });
+    }
+    // Wake khong chan poll: extension co the dang ngu, mobile khong co
+    // extension; poll status moi la duong theo doi ket qua chinh.
+    void wakeNhanhExtension({
+      extensionJobId: pendingJob.extensionJobId,
+      jobId: pendingJob.jobId,
+      supabaseUrl: SUPABASE_URL,
+      anonKey: SUPABASE_ANON_KEY,
+    });
+    try {
+      return await pollExtensionJob(initial, {
+        fetchStatus: (extensionJobId) => edgeCall('extensionJobStatus', { extensionJobId }),
+        shouldContinue: () => mountedRef.current,
+        onPending: ({ message }) => {
+          if (!mountedRef.current) return;
+          setExtensionJobWait((prev) => (prev
+            && String(prev.extensionJobId) === String(pendingJob.extensionJobId)
+            ? { ...prev, message: message || prev.message }
+            : prev));
+        },
+      });
+    } finally {
+      if (mountedRef.current) {
+        setExtensionJobWait((prev) => (prev
+          && String(prev.extensionJobId) === String(pendingJob.extensionJobId)
+          ? null
+          : prev));
+      }
     }
   }, []);
 
@@ -227,98 +350,113 @@ export default function BanHangHoanPanel({ compact = false }) {
     return () => { cancelled = true; };
   }, [refreshStatus, refreshJobs]);
 
-  // --- Phien Nhanh cua toi (moi nguoi tu lien ket phien cua minh) ---------
+  // --- PC/extension cua toi (moi nguoi ghep PC chinh chu cua minh) --------
   const handlePair = async () => {
+    if (pairBusy || pairPending) return;
+    const baseline = nhanhDeviceBaseline(device);
     setBusy(true);
     const res = await edgeCall('pair');
     setBusy(false);
-    if (res.ok) setPairing(res);
-    else appAlert(res.error || 'Không tạo được mã ghép.');
+    if (res.ok && res.pairingCode) {
+      setPairing(res);
+      // Ma thu cong nhap vao extension tren PC chinh chu; WMS poll status
+      // toi khi device ready thi tu thu gon, khong can bam lam moi.
+      startPairPoll(
+        baseline,
+        'Đã tạo mã ghép thủ công. Nhập mã vào extension trên Chrome của PC chính chủ đã đăng nhập Nhanh của bạn; WMS tự kiểm tra trạng thái PC tối đa ~5 phút.',
+        'ready',
+      );
+    } else {
+      appAlert(res.error || 'Không tạo được mã ghép.');
+    }
   };
 
-  const stopLinkPoll = useCallback(() => {
-    linkPollGenRef.current += 1;
-    if (linkPollTimerRef.current) clearTimeout(linkPollTimerRef.current);
-    linkPollTimerRef.current = null;
-    if (mountedRef.current) setLinkPending(false);
+  const stopPairPoll = useCallback(() => {
+    pairPollGenRef.current += 1;
+    if (pairPollTimerRef.current) clearTimeout(pairPollTimerRef.current);
+    pairPollTimerRef.current = null;
+    if (mountedRef.current) setPairPending(false);
   }, []);
 
-  // Extension dang cho dang nhap Nhanh / cho bat CSRF tu request that
+  // Extension dang cho dang nhap Nhanh / cho CSRF / cho device ready
   // (hoac chua phan hoi): poll status toi ~5 phut, chi bao thanh cong khi
-  // thay phien MOI so voi baseline (tranh bao gia khi phien cu linked san).
-  const startLinkPoll = useCallback((baseline, message, kind = 'login') => {
-    stopLinkPoll();
-    const gen = linkPollGenRef.current;
+  // device paired+ready moi so voi baseline (tranh bao gia khi PC cu
+  // dang ready san luc ghep lai).
+  const startPairPoll = useCallback((baseline, message, kind = 'login') => {
+    stopPairPoll();
+    const gen = pairPollGenRef.current;
     const startedAt = Date.now();
-    setLinkPending(true);
-    setLinkPendingKind(kind);
-    setLinkMessage({ tone: 'warn', text: message });
+    setPairPending(true);
+    setPairPendingKind(kind);
+    setPairMessage({ tone: 'warn', text: message });
     const tick = async () => {
-      if (!mountedRef.current || linkPollGenRef.current !== gen) return;
+      if (!mountedRef.current || pairPollGenRef.current !== gen) return;
       const res = await edgeCall('status');
-      if (!mountedRef.current || linkPollGenRef.current !== gen) return;
+      if (!mountedRef.current || pairPollGenRef.current !== gen) return;
       if (res.ok) {
         setStatusData(res);
         setStatusError('');
-        if (hasNewNhanhSession(res.session, baseline)) {
-          stopLinkPoll();
+        if (hasReadyNhanhDevice(normalizeNhanhDevice(res), baseline)) {
+          stopPairPoll();
           setPairing(null);
-          setSessionError(null);
-          // Lien ket xong tu thu gon khoi lien ket/extension.
-          setShowSessionManage(false);
+          setDeviceError(null);
+          // PC ready thi tu thu gon khoi ghep/extension.
+          setShowDeviceManage(false);
           setShowInstallHelp(false);
-          setLinkMessage({ tone: 'ok', text: 'Đã liên kết phiên Nhanh của bạn qua extension.' });
-          appToast('Đã liên kết phiên Nhanh của bạn.', 'success');
+          setPairMessage({ tone: 'ok', text: 'PC chính chủ của bạn đã ghép và sẵn sàng tự tick qua extension.' });
+          appToast('PC chính chủ đã sẵn sàng.', 'success');
           refreshStatus();
           return;
         }
       }
-      if (isNhanhLinkPollExpired(startedAt)) {
-        stopLinkPoll();
-        setLinkMessage({
+      if (isNhanhPairPollExpired(startedAt)) {
+        stopPairPoll();
+        setPairMessage({
           tone: 'error',
-          text: 'Hết ~5 phút chờ liên kết, chưa thấy phiên Nhanh mới (mã ghép có thể đã hết hạn). Kiểm tra đã đăng nhập tài khoản Nhanh của bạn trên Chrome này và đã mở/tải lại trang Nhập hoàn kho trên Nhanh để extension bắt CSRF, rồi bấm Liên kết Nhanh để tạo mã mới — hoặc dùng Tạo mã ghép thủ công.',
+          text: 'Hết ~5 phút chờ ghép, PC chính chủ chưa báo sẵn sàng (mã ghép có thể đã hết hạn). Kiểm tra Chrome trên PC của bạn còn mở, extension còn bật, đã đăng nhập tài khoản Nhanh của bạn và mở/tải lại trang Nhập hoàn kho trên Nhanh nếu extension yêu cầu, rồi bấm Ghép PC để tạo mã mới — hoặc dùng Tạo mã ghép thủ công.',
         });
-        appToast('Chưa liên kết được phiên Nhanh sau ~5 phút chờ.', 'error');
+        appToast('PC chính chủ chưa sẵn sàng sau ~5 phút chờ.', 'error');
         return;
       }
-      linkPollTimerRef.current = setTimeout(tick, NHANH_LINK_POLL_INTERVAL_MS);
+      pairPollTimerRef.current = setTimeout(tick, NHANH_PAIR_POLL_INTERVAL_MS);
     };
-    linkPollTimerRef.current = setTimeout(tick, NHANH_LINK_POLL_INTERVAL_MS);
-  }, [refreshStatus, stopLinkPoll]);
+    pairPollTimerRef.current = setTimeout(tick, NHANH_PAIR_POLL_INTERVAL_MS);
+  }, [refreshStatus, stopPairPoll]);
 
-  // Lien ket 1 cham: ping extension -> tao ma ghep -> gui thang cho
-  // extension (ma khong hien tren man hinh, khong log). Chua cai extension
-  // thi hien huong dan tai/cai (PC) va giu nguyen ma ghep thu cong.
-  const handleLinkNhanh = async () => {
-    if (linkBusy || linkPending) return;
-    setLinkBusy(true);
-    setLinkMessage(null);
+  // Ghep PC 1 cham: ping extension -> pair lay pairingCode -> gui
+  // WMS_PAIR_NHANH_DEVICE thang cho extension (ma khong hien tren man
+  // hinh, khong log). Chua cai extension thi hien huong dan tai/cai (PC)
+  // va giu nguyen ma ghep thu cong. Tren mobile khong ghep duoc tai cho:
+  // huong dan mo PC chinh chu, job van cho PC do chu khong muon phien.
+  const handlePairDevice = async () => {
+    if (pairBusy || pairPending) return;
+    setPairBusy(true);
+    setPairMessage(null);
     setShowInstallHelp(false);
     // Ma ghep thu cong dang hien (neu co) se bi vo hieu khi tao ma moi.
     setPairing(null);
     try {
-      // Baseline phien truoc khi lien ket de poll nhan dien phien moi.
-      let baseline = nhanhSessionBaseline(statusData?.session);
+      // Baseline device truoc khi ghep de poll nhan dien PC ready moi.
+      let baseline = nhanhDeviceBaseline(device);
       const statusRes = await edgeCall('status');
       if (!mountedRef.current) return;
       if (statusRes.ok) {
         setStatusData(statusRes);
         setStatusError('');
-        baseline = nhanhSessionBaseline(statusRes.session);
+        baseline = nhanhDeviceBaseline(normalizeNhanhDevice(statusRes));
       }
 
       const ping = await pingNhanhExtension();
       if (!mountedRef.current) return;
       if (!ping.installed) {
         setShowInstallHelp(true);
-        setLinkMessage({
+        setPairMessage({
           tone: 'warn',
           text: compact
-            ? 'Chưa thấy extension Liên kết Nhanh trên trình duyệt này. Mở WMS trên PC bằng Chrome để tải/cài extension và bấm Liên kết Nhanh, hoặc dùng Tạo mã ghép thủ công.'
-            : 'Chưa thấy extension Liên kết Nhanh trên Chrome này. Tải/cài extension theo hướng dẫn bên dưới rồi bấm Liên kết Nhanh lại — hoặc dùng Tạo mã ghép thủ công.',
+            ? 'Chưa thấy extension Nhanh trên trình duyệt này. Mở WMS trên PC chính chủ của bạn bằng Chrome để tải/cài extension và bấm Ghép PC, hoặc tạo mã ghép thủ công rồi nhập vào extension trên PC đó.'
+            : 'Chưa thấy extension Nhanh trên Chrome này. Tải/cài extension theo hướng dẫn bên dưới rồi bấm Ghép PC lại — hoặc dùng Tạo mã ghép thủ công.',
         });
-        appToast('Chưa thấy extension Liên kết Nhanh.', 'error');
+        appToast('Chưa thấy extension Nhanh.', 'error');
         return;
       }
 
@@ -328,26 +466,26 @@ export default function BanHangHoanPanel({ compact = false }) {
         appAlert(pairRes.error || 'Không tạo được mã ghép để gửi cho extension.');
         return;
       }
-      const message = buildNhanhLinkMessage({
+      const message = buildNhanhPairDeviceMessage({
         pairingCode: pairRes.pairingCode,
         supabaseUrl: SUPABASE_URL,
         anonKey: SUPABASE_ANON_KEY,
       });
       if (!message) {
-        appAlert('Thiếu cấu hình Supabase (URL/anon key) nên chưa gửi được yêu cầu liên kết cho extension.');
+        appAlert('Thiếu cấu hình Supabase (URL/anon key) nên chưa gửi được yêu cầu ghép PC cho extension.');
         return;
       }
 
-      const sent = await sendExtensionMessage(message, { timeoutMs: NHANH_LINK_TIMEOUT_MS });
+      const sent = await sendExtensionMessage(message, { timeoutMs: NHANH_PAIR_TIMEOUT_MS });
       if (!mountedRef.current) return;
       if (!sent.ok) {
         if (sent.reason === 'timeout') {
           // Extension co the van dang xu ly: khong ket luan that bai,
           // chuyen sang poll status nhu nhanh pending.
-          startLinkPoll(baseline, 'Extension chưa phản hồi kết quả liên kết. WMS đang tự kiểm tra trạng thái phiên tối đa ~5 phút — giữ Chrome mở, hoàn tất đăng nhập Nhanh và mở/tải lại trang Nhập hoàn kho trên Nhanh nếu được yêu cầu.', 'unknown');
+          startPairPoll(baseline, 'Extension chưa phản hồi kết quả ghép PC. WMS đang tự kiểm tra trạng thái PC tối đa ~5 phút — giữ Chrome trên PC chính chủ mở, hoàn tất đăng nhập Nhanh và mở/tải lại trang Nhập hoàn kho trên Nhanh nếu được yêu cầu.', 'unknown');
         } else {
           setShowInstallHelp(true);
-          setLinkMessage({
+          setPairMessage({
             tone: 'error',
             text: 'Không gửi được yêu cầu tới extension. Kiểm tra extension còn bật trên Chrome này rồi thử lại, hoặc dùng Tạo mã ghép thủ công.',
           });
@@ -356,86 +494,108 @@ export default function BanHangHoanPanel({ compact = false }) {
         return;
       }
 
-      const result = classifyNhanhLinkResponse(sent.response);
+      const result = classifyNhanhPairResponse(sent.response);
       if (result.kind === 'ok') {
         setPairing(null);
-        setSessionError(null);
-        // Lien ket xong tu thu gon khoi lien ket/extension.
-        setShowSessionManage(false);
-        setShowInstallHelp(false);
-        setLinkMessage({ tone: 'ok', text: 'Đã liên kết phiên Nhanh của bạn qua extension.' });
-        appToast('Đã liên kết phiên Nhanh của bạn.', 'success');
-        refreshStatus();
+        setDeviceError(null);
+        // Extension bao ghep xong: doc lai status, device ready thi tu
+        // thu gon; chua ready thi poll tiep toi khi PC bao ready.
+        const fresh = await refreshStatus();
+        if (!mountedRef.current) return;
+        const freshDevice = fresh?.ok ? normalizeNhanhDevice(fresh) : null;
+        if (freshDevice?.paired && freshDevice.ready) {
+          setShowDeviceManage(false);
+          setShowInstallHelp(false);
+          setPairMessage({ tone: 'ok', text: 'PC chính chủ của bạn đã ghép và sẵn sàng tự tick qua extension.' });
+          appToast('PC chính chủ đã sẵn sàng.', 'success');
+        } else {
+          startPairPoll(baseline, 'Đã gửi yêu cầu ghép PC, đang chờ PC chính chủ báo sẵn sàng. Giữ Chrome mở, bảo đảm extension còn bật và đã đăng nhập Nhanh; WMS tự kiểm tra tối đa ~5 phút.', 'ready');
+        }
       } else if (result.kind === 'pendingLogin') {
-        startLinkPoll(baseline, 'Đang chờ đăng nhập Nhanh: hoàn tất đăng nhập tài khoản Nhanh của bạn trên Chrome này, rồi mở/tải lại trang Nhập hoàn kho trên Nhanh. WMS tự kiểm tra tối đa ~5 phút, không cần bấm lại.', 'login');
+        startPairPoll(baseline, 'Đang chờ đăng nhập Nhanh: hoàn tất đăng nhập tài khoản Nhanh của bạn trên Chrome của PC chính chủ, rồi mở/tải lại trang Nhập hoàn kho trên Nhanh. WMS tự kiểm tra tối đa ~5 phút, không cần bấm lại.', 'login');
       } else if (result.kind === 'pendingCsrf') {
-        startLinkPoll(baseline, 'Đang chờ bắt CSRF từ Nhanh: mở trang Nhập hoàn kho trên Nhanh rồi tải lại trang (hoặc thao tác để phát sinh request thật) để extension bắt CSRF. WMS tự kiểm tra tối đa ~5 phút, không cần bấm lại.', 'csrf');
+        startPairPoll(baseline, 'Đang chờ extension sẵn sàng trên Nhanh: mở trang Nhập hoàn kho trên Nhanh rồi tải lại trang (hoặc thao tác để phát sinh request thật) nếu extension yêu cầu. WMS tự kiểm tra tối đa ~5 phút, không cần bấm lại.', 'csrf');
+      } else if (result.kind === 'pendingReady') {
+        startPairPoll(baseline, 'Đã ghép PC, đang chờ PC chính chủ báo sẵn sàng. Giữ Chrome mở, bảo đảm extension còn bật và đã đăng nhập Nhanh; WMS tự kiểm tra tối đa ~5 phút.', 'ready');
       } else if (result.kind === 'rejectedPending') {
-        startLinkPoll(baseline, 'Nhanh từ chối kiểm chứng phiên vừa gửi. Đăng nhập lại tài khoản Nhanh của bạn rồi mở/tải lại trang Nhập hoàn kho trên Nhanh; extension sẽ tự gửi lại và WMS tự kiểm tra tối đa ~5 phút, không cần bấm lại.', 'rejected');
+        startPairPoll(baseline, 'Nhanh từ chối kiểm chứng phiên trên PC chính chủ. Đăng nhập lại tài khoản Nhanh của bạn rồi mở/tải lại trang Nhập hoàn kho trên Nhanh; extension sẽ tự thử lại và WMS tự kiểm tra tối đa ~5 phút, không cần bấm lại.', 'rejected');
       } else if (result.kind === 'rejected') {
-        setLinkMessage({
+        setPairMessage({
           tone: 'error',
-          text: 'Nhanh từ chối phiên hiện tại (cookie hết hạn hoặc đã bị đăng xuất) nên chưa liên kết được. Đăng nhập lại tài khoản Nhanh của bạn, mở/tải lại trang Nhập hoàn kho trên Nhanh rồi bấm Liên kết Nhanh lại.',
+          text: 'Nhanh từ chối phiên hiện tại trên PC chính chủ (cookie hết hạn hoặc đã bị đăng xuất) nên PC chưa sẵn sàng. Đăng nhập lại tài khoản Nhanh của bạn, mở/tải lại trang Nhập hoàn kho trên Nhanh rồi bấm Ghép PC lại.',
         });
-        appToast('Nhanh từ chối phiên, chưa liên kết được.', 'error');
+        appToast('Nhanh từ chối phiên, PC chưa sẵn sàng.', 'error');
       } else {
-        setLinkMessage({
+        setPairMessage({
           tone: 'error',
-          text: `${result.message} Thử bấm Liên kết Nhanh lại, hoặc dùng Tạo mã ghép thủ công.`,
+          text: `${result.message} Thử bấm Ghép PC lại, hoặc dùng Tạo mã ghép thủ công.`,
         });
-        appToast('Liên kết Nhanh thất bại.', 'error');
+        appToast('Ghép PC thất bại.', 'error');
       }
     } finally {
-      if (mountedRef.current) setLinkBusy(false);
+      if (mountedRef.current) setPairBusy(false);
     }
   };
 
-  const handleCheck = async () => {
+  // Danh thuc extension tren PC nay (WMS_NHANH_WAKE) roi doc lai status.
+  // Tren mobile wake khong toi PC chinh chu: chi lam moi trang thai, job
+  // van cho PC do chu khong muon phien nguoi khac.
+  const handleWakeDevice = async () => {
     setBusy(true);
-    const res = await edgeCall('check');
+    await wakeNhanhExtension();
+    const res = await refreshStatus();
     setBusy(false);
-    if (res.ok) {
-      setSessionError(null);
-      // Phien tot thi thu gon lai khoi lien ket.
-      setShowSessionManage(false);
+    if (!mountedRef.current) return;
+    const freshDevice = res?.ok ? normalizeNhanhDevice(res) : null;
+    if (freshDevice?.paired && freshDevice.ready) {
+      setDeviceError(null);
+      setShowDeviceManage(false);
+      appToast('PC chính chủ đã sẵn sàng.', 'success');
+    } else if (freshDevice?.paired) {
+      appToast(
+        compact
+          ? 'PC chính chủ đã ghép nhưng chưa sẵn sàng. Mở Chrome trên PC đó, bật extension và đăng nhập Nhanh.'
+          : 'PC đã ghép nhưng chưa sẵn sàng. Kiểm tra extension còn bật và đã đăng nhập Nhanh trên Chrome này.',
+        'error',
+      );
     } else {
-      noteSessionError(res);
+      appToast('PC chính chủ chưa được ghép extension.', 'error');
     }
-    appToast(res.ok ? 'Phiên Nhanh của bạn còn sống.' : (res.error || 'Phiên Nhanh của bạn không còn dùng được.'), res.ok ? 'success' : 'error');
-    refreshStatus();
   };
 
   const handleRevoke = async () => {
-    if (!(await appConfirm('Thu hồi phiên Nhanh của bạn trong WMS? Cookie đã mã hóa sẽ bị xóa; muốn thu hồi thật cần đăng xuất/đổi mật khẩu tài khoản Nhanh của bạn. Sau khi thu hồi, bạn phải liên kết lại mới bắn được.'))) return;
+    if (!(await appConfirm('Thu hồi ghép PC chính chủ của bạn trong WMS? Extension trên PC đó sẽ không còn nhận job tick của bạn; muốn thu hồi thật phiên Nhanh cần đăng xuất/đổi mật khẩu tài khoản Nhanh của bạn. Sau khi thu hồi, bạn phải ghép lại PC mới bắn được.'))) return;
     setBusy(true);
     const res = await edgeCall('revoke');
     setBusy(false);
-    appToast(res.ok ? 'Đã thu hồi phiên của bạn trong WMS.' : (res.error || 'Thu hồi thất bại.'), res.ok ? 'success' : 'error');
+    appToast(res.ok ? 'Đã thu hồi ghép PC của bạn trong WMS.' : (res.error || 'Thu hồi thất bại.'), res.ok ? 'success' : 'error');
     refreshStatus();
   };
 
-  // Owner thu hoi phien cua tung nguoi (chi metadata, khong thay cookie).
+  // Owner thu hoi ghep/phien cua tung nguoi neu backend tra sessions[]
+  // (chi metadata, khong thay cookie).
   const handleRevokeUserSession = async (row) => {
     if (!can.isOwner) return;
     const who = row.name || row.email || row.userId;
-    if (!(await appConfirm(`Thu hồi phiên Nhanh của ${who}${row.email && row.name ? ` (${row.email})` : ''}? Người này sẽ phải tự liên kết lại mới bắn được.`))) return;
+    if (!(await appConfirm(`Thu hồi ghép PC/phiên Nhanh của ${who}${row.email && row.name ? ` (${row.email})` : ''}? Người này sẽ phải tự ghép lại PC chính chủ mới bắn được.`))) return;
     setRevokingUserId(row.userId);
     const res = await edgeCall('revokeUserSession', { userId: row.userId });
     setRevokingUserId(null);
-    appToast(res.ok ? `Đã thu hồi phiên của ${who}.` : (res.error || 'Thu hồi thất bại.'), res.ok ? 'success' : 'error');
+    appToast(res.ok ? `Đã thu hồi ghép PC của ${who}.` : (res.error || 'Thu hồi thất bại.'), res.ok ? 'success' : 'error');
     refreshStatus();
   };
 
   const handleLoadHandovers = async () => {
     setBusy(true);
-    const res = await edgeCall('listHandovers');
+    const res = await edgeCallWithExtensionJob('listHandovers');
     setBusy(false);
     if (res.ok) {
+      setDeviceError(null);
       setHandovers(res.handovers || []);
       setStatusData((prev) => (prev ? { ...prev, mappings: res.mappings || prev.mappings } : prev));
       appToast(`Đã lấy ${res.handovers?.length || 0} biên bản Nhận HVC hoàn về từ Nhanh.`, 'success');
-    } else if (noteSessionError(res)) {
-      appAlert(nhanhSessionErrorText(res));
+    } else if (noteDeviceError(res)) {
+      appAlert(nhanhDeviceErrorText(res));
     } else {
       appAlert(res.error || 'Không lấy được danh sách biên bản.');
     }
@@ -507,6 +667,7 @@ export default function BanHangHoanPanel({ compact = false }) {
     playScanSound('error');
     setCameraOpen(false);
     setCurrent(null);
+    setTickUnknownBlocked(false);
     setCandidates([]);
     const text = formatAlreadyTickedMessage(res);
     setScanMessage({ tone: 'error', text });
@@ -637,8 +798,9 @@ export default function BanHangHoanPanel({ compact = false }) {
     if (restricted) { playScanSound('error'); setCameraOpen(false); }
 
     // Chong tick chong ngay khi ban ma, truoc kiem dem: job/scan WMS +
-    // lich su Nhanh. Da tick truoc thi popup chi tiet va dung han.
-    const alreadyCheck = await edgeCall('checkAlreadyTicked', {
+    // lich su Nhanh qua extension PC chinh chu (co the pending -> poll).
+    // Da tick truoc thi popup chi tiet va dung han.
+    const alreadyCheck = await edgeCallWithExtensionJob('checkAlreadyTicked', {
       originalOrderId: order.id,
       appId: RETURN_CHANNELS[channel].appId,
       scannedCode,
@@ -652,8 +814,8 @@ export default function BanHangHoanPanel({ compact = false }) {
     if (!alreadyCheck.ok) {
       playScanSound('error');
       setCameraOpen(false);
-      if (noteSessionError(alreadyCheck)) {
-        setScanMessage({ tone: 'error', text: `${nhanhSessionErrorText(alreadyCheck)} Chưa kiểm tra được lịch sử tick nên WMS chưa cho kiểm đếm/tick.` });
+      if (noteDeviceError(alreadyCheck)) {
+        setScanMessage({ tone: 'error', text: `${nhanhDeviceErrorText(alreadyCheck)} Chưa kiểm tra được lịch sử tick nên WMS chưa cho kiểm đếm/tick.` });
       } else {
         setScanMessage({ tone: 'error', text: alreadyCheck.error || 'Không kiểm tra được lịch sử hoàn trên Nhanh. WMS đã dừng an toàn, chưa tick.' });
         appAlert(alreadyCheck.error || 'Không kiểm tra được lịch sử hoàn trên Nhanh. WMS đã dừng an toàn, chưa tick.');
@@ -674,16 +836,16 @@ export default function BanHangHoanPanel({ compact = false }) {
       keyword = returnRow.return_tracking_number;
     }
     setBusy(true);
-    const lookup = await edgeCall('lookup', {
+    const lookup = await edgeCallWithExtensionJob('lookup', {
       appId: RETURN_CHANNELS[channel].appId,
       suggestType,
       keyword,
     });
     setBusy(false);
     if (!lookup.ok) {
-      if (noteSessionError(lookup)) {
+      if (noteDeviceError(lookup)) {
         playScanSound('error');
-        setScanMessage({ tone: 'error', text: `${nhanhSessionErrorText(lookup)} Đơn chưa tra cứu/tick gì trên Nhanh.` });
+        setScanMessage({ tone: 'error', text: `${nhanhDeviceErrorText(lookup)} Đơn chưa tra cứu/tick gì trên Nhanh.` });
         setTimeout(() => scanRef.current?.focus(), 50);
       } else if (lookup.code === 'nhanh_lookup_failed') {
         await notifyOrderNotFound(scannedCode, 'Nhanh không trả kết quả tra cứu cho mã này.');
@@ -742,6 +904,8 @@ export default function BanHangHoanPanel({ compact = false }) {
     // Override theo can.restrictedOverride (fallback field rieng cua
     // checkRestricted trong luc backend chuyen doi).
     const canOverrideRestricted = Boolean(restrictedCheck.canOverrideRestricted ?? can.restrictedOverride);
+    setDeviceError(null);
+    setTickUnknownBlocked(false);
     setCurrent({
       order,
       returnRow,
@@ -771,6 +935,13 @@ export default function BanHangHoanPanel({ compact = false }) {
   // --- Ban barcode san pham --------------------------------------------------
   const handleBarcode = (raw) => {
     if (!current || tickingRef.current) return;
+    if (tickUnknownBlockedRef.current) {
+      // Job tick truoc chua ro ket qua: khong dem them/auto-tick lai.
+      playScanSound('error');
+      setBarcode('');
+      setScanMessage({ tone: 'warn', text: 'Job tick của đơn này chưa rõ kết quả trên PC chính chủ. Không bắn thêm/tick lại cho tới khi kiểm tra lịch sử Nhanh và xử lý job bên dưới.' });
+      return;
+    }
     const normalized = normalizeBarcode(raw);
     // eslint-disable-next-line react-hooks/purity -- event handler, khong phai render
     const now = performance.now();
@@ -796,7 +967,7 @@ export default function BanHangHoanPanel({ compact = false }) {
         restricted: Boolean(current.restricted),
       })) {
         playScanSound('complete');
-        setScanMessage({ tone: 'ok', text: `Đủ hàng ${line.received}/${line.expectedReturn}. Đang tự tick hoàn trên Nhanh...` });
+        setScanMessage({ tone: 'ok', text: `Đủ hàng ${line.received}/${line.expectedReturn}. Đang tự tick hoàn qua PC chính chủ...` });
         // Auto-tick du, khong can bam xac nhan. Nut xac nhan tay van giu
         // cho barcode kho quet / partial / mat.
         doTick(nextCurrent, handoverPick?.status === 'none' ? { noHandoverAck: true } : {}, true);
@@ -839,7 +1010,7 @@ export default function BanHangHoanPanel({ compact = false }) {
 
   // --- Tick hoan --------------------------------------------------------------
   const doTick = async (snapshot = current, extra = {}, auto = false) => {
-    if (!snapshot || tickingRef.current) return;
+    if (!snapshot || tickingRef.current || tickUnknownBlockedRef.current) return;
     const built = buildTickLines(snapshot.lines);
     if (!built.ok) {
       appAlert(built.errors.join('\n'));
@@ -848,7 +1019,9 @@ export default function BanHangHoanPanel({ compact = false }) {
     tickingRef.current = true;
     setAutoTicking(auto);
     setBusy(true);
-    const res = await edgeCall('tick', {
+    // Tick co the pending cho extension PC chinh chu (mobile van ban
+    // duoc, job cho PC do): wrapper wake + poll toi ket qua cuoi.
+    const res = await edgeCallWithExtensionJob('tick', {
       originalOrderId: snapshot.order.id,
       returnId: snapshot.returnRow?.return_id || undefined,
       channel: snapshot.channel,
@@ -872,15 +1045,15 @@ export default function BanHangHoanPanel({ compact = false }) {
     setAutoTicking(false);
     refreshJobs();
 
-    if (noteSessionError(res)) {
-      // Loi phien cua minh: giu nguyen kiem dem, hien ro + nut Lien ket
-      // lai (banner sessionError), lien ket xong tick lai don nay.
+    if (noteDeviceError(res)) {
+      // Loi device cua minh: giu nguyen kiem dem, hien ro + nut Ghep lai
+      // PC (banner deviceError), PC ready xong tick lai don nay.
       playScanSound('error');
       setScanMessage({
         tone: 'error',
-        text: `${nhanhSessionErrorText(res)} Đơn chưa tick; kiểm đếm được giữ nguyên, liên kết lại xong bấm xác nhận tick lại.`,
+        text: `${nhanhDeviceErrorText(res)} Đơn chưa tick; kiểm đếm được giữ nguyên, PC chính chủ sẵn sàng xong bấm xác nhận tick lại.`,
       });
-      appToast('Lỗi phiên Nhanh của bạn — chưa tick được.', 'error');
+      appToast('PC chính chủ chưa sẵn sàng — chưa tick được.', 'error');
       refreshStatus();
       return;
     }
@@ -906,7 +1079,8 @@ export default function BanHangHoanPanel({ compact = false }) {
       return;
     }
     if (res.ok || res.code === 'already_ticked') {
-      setSessionError(null);
+      setDeviceError(null);
+      setTickUnknownBlocked(false);
       playScanSound('complete');
       appToast(res.code === 'already_ticked' ? 'Đơn đã tick từ trước, không gửi lại.' : auto ? 'Đủ hàng, đã tự tick hoàn trên Nhanh.' : 'Đã tick hoàn trên Nhanh và xác minh lịch sử.', 'success');
       setCurrent(null);
@@ -914,16 +1088,29 @@ export default function BanHangHoanPanel({ compact = false }) {
       setTimeout(() => scanRef.current?.focus(), 50);
       return;
     }
+    if (isExtensionJobUnknownResult(res)) {
+      // Unknown/timeout poll: job co the da tick tren Nhanh. Khoa tick
+      // lai cung don, giu kiem dem, bat kiem tra lich su/job truoc.
+      setTickUnknownBlocked(true);
+      playScanSound('error');
+      const text = `${res.error || 'Job tick chưa rõ kết quả trên PC chính chủ.'} Không bắn/tick lại đơn này cho tới khi kiểm tra lịch sử Nhanh và xử lý job bên dưới.`;
+      setScanMessage({ tone: 'warn', text });
+      appAlert(text, { title: 'Job tick chưa rõ kết quả' });
+      refreshJobs();
+      refreshStatus();
+      return;
+    }
     playScanSound('error');
     appAlert(res.error || 'Tick hoàn thất bại.');
     setTimeout(() => barcodeRef.current?.focus(), 50);
-    if (res.job?.status === 'unknown') {
-      setScanMessage({ tone: 'warn', text: 'Job chưa rõ kết quả: không bắn/tick lại đơn này cho tới khi kiểm tra lịch sử Nhanh và xử lý job bên dưới.' });
-    }
   };
 
   const handleTick = async () => {
     if (!current || !summary) return;
+    if (tickUnknownBlocked) {
+      appAlert('Job tick của đơn này chưa rõ kết quả trên PC chính chủ. Không tick lại cho tới khi kiểm tra lịch sử Nhanh và xử lý job bên dưới.');
+      return;
+    }
     const stateLabel = {
       complete: 'Hoàn đủ toàn bộ',
       partial: 'Hoàn một phần',
@@ -956,22 +1143,26 @@ export default function BanHangHoanPanel({ compact = false }) {
       if (!confirmUnknownRetry) return;
     }
     setBusy(true);
-    let res = await edgeCall('jobRetry', { jobId: job.id, confirmUnknownRetry });
+    let res = await edgeCallWithExtensionJob('jobRetry', { jobId: job.id, confirmUnknownRetry });
     if (res.code === 'restricted_order') {
       const ok = await appConfirm(`${res.error}\n\nXác nhận ngoại lệ và thử lại job? Hành động sẽ ghi audit.`);
       if (!ok) { setBusy(false); return; }
-      res = await edgeCall('jobRetry', { jobId: job.id, confirmUnknownRetry, confirmRestricted: true });
+      res = await edgeCallWithExtensionJob('jobRetry', { jobId: job.id, confirmUnknownRetry, confirmRestricted: true });
     }
     setBusy(false);
     refreshJobs();
-    if (res.ok) appToast('Job đã tick/xác minh xong.', 'success');
-    else if (res.code === 'already_ticked_on_nhanh') await notifyAlreadyTicked(res);
-    else if (noteSessionError(res)) appAlert(nhanhSessionErrorText(res));
-    else appAlert(res.error || 'Thử lại job thất bại.');
+    if (res.ok) {
+      setDeviceError(null);
+      appToast('Job đã tick/xác minh xong.', 'success');
+    } else if (res.code === 'already_ticked_on_nhanh') await notifyAlreadyTicked(res);
+    else if (noteDeviceError(res)) appAlert(nhanhDeviceErrorText(res));
+    else if (isExtensionJobUnknownResult(res)) {
+      appAlert(`${res.error || 'Job thử lại chưa rõ kết quả trên PC chính chủ.'} Không thử lại/tick lại cho tới khi kiểm tra lịch sử Nhanh.`, { title: 'Job chưa rõ kết quả' });
+    } else appAlert(res.error || 'Thử lại job thất bại.');
   };
 
   const handleCameraCode = (code) => {
-    if (busy || tickingRef.current) return;
+    if (busy || tickingRef.current || tickUnknownBlockedRef.current) return;
     if (currentRef.current) handleBarcode(code);
     else resolveCode(code);
   };
@@ -985,40 +1176,42 @@ export default function BanHangHoanPanel({ compact = false }) {
 
   return (
     <div className={`space-y-4 ${compact ? 'p-3' : ''}`}>
-      {/* Phien Nhanh cua toi: phien tot thi thu gon con trang thai + nut
-          Quan ly; chi mo khoi lien ket/extension khi chua lien ket, thieu
-          CSRF, het han hoac co loi phien (ca PC va mobile). */}
+      {/* PC/extension cua toi: device ready thi thu gon con trang thai
+          gon + nut Quan ly; chi mo khoi ghep/extension khi chua ghep,
+          het ready hoac co loi device (ca PC va mobile). */}
       <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4">
         <div className="flex flex-wrap items-center gap-2">
           <Link2 size={18} className="text-slate-500" />
-          <span className="font-bold text-slate-900">Phiên Nhanh của tôi</span>
+          <span className="font-bold text-slate-900">PC Nhanh của tôi</span>
           {!statusData && !statusError ? (
             <span className="text-xs font-bold px-2 py-1 rounded-full bg-slate-100 text-slate-600">
               Đang đọc trạng thái...
             </span>
-          ) : sessionUsable ? (
+          ) : deviceReady ? (
             <span className="text-xs font-bold px-2 py-1 rounded-full bg-emerald-100 text-emerald-700">
-              Đã liên kết{session?.accountLabelMasked ? ` · ${session.accountLabelMasked}` : ''}
+              PC chính chủ đã sẵn sàng{device.deviceName ? ` · ${device.deviceName}` : ''}
+              {device.extensionVersion ? ` · extension v${device.extensionVersion}` : ''}
+              {device.lastSeenAt ? ` · thấy lúc ${new Date(device.lastSeenAt).toLocaleTimeString('vi-VN')}` : ''}
             </span>
-          ) : session?.linked ? (
+          ) : device.paired ? (
             <span className="text-xs font-bold px-2 py-1 rounded-full bg-amber-100 text-amber-800">
-              Đã liên kết{session.accountLabelMasked ? ` · ${session.accountLabelMasked}` : ''}
-              {session.csrfPresent === false ? ' · THIẾU CSRF' : ' · CẦN LIÊN KẾT LẠI'}
+              Đã ghép PC{device.deviceName ? ` · ${device.deviceName}` : ''} · CHƯA SẴN SÀNG
+              {device.lastSeenAt ? ` · thấy lần cuối ${new Date(device.lastSeenAt).toLocaleString('vi-VN')}` : ''}
             </span>
           ) : (
             <span className="text-xs font-bold px-2 py-1 rounded-full bg-red-100 text-red-700">
-              Chưa liên kết — liên kết phiên của bạn trước khi bắn
+              Chưa ghép PC chính chủ — ghép PC của bạn trước khi bắn
             </span>
           )}
           <span className="ml-auto flex items-center gap-1">
-            {statusData && sessionUsable && (
+            {statusData && deviceReady && (
               <button
                 type="button"
-                onClick={() => setShowSessionManage((v) => !v)}
+                onClick={() => setShowDeviceManage((v) => !v)}
                 className="px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs font-bold"
-                aria-expanded={sessionExpanded}
+                aria-expanded={deviceExpanded}
               >
-                {showSessionManage ? 'Thu gọn' : 'Quản lý'}
+                {showDeviceManage ? 'Thu gọn' : 'Quản lý'}
               </button>
             )}
             <button type="button" onClick={refreshStatus} className="p-2 rounded-lg hover:bg-slate-100" aria-label="Làm mới trạng thái">
@@ -1027,94 +1220,99 @@ export default function BanHangHoanPanel({ compact = false }) {
           </span>
         </div>
         {statusError && <p className="text-sm text-red-600 mt-2">{statusError}</p>}
-        {sessionExpanded && (
+        {deviceExpanded && (
           <>
-            {session?.linked && (
+            {device.paired && (
               <p className="text-xs text-slate-500 mt-1">
-                Kiểm tra gần nhất: {session.lastCheckedAt ? new Date(session.lastCheckedAt).toLocaleString('vi-VN') : '—'}
-                {session.cookieExpiresAt ? ` · Cookie hết hạn dự kiến: ${new Date(session.cookieExpiresAt).toLocaleString('vi-VN')}` : ''}
+                PC: {device.deviceName || 'chưa có tên'}
+                {device.extensionVersion ? ` · Extension v${device.extensionVersion}` : ''}
+                {' · '}Thấy lần cuối: {device.lastSeenAt ? new Date(device.lastSeenAt).toLocaleString('vi-VN') : '—'}
               </p>
             )}
-            {!sessionUsable && statusData && (
+            {!deviceReady && statusData && (
               <p className="text-sm font-semibold text-amber-800 mt-2">
-                {sessionError
-                  ? sessionError.text
-                  : 'Phiên Nhanh của bạn chưa sẵn sàng. Liên kết phiên của chính bạn trước khi bắn mã đơn; tick/tra cứu dùng phiên của người đang đăng nhập WMS.'}
+                {deviceError
+                  ? deviceError.text
+                  : device.paired
+                    ? 'PC chính chủ của bạn đã ghép nhưng chưa sẵn sàng. Mở Chrome trên PC đó, bật extension và đăng nhập Nhanh. Trên điện thoại vẫn bắn được: job sẽ chờ PC chính chủ của bạn xử lý, không mượn phiên của người khác.'
+                    : 'Chưa ghép PC chính chủ. Ghép PC/extension của chính bạn trước khi bắn mã đơn; tra cứu/tick chỉ chạy bằng phiên Nhanh trên PC đó, không mượn phiên của người khác.'}
               </p>
             )}
-            {/* Nut phien cua minh (ca PC/mobile): khoa kem ly do khi
+            {/* Nut ghep PC cua minh (ca PC/mobile): khoa kem ly do khi
                 thieu quyen returns.nhanh_session_manage. */}
-            {(!compact || can.sessionManage) && (
+            {(!compact || can.deviceManage) && (
               <div className="flex flex-wrap gap-2 mt-3">
                 <button
                   type="button"
-                  disabled={busy || linkBusy || linkPending || !can.sessionManage}
-                  onClick={handleLinkNhanh}
-                  title={can.sessionManage ? '' : 'Thiếu quyền returns.nhanh_session_manage'}
+                  disabled={busy || pairBusy || pairPending || !can.deviceManage}
+                  onClick={handlePairDevice}
+                  title={can.deviceManage ? '' : 'Thiếu quyền returns.nhanh_session_manage'}
                   className="px-3 py-2 rounded-xl bg-emerald-600 text-white text-sm font-bold disabled:opacity-50 flex items-center gap-1.5"
                 >
-                  {linkBusy || linkPending ? <Loader2 size={16} className="animate-spin" /> : <Link2 size={16} />}
-                  {linkPending
-                    ? linkPendingKind === 'csrf'
-                      ? 'Đang chờ bắt CSRF từ Nhanh...'
-                      : linkPendingKind === 'unknown'
-                        ? 'Đang chờ liên kết...'
-                        : 'Đang chờ đăng nhập Nhanh...'
-                    : linkBusy
-                      ? 'Đang liên kết...'
-                      : session?.linked
-                        ? 'Liên kết lại'
-                        : 'Liên kết Nhanh'}
+                  {pairBusy || pairPending ? <Loader2 size={16} className="animate-spin" /> : <Link2 size={16} />}
+                  {pairPending
+                    ? pairPendingKind === 'csrf'
+                      ? 'Đang chờ extension sẵn sàng...'
+                      : pairPendingKind === 'ready'
+                        ? 'Đang chờ PC sẵn sàng...'
+                        : pairPendingKind === 'unknown'
+                          ? 'Đang chờ ghép PC...'
+                          : 'Đang chờ đăng nhập Nhanh...'
+                    : pairBusy
+                      ? 'Đang ghép PC...'
+                      : device.paired
+                        ? 'Ghép lại PC'
+                        : 'Ghép PC'}
                 </button>
                 <>
                     <button
                       type="button"
-                      disabled={busy || linkBusy || linkPending || !can.sessionManage}
+                      disabled={busy || pairBusy || pairPending || !can.deviceManage}
                       onClick={handlePair}
-                      title={can.sessionManage ? '' : 'Thiếu quyền returns.nhanh_session_manage'}
+                      title={can.deviceManage ? '' : 'Thiếu quyền returns.nhanh_session_manage'}
                       className="px-3 py-2 rounded-xl bg-slate-900 text-white text-sm font-bold disabled:opacity-50"
                     >
                       Tạo mã ghép thủ công
                     </button>
                     <button
                       type="button"
-                      disabled={busy || linkBusy || linkPending || !session?.linked || !can.sessionManage}
-                      onClick={handleCheck}
-                      title={can.sessionManage ? '' : 'Thiếu quyền returns.nhanh_session_manage'}
+                      disabled={busy || pairBusy || pairPending || !can.deviceManage}
+                      onClick={handleWakeDevice}
+                      title={can.deviceManage ? '' : 'Thiếu quyền returns.nhanh_session_manage'}
                       className="px-3 py-2 rounded-xl border border-slate-300 text-sm font-bold disabled:opacity-50"
                     >
-                      Kiểm tra phiên
+                      Đánh thức / kiểm tra PC
                     </button>
                     <button
                       type="button"
-                      disabled={busy || linkBusy || linkPending || !session?.linked || !can.sessionManage}
+                      disabled={busy || pairBusy || pairPending || !device.paired || !can.deviceManage}
                       onClick={handleRevoke}
-                      title={can.sessionManage ? '' : 'Thiếu quyền returns.nhanh_session_manage'}
+                      title={can.deviceManage ? '' : 'Thiếu quyền returns.nhanh_session_manage'}
                       className="px-3 py-2 rounded-xl border border-red-300 text-red-700 text-sm font-bold disabled:opacity-50"
                     >
-                      Thu hồi phiên của tôi
+                      Thu hồi ghép PC của tôi
                     </button>
                 </>
-                {compact && can.sessionManage && (
+                {compact && can.deviceManage && (
                   <span className="text-xs text-slate-500 font-semibold self-center">
-                    Liên kết cần Chrome trên PC có extension; trên điện thoại bấm Liên kết lại sẽ được hướng dẫn mở PC.
+                    Ghép cần Chrome trên PC chính chủ có extension; trên điện thoại vẫn bắn được, job chờ PC chính chủ của bạn — không mượn phiên người khác.
                   </span>
                 )}
               </div>
             )}
-            {!can.sessionManage && (
+            {!can.deviceManage && (
               <p className="text-xs text-red-600 font-semibold mt-2">
-                Tài khoản thiếu quyền returns.nhanh_session_manage nên chưa tự liên kết/kiểm tra/thu hồi phiên được. Báo quản lý cấp quyền này cho bạn.
+                Tài khoản thiếu quyền returns.nhanh_session_manage nên chưa tự ghép/kiểm tra/thu hồi PC được. Báo quản lý cấp quyền này cho bạn.
               </p>
             )}
-            {linkMessage && (
-              <div className={`mt-3 rounded-xl border px-3 py-2.5 text-sm font-semibold ${toneCls[linkMessage.tone] || toneCls.ok}`}>
-                {linkMessage.text}
+            {pairMessage && (
+              <div className={`mt-3 rounded-xl border px-3 py-2.5 text-sm font-semibold ${toneCls[pairMessage.tone] || toneCls.ok}`}>
+                {pairMessage.text}
               </div>
             )}
             {compact && (
               <div className="mt-3 flex flex-wrap items-center gap-2 text-sm">
-                <span className="font-bold text-slate-900">Extension Liên kết Nhanh v{NHANH_EXTENSION_VERSION}</span>
+                <span className="font-bold text-slate-900">Extension Nhanh tự tick v{NHANH_EXTENSION_VERSION}</span>
                 <a
                   href={NHANH_EXTENSION_DOWNLOAD_URL}
                   target="_blank"
@@ -1124,15 +1322,17 @@ export default function BanHangHoanPanel({ compact = false }) {
                   <Download size={16} /> Tải extension
                 </a>
                 <span className="w-full text-xs text-slate-500 font-semibold">
-                  Cài extension trên Chrome PC, đăng nhập Nhanh, mở/tải lại trang Nhập hoàn kho trên Nhanh rồi bấm Liên kết Nhanh.
-                  SHA-256: <span className="font-mono break-all">{NHANH_EXTENSION_SHA256}</span>
+                  Cài extension trên Chrome của PC chính chủ, đăng nhập Nhanh rồi mở WMS trên PC đó bấm Ghép PC.
+                  SHA-256: {NHANH_EXTENSION_SHA256_IS_PLACEHOLDER
+                    ? <span className="font-bold">chưa có — sẽ cập nhật sau khi đóng gói zip v{NHANH_EXTENSION_VERSION}</span>
+                    : <span className="font-mono break-all">{NHANH_EXTENSION_SHA256}</span>}
                 </span>
               </div>
             )}
             {!compact && (
               <div className={`mt-3 rounded-xl border px-3 py-3 ${showInstallHelp ? 'border-amber-300 bg-amber-50' : 'border-slate-200 bg-slate-50'}`}>
                 <div className="flex flex-wrap items-center gap-2">
-                  <span className="font-bold text-slate-900 text-sm">Extension Liên kết Nhanh v{NHANH_EXTENSION_VERSION}</span>
+                  <span className="font-bold text-slate-900 text-sm">Extension Nhanh tự tick v{NHANH_EXTENSION_VERSION}</span>
                   <a
                     href={NHANH_EXTENSION_DOWNLOAD_URL}
                     target="_blank"
@@ -1145,8 +1345,9 @@ export default function BanHangHoanPanel({ compact = false }) {
                 <p className="text-xs text-slate-500 font-semibold mt-1.5">
                   File tải dự kiến, sẽ dùng sau khi đóng gói + upload — trước lúc đó link có thể chưa tải được.
                   <span className="block mt-1 break-all">
-                    SHA-256: <span className="font-mono">{NHANH_EXTENSION_SHA256}</span>
-                    {NHANH_EXTENSION_SHA256 === 'PENDING' ? ' (chưa có hash, cập nhật sau khi đóng gói zip)' : ''}
+                    SHA-256: {NHANH_EXTENSION_SHA256_IS_PLACEHOLDER
+                      ? <span className="font-bold">chưa có — sẽ cập nhật sau khi đóng gói zip v{NHANH_EXTENSION_VERSION}</span>
+                      : <span className="font-mono">{NHANH_EXTENSION_SHA256}</span>}
                   </span>
                 </p>
                 <ol className="text-xs text-slate-600 font-semibold mt-2 space-y-1 list-decimal list-inside">
@@ -1154,23 +1355,23 @@ export default function BanHangHoanPanel({ compact = false }) {
                   <li>Chrome mở <span className="font-mono">chrome://extensions</span>, bật Developer mode, bấm Load unpacked và chọn thư mục vừa giải nén.</li>
                   <li>Kiểm tra ID extension là <span className="font-mono break-all">{NHANH_EXTENSION_ID}</span>.</li>
                   <li>Đăng nhập tài khoản Nhanh của bạn trên Chrome này.</li>
-                  <li>Mở trang Nhập hoàn kho trên Nhanh rồi tải lại trang (hoặc thao tác để phát sinh request thật) để extension bắt được phiên/CSRF.</li>
-                  <li>Quay lại WMS bấm Liên kết Nhanh.</li>
+                  <li>Mở trang Nhập hoàn kho trên Nhanh rồi tải lại trang nếu extension yêu cầu, để extension kiểm chứng phiên.</li>
+                  <li>Quay lại WMS bấm Ghép PC và chờ trạng thái PC chính chủ đã sẵn sàng.</li>
                 </ol>
               </div>
             )}
             {pairing && (
               <div className="mt-3 bg-slate-900 text-white rounded-xl p-3">
-                <div className="text-xs text-slate-300">Mã ghép của bạn (chỉ hiện một lần, hạn 5 phút) — nhập vào extension trên Chrome đã đăng nhập tài khoản Nhanh của bạn:</div>
+                <div className="text-xs text-slate-300">Mã ghép của bạn (chỉ hiện một lần, hạn 5 phút) — nhập vào extension trên Chrome của PC chính chủ đã đăng nhập tài khoản Nhanh của bạn:</div>
                 <div className="text-2xl font-extrabold tracking-widest mt-1">{pairing.pairingCode}</div>
                 <div className="text-xs text-slate-300">Hết hạn: {new Date(pairing.expiresAt).toLocaleTimeString('vi-VN')}</div>
               </div>
             )}
-            {/* Owner: danh sach phien tung nguoi trong phan quan ly gon,
+            {/* Owner: danh sach PC/phien tung nguoi neu backend tra,
                 chi PC (mobile an quan tri). */}
-            {!compact && can.isOwner && (
+            {!compact && can.isOwner && ownerSessions.length > 0 && (
               <div className="mt-3 rounded-xl border border-slate-200 px-3 py-3">
-                <div className="font-bold text-slate-900 text-sm">Phiên Nhanh của từng người</div>
+                <div className="font-bold text-slate-900 text-sm">PC/phiên Nhanh của từng người</div>
                 {ownerSessions.length ? (
                   <div className="space-y-1.5 mt-2">
                     {ownerSessions.map((row, i) => (
@@ -1181,7 +1382,7 @@ export default function BanHangHoanPanel({ compact = false }) {
                           {ownerSessionStatusLabel(row)}
                         </span>
                         <span className="text-xs text-slate-500">
-                          Kiểm tra gần nhất: {row.lastCheckedAt ? new Date(row.lastCheckedAt).toLocaleString('vi-VN') : '—'}
+                          Thấy lần cuối: {row.lastCheckedAt ? new Date(row.lastCheckedAt).toLocaleString('vi-VN') : '—'}
                         </span>
                         <button
                           type="button"
@@ -1203,24 +1404,44 @@ export default function BanHangHoanPanel({ compact = false }) {
         )}
       </div>
 
-      {/* Banner loi phien gan khu ban/tick de thay ngay nut lien ket lai */}
-      {sessionError && (
+      {/* Banner loi device gan khu ban/tick de thay ngay nut ghep lai */}
+      {deviceError && (
         <div className="rounded-xl border-2 border-red-300 bg-red-50 px-4 py-3 text-sm font-semibold text-red-800 flex flex-wrap items-center gap-2">
           <ShieldAlert size={18} className="shrink-0" />
-          <span className="flex-1 min-w-0">{sessionError.text}</span>
+          <span className="flex-1 min-w-0">{deviceError.text}</span>
           <button
             type="button"
-            disabled={busy || linkBusy || linkPending || !can.sessionManage}
-            onClick={handleLinkNhanh}
-            title={can.sessionManage ? '' : 'Thiếu quyền returns.nhanh_session_manage'}
+            disabled={busy || pairBusy || pairPending || !can.deviceManage}
+            onClick={handlePairDevice}
+            title={can.deviceManage ? '' : 'Thiếu quyền returns.nhanh_session_manage'}
             className="px-3 py-2 rounded-xl bg-red-600 text-white text-sm font-bold disabled:opacity-50 flex items-center gap-1.5"
           >
-            {linkBusy || linkPending ? <Loader2 size={16} className="animate-spin" /> : <Link2 size={16} />}
-            Liên kết lại
+            {pairBusy || pairPending ? <Loader2 size={16} className="animate-spin" /> : <Link2 size={16} />}
+            Ghép lại PC
           </button>
-          {!can.sessionManage && (
-            <span className="w-full text-xs">Thiếu quyền returns.nhanh_session_manage — báo quản lý cấp quyền để tự liên kết lại.</span>
+          {!can.deviceManage && (
+            <span className="w-full text-xs">Thiếu quyền returns.nhanh_session_manage — báo quản lý cấp quyền để tự ghép lại PC.</span>
           )}
+        </div>
+      )}
+
+      {/* Job dang cho extension tren PC chinh chu: hien ro ca mobile/PC,
+          giu man hinh mo de poll ket qua; khong muon phien nguoi khac. */}
+      {extensionJobWait && (
+        <div className="sticky top-2 z-30 rounded-xl border-2 border-amber-300 bg-amber-50 px-4 py-3 text-sm font-semibold text-amber-900 shadow-sm flex gap-2">
+          <Loader2 size={19} className="animate-spin shrink-0 mt-0.5" />
+          <span>
+            {compact
+              ? `Đang chờ PC chính chủ của bạn ${EXTENSION_JOB_ACTION_LABEL[extensionJobWait.action] || 'xử lý job'}${device.deviceName ? ` (${device.deviceName})` : ''}.`
+              : `Đang chờ extension trên PC này ${EXTENSION_JOB_ACTION_LABEL[extensionJobWait.action] || 'xử lý job'}.`}
+            <span className="block font-bold mt-0.5">
+              {extensionJobWait.message
+                || 'Job chỉ chạy bằng phiên Nhanh trên PC đã ghép của bạn, không mượn phiên của người khác.'}
+            </span>
+            <span className="block text-xs font-semibold mt-0.5">
+              Giữ trang này mở. Nếu PC đang tắt/ngủ hoặc Chrome/extension chưa mở, hãy mở PC chính chủ, bật extension và đăng nhập Nhanh để job chạy tiếp.
+            </span>
+          </span>
         </div>
       )}
 
@@ -1230,9 +1451,11 @@ export default function BanHangHoanPanel({ compact = false }) {
           <label className="font-bold text-slate-900 flex items-center gap-2">
             <ScanBarcode size={18} /> Bắn mã đơn trả / mã gốc
           </label>
-          {statusData && !sessionUsable && (
+          {statusData && !deviceReady && (
             <p className="text-sm font-semibold text-amber-800 mt-2">
-              Phiên Nhanh của bạn chưa sẵn sàng — liên kết ở khối “Phiên Nhanh của tôi” phía trên trước khi bắn, nếu không tra cứu/tick sẽ bị chặn vì lỗi phiên.
+              {device.paired
+                ? 'PC chính chủ của bạn chưa sẵn sàng — vẫn bắn được, job tra cứu/tick sẽ chờ PC của bạn xử lý và không mượn phiên của người khác. Mở Chrome trên PC đó, bật extension và đăng nhập Nhanh để job chạy ngay.'
+                : 'Chưa ghép PC chính chủ — ghép ở khối “PC Nhanh của tôi” phía trên trước khi bắn, nếu không tra cứu/tick sẽ bị chặn. WMS không mượn phiên của người khác.'}
             </p>
           )}
           {statusData && !can.process && (
@@ -1303,7 +1526,7 @@ export default function BanHangHoanPanel({ compact = false }) {
             )}
             <button
               type="button"
-              onClick={() => { setCurrent(null); setScanMessage(null); setTimeout(() => scanRef.current?.focus(), 50); }}
+              onClick={() => { setCurrent(null); setTickUnknownBlocked(false); setScanMessage(null); setTimeout(() => scanRef.current?.focus(), 50); }}
               className="ml-auto px-3 py-1.5 rounded-lg border border-slate-300 text-sm font-bold"
             >
               Hủy đơn này
@@ -1359,14 +1582,14 @@ export default function BanHangHoanPanel({ compact = false }) {
               placeholder={current.restricted ? 'Bắn barcode kiểm đếm — đơn hạn chế, không tự tick' : 'Bắn barcode sản phẩm — đủ hàng tự tick'}
               className="flex-1 min-w-0 px-4 py-3 text-base border border-slate-300 rounded-xl outline-none focus:border-slate-900"
               autoComplete="off"
-              disabled={busy || autoTicking}
+              disabled={busy || autoTicking || tickUnknownBlocked}
             />
             {compact && (
               <button type="button" disabled={statusData && !can.process} onClick={() => setCameraOpen(true)} className="px-4 py-3 rounded-xl bg-emerald-600 text-white font-bold flex items-center gap-1.5 disabled:opacity-50" aria-label="Quét barcode sản phẩm bằng camera">
                 <Camera size={19} /> Quét
               </button>
             )}
-            <button type="submit" disabled={busy || autoTicking} className="px-4 py-3 rounded-xl bg-slate-900 text-white font-bold">Nhận</button>
+            <button type="submit" disabled={busy || autoTicking || tickUnknownBlocked} className="px-4 py-3 rounded-xl bg-slate-900 text-white font-bold">Nhận</button>
           </form>
 
           <div className="space-y-2">
@@ -1428,12 +1651,12 @@ export default function BanHangHoanPanel({ compact = false }) {
           )}
           <button
             type="button"
-            disabled={busy || !can.process || (current.restricted && !current.canOverrideRestricted)}
-            title={!can.process ? 'Thiếu quyền returns.process' : current.restricted && !current.canOverrideRestricted ? 'Thiếu quyền returns.restricted_override' : ''}
+            disabled={busy || tickUnknownBlocked || !can.process || (current.restricted && !current.canOverrideRestricted)}
+            title={tickUnknownBlocked ? 'Job tick chưa rõ kết quả — không tick lại' : !can.process ? 'Thiếu quyền returns.process' : current.restricted && !current.canOverrideRestricted ? 'Thiếu quyền returns.restricted_override' : ''}
             onClick={handleTick}
             className={`w-full py-3.5 rounded-xl bg-slate-900 text-white font-extrabold text-base disabled:opacity-50 ${compact ? 'sticky bottom-20 z-20 shadow-lg' : ''}`}
           >
-            {autoTicking ? 'Đủ hàng — đang tự tick...' : busy ? 'Đang xử lý...' : current.restricted ? (current.canOverrideRestricted ? 'Xác nhận ngoại lệ đơn hạn chế' : 'Đơn hạn chế — thiếu quyền override') : 'Xác nhận tay / tick ngoại lệ'}
+            {tickUnknownBlocked ? 'Job chưa rõ kết quả — không tick lại' : autoTicking ? 'Đủ hàng — đang tự tick qua PC chính chủ...' : busy ? 'Đang xử lý...' : current.restricted ? (current.canOverrideRestricted ? 'Xác nhận ngoại lệ đơn hạn chế' : 'Đơn hạn chế — thiếu quyền override') : 'Xác nhận tay / tick ngoại lệ'}
           </button>
           <p className="text-xs text-slate-500 font-semibold">{current.restricted ? 'Đơn hạn chế không tự tick dù bắn đủ barcode.' : 'Bắn đủ barcode sẽ tự tick, không cần bấm nút.'} Barcode khó quét hoặc thiếu/mất thì dùng xác nhận tay ở trên.</p>
           {!can.process && (
@@ -1623,7 +1846,7 @@ export default function BanHangHoanPanel({ compact = false }) {
         <CameraScanner
           open={cameraOpen}
           continuous
-          paused={busy || autoTicking}
+          paused={busy || autoTicking || tickUnknownBlocked}
           onClose={() => setCameraOpen(false)}
           onCode={handleCameraCode}
           title={current ? `Bắn barcode · Đơn ${current.order.id}` : 'Bắn mã đơn hoàn'}
