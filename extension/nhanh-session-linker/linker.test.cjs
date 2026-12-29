@@ -1,4 +1,4 @@
-// Test logic extension v0.4.5 bang node:test (khong can Chrome that):
+// Test logic extension v0.4.6 bang node:test (khong can Chrome that):
 //   node --test extension/nhanh-session-linker/linker.test.cjs
 // File nay chi de test trong repo, KHONG dong goi vao ZIP phat hanh.
 'use strict';
@@ -21,7 +21,7 @@ function loadShared() {
 
 test('shared: version + extract/sanitize capture', () => {
   const S = loadShared();
-  assert.equal(S.VERSION, '0.4.5');
+  assert.equal(S.VERSION, '0.4.6');
   assert.deepEqual(
     JSON.parse(
       JSON.stringify(
@@ -309,7 +309,7 @@ test('shared: validate payload + form body tung action', () => {
   assert.equal(new URLSearchParams(hist.body).get('tab'), 'loadOrderReturnHistories');
   const hand = S.buildNhanhRequest('loadhandovers', {});
   assert.match(hand.url, /loadorderdata\?act=loadhandovers/);
-  // v0.4.5: loadhandovers giu appId hop le + form mang appId, appId la bi bo
+  // v0.4.6: loadhandovers giu appId hop le + form mang appId, appId la bi bo
   assert.deepEqual(
     JSON.parse(JSON.stringify(S.validateJobPayload('loadhandovers', { businessId: 176023, appId: 8855 }))),
     { businessId: 176023, appId: 8855 }
@@ -572,7 +572,7 @@ test('background: pair sinh deviceToken, khong gui cookie/CSRF, alarm 30s', asyn
   const pairCall = bg.edgeCalls.find((c) => c.body.action === 'devicePair');
   assert.equal(pairCall.body.deviceToken, token);
   assert.equal(pairCall.body.deviceName, 'Chrome kho test');
-  assert.equal(pairCall.body.extensionVersion, '0.4.5');
+  assert.equal(pairCall.body.extensionVersion, '0.4.6');
   assert.equal(pairCall.body.pairingCode, 'ABCDEFGHIJKLMNOP');
   const edgeJson = JSON.stringify(bg.edgeCalls);
   assert.doesNotMatch(edgeJson, /csrf-captured-secret|cookie/i);
@@ -710,9 +710,9 @@ test('background: webRequest 2 moc, tabId=-1 duoc nhan, extension bi loai', asyn
   assert.equal(status.hasCapturedCsrf, false);
 });
 
-test('manifest/popup: v0.4.5, bo quyen cookies, du 3 nut, wms-content', () => {
+test('manifest/popup: v0.4.6, bo quyen cookies, du 3 nut, wms-content', () => {
   const manifest = JSON.parse(read('manifest.json'));
-  assert.equal(manifest.version, '0.4.5');
+  assert.equal(manifest.version, '0.4.6');
   assert.ok(!manifest.permissions.includes('cookies'));
   const wmsScript = manifest.content_scripts.find((c) => c.js.includes('wms-content.js'));
   assert.deepEqual(wmsScript.matches, ['https://wms.vinhstudio.io.vn/*']);
@@ -733,7 +733,7 @@ test('manifest/popup: v0.4.5, bo quyen cookies, du 3 nut, wms-content', () => {
 });
 
 
-test('background v0.4.5: tab cu khong ping duoc thi chua ready, heartbeat ngay khi CSRF doi', async () => {
+test('background v0.4.6: tab cu khong ping duoc thi chua ready, heartbeat ngay khi CSRF doi', async () => {
   const bg = loadBackground({ responsiveTabIds: [] });
   const pair = await bg.callExternal({
     type: 'WMS_PAIR_NHANH_DEVICE', pairingCode: 'ABCD-EFGH-IJKL-MNOP',
@@ -763,7 +763,39 @@ test('background v0.4.5: tab cu khong ping duoc thi chua ready, heartbeat ngay k
   assert.equal(status.ready, true);
 });
 
-test('background v0.4.5: mot tab/kenh, tab cu reload tai dung khong mo trung', async () => {
+test('background v0.4.6: ghep xong tu mo mot tab addreturn nen va bat CSRF', async () => {
+  const bg = loadBackground({
+    tabs: [{ id: 7, windowId: 1, active: true, status: 'complete',
+      url: 'https://nhanh.vn/ecommerce/manage/order?businessId=176023&appId=8855' }],
+    responsiveTabIds: [7],
+  });
+  const pair = await bg.callExternal({
+    type: 'WMS_PAIR_NHANH_DEVICE', pairingCode: 'ABCD-EFGH-IJKL-MNOP',
+    edgeUrl: EDGE_URL, anonKey: 'anon-test-key', deviceName: 'Chrome kho test',
+  });
+  assert.equal(pair.state, 'paired');
+  await sleep(80);
+  assert.equal(bg.script.createCalls.length, 1);
+  assert.equal(bg.script.createCalls[0].active, false);
+  assert.match(bg.script.createCalls[0].url, /addreturn.*appId=8855/);
+  assert.ok(bg.tabMessages.some((m) => m.tabId === 99 && m.msg.type === 'TRIGGER_READONLY_LOOKUP'));
+  bg.listeners.internal(
+    { type: 'PAGE_CAPTURE', via: 'xhr', path: '/ecommerce/manage/loadorderdata',
+      csrfToken: 'csrf-auto-secret', appVersion: '3.1', counters: { xhrSeen: 1, xhrWithCsrf: 1 } },
+    { id: 'test-extension-id', tab: { id: 99, url: 'https://nhanh.vn/ecommerce/manage/addreturn?businessId=176023&appId=8855' },
+      url: 'https://nhanh.vn/ecommerce/manage/addreturn?businessId=176023&appId=8855' },
+    () => {}
+  );
+  await sleep(400);
+  const status = await bg.callExternal({ type: 'STATUS' });
+  assert.equal(status.ready, true);
+  assert.equal(status.refererAppId, 8855);
+  assert.equal(bg.edgeCalls.filter((c) => c.body.action === 'deviceHeartbeat').at(-1).body.ready, true);
+  await bg.callExternal({ type: 'WMS_NHANH_WAKE', edgeUrl: EDGE_URL, anonKey: 'anon-test-key' });
+  assert.equal(bg.script.createCalls.length, 1);
+});
+
+test('background v0.4.6: mot tab/kenh, tab cu reload tai dung khong mo trung', async () => {
   const tabs = [
     { id: 7, windowId: 1, active: true, status: 'complete', url: 'https://nhanh.vn/ecommerce/manage/addreturn?businessId=176023&appId=8195' },
     { id: 8, windowId: 1, active: false, status: 'complete', url: 'https://nhanh.vn/ecommerce/manage/addreturn?businessId=176023&appId=8195' },
@@ -804,7 +836,7 @@ test('background v0.4.5: mot tab/kenh, tab cu reload tai dung khong mo trung', a
   assert.deepEqual(bg3.tabMessages.filter((m) => m.msg.type === 'EXECUTE_NHANH_JOB'), []);
 });
 
-test('background v0.4.5: khong tab nao phan hoi thi loi cu the no_content_script', async () => {
+test('background v0.4.6: khong tab nao phan hoi thi loi cu the no_content_script', async () => {
   const bg = loadBackground({ tabs: [], responsiveTabIds: [], createdTabResponsive: false });
   const S = loadShared();
   const token = await pairAndCapture(bg);
@@ -822,7 +854,7 @@ test('background v0.4.5: khong tab nao phan hoi thi loi cu the no_content_script
 });
 
 
-test('background v0.4.5: wake claim job ngay, heartbeat sau job', async () => {
+test('background v0.4.6: wake claim job ngay, heartbeat sau job', async () => {
   const bg = loadBackground();
   const S = loadShared();
   const token = await pairAndCapture(bg);
@@ -838,8 +870,8 @@ test('background v0.4.5: wake claim job ngay, heartbeat sau job', async () => {
   assert.ok(actions.indexOf('deviceJobResult') < actions.indexOf('deviceHeartbeat') || !actions.includes('deviceHeartbeat'));
 });
 
-// ---------- v0.4.5: co che trang, khoa kenh, batch, tra truc tiep ----------
-test('page-hook v0.4.5: uu tien jQuery > axios > fetch+CSRF, meta day du', async () => {
+// ---------- v0.4.6: co che trang, khoa kenh, batch, tra truc tiep ----------
+test('page-hook v0.4.6: uu tien jQuery > axios > fetch+CSRF, meta day du', async () => {
   const { sandbox, posts, dispatch, fetchCalls } = loadPageHook();
   dispatch({ __wmsNhanhHook: 1, kind: 'content-ready' });
   const ajaxCalls = [];
@@ -887,7 +919,7 @@ test('page-hook v0.4.5: uu tien jQuery > axios > fetch+CSRF, meta day du', async
   assert.equal(result.meta.nhanhCode, 1);
 });
 
-test('background v0.4.5: khoa kenh appId, capture dung kenh, khong cho CSRF', async () => {
+test('background v0.4.6: khoa kenh appId, capture dung kenh, khong cho CSRF', async () => {
   // Chi co tab Shopee 8195 phan hoi + CSRF bat o 8195; job TikTok 8855
   // khong duoc chay o tab 8195, phai mo tab 8855 va khong muon CSRF 8195.
   const bg = loadBackground();
@@ -919,7 +951,7 @@ test('background v0.4.5: khoa kenh appId, capture dung kenh, khong cho CSRF', as
     m.msg.extensionJobId === 'job-handovers-8855' && m.msg.status === 'succeeded'));
 });
 
-test('background v0.4.5: claim batch 1 lan, doc song song, tick tuan tu sau, submit song song', async () => {
+test('background v0.4.6: claim batch 1 lan, doc song song, tick tuan tu sau, submit song song', async () => {
   const bg = loadBackground();
   const S = loadShared();
   const token = await pairAndCapture(bg);
@@ -972,7 +1004,7 @@ test('background v0.4.5: claim batch 1 lan, doc song song, tick tuan tu sau, sub
   assert.ok(bg.script.submitMaxActive >= 2, 'submit song song');
 });
 
-test('background v0.4.5: jobError kem meta an toan, khong lo CSRF', async () => {
+test('background v0.4.6: jobError kem meta an toan, khong lo CSRF', async () => {
   const bg = loadBackground();
   const S = loadShared();
   const token = await pairAndCapture(bg);
@@ -999,7 +1031,7 @@ test('background v0.4.5: jobError kem meta an toan, khong lo CSRF', async () => 
   assert.doesNotMatch(JSON.stringify(bg.edgeCalls), /SECRET-CSRF|SECRET-COOKIE|csrf-captured-secret/);
 });
 
-test('wms-content v0.4.5: relay WMS_NHANH_JOB_DONE thanh postMessage', () => {
+test('wms-content v0.4.6: relay WMS_NHANH_JOB_DONE thanh postMessage', () => {
   const posts = [];
   let listener = null;
   const sandbox = {
@@ -1032,7 +1064,7 @@ test('wms-content v0.4.5: relay WMS_NHANH_JOB_DONE thanh postMessage', () => {
   assert.equal(posts.length, 1);
 });
 
-test('background v0.4.5: dong tab extension tao thua, giu tab nguoi dung', async () => {
+test('background v0.4.6: dong tab extension tao thua, giu tab nguoi dung', async () => {
   const tabs = [
     { id: 7, windowId: 1, active: true, status: 'complete', url: 'https://nhanh.vn/ecommerce/manage/addreturn?businessId=176023&appId=8195' },
     { id: 8, windowId: 1, active: false, status: 'complete', url: 'https://nhanh.vn/ecommerce/manage/addreturn?businessId=176023&appId=8195' },

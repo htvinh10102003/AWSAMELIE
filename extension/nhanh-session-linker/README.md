@@ -1,4 +1,4 @@
-# WMS Nhanh Session Linker (Chrome MV3) — v0.4.2 tự tick trong trình duyệt
+# WMS Nhanh Session Linker (Chrome MV3) — v0.4.6 tự tick trong trình duyệt
 
 Extension ghép **thiết bị Chrome của từng nhân viên** với WMS AWSAMELIE để
 **tự tick hoàn ngay trong tab Nhập hoàn kho (addreturn) trên Nhanh của
@@ -17,10 +17,25 @@ tab addreturn; chạy job thử lần lượt các tab, tab cũ không phản h�
 tự tải lại một lần, vẫn không được thì mở tab mới. Heartbeat gửi ngay
 khi trạng thái sẵn sàng thay đổi.
 
+v0.4.6: sau ghép/cập nhật/khởi động Chrome/wake, extension tự tái dùng
+hoặc mở đúng một tab addreturn ở nền, kích hoạt request chỉ đọc để bắt
+CSRF đúng kênh rồi heartbeat ngay; không chờ nhân viên mở/tải lại trang
+hay bắn mã trên Nhanh, không mở tab trùng/cướp focus.
+
+v0.4.3: job ưu tiên cơ chế trang jQuery > axios > fetch+CSRF, không còn
+chờ bắt CSRF trước khi chạy (kích hoạt bắt bổ sung không chặn); CSRF lưu
+theo appId kênh và job có appId chỉ chạy ở tab addreturn đúng kênh đó
+(thiếu thì tự sửa/mở tab đúng kênh). Claim một lần tối đa 5 job: job đọc
+chạy song song, tick tuần tự sau, submit song song. Kết quả/lỗi kèm meta
+an toàn (cơ chế/HTTP/mã Nhanh/appId/tabAppId/có CSRF hay không). Submit
+xong báo trực tiếp tab WMS qua `wms-content.js`
+(`window.postMessage {__wmsNhanhJobDone:1, extensionJobId, status}`) để
+FE khỏi poll.
+
 ## Cách dùng chính
 
-1. Cài extension (mục Cài đặt), giữ Chrome mở, đăng nhập Nhanh bằng tài
-   khoản của mình, mở trang Nhập hoàn kho đúng kênh.
+1. Cài extension (mục Cài đặt), giữ Chrome mở và đăng nhập Nhanh bằng
+   tài khoản của mình. Không cần tự mở trang Nhập hoàn kho.
 2. Trên WMS bấm nút ghép thiết bị. WMS tạo mã ghép một lần (hạn 5 phút)
    và gửi `{type:'WMS_PAIR_NHANH_DEVICE', pairingCode, edgeUrl, anonKey,
    deviceName?}` qua `externally_connectable` (chỉ
@@ -148,9 +163,9 @@ lastJob*/diagnostics`, không bao giờ kèm token/CSRF/cookie). Message
 1. Giải nén ZIP, mở `chrome://extensions`, bật Developer mode, **Load
    unpacked** chọn thư mục chứa `manifest.json`.
 2. Đăng nhập Nhanh, mở trang Nhập hoàn kho; trên WMS bấm ghép thiết bị.
-3. Popup extension phải báo "Đã ghép" và "Sẵn sàng tự tick". Chưa sẵn
-   sàng thì bấm **Tải lại trang Nhanh** (tab mở trước khi cập nhật
-   extension chưa có hook) rồi **Thử lại**.
+3. Popup extension phải báo "Đã ghép" và "Sẵn sàng tự tick". Extension
+   tự chuẩn bị tab/CSRF; chỉ khi chưa đăng nhập Nhanh mới cần đăng nhập
+   rồi bấm **Thử lại**.
 
 ## Test
 

@@ -1890,7 +1890,7 @@ export default function BanHangHoanPanel({ compact = false }) {
                   <li>Chrome mở <span className="font-mono">chrome://extensions</span>, bật Developer mode, bấm Load unpacked và chọn thư mục vừa giải nén.</li>
                   <li>Kiểm tra ID extension là <span className="font-mono break-all">{NHANH_EXTENSION_ID}</span>.</li>
                   <li>Đăng nhập tài khoản Nhanh của bạn trên Chrome này.</li>
-                  <li>Mở trang Nhập hoàn kho trên Nhanh rồi tải lại trang nếu extension yêu cầu, để extension kiểm chứng phiên.</li>
+                  <li>Không cần tự mở trang Nhập hoàn kho; extension sẽ tự chuẩn bị tab và kiểm chứng phiên ở nền.</li>
                   <li>Quay lại WMS bấm Ghép PC và chờ trạng thái PC chính chủ đã sẵn sàng.</li>
                 </ol>
               </div>

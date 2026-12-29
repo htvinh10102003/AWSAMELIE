@@ -1,4 +1,4 @@
-// WMS Nhanh Session Linker — popup (v0.4.5 tu tick).
+// WMS Nhanh Session Linker — popup (v0.4.6 tu tick).
 // Hien trang thai ghep/san sang (da ghep chua, co tab Nhanh addreturn
 // chua, da bat CSRF chua, heartbeat/claim/job gan nhat), nut thu lai
 // (wake vong poll ngay), tai lai trang Nhanh, tai lai extension, va duong
@@ -40,7 +40,7 @@
     lines.push(
       resp.ready
         ? 'Sẵn sàng tự tick hoàn.'
-        : 'Chưa sẵn sàng. Mở/đăng nhập Nhanh, vào trang Nhập hoàn kho rồi bấm Tải lại trang Nhanh.'
+        : 'Chưa sẵn sàng. Extension đang tự chuẩn bị tab Nhập hoàn kho/CSRF; nếu chưa đăng nhập Nhanh thì đăng nhập rồi bấm Thử lại.'
     );
     if (!hasRuntimeConfig && !resp.paired) {
       lines.push('Extension chưa nhận cấu hình từ WMS. Hãy bấm nút ghép thiết bị trên WMS trước.');
