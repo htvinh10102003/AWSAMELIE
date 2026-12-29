@@ -16,7 +16,7 @@ import { appAlert, appConfirm, appToast } from './AppDialog';
 import {
   CARRIER_LABELS, RETURN_CHANNELS, SUGGEST_TYPES, applyBarcodeScan,
   buildTickLines, carrierKeyFromName, channelFromPlatformName,
-  channelFromSaleChannel, depotLabel, isNhanhSessionErrorCode,
+  channelFromSaleChannel, depotLabel, formatAlreadyTickedMessage, isNhanhSessionErrorCode,
   isNhanhSessionUsable, nhanhSessionErrorText, normalizeBarcode,
   normalizeOwnerSessionRows, normalizeReturnCanFlags,
   ownerSessionStatusLabel, selectHandover, shouldAutoTick, summarizeCount,
@@ -503,6 +503,19 @@ export default function BanHangHoanPanel({ compact = false }) {
     setTimeout(() => scanRef.current?.focus(), 50);
   };
 
+  const notifyAlreadyTicked = async (res) => {
+    playScanSound('error');
+    setCameraOpen(false);
+    setCurrent(null);
+    setCandidates([]);
+    const text = formatAlreadyTickedMessage(res);
+    setScanMessage({ tone: 'error', text });
+    appToast('Đơn đã tick hoàn trước đó — WMS đã chặn tick chồng.', 'error');
+    await appAlert(text, { title: 'Đơn đã tick hoàn trước đó', confirmLabel: 'Đã hiểu, bắn mã khác' });
+    setScanCode('');
+    setTimeout(() => scanRef.current?.focus(), 50);
+  };
+
   // --- Ban ma don: quy ve don goc duy nhat ---------------------------------
   const resolveCode = async (rawCode) => {
     const code = String(rawCode || '').trim();
@@ -622,6 +635,32 @@ export default function BanHangHoanPanel({ compact = false }) {
     }
     const restricted = restrictedCheck.restricted || null;
     if (restricted) { playScanSound('error'); setCameraOpen(false); }
+
+    // Chong tick chong ngay khi ban ma, truoc kiem dem: job/scan WMS +
+    // lich su Nhanh. Da tick truoc thi popup chi tiet va dung han.
+    const alreadyCheck = await edgeCall('checkAlreadyTicked', {
+      originalOrderId: order.id,
+      appId: RETURN_CHANNELS[channel].appId,
+      scannedCode,
+      scanKind: cand.scanKind,
+      returnId: returnRow?.return_id,
+    });
+    if (alreadyCheck.code === 'already_ticked_on_nhanh') {
+      await notifyAlreadyTicked(alreadyCheck);
+      return;
+    }
+    if (!alreadyCheck.ok) {
+      playScanSound('error');
+      setCameraOpen(false);
+      if (noteSessionError(alreadyCheck)) {
+        setScanMessage({ tone: 'error', text: `${nhanhSessionErrorText(alreadyCheck)} Chưa kiểm tra được lịch sử tick nên WMS chưa cho kiểm đếm/tick.` });
+      } else {
+        setScanMessage({ tone: 'error', text: alreadyCheck.error || 'Không kiểm tra được lịch sử hoàn trên Nhanh. WMS đã dừng an toàn, chưa tick.' });
+        appAlert(alreadyCheck.error || 'Không kiểm tra được lịch sử hoàn trên Nhanh. WMS đã dừng an toàn, chưa tick.');
+      }
+      setTimeout(() => scanRef.current?.focus(), 50);
+      return;
+    }
 
     // Lookup Nhanh de lay orderProductId/productInfor (DB khong co
     // orderProductId). suggestType da xac minh: ma tra / ma van don goc.
@@ -862,8 +901,8 @@ export default function BanHangHoanPanel({ compact = false }) {
       return;
     }
     if (res.code === 'already_ticked_on_nhanh') {
-      const ok = await appConfirm(`${res.error}\n\nTick lại sẽ cập nhật bản ghi hoàn hiện tại trên Nhanh. Tiếp tục?`);
-      if (ok) doTick(snapshot, { ...extra, confirmRetick: true }, auto);
+      await notifyAlreadyTicked(res);
+      refreshJobs();
       return;
     }
     if (res.ok || res.code === 'already_ticked') {
@@ -926,6 +965,7 @@ export default function BanHangHoanPanel({ compact = false }) {
     setBusy(false);
     refreshJobs();
     if (res.ok) appToast('Job đã tick/xác minh xong.', 'success');
+    else if (res.code === 'already_ticked_on_nhanh') await notifyAlreadyTicked(res);
     else if (noteSessionError(res)) appAlert(nhanhSessionErrorText(res));
     else appAlert(res.error || 'Thử lại job thất bại.');
   };

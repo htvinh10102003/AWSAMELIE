@@ -19,6 +19,7 @@ import {
   isNhanhSessionUsable,
   normalizeOwnerSessionRows,
   ownerSessionStatusLabel,
+  formatAlreadyTickedMessage,
 } from './returnWebLogic.js';
 
 test('carrier key chuan hoa tu HVC don goc', () => {
@@ -280,4 +281,22 @@ test('owner sessions: chuan hoa metadata + nhan trang thai tung nguoi', () => {
   assert.equal(ownerSessionStatusLabel(rows[2], now), 'Chưa liên kết');
   assert.equal(ownerSessionStatusLabel(rows[3], now), 'Đã hết hạn');
   assert.deepEqual(normalizeOwnerSessionRows(undefined), []);
+});
+
+
+test('popup chan tick chong: ma hoan/bien ban/thoi gian/nguoi tick + huong dan Nhanh', () => {
+  const text = formatAlreadyTickedMessage({
+    error: 'Đơn đã được tick hoàn mã hoàn 913392196 trước đó.',
+    priorTick: {
+      returnOrderId: '913392196', handoverId: 6962,
+      tickedAt: '2026-12-29T03:00:00Z', tickedBy: 'kho@example.com', status: 'ticked',
+    },
+    records: [{ id: '913392196', typeId: 16, typeName: 'Đơn hoàn một phần', statusName: 'Đã hoàn', totalQuantity: 1 }],
+  });
+  assert.match(text, /Mã đơn hoàn đã tick: 913392196/);
+  assert.match(text, /Biên bản: 6962/);
+  assert.match(text, /Người tick: kho@example\.com/);
+  assert.match(text, /Tick chồng rất dễ gây lỗi/);
+  assert.match(text, /xóa đơn hoàn cũ rồi thêm đơn hoàn mới/);
+  assert.match(text, /WMS không tick chồng/);
 });

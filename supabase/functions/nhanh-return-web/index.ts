@@ -1310,7 +1310,11 @@ async function fetchHistories(
       statusName: String(r.statusInfor?.name || ''),
       totalQuantity: Number(r.totalQuantity || 0),
       totalProductValue: Number(r.totalProductValue || 0),
-      createdAt: String(r.createdAt || ''),
+      createdAt: String(r.createdAt || r.createdDate || ''),
+      handoverId: Number(r.handoverId || r.handoverIds?.[0] || 0) || null,
+      createdBy: String(
+        r.createdByName || r.createdByEmail || r.createdBy || r.userName || r.username || '',
+      ).slice(0, 200) || null,
     })),
   };
 }
@@ -1346,6 +1350,188 @@ function publicJob(job: any) {
     createdAt: job.created_at,
     verifiedAt: job.verified_at,
   };
+}
+
+
+// ---------------------------------------------------------------------------
+// Chong tick chong (Vinh chot 29/12/2026): don da tick hoan truoc do thi
+// WMS chan tuyet doi, khong co confirmRetick. Vi du don 3 SP tra 3 kien:
+// kien dau tick tren WMS, kien sau popup ma hoan/bien ban/thoi gian/nguoi
+// tick va huong dan len Nhanh xoa don hoan cu roi them don moi.
+// Nguon bang chung:
+// - Job WMS ticked/already_ticked/unknown/dang xu ly hoac co returnOrderId.
+// - Scan history result=ticked.
+// - Lich su Nhanh type 16 (don hoan mot phan = da nhan/tick hoan).
+// Type 17 don le KHONG tu chan: Nhanh co the tao san ban ghi den bu mat
+// hang truoc khi kho tick; chi chan type 17 khi job/scan WMS xac nhan.
+// ---------------------------------------------------------------------------
+function priorTickFromJob(job: any, records: any[] = []) {
+  if (!job) return null;
+  const record = records.find((r) => String(r.id) === String(job.nhanh_return_order_id || '')) || null;
+  return {
+    source: 'wms_job',
+    jobId: job.id,
+    status: job.status,
+    returnOrderId: job.nhanh_return_order_id || record?.id || null,
+    handoverId: job.handover_id || record?.handoverId || null,
+    tickedAt: job.verified_at || job.sent_at || job.created_at || record?.createdAt || null,
+    tickedBy: job.created_by_email || record?.createdBy || null,
+    records,
+  };
+}
+
+async function findPriorTick(
+  admin: any,
+  user: EdgeUser,
+  opts: {
+    originalOrderId: number;
+    appId: number;
+    loaded?: { session: SessionRow; pkg: SessionPackage } | null;
+    excludeJobId?: string | null;
+  },
+): Promise<
+  | { ok: true; prior: any | null; records: any[]; loaded: { session: SessionRow; pkg: SessionPackage } }
+  | { ok: false; error: Response }
+> {
+  const { data: jobs } = await admin
+    .from('nhanh_return_tick_jobs')
+    .select('*')
+    .eq('original_order_id', opts.originalOrderId)
+    .order('created_at', { ascending: false })
+    .limit(20);
+  const priorJob = (jobs || []).find((job: any) =>
+    job.id !== opts.excludeJobId &&
+    (['ticked', 'already_ticked', 'unknown', 'queued', 'sending', 'verifying'].includes(job.status) ||
+      Boolean(job.nhanh_return_order_id))
+  ) || null;
+
+  const { data: scans } = await admin
+    .from('nhanh_return_scan_history')
+    .select('*')
+    .eq('original_order_id', opts.originalOrderId)
+    .eq('result', 'ticked')
+    .order('created_at', { ascending: false })
+    .limit(5);
+  const priorScan = (scans || []).find((row: any) => row.job_id !== opts.excludeJobId) || null;
+
+  let loaded = opts.loaded || null;
+  if (!loaded) {
+    const result = await loadSessionPackage(admin, user);
+    if ('error' in result) {
+      // Da co bang chung WMS thi van chan duoc ke ca khi phien het han.
+      if (priorJob) return { ok: true, prior: priorTickFromJob(priorJob), records: [], loaded: null as any };
+      if (priorScan) {
+        return {
+          ok: true,
+          records: [],
+          loaded: null as any,
+          prior: {
+            source: 'wms_scan_history',
+            jobId: priorScan.job_id,
+            status: 'ticked',
+            returnOrderId: priorScan.detail?.nhanhReturnOrderId || null,
+            handoverId: priorScan.handover_id || null,
+            tickedAt: priorScan.created_at,
+            tickedBy: priorScan.actor_email || null,
+            records: [],
+          },
+        };
+      }
+      return { ok: false, error: result.error };
+    }
+    loaded = result;
+  }
+
+  const histories = await fetchHistories(admin, loaded.session, loaded.pkg, {
+    orderId: opts.originalOrderId,
+    appId: opts.appId,
+  });
+  if (!histories.ok) {
+    if (priorJob) return { ok: true, prior: priorTickFromJob(priorJob), records: [], loaded };
+    return {
+      ok: false,
+      error: fail(
+        'return_history_check_failed',
+        'Không đọc được lịch sử hoàn trên Nhanh để kiểm tra tick chồng. WMS đã dừng an toàn, chưa tick. Kiểm tra trực tiếp trên Nhanh.vn rồi thử lại.',
+        502,
+      ),
+    };
+  }
+  const records = histories.records.filter((r) => [16, 17].includes(r.typeId));
+  if (priorJob) return { ok: true, prior: priorTickFromJob(priorJob, records), records, loaded };
+  if (priorScan) {
+    const record = records.find((r) => String(r.id) === String(priorScan.detail?.nhanhReturnOrderId || '')) || records[0] || null;
+    return {
+      ok: true,
+      records,
+      loaded,
+      prior: {
+        source: 'wms_scan_history',
+        jobId: priorScan.job_id,
+        status: 'ticked',
+        returnOrderId: priorScan.detail?.nhanhReturnOrderId || record?.id || null,
+        handoverId: priorScan.handover_id || record?.handoverId || null,
+        tickedAt: priorScan.created_at || record?.createdAt || null,
+        tickedBy: priorScan.actor_email || record?.createdBy || null,
+        records,
+      },
+    };
+  }
+  const receiptRecord = records.find((r) => r.typeId === 16) || null;
+  if (receiptRecord) {
+    return {
+      ok: true,
+      records,
+      loaded,
+      prior: {
+        source: 'nhanh_history',
+        jobId: null,
+        status: receiptRecord.statusName || 'Đã tick hoàn',
+        returnOrderId: receiptRecord.id || null,
+        handoverId: receiptRecord.handoverId || null,
+        tickedAt: receiptRecord.createdAt || null,
+        tickedBy: receiptRecord.createdBy || null,
+        records,
+      },
+    };
+  }
+  return { ok: true, prior: null, records, loaded };
+}
+
+function alreadyTickedResponse(prior: any, records: any[] = []) {
+  const code = prior?.returnOrderId ? ` mã hoàn ${prior.returnOrderId}` : '';
+  return fail(
+    'already_ticked_on_nhanh',
+    `Đơn đã được tick hoàn${code} trước đó. Tick chồng trên WMS rất dễ gây lỗi số lượng/biên bản nên WMS đã chặn, chưa tick thêm. Vui lòng lên Nhanh.vn xóa đơn hoàn cũ rồi thêm đơn hoàn mới theo tổng hàng thực nhận.`,
+    409,
+    { priorTick: prior, records: records.length ? records : (prior?.records || []) },
+  );
+}
+
+async function actionCheckAlreadyTicked(admin: any, user: EdgeUser, body: any) {
+  if (!canProcess(user)) return fail('forbidden', 'Bạn không có quyền bắn/tick hàng hoàn.', 403);
+  const originalOrderId = Number(body?.originalOrderId);
+  const appId = Number(body?.appId);
+  if (!Number.isInteger(originalOrderId) || originalOrderId <= 0) {
+    return fail('invalid_order', 'Thiếu ID đơn gốc Nhanh.');
+  }
+  if (!APP_ID_TO_CHANNEL[appId]) return fail('invalid_app_id', 'appId kênh không hợp lệ.');
+  const checked = await findPriorTick(admin, user, { originalOrderId, appId });
+  if (!checked.ok) return checked.error;
+  if (checked.prior) {
+    await scanHistory(admin, user, {
+      scanned_code: String(body?.scannedCode || '').slice(0, 100) || null,
+      normalized_code: normalizeRestrictedCode(body?.scannedCode) || null,
+      scan_kind: String(body?.scanKind || '').slice(0, 50) || null,
+      original_order_id: originalOrderId,
+      return_id: body?.returnId ? String(body.returnId) : null,
+      handover_id: checked.prior.handoverId || null,
+      result: 'already_ticked_blocked',
+      detail: { priorTick: checked.prior },
+    });
+    return alreadyTickedResponse(checked.prior, checked.records);
+  }
+  return json({ ok: true, alreadyTicked: false, records: checked.records });
 }
 
 // Gui 1 job da co (tick moi hoac retry). Khong tu retry khi unknown:
@@ -1638,38 +1824,47 @@ async function actionTick(admin: any, user: EdgeUser, body: any) {
     .select('*')
     .eq('idempotency_key', idempotencyKey)
     .maybeSingle();
+  if (existing && (
+    ['ticked', 'already_ticked', 'unknown', 'queued', 'sending', 'verifying'].includes(existing.status) ||
+    existing.nhanh_return_order_id
+  )) {
+    const prior = priorTickFromJob(existing);
+    await scanHistory(admin, user, {
+      scanned_code: String(body?.scannedCode || '').slice(0, 100) || null,
+      normalized_code: normalizeRestrictedCode(body?.scannedCode) || null,
+      scan_kind: String(body?.scanKind || '').slice(0, 50) || null,
+      original_order_id: originalOrderId, return_id: body?.returnId ? String(body.returnId) : null,
+      channel, depot_id: depotId, carrier_key: carrierKey, handover_id: prior.handoverId,
+      result: 'already_ticked_blocked', detail: { priorTick: prior },
+    });
+    return alreadyTickedResponse(prior);
+  }
   if (existing) {
-    return json({
-      ok: existing.status === 'ticked',
-      code: existing.status === 'ticked' ? 'already_ticked' : 'duplicate_job',
-      error: existing.status === 'ticked'
-        ? 'Đơn này đã tick hoàn với cùng nội dung kiểm đếm, không gửi lại.'
-        : 'Đã có job tick giống hệt đang xử lý/chưa rõ kết quả, không tạo job trùng.',
+    return fail('duplicate_job', 'Đã có job tick giống hệt nhưng chưa tick thành công. Xử lý job cũ bên dưới, không tạo job trùng.', 409, {
       job: publicJob(existing),
-    }, existing.status === 'ticked' ? 200 : 409);
+    });
   }
 
-  // Doc lich su hoan truoc khi gui: da co ban ghi type 16/17 thi canh bao
-  // da tick tu truoc, chi gui lai khi nguoi dung xac nhan tick sua.
-  const loaded = await loadSessionPackage(admin, user);
-  if ('error' in loaded) return loaded.error;
-  if (body?.confirmRetick !== true) {
-    const histories = await fetchHistories(admin, loaded.session, loaded.pkg, {
-      orderId: originalOrderId,
-      appId: channelInfo.appId,
+  // Chong tick chong tuyet doi: kiem tra job/scan WMS + lich su Nhanh
+  // ngay truoc khi tao job (bat ca truong hop nguoi khac vua tick trong
+  // luc dang kiem dem). Khong co confirmRetick tren WMS.
+  const checked = await findPriorTick(admin, user, {
+    originalOrderId,
+    appId: channelInfo.appId,
+  });
+  if (!checked.ok) return checked.error;
+  const loaded = checked.loaded;
+  if (checked.prior) {
+    await scanHistory(admin, user, {
+      scanned_code: String(body?.scannedCode || '').slice(0, 100) || null,
+      normalized_code: normalizeRestrictedCode(body?.scannedCode) || null,
+      scan_kind: String(body?.scanKind || '').slice(0, 50) || null,
+      original_order_id: originalOrderId, return_id: body?.returnId ? String(body.returnId) : null,
+      channel, depot_id: depotId, carrier_key: carrierKey,
+      handover_id: checked.prior.handoverId || handoverId,
+      result: 'already_ticked_blocked', detail: { priorTick: checked.prior },
     });
-    const prior = histories.records.filter((r) => [16, 17].includes(r.typeId));
-    if (histories.ok && prior.length) {
-      await scanHistory(admin, user, {
-        scanned_code: String(body?.scannedCode || ''), scan_kind: String(body?.scanKind || ''),
-        original_order_id: originalOrderId, return_id: body?.returnId ? String(body.returnId) : null,
-        channel, depot_id: depotId, carrier_key: carrierKey, handover_id: handoverId,
-        result: 'already_ticked_on_nhanh', detail: { records: prior },
-      });
-      return fail('already_ticked_on_nhanh', 'Đơn đã có bản ghi hoàn/mất trên Nhanh từ trước. Kiểm tra lại; nếu cần tick sửa, xác nhận tick lại.', 409, {
-        records: prior,
-      });
-    }
+    return alreadyTickedResponse(checked.prior, checked.records);
   }
 
   const { data: job, error: jobError } = await admin
@@ -1755,6 +1950,14 @@ async function actionJobRetry(admin: any, user: EdgeUser, body: any) {
     const { data: fresh } = await admin.from('nhanh_return_tick_jobs').select('*').eq('id', job.id).single();
     return json({ ok: true, code: 'ticked', job: publicJob(fresh), histories: histories.records });
   }
+  const otherPrior = await findPriorTick(admin, user, {
+    originalOrderId: Number(job.original_order_id),
+    appId: Number(job.app_id),
+    loaded,
+    excludeJobId: job.id,
+  });
+  if (!otherPrior.ok) return otherPrior.error;
+  if (otherPrior.prior) return alreadyTickedResponse(otherPrior.prior, otherPrior.records);
   if (job.status === 'unknown' && body?.confirmUnknownRetry !== true) {
     return fail('unknown_retry_needs_confirm', 'Job chưa rõ kết quả và chưa thấy bản ghi hoàn khi đọc lại. Xác nhận đã kiểm tra tay trên Nhanh rồi mới gửi lại.', 409, {
       job: publicJob(job),
@@ -1807,6 +2010,7 @@ serve(async (req: Request) => {
     case 'listMappings': return actionStatus(admin, user);
     case 'saveMapping': return actionSaveMapping(admin, user, body);
     case 'lookup': return actionLookup(admin, user, body);
+    case 'checkAlreadyTicked': return actionCheckAlreadyTicked(admin, user, body);
     case 'tick': return actionTick(admin, user, body);
     case 'listJobs': return actionListJobs(admin, user, body);
     case 'jobRetry': return actionJobRetry(admin, user, body);

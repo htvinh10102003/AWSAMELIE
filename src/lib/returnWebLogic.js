@@ -398,3 +398,36 @@ export function matchRestrictedOrder(rows, identity = {}, now = new Date()) {
     return aliases.some((alias) => codes.has(alias));
   }) || null;
 }
+
+// Popup chan tick chong: hien du bang chung co duoc, huong dan thao tac
+// tren Nhanh. Khong co nut tick tiep tren WMS.
+export function formatAlreadyTickedMessage(res = {}) {
+  const prior = res.priorTick || {};
+  const records = Array.isArray(res.records) && res.records.length
+    ? res.records
+    : (Array.isArray(prior.records) ? prior.records : []);
+  const lines = [
+    res.error || 'Đơn đã được tick hoàn trước đó. WMS đã chặn tick chồng.',
+  ];
+  if (prior.returnOrderId) lines.push(`Mã đơn hoàn đã tick: ${prior.returnOrderId}`);
+  if (prior.handoverId) lines.push(`Biên bản: ${prior.handoverId}`);
+  if (prior.tickedAt) lines.push(`Thời gian tick: ${prior.tickedAt}`);
+  if (prior.tickedBy) lines.push(`Người tick: ${prior.tickedBy}`);
+  if (prior.status) lines.push(`Trạng thái lần tick trước: ${prior.status}`);
+  for (const r of records) {
+    const bits = [
+      r.id ? `mã ${r.id}` : '',
+      r.typeName || (r.typeId ? `type ${r.typeId}` : ''),
+      r.statusName || '',
+      r.totalQuantity ? `${r.totalQuantity} SP` : '',
+      r.handoverId ? `biên bản ${r.handoverId}` : '',
+      r.createdAt || '',
+      r.createdBy ? `người tick ${r.createdBy}` : '',
+    ].filter(Boolean);
+    if (bits.length) lines.push(`• Lịch sử Nhanh: ${bits.join(' · ')}`);
+  }
+  lines.push(
+    'Tick chồng rất dễ gây lỗi số lượng/biên bản. Vui lòng lên Nhanh.vn xóa đơn hoàn cũ rồi thêm đơn hoàn mới theo tổng hàng thực nhận. WMS không tick chồng.',
+  );
+  return lines.join('\n');
+}
