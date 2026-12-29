@@ -1,4 +1,4 @@
-// WMS Nhanh Session Linker — background service worker (MV3, v0.3.2).
+// WMS Nhanh Session Linker — background service worker (MV3, v0.3.3).
 //
 // Luong 1 nut: WMS (https://wms.vinhstudio.io.vn) gui message ngoai
 //   PING   -> {ok, version, hasCapturedCsrf}
@@ -9,7 +9,7 @@
 // CSRF: KHONG doan tu cookie/meta/storage/HTML nua (v0.2.0 doan sai nen
 // Nhanh tu choi verify, WMS bao nham "cho dang nhap"). Chi bat header
 // that Npos-Csrf-Token-V1 + App-Version cua request trang Nhanh gui di,
-// bang 2 duong song song (v0.3.2):
+// bang 2 duong song song (v0.3.3):
 //   1. webRequest onBeforeSendHeaders + onSendHeaders (chi quan sat,
 //      khong chan/sua) tren dung host nhanh.vn. KHONG loai tabId < 0
 //      (request qua service worker cua trang/prerender co tabId=-1);
@@ -23,14 +23,14 @@
 // (csrfSource='manual-popup'; duong bat that van bao Edge
 // csrfSource='request-header', chi tiet duong bat nam o diagnostics).
 //
-// Auto read-only lookup (v0.3.2): LINK ma chua co CSRF (da co cookie)
+// Auto read-only lookup (v0.3.3): LINK ma chua co CSRF (da co cookie)
 // thi background nho tab Nhanh kich hoat lookup CHI DOC loadhandovers
 // bang co che cua trang (jQuery/axios + interceptor gan CSRF) de phat
 // sinh request that cho 2 duong bat tren. Khong tick addreturn. Toi da
 // 3 lan/ma ghep, cach nhau >=15s; trang khong co co che thi bao
 // metadata no-mechanism va cho thao tac tay nhu cu.
 //
-// Diagnostics (v0.3.2): chi metadata (dem/thoi diem/host/path khong
+// Diagnostics (v0.3.3): chi metadata (dem/thoi diem/host/path khong
 // query/co-khong CSRF/co che) luu storage.session, hien popup + STATUS.
 // Khong bao gio chua gia tri cookie/CSRF/ma ghep (whitelist o shared.js).
 //
@@ -114,6 +114,8 @@ function badgeForOutcome(outcome) {
       return setBadge('…', '#b45309');
     case 'waitingCsrf':
       return setBadge('CSRF', '#b45309');
+    case 'waitingAppId':
+      return setBadge('APP', '#b45309');
     case 'verifyRejected':
       return setBadge('!', '#c2410c');
     default:
@@ -190,7 +192,8 @@ async function getCapture() {
   if (!rec) {
     return {
       csrfToken: null, csrfAt: null, csrfSource: null,
-      appVersion: null, appVersionAt: null, refererAppId: null,
+      appVersion: null, appVersionAt: null,
+      refererAppId: null, refererAppIdAt: null, refererAppIdSource: null,
     };
   }
   const now = Date.now();
@@ -198,13 +201,20 @@ async function getCapture() {
     rec.csrfToken && rec.csrfAt && now - rec.csrfAt <= S.CAPTURE_TTL_MS;
   const appFresh =
     rec.appVersion && rec.appVersionAt && now - rec.appVersionAt <= S.CAPTURE_TTL_MS;
+  const refererAppId = S.validRefererAppId(rec.refererAppId);
+  const refererFresh =
+    refererAppId && rec.refererAppIdAt && now - rec.refererAppIdAt <= S.CAPTURE_TTL_MS;
   return {
     csrfToken: csrfFresh ? rec.csrfToken : null,
     csrfAt: csrfFresh ? rec.csrfAt : null,
     csrfSource: csrfFresh ? rec.csrfSource || null : null,
     appVersion: appFresh ? rec.appVersion : null,
     appVersionAt: appFresh ? rec.appVersionAt : null,
-    refererAppId: csrfFresh || appFresh ? S.validRefererAppId(rec.refererAppId) : null,
+    refererAppId: refererFresh ? refererAppId : null,
+    refererAppIdAt: refererFresh ? rec.refererAppIdAt : null,
+    refererAppIdSource: refererFresh
+      ? S.validRefererAppIdSource(rec.refererAppIdSource)
+      : null,
   };
 }
 
@@ -251,8 +261,26 @@ function handleCapture(found, source) {
         }
       }
       const refererAppId = S.validRefererAppId(found.refererAppId);
-      if (refererAppId && rec.refererAppId !== refererAppId) {
-        rec.refererAppId = refererAppId;
+      const refererAppIdSource = refererAppId
+        ? S.validRefererAppIdSource(found.refererAppIdSource)
+        : null;
+      if (refererAppId) {
+        if (
+          rec.refererAppId !== refererAppId ||
+          rec.refererAppIdSource !== refererAppIdSource ||
+          now - (rec.refererAppIdAt || 0) > 60000
+        ) {
+          rec.refererAppId = refererAppId;
+          rec.refererAppIdAt = now;
+          rec.refererAppIdSource = refererAppIdSource;
+          changed = true;
+        }
+      } else if (found.csrfToken && rec.refererAppIdAt && now - rec.refererAppIdAt > 5 * 60 * 1000) {
+        // CSRF moi ma khong kem ngu canh kenh: appId cu qua 5 phut co the
+        // la kenh khac, bo di de attemptLink lay lai tu tab dang mo.
+        delete rec.refererAppId;
+        delete rec.refererAppIdAt;
+        delete rec.refererAppIdSource;
         changed = true;
       }
       if (found.csrfToken) {
@@ -272,7 +300,7 @@ function handleCapture(found, source) {
         );
       }
       if (changed) await sessionSet(KEY_CAPTURE, rec);
-      if (found.csrfToken) {
+      if (found.csrfToken || refererAppId) {
         const pending = await getPending();
         if (pending) scheduleAttemptSoon();
       }
@@ -292,6 +320,12 @@ function onWebRequestHeaders(eventName) {
   return (details) => {
     if (!S.shouldObserveWebRequest(details)) return;
     const found = S.extractCaptureFromHeaders(details.requestHeaders);
+    const context = S.refererAppIdFromWebRequest(details);
+    const capture = {
+      ...(found || {}),
+      refererAppId: context ? context.refererAppId : null,
+      refererAppIdSource: context ? context.refererAppIdSource : null,
+    };
     noteDiagnostics(
       (diag) =>
         S.recordWebRequestDiag(diag, {
@@ -303,10 +337,33 @@ function onWebRequestHeaders(eventName) {
           type: details.type,
           hasCsrf: Boolean(found && found.csrfToken),
           hasAppVersion: Boolean(found && found.appVersion),
+          refererAppId: capture.refererAppId,
+          refererAppIdSource: capture.refererAppIdSource,
         }),
       Boolean(found && found.csrfToken)
     );
-    if (found) handleCapture({ ...found, refererAppId: S.refererAppIdFromUrl(details.url) }, 'webrequest');
+    const isAddReturnPage =
+      String(details.url || '').includes('/ecommerce/manage/addreturn') ||
+      String(details.documentUrl || '').includes('/ecommerce/manage/addreturn');
+    if (found || (capture.refererAppId && isAddReturnPage)) {
+      handleCapture(capture, 'webrequest');
+    }
+    // Request CSRF khong kem Referer/document appId: hoi dung tab phat
+    // sinh request. attemptLink con doi chieu lai tab truoc khi gui.
+    if (found && found.csrfToken && !capture.refererAppId && details.tabId >= 0) {
+      chrome.tabs.get(details.tabId)
+        .then((tab) => {
+          const appId = S.refererAppIdFromUrl(tab && tab.url);
+          if (appId) {
+            return handleCapture(
+              { refererAppId: appId, refererAppIdSource: 'tab' },
+              'webrequest-tab'
+            );
+          }
+          return null;
+        })
+        .catch(() => {});
+    }
   };
 }
 
@@ -430,6 +487,36 @@ async function queryNhanhTabs() {
   }
 }
 
+// Lay appId kenh tu tab Nhap hoan kho dang mo khi ban bat CSRF chua kem
+// ngu canh. Uu tien tab active; nhieu tab khac kenh ma khong tab nao
+// active thi tra null (khong doan). Content script la du phong khi URL
+// tab bi rut gon nhung location trang van con appId.
+async function resolveRefererAppIdFromTabs() {
+  const tabs = await queryNhanhTabs();
+  const candidates = [];
+  for (const tab of tabs) {
+    if (!String(tab.url || '').includes('/ecommerce/manage/addreturn')) continue;
+    let appId = S.refererAppIdFromUrl(tab.url);
+    let source = appId ? 'tab' : null;
+    if (!appId && typeof tab.id === 'number') {
+      try {
+        const resp = await chrome.tabs.sendMessage(tab.id, { type: 'GET_PAGE_STATE' });
+        appId = S.validRefererAppId(resp && resp.refererAppId);
+        source = appId ? S.validRefererAppIdSource(resp.refererAppIdSource) || 'content-script' : null;
+      } catch (e) {
+        /* tab mo truoc khi cap nhat extension */
+      }
+    }
+    if (appId) candidates.push({ appId, source, active: Boolean(tab.active), lastAccessed: tab.lastAccessed || 0 });
+  }
+  if (!candidates.length) return null;
+  const active = candidates.find((c) => c.active);
+  if (active) return active;
+  const distinct = [...new Set(candidates.map((c) => c.appId))];
+  if (distinct.length !== 1) return null;
+  return candidates.sort((a, b) => b.lastAccessed - a.lastAccessed)[0];
+}
+
 // Mo tab addreturn neu chua co; focus=true thi dua tab len truoc.
 // Tra true neu sau khi goi da co tab Nhanh.
 async function ensureAddReturnTab(focus) {
@@ -453,7 +540,11 @@ async function ensureAddReturnTab(focus) {
     return true;
   }
   try {
-    await chrome.tabs.create({ url: S.ADDRETURN_URL, active: Boolean(focus) });
+    const capture = await getCapture();
+    await chrome.tabs.create({
+      url: S.addReturnUrlForAppId(capture.refererAppId),
+      active: Boolean(focus),
+    });
     return true;
   } catch (e) {
     return false;
@@ -626,6 +717,32 @@ async function attemptLink(pending, manualCsrf) {
     };
   }
 
+  let refererAppId = capture.refererAppId;
+  let refererAppIdSource = capture.refererAppIdSource;
+  if (!refererAppId) {
+    const fromTab = await resolveRefererAppIdFromTabs();
+    if (fromTab) {
+      refererAppId = fromTab.appId;
+      refererAppIdSource = fromTab.source;
+      await handleCapture(
+        { refererAppId, refererAppIdSource },
+        'tab-resolve'
+      );
+    }
+  }
+  if (!refererAppId) {
+    return {
+      state: 'waitingAppId',
+      code: 'waiting_referer_app_id',
+      pending: true,
+      message:
+        'Đã bắt CSRF nhưng chưa xác định được kênh Shopee/TikTok/Lazada ' +
+        'đang mở trên Nhanh nên extension chưa gửi phiên (không đoán kênh). ' +
+        'Mở trang Nhập hoàn kho đúng kênh, tải lại trang hoặc thao tác nhẹ ' +
+        'để extension bắt appId từ Referer/tab rồi tự gửi tiếp.',
+    };
+  }
+
   // Khong gui lai dung cap CSRF+cookie vua bi Nhanh tu choi (ket qua se
   // y het, chi ton luot gui + attempt cua ma ghep). Cho CSRF moi hoac
   // cookie doi (dang nhap lai) roi moi gui tiep.
@@ -633,8 +750,9 @@ async function attemptLink(pending, manualCsrf) {
   const cookieHash = await S.sha256Hex(S.cookieFingerprintInput(cookies));
   if (
     pending.lastRejected &&
-    pending.lastRejected.csrfHash === csrfHash &&
-    pending.lastRejected.cookieHash === cookieHash
+pending.lastRejected.csrfHash === csrfHash &&
+    pending.lastRejected.cookieHash === cookieHash &&
+    pending.lastRejected.refererAppId === refererAppId
   ) {
     return {
       state: 'verifyRejected',
@@ -672,7 +790,8 @@ async function attemptLink(pending, manualCsrf) {
     csrfToken,
     csrfSource,
     appVersion: capture.appVersion || undefined,
-    refererAppId: capture.refererAppId || undefined,
+    refererAppId,
+    refererAppIdSource: refererAppIdSource || undefined,
     userAgent: navigator.userAgent,
     cookies,
   });
@@ -691,7 +810,7 @@ async function attemptLink(pending, manualCsrf) {
   if (result.code === 'session_verify_failed') {
     // Ghi dau van tay cap vua bi tu choi + xoa CSRF da bat de buoc bat
     // request moi; con luot gui thi giu pending cho request/cookie moi.
-    pending.lastRejected = { csrfHash, cookieHash, at: Date.now() };
+    pending.lastRejected = { csrfHash, cookieHash, refererAppId, at: Date.now() };
     await sessionSet(KEY_PENDING, pending);
     if (csrfSource === 'request-header') await clearCapturedCsrf();
     if (pending.sends < S.MAX_SENDS) {
@@ -867,6 +986,7 @@ async function buildStateResponse(extra) {
     capturedCsrfSource: capture.csrfSource || null,
     hasAppVersion: Boolean(capture.appVersion),
     refererAppId: capture.refererAppId || null,
+    refererAppIdSource: capture.refererAppIdSource || null,
     appVersion: capture.appVersion || null,
     // Diagnostics chi metadata (dem/thoi diem/host/path khong query/co
     // che), da qua whitelist sanitizeDiagnostics — popup + WMS STATUS
@@ -906,6 +1026,7 @@ chrome.runtime.onMessageExternal.addListener((message, sender, sendResponse) => 
           hasCapturedCsrf: Boolean(capture.csrfToken),
           hasAppVersion: Boolean(capture.appVersion),
     refererAppId: capture.refererAppId || null,
+          refererAppIdSource: capture.refererAppIdSource || null,
         })
       )
       .catch(() => sendResponse({ ok: true, version: S.VERSION }));
@@ -951,6 +1072,12 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     const senderUrl = (sender.tab && sender.tab.url) || sender.url || '';
     if (!sender.tab || !S.isNhanhUrl(senderUrl)) return false;
     const at = Date.now();
+    const senderAppId = S.refererAppIdFromUrl(senderUrl);
+    const messageAppId = S.validRefererAppId(message.refererAppId);
+    const refererAppId = senderAppId || messageAppId;
+    const refererAppIdSource = senderAppId
+      ? 'tab'
+      : S.validRefererAppIdSource(message.refererAppIdSource) || (messageAppId ? 'content-script' : null);
     if (type === 'PAGE_HOOK_READY') {
       noteDiagnostics(
         (diag) =>
@@ -960,11 +1087,14 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             counters: message.counters,
             hasJquery: message.hasJquery === true,
             hasAxios: message.hasAxios === true,
+            refererAppId,
+            refererAppIdSource,
           }),
         true
       );
+      if (refererAppId) handleCapture({ refererAppId, refererAppIdSource }, 'page-hook-ready');
     } else if (type === 'PAGE_CAPTURE') {
-      const found = S.sanitizeCapture(message);
+      const found = S.sanitizeCapture({ ...message, refererAppId, refererAppIdSource });
       const via = message.via === 'xhr' ? 'xhr' : 'fetch';
       noteDiagnostics(
         (diag) =>
@@ -977,6 +1107,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             hasJquery: message.hasJquery === true,
             hasAxios: message.hasAxios === true,
             hasCsrf: Boolean(found && found.csrfToken),
+            refererAppId,
+            refererAppIdSource,
           }),
         Boolean(found && found.csrfToken)
       );
@@ -1000,12 +1132,65 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
               counters: message.counters,
               hasJquery: message.hasJquery === true,
               hasAxios: message.hasAxios === true,
+              refererAppId,
+              refererAppIdSource,
             }
           ),
         true
       );
     }
     return false;
+  }
+
+  if (type === 'POPUP_RELOAD_NHANH') {
+    (async () => {
+      const tabs = await queryNhanhTabs();
+      const target =
+        tabs.find((t) => t.active && String(t.url || '').includes('/ecommerce/manage/addreturn')) ||
+        tabs.find((t) => String(t.url || '').includes('/ecommerce/manage/addreturn')) ||
+        tabs.find((t) => t.active) ||
+        tabs[0];
+      if (target && typeof target.id === 'number') {
+        await chrome.tabs.reload(target.id, { bypassCache: true });
+        await chrome.tabs.update(target.id, { active: true });
+        if (typeof target.windowId === 'number') {
+          await chrome.windows.update(target.windowId, { focused: true });
+        }
+        sendResponse({ ok: true, reloaded: true });
+        return;
+      }
+      await ensureAddReturnTab(true);
+      sendResponse({ ok: true, reloaded: false, opened: true });
+    })().catch(() => sendResponse({ ok: false, code: 'reload_nhanh_failed' }));
+    return true;
+  }
+
+  if (type === 'POPUP_RETRY_LINK') {
+    (async () => {
+      const pending = await getPending();
+      if (!pending) {
+        sendResponse({
+          ok: false,
+          state: 'failed',
+          code: 'no_pending_link',
+          message: 'Chưa có mã ghép đang chờ. Bấm Liên kết Nhanh trên WMS để tạo mã mới, hoặc dán mã ghép thủ công bên dưới.',
+        });
+        return;
+      }
+      const outcome = await runAttempt(null);
+      if (!outcome || outcome.pending) {
+        await ensureAddReturnTab(true);
+        await maybeTriggerAutoLookup('popup-retry');
+      }
+      sendResponse(outcome || {
+        ok: true,
+        state: 'waitingCsrf',
+        code: 'waiting_csrf_capture',
+        pending: true,
+        message: 'Đang thử liên kết lại, extension sẽ tự gửi khi bắt đủ CSRF và appId kênh.',
+      });
+    })().catch(() => sendResponse({ ok: false, state: 'failed', code: 'internal_error', message: 'Extension gặp lỗi nội bộ khi thử lại.' }));
+    return true;
   }
 
   if (type === 'POPUP_LINK') {
@@ -1066,6 +1251,10 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   if (!changeInfo || changeInfo.status !== 'complete') return;
   const url = (tab && tab.url) || '';
   if (!S.isNhanhUrl(url)) return;
+  const appId = S.refererAppIdFromUrl(url);
+  if (appId && url.includes('/ecommerce/manage/addreturn')) {
+    handleCapture({ refererAppId: appId, refererAppIdSource: 'tab' }, 'tab-updated');
+  }
   getPending()
     .then(async (pending) => {
       if (!pending) return;

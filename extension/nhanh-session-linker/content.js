@@ -1,4 +1,4 @@
-// Content script isolated tren nhanh.vn (v0.3.2), run_at document_start.
+// Content script isolated tren nhanh.vn (v0.3.3), run_at document_start.
 //
 // Ba viec, khong hon:
 // 1. Relay ban bat header that tu page-hook.js (MAIN world) ve background:
@@ -17,6 +17,15 @@
 
   var MARKER = '__wmsNhanhHook';
   var hookReady = false;
+
+  function pageRefererAppId() {
+    try {
+      var appId = Number(new URL(window.location.href).searchParams.get('appId'));
+      return [8195, 8855, 8142].indexOf(appId) >= 0 ? appId : null;
+    } catch (e) {
+      return null;
+    }
+  }
 
   function sendToBackground(message) {
     try {
@@ -52,6 +61,8 @@
         type: 'PAGE_HOOK_READY',
         hasJquery: data.hasJquery === true,
         hasAxios: data.hasAxios === true,
+        refererAppId: pageRefererAppId(),
+        refererAppIdSource: pageRefererAppId() ? 'content-script' : null,
         counters: countersOf(data),
       });
     } else if (data.kind === 'capture') {
@@ -64,7 +75,8 @@
         // (validate + luu tam storage.session), khong log o bat ky dau.
         csrfToken: typeof data.csrfToken === 'string' ? data.csrfToken : null,
         appVersion: typeof data.appVersion === 'string' ? data.appVersion : null,
-        refererAppId: typeof data.refererAppId === 'number' ? data.refererAppId : null,
+        refererAppId: pageRefererAppId() || (typeof data.refererAppId === 'number' ? data.refererAppId : null),
+        refererAppIdSource: pageRefererAppId() ? 'content-script' : 'page-hook',
         hasJquery: data.hasJquery === true,
         hasAxios: data.hasAxios === true,
         counters: countersOf(data),
@@ -82,6 +94,8 @@
           typeof data.httpStatus === 'number' ? data.httpStatus : null,
         hasJquery: data.hasJquery === true,
         hasAxios: data.hasAxios === true,
+        refererAppId: pageRefererAppId(),
+        refererAppIdSource: pageRefererAppId() ? 'content-script' : null,
         counters: countersOf(data),
       });
     }
@@ -108,7 +122,13 @@
       } catch (e) {
         hasPasswordField = false;
       }
-      sendResponse({ ok: true, hasPasswordField: hasPasswordField, hookReady: hookReady });
+      sendResponse({
+        ok: true,
+        hasPasswordField: hasPasswordField,
+        hookReady: hookReady,
+        refererAppId: pageRefererAppId(),
+        refererAppIdSource: pageRefererAppId() ? 'content-script' : null,
+      });
       return false;
     }
 

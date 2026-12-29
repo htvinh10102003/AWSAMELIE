@@ -1,5 +1,5 @@
 // ============================================================================
-// NHANH EXTENSION (v0.3.2) — hằng số + giao thức nhắn tin WMS <-> extension
+// NHANH EXTENSION (v0.3.3) — hằng số + giao thức nhắn tin WMS <-> extension
 // "WMS Nhanh Session Linker" (Chrome MV3, ID cố định nhờ key trong manifest).
 // Mỗi người một phiên: ai có quyền returns.nhanh_session_manage tự liên kết
 // phiên Nhanh của chính mình; mã ghép gắn với actor nên extension gửi phiên
@@ -18,14 +18,14 @@
 // ============================================================================
 
 export const NHANH_EXTENSION_ID = 'bjajfiipokleiipgklnaomkocmmlfkee';
-export const NHANH_EXTENSION_VERSION = '0.3.2';
+export const NHANH_EXTENSION_VERSION = '0.3.3';
 export const NHANH_EXTENSION_FILE_NAME = `nhanh-session-linker-v${NHANH_EXTENSION_VERSION}.zip`;
 // File dự kiến: chỉ dùng được sau khi đóng gói + upload lên bucket
 // app-downloads. Trước lúc đó link có thể trả 404 — UI phải ghi rõ.
 export const NHANH_EXTENSION_DOWNLOAD_URL =
   `https://infljrayvhidhfimksfp.supabase.co/storage/v1/object/public/app-downloads/wms/${NHANH_EXTENSION_FILE_NAME}?download=${NHANH_EXTENSION_FILE_NAME}`;
-// SHA-256 cua dung file zip v0.3.2 da dong goi; upload nguyen file nay.
-export const NHANH_EXTENSION_SHA256 = '81728a5a70698702a0b91e75ac58b3b2e942d38c086d2e8da2b6cca1ecd780d2';
+// SHA-256 cua dung file zip v0.3.3 da dong goi; upload nguyen file nay.
+export const NHANH_EXTENSION_SHA256 = '79dc3a9c4ef4236ac9c1140bdbaf65c324b1926e8a97391eb4d51e632b7d9ddc';
 
 export const NHANH_PING_MESSAGE_TYPE = 'WMS_NHANH_PING';
 export const NHANH_LINK_MESSAGE_TYPE = 'WMS_LINK_NHANH';
@@ -144,13 +144,14 @@ const PENDING_LOGIN_CODES = new Set([
 const PENDING_CSRF_CODES = new Set([
   'pendingcsrf', 'pending_csrf', 'waiting_csrf', 'waitingcsrf', 'csrf_pending',
   'csrf_missing', 'csrf-missing', 'missing_csrf',
+  'waitingappid', 'waiting_app_id', 'waiting_referer_app_id', 'referer_app_id_missing',
 ]);
 const REJECTED_CODES = new Set([
   'nhanh_rejected', 'session_rejected', 'rejected', 'invalid_session',
   'session_invalid', 'session_expired', 'nhanh_session_expired',
   'unauthorized', 'forbidden',
 ]);
-// Extension v0.3.2 tra state='verifyRejected' + pending=true khi Nhanh tu
+// Extension v0.3.3 tra state='verifyRejected' + pending=true khi Nhanh tu
 // choi kiem chung nhung con luot thu lai (cookie doi/dang nhap lai se tu
 // gui tiep): panel phai poll tiep, khong ket luan that bai ngay.
 const REJECTED_PENDING_CODES = new Set(['verifyrejected', 'verify_rejected']);

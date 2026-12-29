@@ -35,7 +35,7 @@
       "run_at": "document_start"
     }
   ],
-  "description": "Liên kết phiên web Nhanh.vn của chính bạn vào WMS AWSAMELIE bằng một nút bấm trên WMS (mã ghép một lần). Chỉ đọc cookie nhanh.vn cho trang addreturn, bắt header CSRF/App-Version từ request thật tới nhanh.vn (webRequest + hook fetch/XHR trong trang), tự kích hoạt tra cứu chỉ đọc trên trang Nhanh khi chưa bắt được CSRF, và gửi thẳng tới Edge Function của WMS.",
+  "description": "Liên kết phiên web Nhanh.vn của chính bạn vào WMS AWSAMELIE. Bắt cookie/CSRF/App-Version/appId kênh từ request thật và tab Nhập hoàn kho, không đoán kênh; popup có nút thử liên kết lại, tải lại trang Nhanh và tải lại extension.",
   "externally_connectable": {
     "matches": [
       "https://wms.vinhstudio.io.vn/*"
@@ -61,5 +61,5 @@
     "webRequest",
     "alarms"
   ],
-  "version": "0.3.2"
+  "version": "0.3.3"
 }

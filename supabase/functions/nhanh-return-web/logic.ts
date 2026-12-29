@@ -210,6 +210,21 @@ export function validNhanhRefererAppId(value: unknown): number | null {
   return NHANH_REFERER_APP_IDS.has(n) ? n : null;
 }
 
+export const NHANH_REFERER_APP_ID_SOURCES = new Set([
+  'request-header-referer',
+  'document-url',
+  'initiator',
+  'request-url',
+  'tab',
+  'page-hook',
+  'content-script',
+]);
+
+export function validNhanhRefererAppIdSource(value: unknown): string | null {
+  const v = String(value || '').toLowerCase();
+  return NHANH_REFERER_APP_ID_SOURCES.has(v) ? v : null;
+}
+
 // Thông điệp Nhanh có thể chứa HTML, URL query hoặc chuỗi giống token.
 // Chỉ giữ chữ đọc được cho người dùng/audit; che mọi chuỗi dài không có
 // khoảng trắng và các cặp khóa=giá trị nhạy cảm trước khi lưu/trả ra.
@@ -254,7 +269,7 @@ export function buildNhanhAjaxHeaders(opts: {
   appVersion?: string;
   userAgent?: string;
 }): Record<string, string> {
-  const appId = validNhanhRefererAppId(opts.refererAppId) ?? 8195;
+  const appId = validNhanhRefererAppId(opts.refererAppId);
   return {
     'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
     Accept: 'application/json, text/javascript, */*; q=0.01',
@@ -263,7 +278,7 @@ export function buildNhanhAjaxHeaders(opts: {
     ...(opts.appVersion ? { 'App-Version': opts.appVersion } : {}),
     Origin: 'https://nhanh.vn',
     'X-Requested-With': 'XMLHttpRequest',
-    Referer: `https://nhanh.vn/ecommerce/manage/addreturn?businessId=${opts.businessId}&appId=${appId}`,
+    Referer: `https://nhanh.vn/ecommerce/manage/addreturn?businessId=${opts.businessId}${appId ? `&appId=${appId}` : ''}`,
     'Sec-Fetch-Dest': 'empty',
     'Sec-Fetch-Mode': 'cors',
     'Sec-Fetch-Site': 'same-origin',

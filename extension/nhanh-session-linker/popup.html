@@ -15,6 +15,9 @@
     button { width: 100%; margin-top: 14px; padding: 11px; border: 0; border-radius: 8px;
              background: #0f172a; color: #fff; font-weight: 700; font-size: 14px; cursor: pointer; }
     button:disabled { opacity: .5; cursor: wait; }
+    .actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 0 0 12px; }
+    .actions button { margin-top: 0; padding: 9px 8px; font-size: 12px; background: #fff; color: #0f172a; border: 1px solid #cbd5e1; }
+    .actions button.primary { grid-column: 1 / -1; background: #0f172a; color: #fff; border-color: #0f172a; }
     #stateBox { margin: 0 0 12px; padding: 10px 12px; border: 1px solid #e2e8f0;
                 border-radius: 8px; font-size: 12px; line-height: 1.5; white-space: pre-wrap; }
     #stateBox:empty { display: none; }
@@ -30,7 +33,7 @@
 </head>
 <body>
   <h1>Liên kết phiên Nhanh vào WMS</h1>
-  <p class="version">WMS Nhanh Session Linker v0.3.2</p>
+  <p class="version">WMS Nhanh Session Linker v0.3.3</p>
   <p>Cách chính: bấm nút <b>Liên kết Nhanh</b> trên WMS — extension tự nhận
      mã ghép, mở tab Nhanh, tự kích hoạt tra cứu chỉ đọc trên trang Nhanh
      để bắt CSRF và tự gửi phiên của chính bạn. Nếu extension vẫn báo đang
@@ -42,6 +45,12 @@
      thẳng tới WMS. CSRF bắt được chỉ giữ tạm trong phiên Chrome, không lưu
      lâu dài. Hộp chẩn đoán bên dưới chỉ hiện metadata (số lượng/thời
      điểm/đường dẫn), không bao giờ hiện giá trị CSRF/cookie.</p>
+
+  <div class="actions">
+    <button id="retryLinkBtn" class="primary" type="button">Thử liên kết lại</button>
+    <button id="reloadNhanhBtn" type="button">Tải lại trang Nhanh</button>
+    <button id="reloadExtensionBtn" type="button">Tải lại extension</button>
+  </div>
 
   <div id="stateBox" role="status"></div>
   <div id="diagBox" role="status"></div>

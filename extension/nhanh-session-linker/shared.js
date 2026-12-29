@@ -1,4 +1,4 @@
-// Logic dung chung cho background service worker va popup (v0.3.2).
+// Logic dung chung cho background service worker va popup (v0.3.3).
 // Nap bang importScripts() trong service worker va <script> trong popup.
 // KHONG log gia tri cookie/CSRF/ma ghep/anonKey o bat ky dau.
 //
@@ -7,10 +7,10 @@
 // App-Version) cua request trang Nhanh gui di, bat bang 2 duong song song:
 //   1. webRequest onBeforeSendHeaders + onSendHeaders (background);
 //   2. page-hook.js o MAIN world document_start hook fetch/XHR, relay qua
-//      content script isolated ve background (v0.3.2).
+//      content script isolated ve background (v0.3.3).
 // Du phong duy nhat con lai: Owner dan tay CSRF trong popup.
 //
-// v0.3.2 them diagnostics CHI metadata (dem/thoi diem/host/path khong
+// v0.3.3 them diagnostics CHI metadata (dem/thoi diem/host/path khong
 // query/co-khong CSRF/co che lookup) de chan doan khi khong bat duoc
 // CSRF. sanitizeDiagnostics() la whitelist cung: du ban ghi trong storage
 // co bi nhiem truong la (vd csrfToken) thi dau ra popup/STATUS cung
@@ -18,14 +18,14 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.3.2';
+  var VERSION = '0.3.3';
   var WMS_ORIGIN = 'https://wms.vinhstudio.io.vn';
   // Allowlist cung: chi dung mot Edge Function nay, ke ca khi WMS gui
   // edgeUrl khac trong message LINK.
   var EDGE_URL_ALLOWLIST =
     'https://infljrayvhidhfimksfp.supabase.co/functions/v1/nhanh-return-web';
   var ADDRETURN_URL =
-    'https://nhanh.vn/ecommerce/manage/addreturn?businessId=176023&appId=8195';
+    'https://nhanh.vn/ecommerce/manage/addreturn?businessId=176023';
   var ADDRETURN_HOST = 'nhanh.vn';
   var BUSINESS_ID_DEFAULT = 176023;
   var PENDING_TTL_MS = 5 * 60 * 1000; // khop han ma ghep 5 phut phia Edge
@@ -34,7 +34,7 @@
   // qua han coi nhu chua bat, cho request moi. Ban ghi nam o
   // chrome.storage.session nen dong Chrome la mat, khong luu lau dai.
   var CAPTURE_TTL_MS = 30 * 60 * 1000;
-  // Auto read-only lookup (v0.3.2): khi LINK ma chua co CSRF, nho trang
+  // Auto read-only lookup (v0.3.3): khi LINK ma chua co CSRF, nho trang
   // Nhanh tu goi endpoint CHI DOC loadhandovers bang co che cua trang
   // (jQuery/axios + interceptor gan CSRF cua trang) de phat sinh request
   // that cho hook/webRequest bat. KHONG tick addreturn, khong ghi gi.
@@ -103,6 +103,7 @@
     return REFERER_APP_IDS[n] ? n : null;
   }
   function refererAppIdFromUrl(url) {
+    if (!isNhanhUrl(url)) return null;
     try {
       return validRefererAppId(new URL(String(url || '')).searchParams.get('appId'));
     } catch (e) {
@@ -110,13 +111,67 @@
     }
   }
 
+  var REFERER_APP_ID_SOURCES = {
+    'request-header-referer': true,
+    'document-url': true,
+    initiator: true,
+    'request-url': true,
+    tab: true,
+    'page-hook': true,
+    'content-script': true,
+  };
+  function validRefererAppIdSource(value) {
+    var v = String(value || '').toLowerCase();
+    return REFERER_APP_ID_SOURCES[v] ? v : null;
+  }
+
+  // appId cua kenh dang mo nam o Referer/document/initiator/tab, KHONG
+  // nam o URL API addreturn/loadhandovers (chi co businessId). Chi nhan
+  // URL nhanh.vn + appId allowlist; khong bao gio mac dinh Shopee.
+  function refererAppIdFromWebRequest(details) {
+    if (!details || typeof details !== 'object') return null;
+    var headers = Array.isArray(details.requestHeaders) ? details.requestHeaders : [];
+    for (var i = 0; i < headers.length; i++) {
+      var h = headers[i];
+      if (h && String(h.name || '').toLowerCase() === 'referer') {
+        var fromHeader = refererAppIdFromUrl(h.value);
+        if (fromHeader) {
+          return { refererAppId: fromHeader, refererAppIdSource: 'request-header-referer' };
+        }
+      }
+    }
+    var candidates = [
+      [details.documentUrl, 'document-url'],
+      [details.initiator, 'initiator'],
+      [details.url, 'request-url'],
+    ];
+    for (var j = 0; j < candidates.length; j++) {
+      var appId = refererAppIdFromUrl(candidates[j][0]);
+      if (appId) return { refererAppId: appId, refererAppIdSource: candidates[j][1] };
+    }
+    return null;
+  }
+
+  function addReturnUrlForAppId(appId) {
+    var valid = validRefererAppId(appId);
+    return ADDRETURN_URL + (valid ? '&appId=' + valid : '');
+  }
+
   function sanitizeCapture(input) {
     if (!input || typeof input !== 'object') return null;
     var csrfToken = validCsrfToken(input.csrfToken);
     var appVersion = validAppVersion(input.appVersion);
     var refererAppId = validRefererAppId(input.refererAppId);
+    var refererAppIdSource = refererAppId
+      ? validRefererAppIdSource(input.refererAppIdSource)
+      : null;
     if (!csrfToken && !appVersion && !refererAppId) return null;
-    return { csrfToken: csrfToken, appVersion: appVersion, refererAppId: refererAppId };
+    return {
+      csrfToken: csrfToken,
+      appVersion: appVersion,
+      refererAppId: refererAppId,
+      refererAppIdSource: refererAppIdSource,
+    };
   }
 
   // Rut CSRF + App-Version tu header cua mot request that toi nhanh.vn.
@@ -125,6 +180,7 @@
   function extractCaptureFromHeaders(headers) {
     var csrfToken = null;
     var appVersion = null;
+    var refererAppId = null;
     var list = Array.isArray(headers) ? headers : [];
     for (var i = 0; i < list.length; i++) {
       var h = list[i];
@@ -134,13 +190,20 @@
         csrfToken = validCsrfToken(h.value) || csrfToken;
       } else if (name === 'app-version' || name === 'x-app-version') {
         if (!appVersion) appVersion = validAppVersion(h.value);
+      } else if (name === 'referer' && !refererAppId) {
+        refererAppId = refererAppIdFromUrl(h.value);
       }
     }
-    if (!csrfToken && !appVersion) return null;
-    return { csrfToken: csrfToken, appVersion: appVersion };
+    if (!csrfToken && !appVersion && !refererAppId) return null;
+    return {
+      csrfToken: csrfToken,
+      appVersion: appVersion,
+      refererAppId: refererAppId,
+      refererAppIdSource: refererAppId ? 'request-header-referer' : null,
+    };
   }
 
-  // --- webRequest: request nao duoc quan sat (v0.3.2) ---
+  // --- webRequest: request nao duoc quan sat (v0.3.3) ---
   // KHONG loai tabId < 0 nua: request trang Nhanh di qua service worker
   // cua trang / prerender co tabId = -1, v0.3.0 loai thang nen co the hut
   // dung request mang CSRF. Chi loai request do extension phat sinh
@@ -227,18 +290,23 @@
         lastPath: null, lastTabId: null, lastType: null,
         lastHasCsrf: null, lastHasAppVersion: null,
         lastCsrfAt: null, lastCsrfEvent: null, lastCsrfPath: null,
+        lastRefererAppId: null, lastRefererAppIdSource: null,
       },
       pageHook: {
         readyAt: null, lastSeenAt: null,
         fetchSeen: 0, xhrSeen: 0, fetchWithCsrf: 0, xhrWithCsrf: 0,
         lastCaptureAt: null, lastCaptureVia: null, lastCapturePath: null,
         hasJquery: null, hasAxios: null,
+        refererAppId: null, refererAppIdSource: null,
       },
       autoLookup: {
         attempts: 0, lastAt: null, lastMechanism: null,
         lastResult: null, lastHttpStatus: null, lastResultAt: null,
       },
-      capture: { source: null, at: null, csrfHashShort: null, csrfDistinctCount: 0 },
+      capture: {
+        source: null, at: null, csrfHashShort: null, csrfDistinctCount: 0,
+        refererAppId: null, refererAppIdSource: null,
+      },
     };
   }
 
@@ -268,6 +336,10 @@
     out.webRequest.lastCsrfAt = diagTime(wr.lastCsrfAt);
     out.webRequest.lastCsrfEvent = diagEnum(wr.lastCsrfEvent);
     out.webRequest.lastCsrfPath = diagPath(wr.lastCsrfPath);
+    out.webRequest.lastRefererAppId = validRefererAppId(wr.lastRefererAppId);
+    out.webRequest.lastRefererAppIdSource = out.webRequest.lastRefererAppId
+      ? validRefererAppIdSource(wr.lastRefererAppIdSource)
+      : null;
 
     var ph = input.pageHook || {};
     out.pageHook.readyAt = diagTime(ph.readyAt);
@@ -281,6 +353,10 @@
     out.pageHook.lastCapturePath = diagPath(ph.lastCapturePath);
     out.pageHook.hasJquery = diagBool(ph.hasJquery);
     out.pageHook.hasAxios = diagBool(ph.hasAxios);
+    out.pageHook.refererAppId = validRefererAppId(ph.refererAppId);
+    out.pageHook.refererAppIdSource = out.pageHook.refererAppId
+      ? validRefererAppIdSource(ph.refererAppIdSource)
+      : null;
 
     var al = input.autoLookup || {};
     out.autoLookup.attempts = diagCount(al.attempts);
@@ -301,6 +377,10 @@
         ? cap.csrfHashShort
         : null;
     out.capture.csrfDistinctCount = diagCount(cap.csrfDistinctCount);
+    out.capture.refererAppId = validRefererAppId(cap.refererAppId);
+    out.capture.refererAppIdSource = out.capture.refererAppId
+      ? validRefererAppIdSource(cap.refererAppIdSource)
+      : null;
     return out;
   }
 
@@ -323,11 +403,22 @@
     wr.lastType = diagEnum(m.type);
     wr.lastHasCsrf = Boolean(m.hasCsrf);
     wr.lastHasAppVersion = Boolean(m.hasAppVersion);
+    var wrAppId = validRefererAppId(m.refererAppId);
+    if (wrAppId) {
+      wr.lastRefererAppId = wrAppId;
+      wr.lastRefererAppIdSource = validRefererAppIdSource(m.refererAppIdSource);
+    }
     if (m.hasCsrf) {
       wr.lastCsrfAt = at;
       wr.lastCsrfEvent = diagEnum(m.event);
       wr.lastCsrfPath = diagPath(m.url);
-      out.capture = { ...out.capture, source: 'webrequest', at: at };
+      out.capture = {
+        ...out.capture,
+        source: 'webrequest',
+        at: at,
+        refererAppId: wrAppId,
+        refererAppIdSource: wrAppId ? validRefererAppIdSource(m.refererAppIdSource) : null,
+      };
     }
     return sanitizeDiagnostics(out);
   }
@@ -350,6 +441,11 @@
     ph.xhrWithCsrf = Math.max(ph.xhrWithCsrf, diagCount(c.xhrWithCsrf));
     if (typeof m.hasJquery === 'boolean') ph.hasJquery = m.hasJquery;
     if (typeof m.hasAxios === 'boolean') ph.hasAxios = m.hasAxios;
+    var phAppId = validRefererAppId(m.refererAppId);
+    if (phAppId) {
+      ph.refererAppId = phAppId;
+      ph.refererAppIdSource = validRefererAppIdSource(m.refererAppIdSource);
+    }
     if (m.kind === 'capture') {
       ph.lastCaptureAt = at;
       ph.lastCaptureVia = diagEnum(m.via);
@@ -359,6 +455,8 @@
           ...out.capture,
           source: 'page-hook-' + (diagEnum(m.via) || 'unknown'),
           at: at,
+          refererAppId: phAppId,
+          refererAppIdSource: phAppId ? validRefererAppIdSource(m.refererAppIdSource) : null,
         };
       }
     }
@@ -537,6 +635,9 @@
           : null,
       appVersion: validAppVersion(input.appVersion),
       refererAppId: validRefererAppId(input.refererAppId),
+      refererAppIdSource: validRefererAppId(input.refererAppId)
+        ? validRefererAppIdSource(input.refererAppIdSource)
+        : null,
     };
   }
 
@@ -563,6 +664,9 @@
           csrfSource: opts.csrfSource || undefined,
           appVersion: opts.appVersion || undefined,
           refererAppId: validRefererAppId(opts.refererAppId) || undefined,
+          refererAppIdSource: validRefererAppId(opts.refererAppId)
+            ? validRefererAppIdSource(opts.refererAppIdSource) || undefined
+            : undefined,
           userAgent: opts.userAgent || undefined,
           cookies: opts.cookies,
         }),
@@ -618,6 +722,9 @@
     validAppVersion: validAppVersion,
     validRefererAppId: validRefererAppId,
     refererAppIdFromUrl: refererAppIdFromUrl,
+    validRefererAppIdSource: validRefererAppIdSource,
+    refererAppIdFromWebRequest: refererAppIdFromWebRequest,
+    addReturnUrlForAppId: addReturnUrlForAppId,
     sanitizeCapture: sanitizeCapture,
     extractCaptureFromHeaders: extractCaptureFromHeaders,
     isExtensionInitiator: isExtensionInitiator,

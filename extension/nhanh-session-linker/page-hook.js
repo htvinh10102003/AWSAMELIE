@@ -1,4 +1,4 @@
-// Page hook MAIN world tren nhanh.vn (v0.3.2), run_at document_start.
+// Page hook MAIN world tren nhanh.vn (v0.3.3), run_at document_start.
 //
 // Muc dich duy nhat: thay header that Npos-Csrf-Token-V1 (+ App-Version)
 // ma chinh trang Nhanh gan vao request fetch/XHR cua no, relay ve
@@ -140,7 +140,8 @@
     try {
       appId = Number(url.searchParams.get('appId')) ||
         Number(new URL(W.location.href).searchParams.get('appId')) || null;
-    } catch (e) { /* appId chi de Referer, thieu thi Edge dung mac dinh */ }
+    } catch (e) { /* appId chi de Referer; thieu thi khong doan kenh */ }
+    if ([8195, 8855, 8142].indexOf(appId) < 0) appId = null;
     relay({
       kind: 'capture',
       via: via,
@@ -148,6 +149,7 @@
       csrfToken: found.csrfToken,
       appVersion: found.appVersion,
       refererAppId: appId,
+      refererAppIdSource: appId ? 'page-hook' : null,
     });
   }
 
@@ -161,7 +163,18 @@
 
   function relayReady() {
     var m = mechanisms();
-    relay({ kind: 'hook-ready', hasJquery: m.hasJquery, hasAxios: m.hasAxios });
+    var appId = null;
+    try {
+      appId = Number(new URL(W.location.href).searchParams.get('appId')) || null;
+    } catch (e) { /* khong doan kenh khi URL khong co appId */ }
+    if ([8195, 8855, 8142].indexOf(appId) < 0) appId = null;
+    relay({
+      kind: 'hook-ready',
+      hasJquery: m.hasJquery,
+      hasAxios: m.hasAxios,
+      refererAppId: appId,
+      refererAppIdSource: appId ? 'page-hook' : null,
+    });
   }
 
   // ---------- hook fetch ----------

@@ -75,6 +75,7 @@ import {
   nhanhCookieMetadata,
   sanitizeNhanhMessages,
   validNhanhRefererAppId,
+  validNhanhRefererAppIdSource,
   type NhanhSessionCookie,
   type TickLine,
 } from './logic.ts';
@@ -157,6 +158,7 @@ type SessionPackage = {
   csrfToken: string;
   userAgent?: string;
   refererAppId?: number;
+  refererAppIdSource?: string;
   // App-Version extension cung cap khi link (neu co) — gui kem moi call
   // Nhanh. csrfSource chi de chan doan (cookie/manual/html/...), khong
   // phai gia tri token.
@@ -171,6 +173,8 @@ type NhanhDiagnostics = {
   nhanhCode: string | null;
   nhanhMessages?: string[];
   timeout?: boolean;
+  refererAppId?: number | null;
+  refererAppIdSource?: string | null;
 };
 
 async function encryptPackage(
@@ -219,10 +223,17 @@ async function callNhanh(
   endpoint: NhanhEndpoint,
   form: URLSearchParams,
   pkg: SessionPackage,
+  opts: { refererAppId?: number | null; refererAppIdSource?: string | null } = {},
 ): Promise<NhanhResult> {
+  const refererAppId = validNhanhRefererAppId(opts.refererAppId ?? pkg.refererAppId);
+  const refererAppIdSource = refererAppId
+    ? validNhanhRefererAppIdSource(
+        opts.refererAppId != null ? opts.refererAppIdSource || 'request-url' : pkg.refererAppIdSource,
+      )
+    : null;
   // FAIL-CLOSED: thieu CSRF trong goi phien thi khong goi Nhanh.
   if (!pkg.csrfToken) {
-    return { kind: 'business_error', messages: ['csrf_missing'], setCookies: [], diag: { httpStatus: null, contentType: null, nhanhCode: null } };
+    return { kind: 'business_error', messages: ['csrf_missing'], setCookies: [], diag: { httpStatus: null, contentType: null, nhanhCode: null, refererAppId, refererAppIdSource } };
   }
   const cookieHeader = pkg.cookies.map((c) => `${c.name}=${c.value}`).join('; ');
   const controller = new AbortController();
@@ -233,7 +244,7 @@ async function callNhanh(
       signal: controller.signal,
       headers: buildNhanhAjaxHeaders({
         businessId: BUSINESS_ID,
-        refererAppId: pkg.refererAppId,
+        refererAppId,
         cookieHeader,
         csrfToken: pkg.csrfToken,
         // Chi gui khi extension da cung cap luc link (khong tu bia version).
@@ -258,6 +269,8 @@ async function callNhanh(
       nhanhMessages: parsed && typeof parsed === 'object'
         ? sanitizeNhanhMessages(parsed.messages)
         : [],
+      refererAppId,
+      refererAppIdSource,
     };
     if (!parsed || typeof parsed !== 'object' || !('code' in parsed)) {
       // Tra HTML thay vi JSON = chua dang nhap / phien het han / token
@@ -271,7 +284,7 @@ async function callNhanh(
     return { kind: 'ok', data: parsed, setCookies, diag };
   } catch (e) {
     const timeout = (e as Error)?.name === 'AbortError';
-    return { kind: 'network_error', timeout, diag: { httpStatus: null, contentType: null, nhanhCode: null, timeout } };
+    return { kind: 'network_error', timeout, diag: { httpStatus: null, contentType: null, nhanhCode: null, timeout, refererAppId, refererAppIdSource } };
   } finally {
     clearTimeout(timer);
   }
@@ -688,11 +701,15 @@ async function actionLink(admin: any, body: any) {
     : (cookies.some((c: any) => /csrf/i.test(c.name) && c.value === csrfToken) ? 'cookie' : 'provided');
 
   const refererAppId = validNhanhRefererAppId(body?.refererAppId ?? body?.appId) ?? undefined;
+  const refererAppIdSource = refererAppId
+    ? validNhanhRefererAppIdSource(body?.refererAppIdSource) ?? undefined
+    : undefined;
   const pkg: SessionPackage = {
     cookies,
     csrfToken,
     userAgent: String(body?.userAgent || '').slice(0, 300) || undefined,
     refererAppId,
+    refererAppIdSource,
     appVersion,
     csrfSource,
   };
@@ -711,8 +728,30 @@ async function actionLink(admin: any, body: any) {
     csrfLength: csrfToken.length,
     csrfHashShort,
     appVersion: appVersion ?? null,
-    refererAppId: refererAppId ?? null,
+    refererAppId: diag.refererAppId ?? refererAppId ?? null,
+    refererAppIdSource: diag.refererAppIdSource ?? refererAppIdSource ?? null,
   });
+
+  if (!refererAppId) {
+    const diag = {
+      httpStatus: null,
+      contentType: null,
+      nhanhCode: null,
+      nhanhMessages: [],
+      refererAppId: null,
+      refererAppIdSource: null,
+    };
+    await audit(admin, { id: ownerUserId, email: ownerEmail } as EdgeUser, 'session_link_app_id_missing', {
+      result: 'referer_app_id_missing',
+      ...safeDiag(diag),
+    });
+    return fail(
+      'referer_app_id_missing',
+      'Extension chưa xác định được kênh Shopee/TikTok/Lazada đang mở trên Nhanh nên WMS chưa kiểm chứng/lưu phiên (không đoán kênh). Cập nhật extension, mở trang Nhập hoàn kho đúng kênh rồi liên kết lại.',
+      400,
+      { diagnostics: safeDiag(diag) },
+    );
+  }
 
   // Kiem chung phien bang request chi doc (list bien ban) truoc khi luu.
   const probe = await callNhanh('loadhandovers', buildHandoversForm(BUSINESS_ID), pkg);
@@ -833,7 +872,8 @@ async function actionCheck(admin: any, user: EdgeUser) {
     csrfLength: loaded.pkg.csrfToken.length,
     csrfHashShort: (await sha256Hex(loaded.pkg.csrfToken)).slice(0, 12),
     appVersion: loaded.pkg.appVersion ?? null,
-    refererAppId: loaded.pkg.refererAppId ?? null,
+    refererAppId: result.diag.refererAppId ?? loaded.pkg.refererAppId ?? null,
+    refererAppIdSource: result.diag.refererAppIdSource ?? loaded.pkg.refererAppIdSource ?? null,
   });
   if (result.kind === 'session_expired') {
     return fail('nhanh_session_expired', 'Phiên Nhanh của bạn đã hết hạn. Liên kết lại phiên của chính bạn bằng extension.', 409, {
@@ -859,7 +899,8 @@ async function actionCheck(admin: any, user: EdgeUser) {
             cookieCount: loaded.pkg.cookies.length,
             cookieMetadata: nhanhCookieMetadata(loaded.pkg.cookies),
             csrfHashShort: (await sha256Hex(loaded.pkg.csrfToken)).slice(0, 12),
-            refererAppId: loaded.pkg.refererAppId ?? null,
+            refererAppId: result.diag.refererAppId ?? loaded.pkg.refererAppId ?? null,
+            refererAppIdSource: result.diag.refererAppIdSource ?? loaded.pkg.refererAppIdSource ?? null,
           },
         }
       : {}),
@@ -1201,6 +1242,7 @@ async function actionLookup(admin: any, user: EdgeUser, body: any) {
     'addreturn',
     buildLookupForm({ appId, suggestType, keyword, businessId: BUSINESS_ID }),
     loaded.pkg,
+    { refererAppId: appId, refererAppIdSource: 'request-url' },
   );
   await persistSessionAfterCall(admin, loaded.session, loaded.pkg, result);
   if (result.kind === 'session_expired') {
@@ -1247,9 +1289,14 @@ async function fetchHistories(
   admin: any,
   session: SessionRow,
   pkg: SessionPackage,
-  opts: { orderId?: number; handoverId?: number | null },
+  opts: { orderId?: number; handoverId?: number | null; appId?: number | null },
 ): Promise<{ ok: boolean; records: any[] }> {
-  const result = await callNhanh('addreturn', buildHistoriesForm({ ...opts, businessId: BUSINESS_ID }), pkg);
+  const result = await callNhanh(
+    'addreturn',
+    buildHistoriesForm({ orderId: opts.orderId, handoverId: opts.handoverId, businessId: BUSINESS_ID }),
+    pkg,
+    { refererAppId: opts.appId, refererAppIdSource: opts.appId ? 'request-url' : null },
+  );
   await persistSessionAfterCall(admin, session, pkg, result);
   if (result.kind !== 'ok') return { ok: false, records: [] };
   const rows = Array.isArray(result.data?.data) ? result.data.data : [];
@@ -1329,7 +1376,10 @@ async function executeTickJob(admin: any, user: EdgeUser, job: any): Promise<Res
     lines,
     businessId: BUSINESS_ID,
   });
-  const result = await callNhanh('addreturn', form, loaded.pkg);
+  const result = await callNhanh('addreturn', form, loaded.pkg, {
+    refererAppId: Number(job.app_id),
+    refererAppIdSource: 'request-url',
+  });
   await persistSessionAfterCall(admin, loaded.session, loaded.pkg, result);
 
   if (result.kind === 'network_error') {
@@ -1382,6 +1432,7 @@ async function executeTickJob(admin: any, user: EdgeUser, job: any): Promise<Res
   const histories = await fetchHistories(admin, loaded.session, loaded.pkg, {
     orderId: Number(job.original_order_id),
     handoverId: job.handover_id ? Number(job.handover_id) : null,
+    appId: Number(job.app_id),
   });
   const verified = histories.ok && histories.records.some((r) =>
     (returnOrderId && r.id === returnOrderId) || [16, 17].includes(r.typeId)
@@ -1603,7 +1654,10 @@ async function actionTick(admin: any, user: EdgeUser, body: any) {
   const loaded = await loadSessionPackage(admin, user);
   if ('error' in loaded) return loaded.error;
   if (body?.confirmRetick !== true) {
-    const histories = await fetchHistories(admin, loaded.session, loaded.pkg, { orderId: originalOrderId });
+    const histories = await fetchHistories(admin, loaded.session, loaded.pkg, {
+      orderId: originalOrderId,
+      appId: channelInfo.appId,
+    });
     const prior = histories.records.filter((r) => [16, 17].includes(r.typeId));
     if (histories.ok && prior.length) {
       await scanHistory(admin, user, {
@@ -1690,6 +1744,7 @@ async function actionJobRetry(admin: any, user: EdgeUser, body: any) {
   const histories = await fetchHistories(admin, loaded.session, loaded.pkg, {
     orderId: Number(job.original_order_id),
     handoverId: job.handover_id ? Number(job.handover_id) : null,
+    appId: Number(job.app_id),
   });
   const found = histories.ok && histories.records.some((r) =>
     (job.nhanh_return_order_id && r.id === String(job.nhanh_return_order_id)) ||

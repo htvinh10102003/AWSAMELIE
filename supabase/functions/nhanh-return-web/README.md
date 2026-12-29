@@ -99,3 +99,7 @@ Logic map: `ban-do-lien-ket-phien-web-nhanh-xu-ly-hoan.md` mục 13–14.
   `Set-Cookie` theo danh tính name+domain+path.
 - Audit/response lỗi kèm `nhanhMessages` đã làm sạch, `cookieMetadata`
   (không value) và `csrfHashShort` để chẩn đoán mà không lộ cookie/CSRF.
+- v0.3.3: appId lấy từ Referer/document/initiator/tab/content/page-hook;
+  thiếu appId thì Edge từ chối probe/lưu (`referer_app_id_missing`), không
+  mặc định Shopee. Audit ghi appId + nguồn bắt. Lookup/tick/history dùng
+  appId của kênh/đơn đang xử lý.

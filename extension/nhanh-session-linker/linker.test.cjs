@@ -1,4 +1,4 @@
-// Test logic extension v0.3.2 bang node:test (khong can Chrome that):
+// Test logic extension v0.3.3 bang node:test (khong can Chrome that):
 //   node --test extension/nhanh-session-linker/linker.test.cjs
 // File nay chi de test trong repo, KHONG dong goi vao ZIP phat hanh.
 'use strict';
@@ -21,7 +21,7 @@ function loadShared() {
 
 test('shared: version + extract/sanitize capture', () => {
   const S = loadShared();
-  assert.equal(S.VERSION, '0.3.2');
+  assert.equal(S.VERSION, '0.3.3');
   assert.deepEqual(
     JSON.parse(
       JSON.stringify(
@@ -29,10 +29,11 @@ test('shared: version + extract/sanitize capture', () => {
           { name: 'Npos-Csrf-Token-V1', value: ' token-123456 ' },
           { name: 'App-Version', value: '1.2.3' },
           { name: 'Cookie', value: 'secret' },
+          { name: 'Referer', value: 'https://nhanh.vn/ecommerce/manage/addreturn?businessId=176023&appId=8855' },
         ])
       )
     ),
-    { csrfToken: 'token-123456', appVersion: '1.2.3' }
+    { csrfToken: 'token-123456', appVersion: '1.2.3', refererAppId: 8855, refererAppIdSource: 'request-header-referer' }
   );
   assert.equal(S.extractCaptureFromHeaders([{ name: 'Accept', value: '*/*' }]), null);
   assert.equal(S.sanitizeCapture({ csrfToken: 'short' }), null);
@@ -40,7 +41,29 @@ test('shared: version + extract/sanitize capture', () => {
     csrfToken: 'token-123456',
     appVersion: null,
     refererAppId: null,
+    refererAppIdSource: null,
   });
+  assert.equal(S.ADDRETURN_URL.includes('appId='), false);
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(S.refererAppIdFromWebRequest({
+      url: 'https://nhanh.vn/ecommerce/manage/addreturn?businessId=176023',
+      documentUrl: 'https://nhanh.vn/ecommerce/manage/addreturn?businessId=176023&appId=8855',
+      requestHeaders: [],
+    }))),
+    { refererAppId: 8855, refererAppIdSource: 'document-url' }
+  );
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(S.refererAppIdFromWebRequest({
+      url: 'https://nhanh.vn/ecommerce/manage/loadorderdata?businessId=176023',
+      initiator: 'https://nhanh.vn/ecommerce/manage/addreturn?businessId=176023&appId=8142',
+      requestHeaders: [{ name: 'Referer', value: 'https://evil.example/?appId=8195' }],
+    }))),
+    { refererAppId: 8142, refererAppIdSource: 'initiator' }
+  );
+  assert.equal(S.refererAppIdFromWebRequest({
+    url: 'https://nhanh.vn/ecommerce/manage/addreturn?businessId=176023',
+    requestHeaders: [],
+  }), null);
 });
 
 test('shared: webRequest khong loai tabId<0, loai request extension', () => {
@@ -266,7 +289,8 @@ function loadBackground() {
         id: 7, windowId: 1, active: true,
         url: 'https://nhanh.vn/ecommerce/manage/addreturn?businessId=176023&appId=8195',
       }],
-      update: async () => {}, create: async () => ({}),
+      update: async () => {}, create: async () => ({}), reload: async () => {},
+      get: async () => ({ id: 7, url: 'https://nhanh.vn/ecommerce/manage/addreturn?businessId=176023&appId=8855' }),
       sendMessage: async (tabId, msg) => {
         tabMessages.push({ tabId, msg });
         if (msg.type === 'GET_PAGE_STATE') return { ok: true, hasPasswordField: false };
@@ -366,6 +390,8 @@ test('background: LINK chua CSRF -> auto lookup -> PAGE_CAPTURE -> gui Edge', as
   assert.equal(bg.edgeCalls[0].body.csrfToken, 'csrf-captured-secret');
   assert.equal(bg.edgeCalls[0].body.csrfSource, 'request-header');
   assert.equal(bg.edgeCalls[0].body.appVersion, '3.1');
+  assert.equal(bg.edgeCalls[0].body.refererAppId, 8195);
+  assert.equal(bg.edgeCalls[0].body.refererAppIdSource, 'tab');
 
   status = await bg.callExternal({ type: 'STATUS' });
   assert.equal(status.state, 'linked');
@@ -442,4 +468,16 @@ test('shared: sanitize messages + Edge diagnostics whitelist', () => {
   assert.doesNotMatch(JSON.stringify(diag), /COOKIE-SECRET|CSRF-SECRET/);
   assert.equal(S.refererAppIdFromUrl('https://nhanh.vn/ecommerce/manage/addreturn?appId=8855'), 8855);
   assert.equal(S.refererAppIdFromUrl('https://nhanh.vn/x?appId=9999'), null);
+});
+
+
+test('popup: co nut tai lai extension / trang Nhanh / thu lien ket lai', () => {
+  const html = read('popup.html');
+  const js = read('popup.js');
+  assert.match(html, /id="retryLinkBtn"[^>]*>Thử liên kết lại/);
+  assert.match(html, /id="reloadNhanhBtn"[^>]*>Tải lại trang Nhanh/);
+  assert.match(html, /id="reloadExtensionBtn"[^>]*>Tải lại extension/);
+  assert.match(js, /POPUP_RETRY_LINK/);
+  assert.match(js, /POPUP_RELOAD_NHANH/);
+  assert.match(js, /chrome\.runtime\.reload\(\)/);
 });

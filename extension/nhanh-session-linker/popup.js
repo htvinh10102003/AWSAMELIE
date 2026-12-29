@@ -1,4 +1,4 @@
-// WMS Nhanh Session Linker — popup (v0.3.2).
+// WMS Nhanh Session Linker — popup (v0.3.3).
 // Duong chinh la nut "Lien ket Nhanh" tren WMS (message LINK thang vao
 // background). Popup hien trang thai phan biet ro (chua dang nhap / cho
 // request that de bat CSRF / Nhanh tu choi verify / thanh cong / loi),
@@ -14,6 +14,9 @@
 (function () {
   'use strict';
   var btn = document.getElementById('linkBtn');
+  var retryLinkBtn = document.getElementById('retryLinkBtn');
+  var reloadNhanhBtn = document.getElementById('reloadNhanhBtn');
+  var reloadExtensionBtn = document.getElementById('reloadExtensionBtn');
   var statusEl = document.getElementById('status');
   var stateBoxEl = document.getElementById('stateBox');
   var diagBoxEl = document.getElementById('diagBox');
@@ -22,6 +25,7 @@
   var STATE_LABELS = {
     notLoggedIn: 'Chưa đăng nhập Nhanh',
     waitingCsrf: 'Đang chờ request thật trên Nhanh để bắt CSRF',
+    waitingAppId: 'Đang chờ xác định kênh Nhanh (appId)',
     verifyRejected: 'Nhanh đã từ chối kiểm chứng phiên',
     linked: 'Đã liên kết phiên Nhanh vào WMS',
     failed: 'Liên kết thất bại',
@@ -80,7 +84,11 @@
           (resp.capturedCsrfAt
             ? ' lúc ' + new Date(resp.capturedCsrfAt).toLocaleTimeString('vi-VN')
             : '') +
-          (resp.hasAppVersion ? ' (kèm App-Version ' + resp.appVersion + ')' : '') +
+(resp.hasAppVersion ? ' (kèm App-Version ' + resp.appVersion + ')' : '') +
+          (resp.refererAppId
+            ? '; appId ' + resp.refererAppId +
+              (resp.refererAppIdSource ? ' qua ' + resp.refererAppIdSource : '')
+            : '; chưa xác định appId kênh') +
           '.'
       );
     } else if (resp.pending) {
@@ -160,13 +168,20 @@
           (cap.csrfDistinctCount || 0)
       );
     }
+    if (cap.refererAppId) {
+      lines.push(
+        '• appId kênh đã bắt: ' + cap.refererAppId +
+          (cap.refererAppIdSource ? ' qua ' + cap.refererAppIdSource : '')
+      );
+    }
     if (edgeDiag && typeof edgeDiag === 'object') {
       lines.push(
         '• Edge kiểm chứng: HTTP ' + (edgeDiag.httpStatus || '—') +
           ', code Nhanh ' + (edgeDiag.nhanhCode == null ? '—' : edgeDiag.nhanhCode) +
           ', cookie ' + (edgeDiag.cookieCount || 0) +
           (edgeDiag.csrfHashShort ? ', CSRF hash ' + edgeDiag.csrfHashShort : '') +
-          (edgeDiag.refererAppId ? ', appId ' + edgeDiag.refererAppId : '')
+          (edgeDiag.refererAppId ? ', appId ' + edgeDiag.refererAppId : ', appId —') +
+          (edgeDiag.refererAppIdSource ? ' qua ' + edgeDiag.refererAppIdSource : '')
       );
       var meta = Array.isArray(edgeDiag.cookieMetadata) ? edgeDiag.cookieMetadata : [];
       if (meta.length) {
@@ -191,6 +206,43 @@
       renderState(resp);
     });
   }
+
+  retryLinkBtn.addEventListener('click', function () {
+    retryLinkBtn.disabled = true;
+    setStatus('Đang thử liên kết lại...');
+    chrome.runtime.sendMessage({ type: 'POPUP_RETRY_LINK' }, function (resp) {
+      retryLinkBtn.disabled = false;
+      if (chrome.runtime.lastError || !resp) {
+        setStatus('Không liên lạc được với background của extension. Bấm Tải lại extension rồi thử lại.', 'err');
+        return;
+      }
+      if (resp.state === 'linked') {
+        setStatus('Đã liên kết phiên Nhanh vào WMS.', 'ok');
+      } else {
+        setStatus(resp.message || 'Đang chờ liên kết.', stateClass(resp.state));
+      }
+      refreshState();
+    });
+  });
+
+  reloadNhanhBtn.addEventListener('click', function () {
+    reloadNhanhBtn.disabled = true;
+    setStatus('Đang tải lại trang Nhanh...');
+    chrome.runtime.sendMessage({ type: 'POPUP_RELOAD_NHANH' }, function (resp) {
+      reloadNhanhBtn.disabled = false;
+      if (chrome.runtime.lastError || !resp || !resp.ok) {
+        setStatus('Không tải lại được trang Nhanh. Mở trang Nhập hoàn kho rồi bấm lại.', 'err');
+        return;
+      }
+      setStatus(resp.reloaded ? 'Đã tải lại trang Nhanh. Extension sẽ tự bắt CSRF/appId từ request mới.' : 'Đã mở trang Nhập hoàn kho trên Nhanh.', 'ok');
+      refreshState();
+    });
+  });
+
+  reloadExtensionBtn.addEventListener('click', function () {
+    setStatus('Đang tải lại extension...');
+    chrome.runtime.reload();
+  });
 
   btn.addEventListener('click', function () {
     var pairingCode = document.getElementById('pairingCode').value.trim();
