@@ -1,4 +1,4 @@
-// Test logic extension v0.4.7 bang node:test (khong can Chrome that):
+// Test logic extension v0.4.8 bang node:test (khong can Chrome that):
 //   node --test extension/nhanh-session-linker/linker.test.cjs
 // File nay chi de test trong repo, KHONG dong goi vao ZIP phat hanh.
 'use strict';
@@ -21,7 +21,7 @@ function loadShared() {
 
 test('shared: version + extract/sanitize capture', () => {
   const S = loadShared();
-  assert.equal(S.VERSION, '0.4.7');
+  assert.equal(S.VERSION, '0.4.8');
   assert.deepEqual(
     JSON.parse(
       JSON.stringify(
@@ -309,14 +309,16 @@ test('shared: validate payload + form body tung action', () => {
   assert.equal(new URLSearchParams(hist.body).get('tab'), 'loadOrderReturnHistories');
   const hand = S.buildNhanhRequest('loadhandovers', {});
   assert.match(hand.url, /loadorderdata\?act=loadhandovers/);
-  // v0.4.7: loadhandovers giu appId hop le + form mang appId, appId la bi bo
+  // v0.4.8: loadhandovers giu appId hop le de khoa tab/CSRF, appId la bi bo;
+  // form KHONG mang appId (trung payload that da bat)
   assert.deepEqual(
     JSON.parse(JSON.stringify(S.validateJobPayload('loadhandovers', { businessId: 176023, appId: 8855 }))),
     { businessId: 176023, appId: 8855 }
   );
   assert.equal(S.validateJobPayload('loadhandovers', { appId: 9999 }).appId, null);
   const handApp = S.buildNhanhRequest('loadhandovers', { businessId: 176023, appId: 8855 });
-  assert.equal(new URLSearchParams(handApp.body).get('appId'), '8855');
+  assert.equal(new URLSearchParams(handApp.body).get('appId'), null);
+  assert.equal(handApp.body, 'types%5B0%5D=1&mode=16&act=loadhandovers&businessId=176023');
   // meta an toan: whitelist cung, khong cookie/CSRF lot qua
   assert.deepEqual(
     JSON.parse(JSON.stringify(S.sanitizeJobMeta({
@@ -596,7 +598,7 @@ test('background: pair sinh deviceToken, khong gui cookie/CSRF, alarm 30s', asyn
   const pairCall = bg.edgeCalls.find((c) => c.body.action === 'devicePair');
   assert.equal(pairCall.body.deviceToken, token);
   assert.equal(pairCall.body.deviceName, 'Chrome kho test');
-  assert.equal(pairCall.body.extensionVersion, '0.4.7');
+  assert.equal(pairCall.body.extensionVersion, '0.4.8');
   assert.equal(pairCall.body.pairingCode, 'ABCDEFGHIJKLMNOP');
   const edgeJson = JSON.stringify(bg.edgeCalls);
   assert.doesNotMatch(edgeJson, /csrf-captured-secret|cookie/i);
@@ -734,9 +736,9 @@ test('background: webRequest 2 moc, tabId=-1 duoc nhan, extension bi loai', asyn
   assert.equal(status.hasCapturedCsrf, false);
 });
 
-test('manifest/popup: v0.4.7, bo quyen cookies, du 3 nut, wms-content', () => {
+test('manifest/popup: v0.4.8, bo quyen cookies, du 3 nut, wms-content', () => {
   const manifest = JSON.parse(read('manifest.json'));
-  assert.equal(manifest.version, '0.4.7');
+  assert.equal(manifest.version, '0.4.8');
   assert.ok(!manifest.permissions.includes('cookies'));
   const wmsScript = manifest.content_scripts.find((c) => c.js.includes('wms-content.js'));
   assert.deepEqual(wmsScript.matches, ['https://wms.vinhstudio.io.vn/*']);
@@ -757,7 +759,7 @@ test('manifest/popup: v0.4.7, bo quyen cookies, du 3 nut, wms-content', () => {
 });
 
 
-test('background v0.4.7: tab cu khong ping duoc thi chua ready, heartbeat ngay khi CSRF doi', async () => {
+test('background v0.4.8: tab cu khong ping duoc thi chua ready, heartbeat ngay khi CSRF doi', async () => {
   const bg = loadBackground({ responsiveTabIds: [] });
   const pair = await bg.callExternal({
     type: 'WMS_PAIR_NHANH_DEVICE', pairingCode: 'ABCD-EFGH-IJKL-MNOP',
@@ -787,7 +789,7 @@ test('background v0.4.7: tab cu khong ping duoc thi chua ready, heartbeat ngay k
   assert.equal(status.ready, true);
 });
 
-test('background v0.4.7: ghep xong tu mo mot tab addreturn nen va bat CSRF', async () => {
+test('background v0.4.8: ghep xong tu mo mot tab addreturn nen va bat CSRF', async () => {
   const bg = loadBackground({
     tabs: [{ id: 7, windowId: 1, active: true, status: 'complete',
       url: 'https://nhanh.vn/ecommerce/manage/order?businessId=176023&appId=8855' }],
@@ -819,7 +821,7 @@ test('background v0.4.7: ghep xong tu mo mot tab addreturn nen va bat CSRF', asy
   assert.equal(bg.script.createCalls.length, 1);
 });
 
-test('background v0.4.7: mot tab/kenh, tab cu reload tai dung khong mo trung', async () => {
+test('background v0.4.8: mot tab/kenh, tab cu reload tai dung khong mo trung', async () => {
   const tabs = [
     { id: 7, windowId: 1, active: true, status: 'complete', url: 'https://nhanh.vn/ecommerce/manage/addreturn?businessId=176023&appId=8195' },
     { id: 8, windowId: 1, active: false, status: 'complete', url: 'https://nhanh.vn/ecommerce/manage/addreturn?businessId=176023&appId=8195' },
@@ -860,7 +862,7 @@ test('background v0.4.7: mot tab/kenh, tab cu reload tai dung khong mo trung', a
   assert.deepEqual(bg3.tabMessages.filter((m) => m.msg.type === 'EXECUTE_NHANH_JOB'), []);
 });
 
-test('background v0.4.7: khong tab nao phan hoi thi loi cu the no_content_script', async () => {
+test('background v0.4.8: khong tab nao phan hoi thi loi cu the no_content_script', async () => {
   const bg = loadBackground({ tabs: [], responsiveTabIds: [], createdTabResponsive: false });
   const S = loadShared();
   const token = await pairAndCapture(bg);
@@ -878,7 +880,7 @@ test('background v0.4.7: khong tab nao phan hoi thi loi cu the no_content_script
 });
 
 
-test('background v0.4.7: wake claim job ngay, heartbeat sau job', async () => {
+test('background v0.4.8: wake claim job ngay, heartbeat sau job', async () => {
   const bg = loadBackground();
   const S = loadShared();
   const token = await pairAndCapture(bg);
@@ -894,8 +896,8 @@ test('background v0.4.7: wake claim job ngay, heartbeat sau job', async () => {
   assert.ok(actions.includes('deviceJobResult')); // heartbeat readiness co the chay song song o nen
 });
 
-// ---------- v0.4.7: co che trang, khoa kenh, batch, tra truc tiep ----------
-test('page-hook v0.4.7: uu tien jQuery > axios > fetch+CSRF, meta day du', async () => {
+// ---------- v0.4.8: co che trang, khoa kenh, batch, tra truc tiep ----------
+test('page-hook v0.4.8: uu tien jQuery > axios > fetch+CSRF, meta day du', async () => {
   const { sandbox, posts, dispatch, fetchCalls } = loadPageHook();
   dispatch({ __wmsNhanhHook: 1, kind: 'content-ready' });
   const ajaxCalls = [];
@@ -919,8 +921,10 @@ test('page-hook v0.4.7: uu tien jQuery > axios > fetch+CSRF, meta day du', async
   assert.equal(ajaxCalls.length, 1);
   assert.equal(axiosCalls.length, 0);
   assert.equal(fetchCalls.length, 0);
-  // Form loadhandovers mang appId payload.
-  assert.equal(new URLSearchParams(ajaxCalls[0].data).get('appId'), '8855');
+  // Form loadhandovers KHONG appId (trung payload that); CSRF da bat duoc
+  // gan tuong minh rieng cho endpoint nay.
+  assert.equal(new URLSearchParams(ajaxCalls[0].data).get('appId'), null);
+  assert.equal(ajaxCalls[0].headers['Npos-Csrf-Token-V1'], 'csrf-captured-secret');
   let result = posts.filter((p) => p.kind === 'job-result').at(-1);
   assert.deepEqual(result.meta, {
     mechanism: 'jquery', httpStatus: 200, nhanhCode: 1,
@@ -943,7 +947,7 @@ test('page-hook v0.4.7: uu tien jQuery > axios > fetch+CSRF, meta day du', async
   assert.equal(result.meta.nhanhCode, 1);
 });
 
-test('background v0.4.7: khoa kenh appId, capture dung kenh, khong cho CSRF', async () => {
+test('background v0.4.8: khoa kenh appId, capture dung kenh, khong cho CSRF', async () => {
   // Chi co tab Shopee 8195 phan hoi + CSRF bat o 8195; job TikTok 8855
   // khong duoc chay o tab 8195, phai mo tab 8855 va khong muon CSRF 8195.
   const bg = loadBackground();
@@ -975,7 +979,7 @@ test('background v0.4.7: khoa kenh appId, capture dung kenh, khong cho CSRF', as
     m.msg.extensionJobId === 'job-handovers-8855' && m.msg.status === 'succeeded'));
 });
 
-test('background v0.4.7: claim batch 1 lan, doc song song, tick tuan tu sau, submit song song', async () => {
+test('background v0.4.8: claim batch 1 lan, doc song song, tick tuan tu sau, submit song song', async () => {
   const bg = loadBackground();
   const S = loadShared();
   const token = await pairAndCapture(bg);
@@ -1028,7 +1032,7 @@ test('background v0.4.7: claim batch 1 lan, doc song song, tick tuan tu sau, sub
   assert.ok(bg.script.submitMaxActive >= 2, 'submit song song');
 });
 
-test('background v0.4.7: jobError kem meta an toan, khong lo CSRF', async () => {
+test('background v0.4.8: jobError kem meta an toan, khong lo CSRF', async () => {
   const bg = loadBackground();
   const S = loadShared();
   const token = await pairAndCapture(bg);
@@ -1055,7 +1059,7 @@ test('background v0.4.7: jobError kem meta an toan, khong lo CSRF', async () => 
   assert.doesNotMatch(JSON.stringify(bg.edgeCalls), /SECRET-CSRF|SECRET-COOKIE|csrf-captured-secret/);
 });
 
-test('wms-content v0.4.7: relay WMS_NHANH_JOB_DONE thanh postMessage', () => {
+test('wms-content v0.4.8: relay WMS_NHANH_JOB_DONE thanh postMessage', () => {
   const posts = [];
   let listener = null;
   const sandbox = {
@@ -1088,7 +1092,7 @@ test('wms-content v0.4.7: relay WMS_NHANH_JOB_DONE thanh postMessage', () => {
   assert.equal(posts.length, 1);
 });
 
-test('background v0.4.7: dong tab extension tao thua, giu tab nguoi dung', async () => {
+test('background v0.4.8: dong tab extension tao thua, giu tab nguoi dung', async () => {
   const tabs = [
     { id: 7, windowId: 1, active: true, status: 'complete', url: 'https://nhanh.vn/ecommerce/manage/addreturn?businessId=176023&appId=8195' },
     { id: 8, windowId: 1, active: false, status: 'complete', url: 'https://nhanh.vn/ecommerce/manage/addreturn?businessId=176023&appId=8195' },
@@ -1106,7 +1110,7 @@ test('background v0.4.7: dong tab extension tao thua, giu tab nguoi dung', async
 });
 
 
-test('background v0.4.7: idle active reconnect ngay, heartbeat+claim song song', async () => {
+test('background v0.4.8: idle active reconnect ngay, heartbeat+claim song song', async () => {
   const bg = loadBackground();
   await pairAndCapture(bg);
   assert.equal(bg.script.idleDetectionInterval, 15);
@@ -1128,7 +1132,7 @@ test('background v0.4.7: idle active reconnect ngay, heartbeat+claim song song',
   assert.ok(bg.script.updateCheckCalls >= 1);
 });
 
-test('background v0.4.7: window focus/tab activated chi reconnect khi claim da cu', async () => {
+test('background v0.4.8: window focus/tab activated chi reconnect khi claim da cu', async () => {
   const bg = loadBackground();
   await pairAndCapture(bg);
   const state = bg.localStore.get('deviceState') || {};
@@ -1151,7 +1155,7 @@ test('background v0.4.7: window focus/tab activated chi reconnect khi claim da c
   assert.ok(bg.edgeCalls.slice(mark).some((c) => c.body.action === 'deviceClaim'));
 });
 
-test('background v0.4.7: cache tab phan hoi, job sau khong ping lai', async () => {
+test('background v0.4.8: cache tab phan hoi, job sau khong ping lai', async () => {
   const bg = loadBackground();
   const S = loadShared();
   const token = await pairAndCapture(bg);
@@ -1175,9 +1179,145 @@ test('background v0.4.7: cache tab phan hoi, job sau khong ping lai', async () =
   assert.equal(second.filter((m) => m.msg.type === 'GET_PAGE_STATE').length, 0);
 });
 
-test('background v0.4.7: update Web Store/policy ap dung khi khong chay job', async () => {
+test('background v0.4.8: update Web Store/policy ap dung khi khong chay job', async () => {
   const bg = loadBackground();
   await pairAndCapture(bg);
   bg.listeners.updateAvailable({ version: '0.4.8' });
   assert.equal(bg.script.updateReloadCalls, 1);
+});
+
+// ---------- v0.4.8: inspect composite, breaker, tai dung histories ----------
+test('shared v0.4.8: inspect payload, histories tuoi, loi quyen, tick beforeRecords', () => {
+  const S = loadShared();
+  assert.equal(S.isJobAction('inspect'), true);
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(S.validateJobPayload('inspect', {
+      appId: 8195, suggestType: 'trackingNumber', keyword: 'SPX1', orderId: 123, businessId: 176023,
+    }))),
+    { appId: 8195, suggestType: 'trackingNumber', keyword: 'SPX1', orderId: 123, businessId: 176023 }
+  );
+  assert.equal(S.validateJobPayload('inspect', { appId: 8195, suggestType: 'trackingNumber', keyword: 'x' }), null);
+  assert.equal(S.isHandoversPermissionError(['Bạn không có quyền truy cập trang này']), true);
+  assert.equal(S.isHandoversPermissionError(['Không tìm thấy đơn']), false);
+  const now = Date.now();
+  assert.equal(S.historiesReusable(now - 10000, now), true);
+  assert.equal(S.historiesReusable(now - 10001, now), false);
+  const tickBase = {
+    appId: 8195, orderId: 123, handoverId: 6962, businessId: 176023,
+    lines: [{ orderProductId: 2, productId: 3, lost: 0, receipt: 1, price: 100, status: 1 }],
+  };
+  const fresh = S.validateJobPayload('tick', {
+    ...tickBase, beforeRecords: [{ id: '1', typeId: 1, statusId: 74 }],
+    historiesAt: now, beforeRecordsOrderId: 123,
+  });
+  assert.equal(fresh.beforeRecords.length, 1);
+  const stale = S.validateJobPayload('tick', {
+    ...tickBase, beforeRecords: [], historiesAt: now - 60000, beforeRecordsOrderId: 123,
+  });
+  assert.equal(stale.beforeRecords, undefined);
+  const wrongOrder = S.validateJobPayload('tick', {
+    ...tickBase, beforeRecords: [], historiesAt: now, beforeRecordsOrderId: 999,
+  });
+  assert.equal(wrongOrder.beforeRecords, undefined);
+});
+
+test('background v0.4.8: circuit-breaker loadhandovers loi quyen 1 lan/phien/appId', async () => {
+  const bg = loadBackground();
+  const S = loadShared();
+  const token = await pairAndCapture(bg);
+  const expiresAt = new Date(Date.now() + 120000).toISOString();
+  bg.script.nhanhHandler = async () => ({
+    transportOk: true, httpStatus: 200,
+    parsed: { code: 0, messages: ['Bạn không có quyền truy cập trang này'] },
+  });
+  bg.script.claimJob = signJob(S, token, {
+    id: 'job-hand-1', action: 'loadhandovers',
+    payload: { businessId: 176023, appId: 8195 }, expiresAt,
+  });
+  await bg.callExternal({ type: 'WMS_NHANH_WAKE', edgeUrl: EDGE_URL, anonKey: 'anon-test-key' });
+  let result = bg.edgeCalls.filter((c) => c.body.action === 'deviceJobResult').at(-1);
+  assert.equal(result.body.status, 'failed');
+  assert.equal(result.body.error.code, 'business_error');
+  const execsAfterFirst = bg.tabMessages.filter((m) => m.msg.type === 'EXECUTE_NHANH_JOB').length;
+  assert.equal(execsAfterFirst, 1);
+  // Job thu hai cung appId trong cung phien: fail nhanh, khong goi Nhanh.
+  bg.script.claimJob = signJob(S, token, {
+    id: 'job-hand-2', action: 'loadhandovers',
+    payload: { businessId: 176023, appId: 8195 }, expiresAt,
+  });
+  await bg.callExternal({ type: 'WMS_NHANH_WAKE', edgeUrl: EDGE_URL, anonKey: 'anon-test-key' });
+  result = bg.edgeCalls.filter((c) => c.body.action === 'deviceJobResult').at(-1);
+  assert.equal(result.body.jobId, 'job-hand-2');
+  assert.equal(result.body.error.code, 'handovers_permission_circuit_open');
+  assert.equal(
+    bg.tabMessages.filter((m) => m.msg.type === 'EXECUTE_NHANH_JOB').length,
+    execsAfterFirst
+  );
+});
+
+test('background v0.4.8: inspect lookup+histories song song, 1 submit', async () => {
+  const bg = loadBackground();
+  const S = loadShared();
+  const token = await pairAndCapture(bg);
+  bg.script.claimJob = signJob(S, token, {
+    id: 'job-inspect-1', action: 'inspect',
+    payload: { appId: 8195, suggestType: 'trackingNumber', keyword: 'SPX1', orderId: 123, businessId: 176023 },
+    expiresAt: new Date(Date.now() + 120000).toISOString(),
+  });
+  let active = 0;
+  let maxActive = 0;
+  bg.script.nhanhHandler = async (action) => {
+    active += 1; maxActive = Math.max(maxActive, active);
+    await sleep(40);
+    active -= 1;
+    if (action === 'lookup') {
+      return { transportOk: true, httpStatus: 200, parsed: { code: 1, data: { id: 123, productInfor: [] } } };
+    }
+    return { transportOk: true, httpStatus: 200, parsed: { code: 1, data: [] } };
+  };
+  await bg.callExternal({ type: 'WMS_NHANH_WAKE', edgeUrl: EDGE_URL, anonKey: 'anon-test-key' });
+  assert.equal(maxActive, 2);
+  const results = bg.edgeCalls.filter((c) => c.body.action === 'deviceJobResult' && c.body.jobId === 'job-inspect-1');
+  assert.equal(results.length, 1);
+  assert.equal(results[0].body.status, 'succeeded');
+  assert.equal(results[0].body.result.order.id, 123);
+  assert.deepEqual(results[0].body.result.records, []);
+  assert.ok(Number.isFinite(results[0].body.result.historiesAt));
+  assert.equal(results[0].body.result.lookupError, null);
+  assert.equal(results[0].body.result.historiesError, null);
+});
+
+test('background v0.4.8: tick tai dung histories tuoi + bao progress som, verify giu', async () => {
+  const bg = loadBackground();
+  const S = loadShared();
+  const token = await pairAndCapture(bg);
+  bg.script.claimJob = signJob(S, token, {
+    id: 'job-tick-reuse', action: 'tick',
+    payload: {
+      appId: 8195, orderId: 123, handoverId: 6962, businessId: 176023,
+      lines: [{ orderProductId: 2, productId: 3, lost: 0, receipt: 1, price: 100, status: 1 }],
+      beforeRecords: [{ id: '123', typeId: 1, statusId: 74 }],
+      historiesAt: Date.now(), beforeRecordsOrderId: 123,
+    },
+    expiresAt: new Date(Date.now() + 120000).toISOString(),
+  });
+  bg.script.nhanhQueue = [
+    { transportOk: true, httpStatus: 200, parsed: { code: 1, data: { returnOrderId: 999 } } },
+    { transportOk: true, httpStatus: 200, parsed: { code: 1, data: [
+      { id: 999, typeInfor: { id: 16, name: 'hoan' }, handoverId: 6962 },
+    ] } },
+  ];
+  await bg.callExternal({ type: 'WMS_NHANH_WAKE', edgeUrl: EDGE_URL, anonKey: 'anon-test-key' });
+  const execActions = bg.tabMessages.filter((m) => m.msg.type === 'EXECUTE_NHANH_JOB').map((m) => m.msg.action);
+  assert.deepEqual(execActions, ['tick', 'histories']); // bo histories truoc, giu verify sau
+  const progress = bg.edgeCalls.find((c) => c.body.action === 'deviceJobProgress');
+  assert.ok(progress);
+  assert.equal(progress.body.jobId, 'job-tick-reuse');
+  assert.equal(progress.body.progress.code, 'ticked_unverified');
+  assert.equal(progress.body.progress.returnOrderId, '999');
+  assert.ok(bg.tabMessages.some((m) => m.msg.type === 'WMS_NHANH_JOB_DONE'
+    && m.msg.extensionJobId === 'job-tick-reuse' && m.msg.status === 'ticked_unverified'));
+  const result = bg.edgeCalls.filter((c) => c.body.action === 'deviceJobResult').at(-1);
+  assert.equal(result.body.status, 'succeeded');
+  assert.equal(result.body.result.historiesReused, true);
 });

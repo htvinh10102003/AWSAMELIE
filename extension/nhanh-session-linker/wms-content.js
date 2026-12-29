@@ -1,7 +1,7 @@
 // Content script tren WMS (v0.4.3): tra ket qua job truc tiep cho trang
 // WMS dang mo, khong phai cho FE poll extensionJobStatus.
 //
-// Background sau khi submitJobResult thanh cong gui runtime message
+// Background sau submitJobResult (hoac progress ticked_unverified) gui message
 // {type:'WMS_NHANH_JOB_DONE', extensionJobId, status} toi cac tab WMS;
 // o day relay thanh window.postMessage cung origin:
 //   {__wmsNhanhJobDone:1, extensionJobId, status}
@@ -10,7 +10,7 @@
 (function () {
   'use strict';
 
-  var STATUSES = { succeeded: true, failed: true, unknown: true };
+  var STATUSES = { succeeded: true, failed: true, unknown: true, ticked_unverified: true };
 
   chrome.runtime.onMessage.addListener(function (message, sender) {
     if (!sender || sender.id !== chrome.runtime.id) return false;

@@ -166,7 +166,7 @@ export function buildTickJobExcelRows(jobs) {
         'Mã hoàn Nhanh': String(job?.nhanhReturnOrderId ?? ''),
         'Sản phẩm': line?.name || '',
         'Barcode / mã SP': String(line?.productCode ?? ''),
-        'SL xuất': Number(line?.quantity || 0),
+        'SL Xuất': Number(line?.quantity || 0),
         'SL nhận': Number(line?.received || 0),
         'SL mất': Number(line?.lost || 0),
         'SL khách giữ': Number(line?.receipt || 0),
@@ -436,13 +436,13 @@ export function buildTickLines(lines) {
       errors.push(`Dòng ${i + 1}: thiếu productId`);
     }
     if (!Number.isInteger(quantity) || quantity <= 0) {
-      errors.push(`Dòng ${i + 1}: SL xuất không hợp lệ`);
+      errors.push(`Dòng ${i + 1}: SL Xuất không hợp lệ`);
     }
     if (!Number.isInteger(received) || received < 0 || received > quantity) {
-      errors.push(`Dòng ${i + 1}: SL nhận thực tế vượt SL xuất`);
+      errors.push(`Dòng ${i + 1}: SL nhận thực tế vượt SL Xuất`);
     }
     if (received > expected) {
-      errors.push(`Dòng ${i + 1}: SL nhận vượt SL kỳ vọng hoàn`);
+      errors.push(`Dòng ${i + 1}: SL nhận vượt SL Hoàn`);
     }
     const missing = quantity - received;
     const lost = l.missingDisposition === 'receipt' ? 0 : missing;
@@ -524,8 +524,17 @@ export const SUGGEST_TYPES = {
 // khong con mat/khach giu. Thieu/mat/partial van xac nhan ngoai le tay.
 // Bien ban ambiguous khong auto (phai chon tay); none van auto tick khong
 // bien ban vi canh bao da hien truoc khi ban va nguoi ban da thay trang thai.
-export function shouldAutoTick(lines, { canProcess = true, handoverStatus = 'matched', restricted = false } = {}) {
+export function shouldAutoTick(lines, {
+  canProcess = true, handoverStatus = 'matched', restricted = false,
+  returnRequestAmbiguous = false,
+} = {}) {
   if (!canProcess || restricted || handoverStatus === 'ambiguous') return false;
+  // Bien ban map tay theo ngay: chua map to hop hom nay thi khong
+  // auto-tick khong bien ban; tick tay xac nhan moi duoc.
+  if (handoverStatus === 'none') return false;
+  // Nhieu yeu cau tra khop mo (chi ten / khong khop / vuot SL) thi chi
+  // tick tay sau khi nguoi ban doi chieu, khong auto.
+  if (returnRequestAmbiguous) return false;
   const summary = summarizeCount(lines);
   return summary.state === 'complete' && summary.expected > 0
     && summary.received === summary.expected && summary.lost === 0 && summary.receipt === 0;
@@ -678,4 +687,281 @@ export function formatAlreadyTickedMessage(res = {}) {
     details.length ? `${details.join(', ')}.` : '',
     'Lên Nhanh xóa cũ rồi thêm mới.',
   ].filter(Boolean).join('\n');
+}
+
+// ----------------------------------------------------------------------------
+// Dot 1+2+3 (UI-only, khong mirror Edge): fallback unknown co tran,
+// nhieu yeu cau tra,
+// hoan tac nhan, phan loai thieu hang loat, pipeline 1 tick, khay loi.
+// ----------------------------------------------------------------------------
+
+export const UNKNOWN_LOOKUP_FALLBACK_MAX = 6;
+
+// Barcode SP ban nham o o ma don: SKU co dau gach + chu/so (vd
+// 26AD9-PE729P-PK-M, SOMIN613-XL). Ma van don/ma san khong co dang nay
+// (SPXVN..., 8541..., ma san so/chu lien). Chi dung sau khi DB khong
+// thay don, de bao ngay thay vi fallback lookup Nhanh.
+export function isLikelyProductBarcode(rawCode) {
+  const code = String(rawCode || '').trim().toUpperCase();
+  if (!code || code.length > 40) return false;
+  if (/^(SPX|SHOPEE|VNGH|VTP|GHN|JT|GHTK)/.test(code)) return false;
+  if (!/^[A-Z0-9]+(?:-[A-Z0-9]+)+$/.test(code)) return false;
+  return /[A-Z]/.test(code) && /\d/.test(code);
+}
+
+// Suy kenh tu ma khi DB chua kip: chi suy chac chan SPX/SHOPEE -> Shopee.
+// JT/GHN/VTP dung o nhieu kenh nen khong ket luan; hint tu yeu cau tra
+// (platform_name) thang suy doan. Khong suy duoc -> null.
+export function inferReturnChannelFromCode(rawCode, hintChannel = null) {
+  if (hintChannel && RETURN_CHANNELS[hintChannel]) return hintChannel;
+  const code = String(rawCode || '').trim().toUpperCase().replace(/[\s_-]+/g, '');
+  if (/^(SPX|SHOPEE)/.test(code)) return 'shopee';
+  return null;
+}
+
+// Ke hoach fallback khi DB khong thay don: toi da 6 lookup, tuan tu,
+// dung ngay khi thay. Barcode SP -> 0 lookup. Suy duoc kenh -> chi kenh
+// do. Khong suy duoc -> chi cac kenh da map tay bien ban hom nay
+// (allowedChannels, khong mo tab kenh la); chua map kenh nao thi khong
+// fallback mo tab.
+export function planUnknownLookupFallback(rawCode, { hintChannel = null, allowedChannels = [] } = {}) {
+  const code = String(rawCode || '').trim();
+  if (!code || isLikelyProductBarcode(code)) return [];
+  const inferred = inferReturnChannelFromCode(code, hintChannel);
+  const allowed = ['tiktok', 'shopee', 'lazada']
+    .filter((channel) => (allowedChannels || []).includes(channel));
+  const channels = inferred ? [inferred] : allowed;
+  const plan = [];
+  for (const suggestType of [SUGGEST_TYPES.return, SUGGEST_TYPES.tracking]) {
+    for (const channel of channels) {
+      plan.push({ channel, appId: RETURN_CHANNELS[channel].appId, suggestType, keyword: code });
+      if (plan.length >= UNKNOWN_LOOKUP_FALLBACK_MAX) return plan;
+    }
+  }
+  return plan;
+}
+
+// --- Nhieu yeu cau tra cua cung don goc -----------------------------------
+function normalizedNameKey(name) {
+  return String(name || '').trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+export function isCancelledReturnRequest(row) {
+  if (!row) return false;
+  const nhanhId = Number(row.nhanh_status_id ?? row.nhanhStatusId);
+  if (nhanhId === 3) return true;
+  const text = [row.nhanh_status_name, row.ecom_status_name, row.status_name, row.status]
+    .map((v) => String(v || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, ''))
+    .join(' ');
+  return /(^|\s)(da huy|huy yeu cau|cancelled|canceled)(\s|$)/.test(text)
+    || text.includes('da huy yeu cau');
+}
+
+function returnRequestProducts(row) {
+  const products = Array.isArray(row?.products) ? row.products : [];
+  return products.map((p) => ({
+    productId: p?.productId ?? p?.product_id ?? p?.nhanhProductId ?? null,
+    productCode: p?.sku || p?.product_code || p?.productCode || p?.barcode || '',
+    name: p?.name || p?.product_name || '',
+    quantity: Math.max(0, Number(p?.quantity || 0)),
+    image: p?.image || p?.image_url || p?.imageUrl || '',
+  })).filter((p) => p.quantity > 0);
+}
+
+// Gom SL Hoàn tu nhieu yeu cau tra (da loc huy, dedupe return_id) vao
+// cac dong don goc. Khop productId truoc, barcode sau; chi khop ten thi
+// gan nhung danh dau ambiguous (canh bao + khong auto-tick). Cung SKU
+// tach nhieu dong thi chia SL theo tran tung dong. Dong khong nam trong
+// yeu cau nao (khi yeu cau co san pham ro) -> SL Hoàn 0 (khach giu phan
+// con lai). Khong co yeu cau active/san pham -> SL Hoàn = SL Xuất nhu cu,
+// rieng truong hop toan bo yeu cau bi huy thi ambiguous de tick tay.
+export function aggregateReturnExpectations(returnRows, orderLines) {
+  const lines = Array.isArray(orderLines) ? orderLines : [];
+  const seen = new Set();
+  const deduped = [];
+  for (const row of returnRows || []) {
+    if (!row) continue;
+    const key = String(row.return_id || row.returnId || '');
+    if (key && seen.has(key)) continue;
+    if (key) seen.add(key);
+    deduped.push(row);
+  }
+  const cancelledRows = deduped.filter(isCancelledReturnRequest);
+  const activeRows = deduped.filter((r) => !isCancelledReturnRequest(r));
+  const expectations = lines.map(() => ({
+    expectedReturn: 0, match: 'none', ambiguous: false, requestIds: [],
+  }));
+  const warnings = [];
+  let ambiguous = false;
+
+  const activeProducts = activeRows.flatMap((row) => returnRequestProducts(row)
+    .map((p) => ({ ...p, returnId: row.return_id || row.returnId || null })));
+
+  if (!activeProducts.length) {
+    lines.forEach((line, i) => {
+      expectations[i].expectedReturn = Number(line.quantity || 0);
+      expectations[i].match = 'none';
+    });
+    if (deduped.length && !activeRows.length) {
+      ambiguous = true;
+      warnings.push('Toàn bộ yêu cầu trả đã hủy — kiểm tra tay trước khi tick.');
+    } else if (activeRows.length) {
+      ambiguous = true;
+      warnings.push('Yêu cầu trả không có chi tiết sản phẩm — SL Hoàn tạm bằng SL Xuất, kiểm tra tay.');
+    }
+    return {
+      activeRows, cancelledRows, requestCount: activeRows.length,
+      expectations, ambiguous, warnings,
+      totalExpected: expectations.reduce((sum, e) => sum + e.expectedReturn, 0),
+    };
+  }
+
+  for (const product of activeProducts) {
+    let remaining = product.quantity;
+    let matchKind = 'none';
+    let indexes = [];
+    if (product.productId != null && String(product.productId) !== '') {
+      indexes = lines.map((l, i) => i)
+        .filter((i) => String(lines[i].productId ?? '') === String(product.productId));
+      if (indexes.length) matchKind = 'productId';
+    }
+    if (!indexes.length && product.productCode) {
+      const canon = canonicalBarcode(product.productCode);
+      indexes = lines.map((l, i) => i)
+        .filter((i) => canon && canonicalBarcode(lines[i].productCode) === canon);
+      if (indexes.length) matchKind = 'barcode';
+    }
+    if (!indexes.length && product.name) {
+      const key = normalizedNameKey(product.name);
+      indexes = lines.map((l, i) => i)
+        .filter((i) => key && normalizedNameKey(lines[i].name) === key);
+      if (indexes.length) matchKind = 'name';
+    }
+    if (!indexes.length) {
+      ambiguous = true;
+      warnings.push(`Yêu cầu trả có sản phẩm không khớp đơn gốc: ${product.name || product.productCode || product.productId}.`);
+      continue;
+    }
+    if (matchKind === 'name') {
+      ambiguous = true;
+      warnings.push(`Chỉ khớp theo tên sản phẩm: ${product.name}. Kiểm tra tay, không tự tick.`);
+    }
+    for (const i of indexes) {
+      if (remaining <= 0) break;
+      const cap = Math.max(0, Number(lines[i].quantity || 0) - expectations[i].expectedReturn);
+      const take = Math.min(cap, remaining);
+      if (take > 0) {
+        expectations[i].expectedReturn += take;
+        expectations[i].match = expectations[i].match === 'none' ? matchKind : expectations[i].match;
+        if (matchKind === 'name') expectations[i].ambiguous = true;
+        if (product.returnId && !expectations[i].requestIds.includes(String(product.returnId))) {
+          expectations[i].requestIds.push(String(product.returnId));
+        }
+        remaining -= take;
+      }
+    }
+    if (remaining > 0) {
+      ambiguous = true;
+      warnings.push(`SL Hoàn của ${product.name || product.productCode} vượt SL Xuất ${remaining} chiếc.`);
+    }
+  }
+
+  return {
+    activeRows, cancelledRows, requestCount: activeRows.length,
+    expectations, ambiguous, warnings,
+    totalExpected: expectations.reduce((sum, e) => sum + e.expectedReturn, 0),
+  };
+}
+
+// Hoan tac lan nhan cuoi (barcode hoac nhan tay): history la stack
+// {lineIndex, kind}. Chi tru dung 1 chiec cua lan cuoi, khong am.
+export function undoLastReceive(lines, history) {
+  const next = (lines || []).map((l) => ({ ...l }));
+  const stack = Array.isArray(history) ? [...history] : [];
+  while (stack.length) {
+    const last = stack.pop();
+    const line = next[last?.lineIndex];
+    if (!line || Number(line.received || 0) <= 0) continue;
+    line.received = Number(line.received || 0) - 1;
+    if (last.kind === 'manual') {
+      line.manualReceived = Math.max(0, Number(line.manualReceived || 0) - 1);
+    }
+    return { lines: next, history: stack, result: 'undone', lineIndex: last.lineIndex, kind: last.kind };
+  }
+  return { lines: next, history: stack, result: 'empty', lineIndex: -1, kind: null };
+}
+
+// Pill phan loai thieu: ap dung cho toan bo dong con thieu (hoac 1 dong
+// khi truyen lineIndex). disposition: 'lost' | 'receipt'.
+export function applyMissingDisposition(lines, disposition, lineIndex = null) {
+  const value = disposition === 'receipt' ? 'receipt' : 'lost';
+  return (lines || []).map((line, i) => {
+    if (lineIndex != null && i !== lineIndex) return { ...line };
+    const missing = Number(line.quantity || 0) - Number(line.received || 0);
+    if (missing <= 0) return { ...line };
+    return { ...line, missingDisposition: value };
+  });
+}
+
+// Ma quet lai cua don dang mo (ma da ban/ID don/ma san/ma van don goc/
+// ma tra) thi bo qua; ma khac la don tiep theo.
+export function isSameOpenOrderCode(rawCode, current) {
+  if (!current) return false;
+  const code = normalizeRestrictedCode(rawCode);
+  if (!code) return false;
+  const aliases = [
+    current.scannedCode, current.order?.id, current.order?.ecom_order_id,
+    current.order?.carrier_code, current.returnRow?.return_id,
+    current.returnRow?.return_tracking_number,
+    ...(current.returnRows || []).flatMap((r) => [r?.return_id, r?.return_tracking_number]),
+  ].map(normalizeRestrictedCode).filter(Boolean);
+  return aliases.includes(code);
+}
+
+// Pipeline: chi khi don hien tai da du + khong han che + PC ready moi
+// duoc tick nen va mo don tiep theo song song; toi da 1 tick dang chay.
+// Mobile ma PC ngu/chua ready thi khong pipeline (job se nam cho).
+export function canPipelineNextOrder({
+  current, deviceReady = false, compact = false,
+  tickInFlight = false, errorLocked = false,
+} = {}) {
+  if (!current) return { allowed: false, reason: 'no_current' };
+  if (errorLocked) return { allowed: false, reason: 'error_locked' };
+  if (tickInFlight) return { allowed: false, reason: 'tick_in_flight' };
+  if (!current.lookupVerified) return { allowed: false, reason: 'not_verified' };
+  if (current.restricted) return { allowed: false, reason: 'restricted' };
+  if (current.returnRequestAmbiguous) return { allowed: false, reason: 'ambiguous' };
+  if (!deviceReady) return { allowed: false, reason: compact ? 'mobile_pc_sleeping' : 'pc_not_ready' };
+  const summary = summarizeCount(current.lines || []);
+  if (!(summary.state === 'complete' && summary.received === summary.expected && summary.expected > 0)) {
+    return { allowed: false, reason: 'not_complete' };
+  }
+  return { allowed: true, reason: 'ready' };
+}
+
+// Khay loi ghim: loi/unknown/blocked cua tick giu lai tren man hinh,
+// dedupe theo don/job, moi nhat truoc, khong bi job thanh cong day mat.
+export function upsertTickErrorTray(tray, entry, limit = 5) {
+  if (!entry) return Array.isArray(tray) ? tray : [];
+  const key = String(entry.jobId || entry.originalOrderId || entry.id || '');
+  const rest = (Array.isArray(tray) ? tray : [])
+    .filter((row) => String(row.jobId || row.originalOrderId || row.id || '') !== key);
+  return [{ ...entry, pinnedAt: entry.pinnedAt || Date.now() }, ...rest].slice(0, limit);
+}
+
+export function removeTickErrorTrayEntry(tray, key) {
+  return (Array.isArray(tray) ? tray : [])
+    .filter((row) => String(row.jobId || row.originalOrderId || row.id || '') !== String(key));
+}
+
+// Xac nhan tick ngan (Enter la tick): 1-2 dong, du so lieu quyet dinh.
+export function buildShortTickConfirm({ summary, handoverLabel = '', restrictedReason = '' } = {}) {
+  const s = summary || {};
+  const lines = [
+    `Nhận ${s.received || 0}/${s.expected || 0} · mất ${s.lost || 0} · khách giữ ${s.receipt || 0}`,
+    handoverLabel ? `Biên bản: ${handoverLabel}` : 'Không biên bản hôm nay',
+  ];
+  if (restrictedReason) lines.push(`ĐƠN HẠN CHẾ: ${restrictedReason} (ghi audit)`);
+  lines.push('Enter để Tick.');
+  return lines.join('\n');
 }

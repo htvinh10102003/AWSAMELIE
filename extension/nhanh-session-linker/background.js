@@ -1,4 +1,4 @@
-// WMS Nhanh Session Linker — background service worker (MV3, v0.4.7).
+// WMS Nhanh Session Linker — background service worker (MV3, v0.4.8).
 //
 // v0.4.2 TU TICK TRONG TRINH DUYET: extension KHONG con doc/gui cookie
 // hay CSRF len Edge/WMS nua (bo quyen "cookies"). Edge nhanh-return-web
@@ -24,7 +24,12 @@
 //   Job: {id, action, payload, payloadHash, signature, expiresAt};
 //   verify HMAC-SHA256(deviceToken, "id|action|payloadHash|expiresAt") hex
 //   + payloadHash = sha256 JSON chuan hoa cua payload + con han +
-//   allowlist loadhandovers/lookup/histories/tick (shared.js verifyJob).
+//   allowlist loadhandovers/lookup/histories/tick/inspect (verifyJob).
+//   inspect = lookup+histories song song trong 1 job/1 submit. Tick tai
+//   dung beforeRecords khi histories tuoi <=10s; verify sau tick giu.
+//   Tick ok co ma hoan ro: bao progress ticked_unverified len Edge + tab
+//   WMS ngay, verify histories chay tiep o nen roi moi submit ket qua cuoi.
+//   loadhandovers loi quyen: circuit-breaker 1 lan/phien Chrome/appId.
 //
 // deviceToken tu sinh (32 byte hex) luu chrome.storage.local cung
 // edgeUrl/anonKey (anonKey la khoa cong khai) de alarm poll 30s song qua
@@ -65,7 +70,8 @@ const KEY_DIAG = 'diagnostics'; // session: metadata chan doan
 const KEY_TAB_REPAIR = 'tabRepairAttempts'; // session: {tabId: at} chong reload lap
 const KEY_MANAGED_TABS = 'managedNhanhTabs'; // session: {appId: [{tabId,createdAt}]} tab extension tu tao
 const KEY_READY_KICK = 'readyKickAttempts'; // session: {appId|'any': at} chong mo/reload tab lap khi chua dang nhap
-const KEY_READY_BOOTSTRAP_TAB = 'readyBootstrapTab'; // session: tab addreturn khong ro appId do extension mo
+const KEY_READY_BOOTSTRAP_TAB = 'readyBootstrapTab';
+const KEY_HANDOVERS_BREAKER = 'handoversPermissionBreaker'; // session: {appId|'any': {at}} // session: tab addreturn khong ro appId do extension mo
 const ALARM_POLL = 'nhanh-device-poll';
 const EDGE_TIMEOUT_MS = 15000;
 const CONTENT_PING_TIMEOUT_MS = 800;
@@ -1266,6 +1272,20 @@ async function submitJobResult(jobId, status, result, error) {
   return resp;
 }
 
+// Bao tien do giua job (tick da co ma hoan, dang verify): Edge ghi
+// progress + tick job 'verifying', extensionJobStatus tra pending kem
+// message de UI bao som; ket qua cuoi van qua deviceJobResult sau verify.
+// Edge cu khong co action nay thi loi duoc bo qua, khong chan verify.
+async function submitJobProgress(jobId, progress) {
+  const device = await getDevice();
+  const resp = await postEdge('deviceJobProgress', {
+    deviceToken: device.deviceToken, jobId, progress,
+  }).catch(() => null);
+  // Danh thuc tab WMS poll status ngay (lay message progress tu Edge).
+  await notifyWmsJobDone(jobId, 'ticked_unverified');
+  return resp;
+}
+
 async function getJournal() {
   return (await localGet(KEY_JOB_JOURNAL)) || {};
 }
@@ -1292,6 +1312,7 @@ const JOB_ERROR_MESSAGES = {
   nhanh_session_expired: 'Phiên Nhanh trên PC chính chủ đã hết hạn. Đăng nhập lại Nhanh trong Chrome rồi thử lại.',
   nhanh_rejected: 'Nhanh từ chối thao tác này.',
   return_history_check_failed: 'Không đọc được lịch sử hoàn trên Nhanh nên WMS dừng an toàn, chưa tick.',
+  handovers_permission_circuit_open: 'Nhanh đã từ chối quyền xem danh sách biên bản trong phiên Chrome này nên WMS tạm dừng hỏi lại để tránh spam lỗi. Đăng nhập lại Nhanh/kiểm tra quyền tài khoản, đóng mở lại Chrome rồi thử lấy biên bản; tick vẫn dùng mapping biên bản hôm nay đã có (nếu có).',
 };
 // Loi job gui Edge: code + thong diep da lam sach + meta an toan
 // (mechanism/httpStatus/nhanhCode/appId/tabAppId/csrfPresent). Whitelist
@@ -1338,9 +1359,85 @@ async function executeJob(job) {
     return { status: journal.status, result: journal.result || null, error: journal.error || null };
   }
 
+  if (action === 'inspect') {
+    // Composite: lookup + histories song song cung tab/kenh, 1 submit.
+    // Tung nhanh loi rieng duoc bao rieng; Edge quyet dinh ok/partial.
+    const [lookup, historiesDone] = await Promise.all([
+      runNhanhAction('lookup', {
+        appId: payload.appId, suggestType: payload.suggestType,
+        keyword: payload.keyword, businessId: payload.businessId,
+      }),
+      runNhanhAction('histories', {
+        orderId: payload.orderId, appId: payload.appId, businessId: payload.businessId,
+      }).then((r) => ({ r, at: Date.now() })),
+    ]);
+    const histories = historiesDone.r;
+    const branchError = (r) => (r.kind === 'ok' ? null : {
+      code: r.kind === 'transport' ? r.errorCode : r.kind,
+      messages: S.sanitizeNhanhMessages(r.messages || []),
+      httpStatus: r.httpStatus || null,
+    });
+    const result = {
+      order: lookup.kind === 'ok' ? lookup.data.order : null,
+      records: histories.kind === 'ok' ? histories.data.records : null,
+      historiesAt: histories.kind === 'ok' ? historiesDone.at : null,
+      lookupError: branchError(lookup),
+      historiesError: branchError(histories),
+      meta: lookup.meta,
+      lookupMeta: lookup.meta,
+      historiesMeta: histories.meta,
+    };
+    if (lookup.kind === 'ok' || histories.kind === 'ok') {
+      return { status: 'succeeded', result, error: null };
+    }
+    return {
+      status: 'failed', result,
+      error: jobError(result.lookupError.code, result.lookupError.messages,
+        { httpStatus: lookup.httpStatus, meta: lookup.meta }),
+    };
+  }
+
   if (action !== 'tick') {
+    // Circuit-breaker loadhandovers loi quyen: toi da 1 lan goi Nhanh /
+    // phien Chrome / appId. Job sau fail nhanh tai cho, khong spam Nhanh
+    // (108 job loi/ngay truoc day). Dong mo Chrome / cap nhat extension
+    // (storage.session sach) la duoc thu lai.
+    const breakerKey = payload.appId ? String(payload.appId) : 'any';
+    if (action === 'loadhandovers') {
+      const breaker = (await sessionGet(KEY_HANDOVERS_BREAKER)) || {};
+      if (breaker[breakerKey]) {
+        return {
+          status: 'failed', result: null,
+          error: jobError('handovers_permission_circuit_open', [],
+            { meta: { appId: payload.appId || null } }),
+        };
+      }
+    }
     const r = await runNhanhAction(action, payload);
-    if (r.kind === 'ok') return { status: 'succeeded', result: { ...r.data, meta: r.meta }, error: null };
+    if (action === 'loadhandovers') {
+      if (r.kind === 'business_error' && S.isHandoversPermissionError(r.messages)) {
+        const breaker = (await sessionGet(KEY_HANDOVERS_BREAKER)) || {};
+        breaker[breakerKey] = { at: Date.now() };
+        await sessionSet(KEY_HANDOVERS_BREAKER, breaker);
+      } else if (r.kind === 'ok') {
+        const breaker = (await sessionGet(KEY_HANDOVERS_BREAKER)) || {};
+        if (breaker[breakerKey]) {
+          delete breaker[breakerKey];
+          await sessionSet(KEY_HANDOVERS_BREAKER, breaker);
+        }
+      }
+    }
+    if (r.kind === 'ok') {
+      return {
+        status: 'succeeded',
+        result: {
+          ...r.data, meta: r.meta,
+          // Moc doc histories de Edge/extension tai dung khi tick (<=10s).
+          ...(action === 'histories' ? { historiesAt: Date.now() } : {}),
+        },
+        error: null,
+      };
+    }
     return {
       status: 'failed',
       result: null,
@@ -1362,22 +1459,35 @@ async function executeJob(job) {
     return outcome;
   }
 
-  const before = await runNhanhAction('histories', { orderId: payload.orderId, appId: payload.appId, businessId: payload.businessId });
-  if (before.kind !== 'ok') {
-    // Khong doc duoc lich su thi dung an toan, chua tick.
-    return {
-      status: 'failed',
-      result: null,
-      error: jobError('return_history_check_failed', before.messages, { cause: before.kind === 'transport' ? before.errorCode : before.kind, httpStatus: before.httpStatus, meta: before.meta }),
-    };
+  // Tai dung histories tuoi <=10s tu job inspect/histories (Edge gui kem
+  // beforeRecords da doi chieu dung don): bo 1 vong doc histories truoc
+  // tick. Qua han/lech don thi doc lai nhu cu. Chan type 16 van ap dung
+  // tren ban ghi tai dung; verify sau tick khong doi.
+  const historiesReused = Boolean(payload.beforeRecords
+    && S.historiesReusable(payload.historiesAt));
+  let before = null;
+  let beforeRecords;
+  if (historiesReused) {
+    beforeRecords = payload.beforeRecords;
+  } else {
+    before = await runNhanhAction('histories', { orderId: payload.orderId, appId: payload.appId, businessId: payload.businessId });
+    if (before.kind !== 'ok') {
+      // Khong doc duoc lich su thi dung an toan, chua tick.
+      return {
+        status: 'failed',
+        result: null,
+        error: jobError('return_history_check_failed', before.messages, { cause: before.kind === 'transport' ? before.errorCode : before.kind, httpStatus: before.httpStatus, meta: before.meta }),
+      };
+    }
+    beforeRecords = before.data.records;
   }
-  const beforeRecords = before.data.records;
+  const beforeMeta = before ? before.meta : { appId: payload.appId, tabAppId: payload.appId, csrfPresent: null };
   const type16 = S.findType16Record(beforeRecords);
   if (type16) {
     const outcome = {
       status: 'failed',
-      result: { alreadyTicked: true, records: beforeRecords.filter((r) => [16, 17].includes(Number(r.typeId))), meta: before.meta },
-      error: jobError('already_ticked_on_nhanh', [], { meta: before.meta }),
+      result: { alreadyTicked: true, records: beforeRecords.filter((r) => [16, 17].includes(Number(r.typeId))), meta: beforeMeta, historiesReused },
+      error: jobError('already_ticked_on_nhanh', [], { meta: beforeMeta }),
     };
     await patchJournal(verified.id, { phase: 'done', ...outcome });
     return outcome;
@@ -1397,10 +1507,18 @@ async function executeJob(job) {
   if (tick.kind === 'ok') {
     const returnOrderId = tick.data.returnOrderId;
     await patchJournal(verified.id, { phase: 'tick-sent', returnOrderId });
+    // Ma hoan da ro: bao UI som (progress) song song verify nen. Verify
+    // van la ket luan cuoi; progress khong thay the succeeded/unknown.
+    const progressPromise = returnOrderId
+      ? submitJobProgress(verified.id, {
+        code: 'ticked_unverified', returnOrderId: String(returnOrderId), at: Date.now(),
+      }).catch(() => null)
+      : null;
     const { match, records } = await verifyAfter(returnOrderId);
+    if (progressPromise) await progressPromise;
     outcome = match
-      ? { status: 'succeeded', result: { returnOrderId: returnOrderId || match.id, records, verifiedRecordId: match.id, meta: tick.meta }, error: null }
-      : { status: 'unknown', result: { returnOrderId, records, meta: tick.meta }, error: jobError('verify_not_found', [], { meta: tick.meta }) };
+      ? { status: 'succeeded', result: { returnOrderId: returnOrderId || match.id, records, verifiedRecordId: match.id, meta: tick.meta, historiesReused }, error: null }
+      : { status: 'unknown', result: { returnOrderId, records, meta: tick.meta, historiesReused }, error: jobError('verify_not_found', [], { meta: tick.meta }) };
   } else if (tick.kind === 'business_error' || tick.kind === 'session_expired') {
     // Tick mat kem bien ban: Nhanh co the da ghi don mat type 17 roi moi
     // bao "Don hang hoan 1 phan da duoc them vao bien ban khac"

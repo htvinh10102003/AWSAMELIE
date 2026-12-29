@@ -503,3 +503,56 @@ export function mergeNhanhSetCookies(
   }
   return { cookies: out, changed };
 }
+
+// ---------------------------------------------------------------------------
+// Dot 1+3 (29/12/2026): inspect composite, circuit-breaker loadhandovers,
+// tai dung histories tuoi khi tick. Helper thuan de test rieng.
+// ---------------------------------------------------------------------------
+
+// Loi quyen loadhandovers tu Nhanh (code 0). Chi dung de mo circuit-
+// breaker, khong suy ra nguyen nhan (quyen tai khoan/CSRF/endpoint).
+export function isNhanhPermissionMessage(messages: unknown): boolean {
+  const list = Array.isArray(messages) ? messages : [];
+  return list.some((m) => /không có quyền truy cập trang này|khong co quyen truy cap trang nay/i.test(String(m || '')));
+}
+
+export function compareExtensionVersion(a: unknown, b: unknown): number {
+  const pa = String(a || '').split('.').map((x) => Number.parseInt(x, 10) || 0);
+  const pb = String(b || '').split('.').map((x) => Number.parseInt(x, 10) || 0);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i += 1) {
+    if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) < (pb[i] || 0) ? -1 : 1;
+  }
+  return 0;
+}
+
+export const HISTORIES_REUSE_MAX_AGE_MS = 10 * 1000;
+
+// Histories con tuoi de tai dung lam beforeRecords khi tick: tuoi
+// 0..10s, lech dong ho tuong lai toi da 2s.
+export function historiesReusable(historiesAt: unknown, nowMs: number = Date.now()): boolean {
+  const at = Number(historiesAt);
+  if (!Number.isFinite(at) || at <= 0) return false;
+  const age = nowMs - at;
+  return age >= -2000 && age <= HISTORIES_REUSE_MAX_AGE_MS;
+}
+
+// Chuan hoa records lich su (tu result job inspect/histories) truoc khi
+// gui lai cho extension trong payload tick. Chi truong verify can.
+export function sanitizeHistoryRecordsInput(records: unknown): any[] | null {
+  if (!Array.isArray(records)) return null;
+  return records.slice(0, 100).map((raw: any) => {
+    const r = raw && typeof raw === 'object' ? raw : {};
+    return {
+      id: String(r.id ?? '').slice(0, 64),
+      typeId: Number(r.typeId || 0),
+      typeName: String(r.typeName || '').slice(0, 200),
+      statusId: Number(r.statusId || 0),
+      statusName: String(r.statusName || '').slice(0, 200),
+      totalQuantity: Number(r.totalQuantity || 0),
+      totalProductValue: Number(r.totalProductValue || 0),
+      createdAt: String(r.createdAt || '').slice(0, 64),
+      handoverId: Number(r.handoverId || 0) || null,
+      createdBy: r.createdBy ? String(r.createdBy).slice(0, 200) : null,
+    };
+  });
+}

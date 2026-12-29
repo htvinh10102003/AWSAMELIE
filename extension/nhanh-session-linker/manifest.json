@@ -44,7 +44,7 @@
       "run_at": "document_start"
     }
   ],
-  "description": "Ghép thiết bị Chrome này với WMS AWSAMELIE để tự tick hoàn ngay trong tab Nhanh addreturn của chính bạn. Cookie/CSRF không rời khỏi trình duyệt; extension chỉ nhận job đã ký HMAC từ WMS (loadhandovers/lookup/histories/tick).",
+  "description": "Ghép thiết bị Chrome này với WMS AWSAMELIE để tự tick hoàn ngay trong tab Nhanh addreturn của chính bạn. Cookie/CSRF không rời khỏi trình duyệt; extension chỉ nhận job đã ký HMAC từ WMS (loadhandovers/lookup/histories/tick/inspect).",
   "externally_connectable": {
     "matches": [
       "https://wms.vinhstudio.io.vn/*"
@@ -71,5 +71,5 @@
     "alarms",
     "idle"
   ],
-  "version": "0.4.7"
+  "version": "0.4.8"
 }

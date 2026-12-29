@@ -77,6 +77,10 @@ import {
   mergeNhanhSetCookies,
   nhanhCookieMetadata,
   sanitizeNhanhMessages,
+  isNhanhPermissionMessage,
+  compareExtensionVersion,
+  historiesReusable,
+  sanitizeHistoryRecordsInput,
   validNhanhRefererAppId,
   validNhanhRefererAppIdSource,
   type NhanhSessionCookie,
@@ -395,7 +399,7 @@ async function createExtensionJob(admin: any, user: EdgeUser, action: string, pa
     business_id: BUSINESS_ID, user_id: user.id, user_email: user.email ?? null,
     device_id: device.id, tick_job_id: opts.tickJobId || null,
     parent_job_id: opts.parentJobId || null, action, purpose: opts.purpose || action,
-    context: opts.context || {}, payload, payload_hash: payloadHash,
+    context: { ...(opts.context || {}), extensionVersion: device.extension_version || null }, payload, payload_hash: payloadHash,
     expires_at: new Date(Date.now() + 30 * 60 * 1000).toISOString(),
   }).select('*').single();
   if (error || !data) return { error: fail('extension_job_create_failed', 'Không tạo được việc cho extension trên PC của bạn. Kiểm tra migration extension executor.', 500) };
@@ -561,6 +565,8 @@ async function actionDeviceJobResult(admin: any, body: any) {
   const result = sanitizeExtensionValue(body?.result || null);
   const error = sanitizeExtensionValue(body?.error || null);
   if (result && typeof result === 'object' && 'meta' in result) result.meta = sanitizeJobMeta(result.meta);
+  if (result && typeof result === 'object' && 'lookupMeta' in result) result.lookupMeta = sanitizeJobMeta(result.lookupMeta);
+  if (result && typeof result === 'object' && 'historiesMeta' in result) result.historiesMeta = sanitizeJobMeta(result.historiesMeta);
   if (error && typeof error === 'object' && 'meta' in error) error.meta = sanitizeJobMeta(error.meta);
   const now = new Date().toISOString();
   await admin.from('nhanh_extension_jobs').update({
@@ -614,6 +620,11 @@ async function actionDeviceJobResult(admin: any, body: any) {
         appId: Number(tickJob.app_id), orderId: Number(tickJob.original_order_id),
         handoverId: tickJob.handover_id ? Number(tickJob.handover_id) : null,
         lines: tickJob.manifest || [], businessId: BUSINESS_ID,
+        // Records precheck vua doc: tick job tai dung neu con tuoi <=10s
+        // luc extension chay (extension tu kiem lai tuoi), bo 1 vong doc.
+        beforeRecords: sanitizeHistoryRecordsInput(records),
+        historiesAt: Number(result?.historiesAt) || Date.now(),
+        beforeRecordsOrderId: Number(tickJob.original_order_id),
       };
       const created = await createExtensionJob(admin, actor, 'tick', payload, {
         tickJobId: tickJob.id, parentJobId: job.id, purpose: 'tick_retry',
@@ -624,6 +635,41 @@ async function actionDeviceJobResult(admin: any, body: any) {
     }
   }
   return json({ ok: true, status });
+}
+
+// Progress giua job tick: extension bao ma hoan da ro (ticked_unverified)
+// truoc khi verify histories xong. Chi ghi progress + tick job
+// 'verifying'; ket luan cuoi van qua deviceJobResult. Job da ket thuc thi
+// bo qua (khong ghi de ket qua cuoi).
+async function actionDeviceJobProgress(admin: any, body: any) {
+  const auth = await deviceFromToken(admin, body);
+  if (!auth) return fail('device_not_paired', 'Thiết bị chưa ghép hoặc đã bị thu hồi.', 401);
+  const jobId = String(body?.jobId || '');
+  const progressIn = body?.progress && typeof body.progress === 'object' ? body.progress : {};
+  const returnOrderId = String(progressIn.returnOrderId || '').trim();
+  if (progressIn.code !== 'ticked_unverified' || !/^[A-Za-z0-9_-]{1,64}$/.test(returnOrderId)) {
+    return fail('progress_invalid', 'Progress không hợp lệ.', 400);
+  }
+  const { data: job } = await admin.from('nhanh_extension_jobs').select('*').eq('id', jobId).maybeSingle();
+  if (!job || job.user_id !== auth.device.user_id || job.device_id !== auth.device.id) {
+    return fail('extension_job_not_found', 'Không tìm thấy job của thiết bị này.', 404);
+  }
+  if (['succeeded','failed','unknown','expired','cancelled'].includes(job.status)) {
+    return json({ ok: true, duplicate: true, status: job.status });
+  }
+  const now = new Date().toISOString();
+  const progress = { code: 'ticked_unverified', returnOrderId, at: now };
+  await admin.from('nhanh_extension_jobs').update({
+    result: { ...(job.result && typeof job.result === 'object' ? job.result : {}), progress },
+    updated_at: now,
+  }).eq('id', job.id);
+  if (job.tick_job_id && job.action === 'tick') {
+    const { data: tickJob } = await admin.from('nhanh_return_tick_jobs').select('*').eq('id', job.tick_job_id).maybeSingle();
+    if (tickJob && ['queued','sending','verifying'].includes(tickJob.status)) {
+      await updateJob(admin, tickJob.id, { status: 'verifying', nhanh_return_order_id: returnOrderId });
+    }
+  }
+  return json({ ok: true, progress });
 }
 
 // Tu mapping bien ban hom nay tu danh sach Nhanh vua lay: het ngay tu
@@ -720,6 +766,17 @@ async function actionExtensionJobStatus(admin: any, user: EdgeUser, body: any) {
     jobId = child.id;
   }
   if (['queued','claimed'].includes(job.status)) {
+    const progress = job.result?.progress;
+    if (progress?.code === 'ticked_unverified' && progress.returnOrderId) {
+      // Bao UI som: ma hoan da ro, verify histories dang chay nen. Van
+      // pending de FE poll tiep toi ket luan cuoi (succeeded/unknown).
+      return json({
+        ok: true, pending: true, status: job.status, extensionJobId: job.id,
+        jobId: job.tick_job_id || undefined,
+        message: `Đã tick hoàn trên Nhanh (mã hoàn ${String(progress.returnOrderId).slice(0, 64)}), đang xác minh lịch sử...`,
+        progress: { code: 'ticked_unverified', returnOrderId: String(progress.returnOrderId).slice(0, 64), at: progress.at || null },
+      });
+    }
     return json({ ok: true, pending: true, status: job.status, extensionJobId: job.id, jobId: job.tick_job_id || undefined, message: 'Đang chờ PC chính chủ xử lý bằng phiên Nhanh của chính bạn.' });
   }
   let result: any = job.result || {};
@@ -730,6 +787,36 @@ async function actionExtensionJobStatus(admin: any, user: EdgeUser, body: any) {
       ? await syncDailyHandoverMappings(admin, user, channel, handovers)
       : { mappings: [], autoMapping: null };
     result = { ok: true, handovers, mappings: synced.mappings, autoMapping: synced.autoMapping };
+  } else if (job.action === 'inspect' && job.status === 'succeeded') {
+    // Composite lookup+histories: tra shape gop de FE dung 1 lan goi.
+    // Thu tu ket luan: histories loi -> dung an toan (khong tick);
+    // type16/17+bien ban -> da tick; lookup loi -> bao loi lookup.
+    const order = result.order || null;
+    if (order?.carrier) order.carrier = { ...order.carrier, carrierKey: carrierKeyFromName(order.carrier.name) };
+    const records = Array.isArray(result.records) ? result.records : [];
+    const historiesAt = Number(result.historiesAt) || null;
+    const receipt = records.find((r: any) => Number(r.typeId) === 16)
+      || records.find((r: any) => Number(r.typeId) === 17 && Number(r.handoverId || 0) > 0);
+    if (result.historiesError || !Array.isArray(result.records)) {
+      result = {
+        ok: false, code: 'return_history_check_failed',
+        error: (result.historiesError?.messages || [])[0] || 'Không đọc được lịch sử hoàn trên Nhanh nên WMS dừng an toàn, chưa tick.',
+        order, records: [], historiesAt: null,
+        lookupError: result.lookupError || null, historiesError: result.historiesError || null,
+      };
+    } else if (receipt) {
+      const prior = { source: 'nhanh_history', jobId: null, status: Number(receipt.typeId) === 17 ? 'Đơn tick mất hàng' : (receipt.statusName || 'Đã tick hoàn'), returnOrderId: receipt.id || null, handoverId: receipt.handoverId || null, tickedAt: receipt.createdAt || null, tickedBy: receipt.createdBy || null, records };
+      result = { ok: false, code: 'already_ticked_on_nhanh', error: 'Đã tick hoàn trước đó. Lên Nhanh xóa cũ rồi thêm mới.', priorTick: prior, order, records, historiesAt };
+    } else if (result.lookupError || !order) {
+      result = {
+        ok: false, code: 'nhanh_lookup_failed',
+        error: (result.lookupError?.messages || [])[0] || 'Không tra cứu được đơn trên Nhanh.',
+        order: null, records, historiesAt, alreadyTicked: false,
+        lookupError: result.lookupError || null,
+      };
+    } else {
+      result = { ok: true, order, alreadyTicked: false, records, historiesAt };
+    }
   } else if (job.action === 'lookup' && job.status === 'succeeded') {
     const order = result.order || {};
     if (order.carrier) order.carrier = { ...order.carrier, carrierKey: carrierKeyFromName(order.carrier.name) };
@@ -1145,6 +1232,29 @@ async function actionListHandovers(admin: any, user: EdgeUser, body: any = {}) {
     if (appId && appId !== bodyAppId) return fail('invalid_app_id', 'appId không khớp kênh đã chọn.');
     appId = bodyAppId;
   }
+  // Circuit-breaker loi quyen loadhandovers: job gan nhat hom nay (gio
+  // VN) cua dung nguoi/thiet bi/kenh/phien ban extension da fail "khong
+  // co quyen truy cap trang nay" thi khong tao job moi (tru force:true
+  // tu nut bam tay). Cap nhat extension (doi phien ban) tu mo lai breaker
+  // de ban sua duoc thu ngay. Extension con breaker 1 lan/phien Chrome.
+  if (body?.force !== true) {
+    const device = await getActiveDevice(admin, user.id);
+    if (device) {
+      const { validFrom } = vnDayWindow();
+      const { data: recent } = await admin.from('nhanh_extension_jobs').select('*')
+        .eq('user_id', user.id).eq('device_id', device.id).eq('action', 'loadhandovers')
+        .gte('created_at', validFrom).order('created_at', { ascending: false }).limit(20);
+      const latest = (recent || []).find((j: any) =>
+        Number(j.payload?.appId || j.context?.appId || 0) === Number(appId || 0));
+      if (latest && latest.status === 'failed'
+          && isNhanhPermissionMessage(latest.error?.messages)
+          && String(latest.context?.extensionVersion || '') === String(device.extension_version || '')) {
+        return fail('handovers_permission_circuit_open',
+          'Nhanh đã từ chối quyền xem danh sách biên bản hôm nay trên PC của bạn nên WMS tạm dừng hỏi lại để tránh spam lỗi. Kiểm tra quyền/đăng nhập lại Nhanh rồi bấm lấy biên bản thủ công để thử lại; tick vẫn dùng mapping biên bản hôm nay đã có (nếu có).',
+          409, { circuitOpen: true, lastFailedAt: latest.finished_at || latest.created_at });
+      }
+    }
+  }
   const payload = appId ? { businessId: BUSINESS_ID, appId } : { businessId: BUSINESS_ID };
   const created = await createExtensionJob(admin, user, 'loadhandovers', payload, {
     purpose: 'list_handovers',
@@ -1338,6 +1448,87 @@ async function actionLookup(admin: any, user: EdgeUser, body: any) {
   }, { purpose: 'lookup' });
   if ('error' in created) return created.error;
   return pendingExtensionResponse(created, 'Đang chờ PC chính chủ tra cứu đơn trên Nhanh.');
+}
+
+// Composite inspectOrder: 1 job extension (lookup + histories song song,
+// 1 claim/submit) thay 2 job lookup + checkAlreadyTicked. Can extension
+// >= 0.4.8; ban cu tra extension_update_required de FE quay ve luong cu.
+// Kiem tra prior tick trong DB WMS truoc nhu checkAlreadyTicked.
+const INSPECT_MIN_EXTENSION_VERSION = '0.4.8';
+async function actionInspectOrder(admin: any, user: EdgeUser, body: any) {
+  if (!canProcess(user)) return fail('forbidden', 'Bạn không có quyền bắn hàng hoàn.', 403);
+  const appId = Number(body?.appId);
+  const suggestType = String(body?.suggestType || '');
+  const keyword = String(body?.keyword || '').trim().slice(0, 100);
+  const originalOrderId = Number(body?.originalOrderId);
+  if (!APP_ID_TO_CHANNEL[appId]) return fail('invalid_app_id', 'appId kênh không hợp lệ.');
+  if (!Object.values(SUGGEST_TYPES).includes(suggestType)) {
+    return fail('invalid_suggest_type', 'Loại mã chưa được xác minh payload (chỉ mã trả / mã vận đơn gốc).');
+  }
+  if (!keyword) return fail('invalid_keyword', 'Thiếu mã cần tra cứu.');
+  if (!Number.isInteger(originalOrderId) || originalOrderId <= 0) {
+    return fail('invalid_order', 'Thiếu ID đơn gốc Nhanh.');
+  }
+  const device = await getActiveDevice(admin, user.id);
+  if (!device) {
+    return fail('extension_not_paired', 'Bạn chưa ghép PC/extension của chính mình. Ghép thiết bị trước khi bắn hoàn; WMS không mượn phiên người khác.', 409);
+  }
+  if (compareExtensionVersion(device.extension_version, INSPECT_MIN_EXTENSION_VERSION) < 0) {
+    return fail('extension_update_required',
+      `PC chính chủ đang dùng extension v${device.extension_version || 'cũ'}; inspectOrder cần v${INSPECT_MIN_EXTENSION_VERSION}. Cập nhật extension hoặc dùng luồng tra cứu cũ.`,
+      409, { minExtensionVersion: INSPECT_MIN_EXTENSION_VERSION, extensionVersion: device.extension_version || null });
+  }
+  const checked = await findPriorTick(admin, user, { originalOrderId, appId });
+  if (!checked.ok) return checked.error;
+  if (checked.prior) {
+    await scanHistory(admin, user, {
+      scanned_code: String(body?.scannedCode || '').slice(0, 100) || null,
+      normalized_code: normalizeRestrictedCode(body?.scannedCode) || null,
+      scan_kind: String(body?.scanKind || '').slice(0, 50) || null,
+      original_order_id: originalOrderId,
+      return_id: body?.returnId ? String(body.returnId) : null,
+      channel: APP_ID_TO_CHANNEL[appId],
+      result: 'already_ticked_blocked',
+      detail: { priorTick: checked.prior },
+    });
+    return alreadyTickedResponse(checked.prior, checked.records);
+  }
+  const created = await createExtensionJob(admin, user, 'inspect', {
+    appId, suggestType, keyword, orderId: originalOrderId, businessId: BUSINESS_ID,
+  }, {
+    purpose: 'inspect_order',
+    context: { scannedCode: body?.scannedCode || null, returnId: body?.returnId || null },
+  });
+  if ('error' in created) {
+    // Thuong do migration inspect chua chay (check constraint action).
+    // Bao ro de FE quay ve lookup + checkAlreadyTicked, khong treo UI.
+    return fail('inspect_unavailable',
+      'Chưa tạo được job inspect trên PC chính chủ (có thể migration chưa chạy). Dùng luồng tra cứu cũ.',
+      503, { fallback: 'lookup+checkAlreadyTicked' });
+  }
+  return pendingExtensionResponse(created, 'Đang chờ PC chính chủ tra cứu đơn + kiểm tra lịch sử hoàn trên Nhanh.');
+}
+
+// Histories tuoi (<=10s) tu job inspect/histories gan nhat cua dung nguoi
+// + dung don de tick tai dung beforeRecords, bo 1 vong doc truoc tick.
+// Extension kiem lai tuoi luc chay; qua han thi doc lai nhu cu.
+async function freshHistoriesForTick(admin: any, user: EdgeUser, originalOrderId: number) {
+  const { data } = await admin.from('nhanh_extension_jobs').select('*')
+    .eq('user_id', user.id).eq('status', 'succeeded')
+    .in('action', ['inspect', 'histories'])
+    .order('created_at', { ascending: false }).limit(10);
+  for (const job of data || []) {
+    if (Number(job.payload?.orderId) !== originalOrderId) continue;
+    const records = sanitizeHistoryRecordsInput(job.result?.records);
+    if (!records) continue;
+    // historiesAt tu extension la moc doc xong; job histories ban cu
+    // khong co thi lay finished_at tru 1s cho bao thu.
+    const historiesAt = Number(job.result?.historiesAt)
+      || (job.finished_at ? Date.parse(job.finished_at) - 1000 : 0);
+    if (historiesReusable(historiesAt)) return { records, historiesAt };
+    return null; // job moi nhat cua don da qua han, job cu hon con qua hon
+  }
+  return null;
 }
 
 // ---------------------------------------------------------------------------
@@ -1750,8 +1941,14 @@ async function actionTick(admin: any, user: EdgeUser, body: any) {
     // Unique index chong trung (cung don + bien ban dang song/da tick).
     return fail('duplicate_live_job', 'Đơn này đã có job tick đang xử lý hoặc đã tick vào biên bản này. Không tạo job trùng.', 409);
   }
+  const freshHistories = await freshHistoriesForTick(admin, user, originalOrderId).catch(() => null);
   const created = await createExtensionJob(admin, user, 'tick', {
     appId: channelInfo.appId, orderId: originalOrderId, handoverId, lines, businessId: BUSINESS_ID,
+    ...(freshHistories ? {
+      beforeRecords: freshHistories.records,
+      historiesAt: freshHistories.historiesAt,
+      beforeRecordsOrderId: originalOrderId,
+    } : {}),
   }, { tickJobId: job.id, purpose: 'tick' });
   if ('error' in created) {
     await updateJob(admin, job.id, { status: 'blocked', last_error_code: 'extension_not_paired' });
@@ -1848,6 +2045,7 @@ serve(async (req: Request) => {
   if (action === 'deviceHeartbeat') return actionDeviceHeartbeat(admin, body);
   if (action === 'deviceClaim') return actionDeviceClaim(admin, body);
   if (action === 'deviceJobResult') return actionDeviceJobResult(admin, body);
+  if (action === 'deviceJobProgress') return actionDeviceJobProgress(admin, body);
   if (action === 'link') return fail('cookie_link_disabled', 'Luồng gửi cookie lên WMS đã tắt. Cập nhật extension v0.4.0 để ghép PC và tự tick trong Chrome của bạn.', 410);
 
   const user = await getUserFromReq(req, admin);
@@ -1865,6 +2063,7 @@ serve(async (req: Request) => {
     case 'deleteMapping': return actionDeleteMapping(admin, user, body);
     case 'syncOrderById': return actionSyncOrderById(admin, user, body);
     case 'lookup': return actionLookup(admin, user, body);
+    case 'inspectOrder': return actionInspectOrder(admin, user, body);
     case 'checkAlreadyTicked': return actionCheckAlreadyTicked(admin, user, body);
     case 'tick': return actionTick(admin, user, body);
     case 'listJobs': return actionListJobs(admin, user, body);

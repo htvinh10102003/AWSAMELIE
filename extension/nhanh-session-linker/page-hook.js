@@ -385,10 +385,10 @@
     var form = new URLSearchParams();
     var url;
     if (action === 'loadhandovers') {
+      // Form trung payload that da bat: KHONG appId (appId chi khoa tab/
+      // CSRF o background). Lech payload that la nghi pham loi quyen.
       form.set('types[0]', '1'); form.set('mode', '16');
       form.set('act', 'loadhandovers'); form.set('businessId', String(businessId));
-      var handAppId = [8195, 8855, 8142].indexOf(Number(p.appId)) >= 0 ? Number(p.appId) : null;
-      if (handAppId) form.set('appId', String(handAppId));
       url = '/ecommerce/manage/loadorderdata?act=loadhandovers&businessId=' + businessId;
     } else if (action === 'lookup') {
       var appId = [8195, 8855, 8142].indexOf(Number(p.appId)) >= 0 ? Number(p.appId) : null;
@@ -498,14 +498,28 @@
     // Uu tien co che cua trang: jQuery > axios > fetch+CSRF da bat.
     // jQuery/axios di qua interceptor/ajaxSetup cua trang nen trang tu
     // gan CSRF dung phien/kenh hien tai, khong phu thuoc ban bat cu.
+    // loadhandovers (loadorderdata) la endpoint duy nhat hay bi Nhanh tra
+    // "khong co quyen truy cap trang nay" trong khi addreturn cung co che
+    // lai qua: interceptor trang co the chi gan CSRF cho mot so URL.
+    // Gan tuong minh CSRF da bat dung kenh rieng cho action nay (trang
+    // ghi de bang token tuoi cua no thi cang tot); action khac giu nguyen
+    // co che da chay on, khong dong vao.
+    var explicitHeaders = null;
+    if (String(data.action || '') === 'loadhandovers' && csrfToken) {
+      explicitHeaders = { 'Npos-Csrf-Token-V1': csrfToken };
+      if (appVersion) explicitHeaders['App-Version'] = appVersion;
+    }
+
     if (m.hasJquery) {
       try {
         var jq = W.jQuery || W.$;
-        var jqReq = jq.ajax({
+        var jqOpts = {
           url: req.url, method: 'POST', data: req.body,
           contentType: 'application/x-www-form-urlencoded; charset=UTF-8',
           dataType: 'text', timeout: JOB_TIMEOUT_MS,
-        });
+        };
+        if (explicitHeaders) jqOpts.headers = explicitHeaders;
+        var jqReq = jq.ajax(jqOpts);
         if (jqReq && typeof jqReq.done === 'function') {
           jqReq.done(function (text, textStatus, jqXHR) {
             parseAndPost('jquery', jqXHR && jqXHR.status, typeof text === 'string' ? text : JSON.stringify(text));
@@ -521,8 +535,12 @@
 
     if (m.hasAxios) {
       try {
+        var axiosHeaders = { 'Content-Type': 'application/x-www-form-urlencoded' };
+        if (explicitHeaders) {
+          Object.keys(explicitHeaders).forEach(function (k) { axiosHeaders[k] = explicitHeaders[k]; });
+        }
         W.axios.post(req.url, req.body, {
-          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          headers: axiosHeaders,
           timeout: JOB_TIMEOUT_MS, transformResponse: [function (x) { return x; }],
         }).then(function (resp) {
           parseAndPost('axios', resp && resp.status, typeof resp.data === 'string' ? resp.data : JSON.stringify(resp.data));

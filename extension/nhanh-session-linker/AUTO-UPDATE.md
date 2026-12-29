@@ -63,7 +63,7 @@ trường `key` (public key) trong manifest. Chưa tìm thấy private key
 ```bash
 # Ban unpacked phat hanh noi bo (giu manifest key/ID hien tai)
 node scripts/package-nhanh-extension.mjs --target unpacked \
-  --out ~/workspace/your_files/nhanh-session-linker-v0.4.7.zip
+  --out ~/workspace/your_files/nhanh-session-linker-v0.4.8.zip
 
 # Ban Web Store thuong (bo manifest key, khong key.pem)
 node scripts/package-nhanh-extension.mjs --target store \

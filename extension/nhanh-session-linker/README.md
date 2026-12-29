@@ -1,4 +1,4 @@
-# WMS Nhanh Session Linker (Chrome MV3) — v0.4.7 tự tick trong trình duyệt
+# WMS Nhanh Session Linker (Chrome MV3) — v0.4.8 tự tick trong trình duyệt
 
 Extension ghép **thiết bị Chrome của từng nhân viên** với WMS AWSAMELIE để
 **tự tick hoàn ngay trong tab Nhập hoàn kho (addreturn) trên Nhanh của
@@ -16,6 +16,17 @@ v0.4.2: chỉ báo sẵn sàng khi ping được content script + page-hook tron
 tab addreturn; chạy job thử lần lượt các tab, tab cũ không phản hồi thì
 tự tải lại một lần, vẫn không được thì mở tab mới. Heartbeat gửi ngay
 khi trạng thái sẵn sàng thay đổi.
+
+v0.4.8 (đợt 1+3): job `inspect` composite (lookup + histories song song,
+1 claim/submit); tick tái dùng histories tươi ≤10s (`beforeRecords`, vẫn
+chặn type 16 + verify sau tick); tick có mã hoàn rõ thì báo progress
+`ticked_unverified` lên Edge + tab WMS ngay, verify chạy nền. Sửa gốc
+nghi phạm lỗi quyền `loadhandovers`: form bỏ `appId` (trung payload thật
+đã bắt, appId chỉ khóa tab/CSRF) + gắn tường minh CSRF đã bắt đúng kênh
+riêng cho endpoint `loadorderdata` qua jQuery/axios. Lỗi quyền còn lại
+bị circuit-breaker: tối đa 1 lần gọi Nhanh/phiên Chrome/appId, job sau
+fail nhanh `handovers_permission_circuit_open` (đóng mở Chrome/cập nhật
+extension để thử lại).
 
 v0.4.7: reconnect ngay khi máy wake/mở khóa (`chrome.idle` active,
 ngưỡng 15 giây), Chrome được focus, chuyển tab (chỉ khi claim đã cũ),

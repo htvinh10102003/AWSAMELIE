@@ -26,6 +26,17 @@ import {
   formatAlreadyTickedMessage,
   buildTickJobExcelRows,
   selectVisibleTickJobs,
+  aggregateReturnExpectations,
+  applyMissingDisposition,
+  buildShortTickConfirm,
+  canPipelineNextOrder,
+  inferReturnChannelFromCode,
+  isLikelyProductBarcode,
+  isSameOpenOrderCode,
+  planUnknownLookupFallback,
+  removeTickErrorTrayEntry,
+  undoLastReceive,
+  upsertTickErrorTray,
 } from './returnWebLogic.js';
 
 test('carrier key chuan hoa tu HVC don goc', () => {
@@ -241,7 +252,9 @@ test('shouldAutoTick: du moi auto, partial/mat/ambiguous khong auto', async () =
   assert.equal(shouldAutoTick([line({ received: 1 }), line({ received: 0 })]), false);
   assert.equal(shouldAutoTick([line({ received: 0 })]), false);
   assert.equal(shouldAutoTick([line({ received: 1 })], { handoverStatus: 'ambiguous' }), false);
-  assert.equal(shouldAutoTick([line({ received: 1 })], { handoverStatus: 'none' }), true);
+  // Chua map tay bien ban hom nay: khong auto-tick khong bien ban.
+  assert.equal(shouldAutoTick([line({ received: 1 })], { handoverStatus: 'none' }), false);
+  assert.equal(shouldAutoTick([line({ received: 1 })], { returnRequestAmbiguous: true }), false);
   assert.equal(shouldAutoTick([line({ received: 1 })], { canProcess: false }), false);
 });
 
@@ -407,4 +420,131 @@ test('job tick hom nay: thu gon 5 moi nhat, loi/unknown van hien', () => {
     [1, 2, 3, 4, 5, 8, 10],
   );
   assert.equal(selectVisibleTickJobs(jobs, true).length, 10);
+});
+
+
+test('fallback unknown: barcode SP 0 lookup, suy kenh SPX, tran 6 tuan tu', () => {
+  assert.equal(isLikelyProductBarcode('26AD9-PE729P-PK-M'), true);
+  assert.equal(isLikelyProductBarcode('SPXVN06190082845B'), false);
+  assert.equal(isLikelyProductBarcode('854179531514'), false);
+  assert.deepEqual(planUnknownLookupFallback('26AD9-PE729P-PK-M'), []);
+  assert.equal(inferReturnChannelFromCode('SPXVN06190082845B'), 'shopee');
+  assert.equal(inferReturnChannelFromCode('854179531514'), null);
+  const spxPlan = planUnknownLookupFallback('SPXVN06190082845B');
+  assert.equal(spxPlan.length, 2);
+  assert.ok(spxPlan.every((step) => step.channel === 'shopee'));
+  assert.deepEqual(planUnknownLookupFallback('854179531514'), []);
+  const unknownPlan = planUnknownLookupFallback('854179531514', {
+    allowedChannels: ['lazada', 'tiktok', 'shopee'],
+  });
+  assert.equal(unknownPlan.length, 6);
+  assert.deepEqual(unknownPlan.map((step) => step.channel),
+    ['tiktok', 'shopee', 'lazada', 'tiktok', 'shopee', 'lazada']);
+  const hinted = planUnknownLookupFallback('854179531514', { hintChannel: 'lazada' });
+  assert.ok(hinted.every((step) => step.channel === 'lazada'));
+});
+
+test('nhieu yeu cau tra: gom, loc huy, khop productId/barcode, tach dong', () => {
+  const lines = [
+    line({ orderProductId: 1, productId: 10, productCode: 'AAA-1', name: 'A', quantity: 2 }),
+    line({ orderProductId: 2, productId: 10, productCode: 'AAA-1', name: 'A', quantity: 1 }),
+    line({ orderProductId: 3, productId: 20, productCode: 'BBB-2', name: 'B', quantity: 1 }),
+  ];
+  const result = aggregateReturnExpectations([
+    { return_id: 'R1', nhanh_status_id: 2, products: [{ productId: 10, quantity: 2 }] },
+    { return_id: 'R2', nhanh_status_id: 2, products: [{ sku: 'AAA-1', quantity: 1 }] },
+    { return_id: 'R3', nhanh_status_id: 3, nhanh_status_name: 'Đã hủy yêu cầu', products: [{ productId: 20, quantity: 1 }] },
+    { return_id: 'R1', nhanh_status_id: 2, products: [{ productId: 10, quantity: 2 }] },
+  ], lines);
+  assert.equal(result.requestCount, 2);
+  assert.equal(result.cancelledRows.length, 1);
+  assert.deepEqual(result.expectations.map((e) => e.expectedReturn), [2, 1, 0]);
+  assert.equal(result.ambiguous, false);
+});
+
+test('nhieu yeu cau tra: chi khop ten / khong khop thi mo, khong auto', () => {
+  const lines = [line({ productId: 10, productCode: 'AAA-1', name: 'Váy A', quantity: 1 })];
+  const byName = aggregateReturnExpectations([
+    { return_id: 'R1', products: [{ name: 'Váy A', quantity: 1 }] },
+  ], lines);
+  assert.equal(byName.expectations[0].expectedReturn, 1);
+  assert.equal(byName.expectations[0].match, 'name');
+  assert.equal(byName.ambiguous, true);
+  const unmatched = aggregateReturnExpectations([
+    { return_id: 'R2', products: [{ sku: 'ZZZ-9', name: 'Khác', quantity: 1 }] },
+  ], lines);
+  assert.equal(unmatched.expectations[0].expectedReturn, 0);
+  assert.equal(unmatched.ambiguous, true);
+  const allCancelled = aggregateReturnExpectations([
+    { return_id: 'R3', nhanh_status_name: 'Đã hủy yêu cầu', products: [{ productId: 3090, quantity: 1 }] },
+  ], [line()]);
+  assert.equal(allCancelled.requestCount, 0);
+  assert.equal(allCancelled.ambiguous, true);
+});
+
+test('hoan tac nhan cuoi + pill ap dung toan bo thieu', () => {
+  const lines = [
+    line({ quantity: 2, expectedReturn: 2, received: 2, manualReceived: 1 }),
+    line({ quantity: 1, expectedReturn: 1, received: 0 }),
+  ];
+  const undone = undoLastReceive(lines, [
+    { lineIndex: 0, kind: 'barcode' }, { lineIndex: 0, kind: 'manual' },
+  ]);
+  assert.equal(undone.result, 'undone');
+  assert.equal(undone.lines[0].received, 1);
+  assert.equal(undone.lines[0].manualReceived, 0);
+  assert.equal(undone.history.length, 1);
+  assert.equal(undoLastReceive(lines, []).result, 'empty');
+  const allReceipt = applyMissingDisposition(undone.lines, 'receipt');
+  assert.equal(allReceipt[0].missingDisposition, 'receipt');
+  assert.equal(allReceipt[1].missingDisposition, 'receipt');
+});
+
+test('quet lai ma don dang mo bo qua, ma khac la don tiep theo', () => {
+  const current = {
+    scannedCode: '854179531514',
+    order: { id: 910237519, ecom_order_id: '058876336059614352', carrier_code: '854100000000' },
+    returnRow: { return_id: 'R1', return_tracking_number: '854179531514' },
+    returnRows: [{ return_id: 'R2', return_tracking_number: 'SPXVN123' }],
+  };
+  assert.equal(isSameOpenOrderCode('854179531514', current), true);
+  assert.equal(isSameOpenOrderCode('910237519', current), true);
+  assert.equal(isSameOpenOrderCode('SPXVN123', current), true);
+  assert.equal(isSameOpenOrderCode('854100000001', current), false);
+});
+
+test('pipeline: chi don du/khong han che/PC ready, mobile PC ngu khong pipeline', () => {
+  const complete = {
+    lookupVerified: true, restricted: null,
+    lines: [line({ received: 1 })],
+  };
+  assert.equal(canPipelineNextOrder({ current: complete, deviceReady: true }).allowed, true);
+  assert.equal(canPipelineNextOrder({ current: complete, deviceReady: false, compact: true }).reason,
+    'mobile_pc_sleeping');
+  assert.equal(canPipelineNextOrder({ current: { ...complete, restricted: { reason: 'x' } }, deviceReady: true }).allowed, false);
+  assert.equal(canPipelineNextOrder({ current: complete, deviceReady: true, tickInFlight: true }).allowed, false);
+  assert.equal(canPipelineNextOrder({ current: complete, deviceReady: true, errorLocked: true }).allowed, false);
+  assert.equal(canPipelineNextOrder({
+    current: { ...complete, lines: [line({ received: 0 })] }, deviceReady: true,
+  }).allowed, false);
+});
+
+test('khay loi ghim dedupe + xac nhan tick ngan Enter + nhan SL', () => {
+  let tray = upsertTickErrorTray([], { originalOrderId: 1, status: 'unknown', message: 'a' });
+  tray = upsertTickErrorTray(tray, { originalOrderId: 1, status: 'failed', message: 'b' });
+  tray = upsertTickErrorTray(tray, { originalOrderId: 2, status: 'blocked', message: 'c' });
+  assert.equal(tray.length, 2);
+  assert.equal(tray[1].message, 'b');
+  assert.equal(removeTickErrorTrayEntry(tray, 1).length, 1);
+  const confirm = buildShortTickConfirm({
+    summary: { received: 1, expected: 2, lost: 1, receipt: 0 },
+    handoverLabel: 'Biên bản 6996',
+  });
+  assert.match(confirm, /Nhận 1\/2 · mất 1 · khách giữ 0/);
+  assert.match(confirm, /Enter để Tick/);
+  const rows = buildTickJobExcelRows([{
+    status: 'ticked', manifest: [{ quantity: 2, received: 1 }],
+  }]);
+  assert.equal(rows[0]['SL Xuất'], 2);
+  assert.equal('SL xuất' in rows[0], false);
 });

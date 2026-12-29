@@ -57,6 +57,25 @@ Logic map: `ban-do-lien-ket-phien-web-nhanh-xu-ly-hoan.md` mục 13–14.
   `nhanh_session_verify_failed` (502) kèm `diagnostics` an toàn
   (httpStatus/contentType/nhanhCode/cookieCount/csrfSource/csrfLength/
   appVersion — không giá trị cookie/CSRF).
+- `inspectOrder` (v0.4.8): gộp lookup + checkAlreadyTicked thành 1 job
+  extension `inspect` (song song, 1 claim/submit). Cần extension
+  >= 0.4.8 (`extension_update_required` để FE quay về luồng cũ) +
+  migration `supabase/20261229_nhanh_extension_inspect.sql` chạy trước
+  khi deploy Edge (chưa chạy -> `inspect_unavailable`, FE fallback).
+  Result gộp `{ok, order, alreadyTicked, records, historiesAt}` hoặc
+  lỗi từng nhánh (`return_history_check_failed` / `already_ticked_on_nhanh`
+  / `nhanh_lookup_failed`, vẫn kèm order/records nhánh còn lại).
+- `listHandovers`: circuit-breaker lỗi quyền — job gần nhất hôm nay của
+  đúng người/thiết bị/kênh/phiên bản extension fail "không có quyền truy
+  cập trang này" thì trả `handovers_permission_circuit_open` (409) không
+  tạo job; `force:true` (nút bấm tay) bỏ qua breaker. Đổi phiên bản
+  extension tự mở lại breaker.
+- `tick`: tự tái dùng histories tươi ≤10s từ job inspect/histories gần
+  nhất của đúng người/đơn (`beforeRecords` trong payload; extension kiểm
+  lại tuổi + chặn type 16, verify sau tick giữ nguyên). Progress
+  `deviceJobProgress {code:'ticked_unverified', returnOrderId}` từ
+  extension ghi tick job `verifying`; `extensionJobStatus` vẫn pending
+  kèm message "Đã tick hoàn... đang xác minh" + `progress` để UI báo sớm.
 - `lookup` / `tick`: page + `returns.process` +
   `returns.nhanh_session_manage`, dùng phiên của actor; chưa liên kết →
   `nhanh_session_not_linked` (409), hết hạn → `nhanh_session_expired`

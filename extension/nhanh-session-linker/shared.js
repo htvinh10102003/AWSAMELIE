@@ -1,4 +1,4 @@
-// Logic dung chung background + popup (v0.4.7 tu tick Nhanh).
+// Logic dung chung background + popup (v0.4.8 tu tick Nhanh).
 // Nap bang importScripts() trong service worker va <script> trong popup.
 // KHONG log/gui cookie/CSRF/ma ghep/deviceToken/anonKey ra ngoai Edge
 // allowlist; cookie + CSRF khong bao gio roi khoi trinh duyet/trang Nhanh.
@@ -9,13 +9,13 @@
 // cookie/meta/storage/HTML (bai hoc v0.2.0).
 //
 // Job tu Edge nhanh-return-web: allowlist loadhandovers/lookup/
-// histories/tick, verify HMAC-SHA256(deviceToken,
+// histories/tick/inspect (inspect = lookup+histories song song, 1 job), verify HMAC-SHA256(deviceToken,
 // "id|action|payloadHash|expiresAt") + payloadHash + han truoc khi chay.
 // Diagnostics chi metadata (whitelist sanitizeDiagnostics).
 (function () {
   'use strict';
 
-  var VERSION = '0.4.7';
+  var VERSION = '0.4.8';
   var WMS_ORIGIN = 'https://wms.vinhstudio.io.vn';
   // Allowlist cung: chi dung mot Edge Function nay, ke ca khi WMS gui
   // edgeUrl khac trong message LINK.
@@ -495,10 +495,55 @@
   }
 
 
+  // ---------- v0.4.8: inspect composite + circuit-breaker loadhandovers ----
+  // inspect: 1 job = lookup + histories chay song song trong tab, 1 lan
+  // claim/submit thay 2 job doc rieng. Tick tai dung histories tuoi
+  // <=10s (beforeRecords) thay vi doc lai truoc tick; verify sau tick giu.
+  // loadhandovers loi quyen ("Ban khong co quyen truy cap trang nay"):
+  // circuit-breaker toi da 1 lan goi Nhanh / phien Chrome / appId
+  // (background luu storage.session); job sau fail nhanh tai cho.
+  var HISTORIES_REUSE_MAX_AGE_MS = 10 * 1000;
+  var HANDOVERS_PERMISSION_RE = /kh\u00f4ng c\u00f3 quy\u1ec1n truy c\u1eadp trang n\u00e0y|khong co quyen truy cap trang nay/i;
+  function isHandoversPermissionError(messages) {
+    return (Array.isArray(messages) ? messages : []).some(function (m) {
+      return HANDOVERS_PERMISSION_RE.test(String(m || ''));
+    });
+  }
+  // Histories con tuoi de tai dung lam beforeRecords khi tick khong:
+  // historiesAt epoch ms (dong ho extension luc doc xong), tuoi 0..10s.
+  // Lech dong ho tuong lai >2s thi khong tin, doc lai.
+  function historiesReusable(historiesAt, nowMs) {
+    var at = Number(historiesAt);
+    var now = Number(nowMs) || Date.now();
+    if (!Number.isFinite(at) || at <= 0) return false;
+    var age = now - at;
+    return age >= -2000 && age <= HISTORIES_REUSE_MAX_AGE_MS;
+  }
+  // Chuan hoa records tu payload tick (Edge gui lai records da loc tu job
+  // inspect/histories). Chi giu truong verify/type16 can, cap 100 dong.
+  function sanitizeBeforeRecords(records) {
+    if (!Array.isArray(records)) return null;
+    return records.slice(0, 100).map(function (r) {
+      r = r && typeof r === 'object' ? r : {};
+      return {
+        id: String(r.id == null ? '' : r.id).slice(0, 64),
+        typeId: Number(r.typeId || 0),
+        typeName: String(r.typeName || '').slice(0, 200),
+        statusId: Number(r.statusId || 0),
+        statusName: String(r.statusName || '').slice(0, 200),
+        totalQuantity: Number(r.totalQuantity || 0),
+        totalProductValue: Number(r.totalProductValue || 0),
+        createdAt: String(r.createdAt || '').slice(0, 64),
+        handoverId: Number(r.handoverId || 0) || null,
+        createdBy: r.createdBy ? String(r.createdBy).slice(0, 200) : null,
+      };
+    });
+  }
+
   // ---------- v0.4.7: thiet bi tu tick (khong gui cookie/CSRF ra ngoai) ----------
   // Edge chi gui job da ky HMAC; extension thuc thi same-origin trong tab
   // Nhanh addreturn (cookie trinh duyet tu gan, CSRF chi dung trong trang).
-  var JOB_ACTIONS = { loadhandovers: true, lookup: true, histories: true, tick: true };
+  var JOB_ACTIONS = { loadhandovers: true, lookup: true, histories: true, tick: true, inspect: true };
   var SUGGEST_TYPES = {
     returnIdOrReturnTrackingNumber: true,
     trackingNumber: true,
@@ -638,6 +683,16 @@
       if (!appId || !SUGGEST_TYPES[String(p.suggestType || '')] || !keyword) return null;
       return { appId: appId, suggestType: String(p.suggestType), keyword: keyword, businessId: businessId };
     }
+    if (action === 'inspect') {
+      var inspectAppId = validRefererAppId(p.appId);
+      var inspectKeyword = String(p.keyword || '').trim().slice(0, 100);
+      var inspectOrderId = posInt(p.orderId != null ? p.orderId : p.originalOrderId);
+      if (!inspectAppId || !SUGGEST_TYPES[String(p.suggestType || '')] || !inspectKeyword || !inspectOrderId) return null;
+      return {
+        appId: inspectAppId, suggestType: String(p.suggestType), keyword: inspectKeyword,
+        orderId: inspectOrderId, businessId: businessId,
+      };
+    }
     if (action === 'histories') {
       var orderId = posInt(p.orderId != null ? p.orderId : p.originalOrderId);
       var handoverId = posInt(p.handoverId);
@@ -669,10 +724,21 @@
           lost: lost, receipt: receipt, price: price, status: status,
         });
       }
-      return {
+      var tickPayload = {
         appId: tickAppId, orderId: tickOrderId, handoverId: tickHandoverId,
         lines: lines, businessId: businessId,
       };
+      // beforeRecords/historiesAt (Edge gui khi co histories tuoi tu job
+      // inspect/histories): chi nhan khi dung don nay + con tuoi luc
+      // validate; background kiem lai tuoi ngay truoc tick.
+      var beforeRecords = sanitizeBeforeRecords(p.beforeRecords);
+      if (beforeRecords && historiesReusable(p.historiesAt)
+          && posInt(p.beforeRecordsOrderId) === tickOrderId) {
+        tickPayload.beforeRecords = beforeRecords;
+        tickPayload.historiesAt = Number(p.historiesAt);
+        tickPayload.beforeRecordsOrderId = tickOrderId;
+      }
+      return tickPayload;
     }
     return null;
   }
@@ -685,9 +751,12 @@
     var form = new URLSearchParams();
     var url;
     if (action === 'loadhandovers') {
+      // Form trung mau payload that da bat (buildHandoversForm Edge):
+      // KHONG appId. appId payload chi de khoa tab/CSRF dung kenh o
+      // background, dua vao form la lech payload that (nghi pham loi
+      // quyen loadhandovers). 
       form.set('types[0]', '1'); form.set('mode', '16');
       form.set('act', 'loadhandovers'); form.set('businessId', String(p.businessId));
-      if (p.appId) form.set('appId', String(p.appId));
       url = '/ecommerce/manage/loadorderdata?act=loadhandovers&businessId=' + p.businessId;
     } else if (action === 'lookup') {
       form.set('appId', String(p.appId)); form.set('suggestType', p.suggestType);
@@ -959,6 +1028,10 @@
     sanitizeNhanhData: sanitizeNhanhData,
     findType16Record: findType16Record,
     isLostTickPayload: isLostTickPayload,
+    HISTORIES_REUSE_MAX_AGE_MS: HISTORIES_REUSE_MAX_AGE_MS,
+    isHandoversPermissionError: isHandoversPermissionError,
+    historiesReusable: historiesReusable,
+    sanitizeBeforeRecords: sanitizeBeforeRecords,
     verifyTickHistories: verifyTickHistories,
   };
 })();
