@@ -1643,9 +1643,12 @@ export default function BanHangHoanPanel({ compact = false }) {
   };
 
   // O barcode cung nhan ma don tiep theo: ma cua don dang mo bo qua,
-  // barcode SP (khop dong / dang SKU) dem hang, ma con lai la don tiep
-  // theo (pipeline/hoi chuyen trong resolveCode).
-  const routeBarcodeInput = (raw) => {
+  // barcode SP dem hang, ma con lai la don tiep theo (pipeline/hoi
+  // chuyen trong resolveCode). Barcode SP tren tem co the la ma 13 so
+  // (vd 2000000033563) khac SKU dang hien tren dong don, nen phai tra
+  // danh muc san pham truoc khi ket luan la ma don tiep theo; dung SP
+  // thi handleBarcode dem theo product_id, sai SP thi bao sai san pham.
+  const routeBarcodeInput = async (raw) => {
     const code = String(raw || '').trim();
     if (!code || !currentRef.current) return;
     if (isSameOpenOrderCode(code, currentRef.current)) {
@@ -1659,6 +1662,13 @@ export default function BanHangHoanPanel({ compact = false }) {
       (line) => canonicalBarcode(line.productCode) === canon,
     );
     if (matchesLine || isLikelyProductBarcode(code)) {
+      void handleBarcode(code);
+      return;
+    }
+    const openOrderId = currentRef.current.order.id;
+    const inventoryRow = await fetchInventoryByBarcode(code).catch(() => null);
+    if (!currentRef.current || String(currentRef.current.order.id) !== String(openOrderId)) return;
+    if (inventoryRow) {
       void handleBarcode(code);
       return;
     }

@@ -143,6 +143,14 @@ test('barcode: khac dau phan cach / bien the ma van dem dung dong PERNILLA 729',
   assert.equal(applyBarcodeScan(lines, 'XX-1', invOther).result, 'wrong_item');
 });
 
+test('barcode: ma 13 so tren tem dem dung dong theo product_id', () => {
+  const lines = [line({ productId: 3563, productCode: 'SKU-HIEN-TREN-DONG' })];
+  const inv = new Map([['2000000033563', { product_id: 3563, product_name: 'SP trong don' }]]);
+  const r = applyBarcodeScan(lines, '2000000033563', inv);
+  assert.equal(r.result, 'counted');
+  assert.equal(r.lines[0].received, 1);
+});
+
 test('barcode: 1 SKU nhieu chiec ban tung chiec den du ky vong', () => {
   let lines = [line({ quantity: 3, expectedReturn: 2 })];
   lines = applyBarcodeScan(lines, 'SOMIN613-XL').lines;
