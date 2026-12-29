@@ -1,4 +1,4 @@
-// Cau hinh mac dinh extension tu tick Nhanh (v0.4.1).
+// Cau hinh mac dinh extension tu tick Nhanh (v0.4.2).
 // - edgeUrl: Edge Function nhanh-return-web cua WMS (allowlist cung trong
 //   shared.js; background tu choi moi edgeUrl khac gia tri nay).
 // - anonKey: DE TRONG CO CHU DICH. Anon key la khoa cong khai cua Supabase

@@ -1,6 +1,6 @@
-// WMS Nhanh Session Linker — background service worker (MV3, v0.4.1).
+// WMS Nhanh Session Linker — background service worker (MV3, v0.4.2).
 //
-// v0.4.1 TU TICK TRONG TRINH DUYET: extension KHONG con doc/gui cookie
+// v0.4.2 TU TICK TRONG TRINH DUYET: extension KHONG con doc/gui cookie
 // hay CSRF len Edge/WMS nua (bo quyen "cookies"). Edge nhanh-return-web
 // chi gui job da ky; extension thuc thi same-origin trong tab Nhanh
 // addreturn cua chinh nhan vien (cookie trinh duyet tu gan nho
@@ -65,6 +65,7 @@ const TAB_READY_WAIT_MS = 15000;
 
 let cycleInFlight = false;
 let cycleQueued = false;
+let cycleQueuedUrgent = false;
 let lastAutoLookupAt = 0;
 let createdTabId = null;
 
@@ -337,6 +338,39 @@ async function pingNhanhTabs(tabs, appId) {
   return candidates.map((tab, i) => ({ tab, ping: pings[i] }));
 }
 
+// Ping song song nhung khong cho tab cu het timeout neu da co tab khac
+// phan hoi: cho tab uu tien cao nhat them 200ms, sau do lay tab phan hoi
+// tot nhat da thay. Tranh moi job cham 1,2s vi mot tab Nhanh cu.
+async function pingNhanhTabsFast(tabs, appId) {
+  const candidates = sortNhanhTabs(tabs, appId);
+  if (!candidates.length) return [];
+  const results = candidates.map((tab) => ({ tab, ping: undefined }));
+  let settled = 0;
+  let notify;
+  const changed = new Promise((resolve) => { notify = resolve; });
+  candidates.forEach((tab, i) => {
+    pingContentScript(tab).then((ping) => {
+      results[i].ping = ping;
+      settled += 1;
+      notify();
+    });
+  });
+  const deadline = Date.now() + CONTENT_PING_TIMEOUT_MS + 100;
+  while (settled < candidates.length && Date.now() < deadline) {
+    const responsive = results.filter((x) => x.ping && x.ping.hookReady);
+    if (responsive.length) {
+      const best = responsive[0];
+      const higherPending = results.some((x) => x.ping === undefined &&
+        candidates.indexOf(x.tab) < candidates.indexOf(best.tab));
+      if (!higherPending) break;
+      await Promise.race([changed, sleep(200)]);
+      break;
+    }
+    await Promise.race([changed, sleep(100)]);
+  }
+  return results.map((x) => ({ tab: x.tab, ping: x.ping || null }));
+}
+
 async function waitForResponsiveTab(tabId, appId) {
   const deadline = Date.now() + TAB_READY_WAIT_MS;
   while (Date.now() < deadline) {
@@ -369,7 +403,7 @@ async function openAddReturnTab(appId, focus) {
 // mo tab addreturn moi. Tra {tab,ping} hoac null.
 async function findResponsiveNhanhTab(appId, opts = {}) {
   const tabs = await queryNhanhTabs();
-  const checked = await pingNhanhTabs(tabs, appId);
+  const checked = await pingNhanhTabsFast(tabs, appId);
   const ready = checked.find((x) => x.ping && x.ping.hookReady);
   if (ready) return ready;
   if (opts.repair === false) return null;
@@ -478,7 +512,7 @@ async function execInNhanhTab(action, payload) {
   }
 
   const tabs = await queryNhanhTabs();
-  const checked = await pingNhanhTabs(tabs, clean.appId || null);
+  const checked = await pingNhanhTabsFast(tabs, clean.appId || null);
   const responsive = checked.filter((x) => x.ping && x.ping.hookReady);
   for (const { tab } of responsive) {
     try {
@@ -715,7 +749,7 @@ async function readiness() {
   const tabs = await queryNhanhTabs();
   const capture = await getCapture();
   const addReturnTabs = tabs.filter(isAddReturnTab);
-  const checked = await pingNhanhTabs(addReturnTabs, capture.refererAppId || null);
+  const checked = await pingNhanhTabsFast(addReturnTabs, capture.refererAppId || null);
   const responsive = checked.find((x) => x.ping && x.ping.hookReady) || null;
   const hasContentScript = checked.some((x) => Boolean(x.ping));
   return {
@@ -939,6 +973,7 @@ function extractClaimedJob(data) {
 async function runCycle(opts) {
   if (cycleInFlight) {
     cycleQueued = true;
+    if (opts && opts.urgent) cycleQueuedUrgent = true;
     return { ok: true, queued: true };
   }
   cycleInFlight = true;
@@ -957,7 +992,11 @@ async function runCycle(opts) {
       if (!resp.ok) return { ok: false, code: resp.code };
     }
 
-    await sendHeartbeat(Boolean(opts && opts.forceHeartbeat));
+    // Wake tu WMS khi tao job: claim ngay, heartbeat de sau job de khong
+    // cong them thoi gian ping tab + Edge truoc khi chay viec.
+    if (!(opts && opts.urgent)) {
+      await sendHeartbeat(Boolean(opts && opts.forceHeartbeat));
+    }
 
     let ran = 0;
     while (ran < S.MAX_JOBS_PER_CYCLE) {
@@ -979,12 +1018,15 @@ async function runCycle(opts) {
         if (!resp.ok) break; // pendingResult se gui lai vong sau
       }
     }
+    if (opts && opts.urgent) sendHeartbeat(false).catch(() => {});
     return { ok: true, ran };
   } finally {
     cycleInFlight = false;
     if (cycleQueued) {
+      const urgent = cycleQueuedUrgent;
       cycleQueued = false;
-      runCycle({ forceHeartbeat: true }).catch(() => {});
+      cycleQueuedUrgent = false;
+      runCycle({ forceHeartbeat: true, urgent }).catch(() => {});
     }
   }
 }
@@ -1103,7 +1145,7 @@ chrome.runtime.onMessageExternal.addListener((message, sender, sendResponse) => 
         return;
       }
       await ensurePollAlarm();
-      const cycle = await runCycle({ forceHeartbeat: true });
+      const cycle = await runCycle({ forceHeartbeat: true, urgent: true });
       sendResponse(await buildStateResponse({ cycle }));
     })().catch(() => sendResponse({ ok: false, code: 'internal_error' }));
     return true;
@@ -1192,7 +1234,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (type === 'POPUP_RETRY') {
     (async () => {
       await ensurePollAlarm();
-      const cycle = await runCycle({ forceHeartbeat: true });
+      const cycle = await runCycle({ forceHeartbeat: true, urgent: true });
       sendResponse(await buildStateResponse({ cycle }));
     })().catch(() => sendResponse({ ok: false, code: 'internal_error', message: 'Extension gặp lỗi nội bộ khi thử lại.' }));
     return true;

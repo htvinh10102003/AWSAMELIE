@@ -286,6 +286,13 @@ export default function BanHangHoanPanel({ compact = false }) {
   // extensionJobStatus toi succeeded/failed/unknown; result tra ve dung
   // nhu response cu cua action. Khong pending thi tra nguyen response.
   const edgeCallWithExtensionJob = useCallback(async (action, body = {}) => {
+    // Danh thuc extension ngay khi bat dau tao job (song song Edge), de
+    // service worker/Chrome khoi dong san; co extensionJobId se wake lai
+    // lan 2 o duoi. Khong cho poll alarm 30s.
+    void wakeNhanhExtension({
+      supabaseUrl: SUPABASE_URL,
+      anonKey: SUPABASE_ANON_KEY,
+    });
     const initial = await edgeCall(action, body);
     const pendingJob = getPendingExtensionJob(initial);
     if (!pendingJob) return initial;
@@ -801,16 +808,32 @@ export default function BanHangHoanPanel({ compact = false }) {
     const restricted = restrictedCheck.restricted || null;
     if (restricted) { playScanSound('error'); setCameraOpen(false); }
 
-    // Chong tick chong ngay khi ban ma, truoc kiem dem: job/scan WMS +
-    // lich su Nhanh qua extension PC chinh chu (co the pending -> poll).
-    // Da tick truoc thi popup chi tiet va dung han.
-    const alreadyCheck = await edgeCallWithExtensionJob('checkAlreadyTicked', {
+    // Chong tick chong + lookup chay song song: ca hai job duoc tao va
+    // danh thuc extension cung luc, extension claim lien tiep trong mot
+    // vong. Van await checkAlready truoc de popup tick chong khong bi
+    // lookup lam cham; lookup chi doc nen chay truoc la an toan.
+    let suggestType = SUGGEST_TYPES.tracking;
+    let keyword = order.carrier_code || scannedCode;
+    if (['return_tracking', 'return_id'].includes(cand.scanKind)) {
+      suggestType = SUGGEST_TYPES.return;
+      keyword = scannedCode;
+    } else if (returnRow?.return_tracking_number) {
+      suggestType = SUGGEST_TYPES.return;
+      keyword = returnRow.return_tracking_number;
+    }
+    const alreadyPromise = edgeCallWithExtensionJob('checkAlreadyTicked', {
       originalOrderId: order.id,
       appId: RETURN_CHANNELS[channel].appId,
       scannedCode,
       scanKind: cand.scanKind,
       returnId: returnRow?.return_id,
     });
+    const lookupPromise = edgeCallWithExtensionJob('lookup', {
+      appId: RETURN_CHANNELS[channel].appId,
+      suggestType,
+      keyword,
+    });
+    const alreadyCheck = await alreadyPromise;
     if (alreadyCheck.code === 'already_ticked_on_nhanh') {
       await notifyAlreadyTicked(alreadyCheck);
       return;
@@ -828,23 +851,8 @@ export default function BanHangHoanPanel({ compact = false }) {
       return;
     }
 
-    // Lookup Nhanh de lay orderProductId/productInfor (DB khong co
-    // orderProductId). suggestType da xac minh: ma tra / ma van don goc.
-    let suggestType = SUGGEST_TYPES.tracking;
-    let keyword = order.carrier_code || scannedCode;
-    if (['return_tracking', 'return_id'].includes(cand.scanKind)) {
-      suggestType = SUGGEST_TYPES.return;
-      keyword = scannedCode;
-    } else if (returnRow?.return_tracking_number) {
-      suggestType = SUGGEST_TYPES.return;
-      keyword = returnRow.return_tracking_number;
-    }
     setBusy(true);
-    const lookup = await edgeCallWithExtensionJob('lookup', {
-      appId: RETURN_CHANNELS[channel].appId,
-      suggestType,
-      keyword,
-    });
+    const lookup = await lookupPromise;
     setBusy(false);
     if (!lookup.ok) {
       if (noteDeviceError(lookup)) {

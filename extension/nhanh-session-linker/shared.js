@@ -1,4 +1,4 @@
-// Logic dung chung background + popup (v0.4.1 tu tick Nhanh).
+// Logic dung chung background + popup (v0.4.2 tu tick Nhanh).
 // Nap bang importScripts() trong service worker va <script> trong popup.
 // KHONG log/gui cookie/CSRF/ma ghep/deviceToken/anonKey ra ngoai Edge
 // allowlist; cookie + CSRF khong bao gio roi khoi trinh duyet/trang Nhanh.
@@ -15,7 +15,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.4.1';
+  var VERSION = '0.4.2';
   var WMS_ORIGIN = 'https://wms.vinhstudio.io.vn';
   // Allowlist cung: chi dung mot Edge Function nay, ke ca khi WMS gui
   // edgeUrl khac trong message LINK.
@@ -495,7 +495,7 @@
   }
 
 
-  // ---------- v0.4.1: thiet bi tu tick (khong gui cookie/CSRF ra ngoai) ----------
+  // ---------- v0.4.2: thiet bi tu tick (khong gui cookie/CSRF ra ngoai) ----------
   // Edge chi gui job da ky HMAC; extension thuc thi same-origin trong tab
   // Nhanh addreturn (cookie trinh duyet tu gan, CSRF chi dung trong trang).
   var JOB_ACTIONS = { loadhandovers: true, lookup: true, histories: true, tick: true };

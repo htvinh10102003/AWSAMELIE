@@ -6,6 +6,7 @@ import {
   NHANH_EXTENSION_ID,
   NHANH_EXTENSION_SHA256,
   NHANH_EXTENSION_SHA256_IS_PLACEHOLDER,
+  NHANH_EXTENSION_JOB_POLL_DELAYS_MS,
   NHANH_EXTENSION_VERSION,
   NHANH_PAIR_DEVICE_MESSAGE_TYPE,
   NHANH_PING_MESSAGE_TYPE,
@@ -26,16 +27,16 @@ import {
   wakeNhanhExtension,
 } from './nhanhExtension.js';
 
-test('constants: fixed id, version 0.4.1, zip name, SHA placeholder, download url', () => {
+test('constants: fixed id, version 0.4.2, zip name, SHA placeholder, download url', () => {
   assert.equal(NHANH_EXTENSION_ID, 'bjajfiipokleiipgklnaomkocmmlfkee');
-  assert.equal(NHANH_EXTENSION_VERSION, '0.4.1');
-  assert.equal(NHANH_EXTENSION_FILE_NAME, 'nhanh-session-linker-v0.4.1.zip');
-  // Hash cua dung zip v0.4.1 da dong goi/upload.
-  assert.equal(NHANH_EXTENSION_SHA256, 'c68ea50e8426c74afd59d658a5a998b6ce5a8503bf744a844b76c54d00453122');
+  assert.equal(NHANH_EXTENSION_VERSION, '0.4.2');
+  assert.equal(NHANH_EXTENSION_FILE_NAME, 'nhanh-session-linker-v0.4.2.zip');
+  // Hash cua dung zip v0.4.2 da dong goi/upload.
+  assert.equal(NHANH_EXTENSION_SHA256, '94e609302783d7cf6007546d721d812999b7c9a9212a437cc5c8ae81cfe5a6ab');
   assert.equal(NHANH_EXTENSION_SHA256_IS_PLACEHOLDER, false);
   assert.equal(
     NHANH_EXTENSION_DOWNLOAD_URL,
-    'https://infljrayvhidhfimksfp.supabase.co/storage/v1/object/public/app-downloads/wms/nhanh-session-linker-v0.4.1.zip?download=nhanh-session-linker-v0.4.1.zip',
+    'https://infljrayvhidhfimksfp.supabase.co/storage/v1/object/public/app-downloads/wms/nhanh-session-linker-v0.4.2.zip?download=nhanh-session-linker-v0.4.2.zip',
   );
 });
 
@@ -93,7 +94,7 @@ test('normalizeNhanhDevice doc contract status.device, fallback session cu', () 
         paired: true,
         ready: true,
         lastSeenAt: '2026-12-29T03:00:00Z',
-        extensionVersion: '0.4.1',
+        extensionVersion: '0.4.2',
         deviceName: 'PC kho',
       },
     }),
@@ -101,7 +102,7 @@ test('normalizeNhanhDevice doc contract status.device, fallback session cu', () 
       paired: true,
       ready: true,
       lastSeenAt: '2026-12-29T03:00:00Z',
-      extensionVersion: '0.4.1',
+      extensionVersion: '0.4.2',
       deviceName: 'PC kho',
     },
   );
@@ -119,7 +120,7 @@ test('normalizeNhanhDevice doc contract status.device, fallback session cu', () 
 test('hasReadyNhanhDevice phan biet device ready moi voi device cu', () => {
   const oldDevice = {
     paired: true, ready: true, lastSeenAt: '2026-12-28T00:00:00Z',
-    extensionVersion: '0.4.1', deviceName: 'PC kho',
+    extensionVersion: '0.4.2', deviceName: 'PC kho',
   };
   const baseline = nhanhDeviceBaseline(oldDevice);
   assert.equal(hasReadyNhanhDevice(oldDevice, baseline), false);
@@ -144,7 +145,7 @@ function fakeRuntime(handler) {
 }
 
 test('ping sends WMS_NHANH_PING to fixed id and reports installed', async () => {
-  const runtime = fakeRuntime((cb) => { cb({ ok: true, version: '0.4.1' }); });
+  const runtime = fakeRuntime((cb) => { cb({ ok: true, version: '0.4.2' }); });
   const res = await pingNhanhExtension({ runtime });
   assert.equal(res.installed, true);
   assert.deepEqual(runtime.calls, [{ id: NHANH_EXTENSION_ID, message: { type: NHANH_PING_MESSAGE_TYPE } }]);
@@ -349,4 +350,21 @@ test('formatExtensionJobError hien loi cu the thay vi job that bai chung chung',
     { extensionJobId: 'ext-9' },
   );
   assert.match(failed.result.error, /chưa nhận extension/);
+});
+
+
+test('pollExtensionJob poll nhanh o dau, khong cho cung 1.5s moi lan', async () => {
+  assert.deepEqual(NHANH_EXTENSION_JOB_POLL_DELAYS_MS, [200, 350, 500, 750, 1000, 1500]);
+  const delays = [];
+  const statuses = [{ status: 'pending' }, { status: 'pending' }, { status: 'succeeded', result: { ok: true } }];
+  const result = await pollExtensionJob(
+    { pending: true, extensionJobId: 'ext-fast' },
+    {
+      fetchStatus: async () => statuses.shift(),
+      sleep: async (ms) => { delays.push(ms); },
+      timeoutMs: 10000,
+    },
+  );
+  assert.equal(result.ok, true);
+  assert.deepEqual(delays, [200, 350, 500]);
 });

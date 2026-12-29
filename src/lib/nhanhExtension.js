@@ -1,5 +1,5 @@
 // ============================================================================
-// NHANH EXTENSION (v0.4.1) — hằng số + giao thức WMS <-> extension tự tick
+// NHANH EXTENSION (v0.4.2) — hằng số + giao thức WMS <-> extension tự tick
 // "WMS Nhanh Session Linker" (Chrome MV3, ID cố định nhờ key trong manifest).
 //
 // Mô hình mới: mỗi người ghép PC/extension của chính mình. Extension giữ
@@ -18,14 +18,14 @@
 // ============================================================================
 
 export const NHANH_EXTENSION_ID = 'bjajfiipokleiipgklnaomkocmmlfkee';
-export const NHANH_EXTENSION_VERSION = '0.4.1';
+export const NHANH_EXTENSION_VERSION = '0.4.2';
 export const NHANH_EXTENSION_FILE_NAME = `nhanh-session-linker-v${NHANH_EXTENSION_VERSION}.zip`;
 // File dự kiến: chỉ dùng được sau khi đóng gói + upload lên bucket
 // app-downloads. Trước lúc đó link có thể trả 404 — UI phải ghi rõ.
 export const NHANH_EXTENSION_DOWNLOAD_URL =
   `https://infljrayvhidhfimksfp.supabase.co/storage/v1/object/public/app-downloads/wms/${NHANH_EXTENSION_FILE_NAME}?download=${NHANH_EXTENSION_FILE_NAME}`;
-// SHA-256 của đúng file zip v0.4.1 đã đóng gói/upload.
-export const NHANH_EXTENSION_SHA256 = 'c68ea50e8426c74afd59d658a5a998b6ce5a8503bf744a844b76c54d00453122';
+// SHA-256 của đúng file zip v0.4.2 đã đóng gói/upload.
+export const NHANH_EXTENSION_SHA256 = '94e609302783d7cf6007546d721d812999b7c9a9212a437cc5c8ae81cfe5a6ab';
 export const NHANH_EXTENSION_SHA256_IS_PLACEHOLDER =
   NHANH_EXTENSION_SHA256.startsWith('PENDING');
 
@@ -51,6 +51,9 @@ export const NHANH_LINK_POLL_TIMEOUT_MS = NHANH_PAIR_POLL_TIMEOUT_MS;
 // tắt/ngủ, job có thể chờ lâu. Trần 5 phút để UI không treo vô hạn — hết trần
 // trả trạng thái chờ/timeout rõ ràng, đặc biệt tick không được tự gửi lại.
 export const NHANH_EXTENSION_JOB_POLL_INTERVAL_MS = 1500;
+// Poll nhanh o dau (wake truc tiep thuong xong <1-2s), cham dan neu PC
+// chinh chu tat/ngu de khong dot quota Edge.
+export const NHANH_EXTENSION_JOB_POLL_DELAYS_MS = [200, 350, 500, 750, 1000, 1500];
 export const NHANH_EXTENSION_JOB_POLL_TIMEOUT_MS = 5 * 60 * 1000;
 
 function defaultRuntime() {
@@ -526,7 +529,10 @@ export async function pollExtensionJob(initialResponse, {
   notifyPending();
 
   while (now() - startedAt < timeoutMs) {
-    await sleep(intervalMs);
+    const delay = intervalMs === NHANH_EXTENSION_JOB_POLL_INTERVAL_MS
+      ? NHANH_EXTENSION_JOB_POLL_DELAYS_MS[Math.min(attempt, NHANH_EXTENSION_JOB_POLL_DELAYS_MS.length - 1)]
+      : intervalMs;
+    await sleep(delay);
     if (!shouldContinue()) {
       return withJobIds({
         ok: false,
