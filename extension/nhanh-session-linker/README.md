@@ -1,4 +1,4 @@
-# WMS Nhanh Session Linker (Chrome MV3) — v0.4.0 tự tick trong trình duyệt
+# WMS Nhanh Session Linker (Chrome MV3) — v0.4.1 tự tick trong trình duyệt
 
 Extension ghép **thiết bị Chrome của từng nhân viên** với WMS AWSAMELIE để
 **tự tick hoàn ngay trong tab Nhập hoàn kho (addreturn) trên Nhanh của
@@ -12,9 +12,10 @@ khi fetch same-origin trong tab Nhanh (`credentials: 'include'`); CSRF bắt
 từ header request thật chỉ dùng làm header trong trang. Edge chỉ gửi job
 đã ký HMAC, extension thực thi tại chỗ và trả kết quả đã lọc trường.
 
-Trạng thái: **chưa upload/phát hành, chưa test trên Chrome thật với phiên
-Nhanh thật.** Contract Edge dưới đây là contract dự kiến phía
-`nhanh-return-web` cần triển khai khớp (xem mục Contract + điểm cần chốt).
+v0.4.1: chỉ báo sẵn sàng khi ping được content script + page-hook trong
+tab addreturn; chạy job thử lần lượt các tab, tab cũ không phản hồi thì
+tự tải lại một lần, vẫn không được thì mở tab mới. Heartbeat gửi ngay
+khi trạng thái sẵn sàng thay đổi.
 
 ## Cách dùng chính
 

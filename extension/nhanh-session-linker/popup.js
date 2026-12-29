@@ -1,4 +1,4 @@
-// WMS Nhanh Session Linker — popup (v0.4.0 tu tick).
+// WMS Nhanh Session Linker — popup (v0.4.1 tu tick).
 // Hien trang thai ghep/san sang (da ghep chua, co tab Nhanh addreturn
 // chua, da bat CSRF chua, heartbeat/claim/job gan nhat), nut thu lai
 // (wake vong poll ngay), tai lai trang Nhanh, tai lai extension, va duong
@@ -40,8 +40,9 @@
     }
     lines.push(
       resp.ready
-        ? 'Sẵn sàng tự tick: đã ghép + có tab Nhập hoàn kho + đã bắt CSRF.'
+        ? 'Sẵn sàng tự tick: đã ghép + tab Nhập hoàn kho đã nhận extension + đã bắt CSRF.'
         : 'Chưa sẵn sàng tự tick: tab Nhập hoàn kho ' + fmtBool(resp.hasAddReturnTab) +
+          ', extension trong tab ' + fmtBool(resp.hookReady) +
           ', CSRF đã bắt ' + fmtBool(resp.hasCapturedCsrf) +
           (resp.refererAppId ? ', appId kênh ' + resp.refererAppId : ', chưa rõ appId kênh') +
           '. Mở/đăng nhập Nhanh rồi tải lại trang Nhanh nếu cần.'

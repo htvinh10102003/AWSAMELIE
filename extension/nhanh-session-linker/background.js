@@ -1,6 +1,6 @@
-// WMS Nhanh Session Linker — background service worker (MV3, v0.4.0).
+// WMS Nhanh Session Linker — background service worker (MV3, v0.4.1).
 //
-// v0.4.0 TU TICK TRONG TRINH DUYET: extension KHONG con doc/gui cookie
+// v0.4.1 TU TICK TRONG TRINH DUYET: extension KHONG con doc/gui cookie
 // hay CSRF len Edge/WMS nua (bo quyen "cookies"). Edge nhanh-return-web
 // chi gui job da ky; extension thuc thi same-origin trong tab Nhanh
 // addreturn cua chinh nhan vien (cookie trinh duyet tu gan nho
@@ -56,9 +56,12 @@ const KEY_PENDING_PAIR = 'pendingPair'; // session: ma ghep dang cho thu lai
 const KEY_LAST_RESULT = 'lastResult'; // session: ket qua ghep gan nhat
 const KEY_CAPTURE = 'capturedHeaders'; // session: CSRF/App-Version/appId da bat
 const KEY_DIAG = 'diagnostics'; // session: metadata chan doan
+const KEY_TAB_REPAIR = 'tabRepairAttempts'; // session: {tabId: at} chong reload lap
 const ALARM_POLL = 'nhanh-device-poll';
 const EDGE_TIMEOUT_MS = 15000;
 const CSRF_WAIT_MS = 8000;
+const CONTENT_PING_TIMEOUT_MS = 1200;
+const TAB_READY_WAIT_MS = 15000;
 
 let cycleInFlight = false;
 let cycleQueued = false;
@@ -216,7 +219,12 @@ function handleCapture(found, source) {
           true
         );
       }
-      if (changed) await sessionSet(KEY_CAPTURE, rec);
+      if (changed) {
+        await sessionSet(KEY_CAPTURE, rec);
+        // Readiness co the vua doi (CSRF/appId moi): bao WMS ngay,
+        // khong cho heartbeat dinh ky/throttle 60s.
+        sendHeartbeat(false).catch(() => {});
+      }
     })
     .catch(() => {});
   return captureChain;
@@ -285,44 +293,124 @@ function isAddReturnTab(tab) {
   return String((tab && tab.url) || '').includes('/ecommerce/manage/addreturn');
 }
 
-// Chon tab chay job: addreturn dung appId kenh > addreturn bat ky > tab
-// Nhanh bat ky. Chua co thi mo tab addreturn o nen (khong cuop focus).
-async function ensureNhanhTab(appId, focus) {
-  const tabs = await queryNhanhTabs();
-  const addReturnTabs = tabs.filter(isAddReturnTab);
-  let target = null;
-  if (appId) target = addReturnTabs.find((t) => S.refererAppIdFromUrl(t.url) === appId) || null;
-  if (!target) target = addReturnTabs.find((t) => t.active) || addReturnTabs[0] || tabs.find((t) => t.active) || tabs[0] || null;
-  if (target && typeof target.id === 'number') {
-    if (focus) {
-      try {
-        await chrome.tabs.update(target.id, { active: true });
-        if (typeof target.windowId === 'number') await chrome.windows.update(target.windowId, { focused: true });
-      } catch (e) { /* tab vua dong */ }
-    }
-    return target;
-  }
+// Thu tu uu tien tab chay job: addreturn dung appId > addreturn active >
+// addreturn khac > tab Nhanh active/khac. Chi tab ping duoc content
+// script + page-hook moi duoc coi la san sang chay job.
+function sortNhanhTabs(tabs, appId) {
+  const score = (tab) => {
+    const add = isAddReturnTab(tab);
+    const exact = appId && S.refererAppIdFromUrl(tab.url) === appId;
+    return (exact ? 0 : add ? 10 : 20) + (tab.active ? 0 : 1);
+  };
+  return [...(tabs || [])]
+    .filter((t) => t && typeof t.id === 'number')
+    .sort((a, b) => score(a) - score(b));
+}
+
+function withTimeout(promise, ms) {
+  return Promise.race([
+    promise,
+    sleep(ms).then(() => { throw new Error('content_ping_timeout'); }),
+  ]);
+}
+
+// Ping content script trong tab. Tab mo truoc khi cai/cap nhat extension
+// se reject (khong co receiver); content co nhung hook chua cai thi
+// hookReady=false. Ca hai deu chua san sang chay job.
+async function pingContentScript(tab) {
+  if (!tab || typeof tab.id !== 'number') return null;
   try {
-    const capture = await getCapture();
-    const created = await chrome.tabs.create({
-      url: S.addReturnUrlForAppId(appId || capture.refererAppId),
-      active: Boolean(focus),
-    });
-    createdTabId = created && typeof created.id === 'number' ? created.id : null;
-    // Cho tab load xong (toi da ~15s) de content/page-hook kip cai.
-    if (createdTabId != null) {
-      for (let i = 0; i < 30; i++) {
-        const tab = await chrome.tabs.get(createdTabId).catch(() => null);
-        if (!tab) break;
-        if (tab.status === 'complete') return tab;
-        await sleep(500);
-      }
-      return chrome.tabs.get(createdTabId).catch(() => created);
-    }
-    return created;
+    const resp = await withTimeout(
+      chrome.tabs.sendMessage(tab.id, { type: 'GET_PAGE_STATE' }),
+      CONTENT_PING_TIMEOUT_MS
+    );
+    if (!resp || resp.ok !== true) return null;
+    return { tab, hookReady: resp.hookReady === true, state: resp };
   } catch (e) {
     return null;
   }
+}
+
+async function pingNhanhTabs(tabs, appId) {
+  const candidates = sortNhanhTabs(tabs, appId);
+  const pings = await Promise.all(candidates.map((tab) => pingContentScript(tab)));
+  return candidates.map((tab, i) => ({ tab, ping: pings[i] }));
+}
+
+async function waitForResponsiveTab(tabId, appId) {
+  const deadline = Date.now() + TAB_READY_WAIT_MS;
+  while (Date.now() < deadline) {
+    const tab = await chrome.tabs.get(tabId).catch(() => null);
+    if (!tab) return null;
+    if (tab.status === 'complete') {
+      const ping = await pingContentScript(tab);
+      if (ping && ping.hookReady) return ping;
+    }
+    await sleep(500);
+  }
+  const tab = await chrome.tabs.get(tabId).catch(() => null);
+  const ping = tab ? await pingContentScript(tab) : null;
+  return ping && ping.hookReady ? ping : null;
+}
+
+async function openAddReturnTab(appId, focus) {
+  const capture = await getCapture();
+  const created = await chrome.tabs.create({
+    url: S.addReturnUrlForAppId(appId || capture.refererAppId),
+    active: Boolean(focus),
+  });
+  createdTabId = created && typeof created.id === 'number' ? created.id : null;
+  if (createdTabId == null) return null;
+  return waitForResponsiveTab(createdTabId, appId);
+}
+
+// Tim tab chay duoc job: ping lan luot theo uu tien; khong tab nao phan
+// hoi thi reload tab addreturn cu tot nhat MOT lan, van khong duoc thi
+// mo tab addreturn moi. Tra {tab,ping} hoac null.
+async function findResponsiveNhanhTab(appId, opts = {}) {
+  const tabs = await queryNhanhTabs();
+  const checked = await pingNhanhTabs(tabs, appId);
+  const ready = checked.find((x) => x.ping && x.ping.hookReady);
+  if (ready) return ready;
+  if (opts.repair === false) return null;
+
+  const oldAddReturn = checked.find((x) => isAddReturnTab(x.tab));
+  if (oldAddReturn) {
+    const attempts = (await sessionGet(KEY_TAB_REPAIR)) || {};
+    const lastAttempt = Number(attempts[String(oldAddReturn.tab.id)] || 0);
+    // Reload tab cu toi da 1 lan/2 phut: ghep/job lien tiep khong reload
+    // lap; van khong phan hoi thi mo tab moi o duoi.
+    if (Date.now() - lastAttempt >= 120000) {
+      attempts[String(oldAddReturn.tab.id)] = Date.now();
+      await sessionSet(KEY_TAB_REPAIR, attempts);
+      try {
+        await chrome.tabs.reload(oldAddReturn.tab.id, { bypassCache: true });
+        const repaired = await waitForResponsiveTab(oldAddReturn.tab.id, appId);
+        if (repaired) return repaired;
+      } catch (e) { /* mo tab moi o duoi */ }
+    }
+  }
+  try {
+    return await openAddReturnTab(appId, false);
+  } catch (e) {
+    return null;
+  }
+}
+
+// Giu ham cu cho popup/ghep: uu tien tab phan hoi duoc; chua co thi mo
+// tab addreturn (findResponsiveNhanhTab tu reload/mo moi khi can).
+async function ensureNhanhTab(appId, focus) {
+  const found = await findResponsiveNhanhTab(appId);
+  if (found && found.tab) {
+    if (focus) {
+      try {
+        await chrome.tabs.update(found.tab.id, { active: true });
+        if (typeof found.tab.windowId === 'number') await chrome.windows.update(found.tab.windowId, { focused: true });
+      } catch (e) { /* tab vua dong */ }
+    }
+    return found.tab;
+  }
+  return null;
 }
 
 function sleep(ms) {
@@ -364,19 +452,18 @@ async function ensureCsrf(tab) {
 
 // Gui 1 action vao tab Nhanh thuc thi same-origin. Tra ban ghi tho tu
 // content script: {transportOk, mechanism, errorCode, httpStatus, parsed}.
+// Chi fallback sang tab khac/reload/mo moi khi sendMessage reject vi
+// khong co receiver (request chua toi trang, an toan ca voi tick).
+// Response timeout/no_response la mo ho (co the da gui) -> khong gui lai.
 async function execInNhanhTab(action, payload) {
   const clean = S.validateJobPayload(action, payload);
   if (!clean) return { transportOk: false, errorCode: 'payload_invalid', httpStatus: null, parsed: null };
-  const tab = await ensureNhanhTab(clean.appId || null, false);
-  if (!tab || typeof tab.id !== 'number') {
-    return { transportOk: false, errorCode: 'no_nhanh_tab', httpStatus: null, parsed: null };
-  }
-  const capture = await ensureCsrf(tab);
-  const requestId = S.generateDeviceToken().slice(0, 32);
-  try {
+
+  async function executeOn(tab) {
+    const capture = await ensureCsrf(tab);
     const resp = await chrome.tabs.sendMessage(tab.id, {
       type: 'EXECUTE_NHANH_JOB',
-      requestId,
+      requestId: S.generateDeviceToken().slice(0, 32),
       action,
       payload: clean,
       // CSRF chi di vao trang Nhanh (trang von nam CSRF cua chinh no),
@@ -388,27 +475,32 @@ async function execInNhanhTab(action, payload) {
       return { transportOk: false, errorCode: 'no_response', httpStatus: null, parsed: null };
     }
     return resp;
-  } catch (e) {
-    // Tab mo truoc khi cai/cap nhat extension: content script chua co.
-    // Tab do extension tu mo thi tai lai 1 lan roi thu lai.
-    if (tab.id === createdTabId) {
-      try {
-        await chrome.tabs.reload(tab.id, { bypassCache: true });
-        await sleep(2500);
-        const capture2 = await ensureCsrf(tab);
-        const resp2 = await chrome.tabs.sendMessage(tab.id, {
-          type: 'EXECUTE_NHANH_JOB',
-          requestId: S.generateDeviceToken().slice(0, 32),
-          action,
-          payload: clean,
-          csrfToken: capture2.csrfToken || null,
-          appVersion: capture2.appVersion || null,
-        });
-        if (resp2 && typeof resp2 === 'object') return resp2;
-      } catch (e2) { /* roi xuong loi duoi */ }
-    }
-    return { transportOk: false, errorCode: 'no_content_script', httpStatus: null, parsed: null };
   }
+
+  const tabs = await queryNhanhTabs();
+  const checked = await pingNhanhTabs(tabs, clean.appId || null);
+  const responsive = checked.filter((x) => x.ping && x.ping.hookReady);
+  for (const { tab } of responsive) {
+    try {
+      return await executeOn(tab);
+    } catch (e) {
+      // Tab vua dong/mat content script truoc khi nhan lenh: thu tab
+      // phan hoi tiep theo, request chua duoc gui toi Nhanh.
+    }
+  }
+
+  const repaired = await findResponsiveNhanhTab(clean.appId || null);
+  if (repaired && repaired.tab) {
+    try {
+      return await executeOn(repaired.tab);
+    } catch (e) { /* roi xuong loi cu the duoi */ }
+  }
+  return {
+    transportOk: false,
+    errorCode: tabs.length ? 'no_content_script' : 'no_nhanh_tab',
+    httpStatus: null,
+    parsed: null,
+  };
 }
 
 // Chay 1 action + phan loai. Tra {kind:'ok'|'business_error'|
@@ -622,38 +714,60 @@ async function readiness() {
   const device = await getDevice();
   const tabs = await queryNhanhTabs();
   const capture = await getCapture();
-  const hasAddReturnTab = tabs.some(isAddReturnTab);
+  const addReturnTabs = tabs.filter(isAddReturnTab);
+  const checked = await pingNhanhTabs(addReturnTabs, capture.refererAppId || null);
+  const responsive = checked.find((x) => x.ping && x.ping.hookReady) || null;
+  const hasContentScript = checked.some((x) => Boolean(x.ping));
   return {
     paired: Boolean(device.pairedAt && device.deviceToken),
     deviceName: device.deviceName,
     pairedAt: device.pairedAt,
     hasNhanhTab: tabs.length > 0,
-    hasAddReturnTab,
+    hasAddReturnTab: addReturnTabs.length > 0,
+    hasContentScript,
+    hookReady: Boolean(responsive),
+    responsiveTabId: responsive ? responsive.tab.id : null,
     hasCapturedCsrf: Boolean(capture.csrfToken),
     refererAppId: capture.refererAppId,
-    ready: Boolean(device.pairedAt && hasAddReturnTab && capture.csrfToken),
+    // San sang that: da ghep + co tab addreturn ping duoc content/hook
+    // + da bat CSRF. Tab cu mo truoc khi cap nhat extension khong tinh.
+    ready: Boolean(device.pairedAt && responsive && capture.csrfToken),
   };
+}
+
+function readinessSignature(ready) {
+  return JSON.stringify([
+    ready.ready, ready.hasNhanhTab, ready.hasAddReturnTab,
+    ready.hasContentScript, ready.hookReady, ready.hasCapturedCsrf,
+    ready.refererAppId || null,
+  ]);
 }
 
 async function sendHeartbeat(force) {
   const device = await getDevice();
   if (!device.pairedAt || !device.deviceToken) return { ok: false, code: 'not_paired' };
   const state = (await localGet(KEY_DEVICE_STATE)) || {};
-  if (!force && state.lastHeartbeatAt && Date.now() - state.lastHeartbeatAt < S.HEARTBEAT_MIN_INTERVAL_MS) {
+  const ready = await readiness();
+  const signature = readinessSignature(ready);
+  if (!force && state.lastHeartbeatAt && state.lastReadinessSignature === signature &&
+      Date.now() - state.lastHeartbeatAt < S.HEARTBEAT_MIN_INTERVAL_MS) {
     return { ok: true, skipped: true };
   }
-  const ready = await readiness();
   const result = await postEdge('deviceHeartbeat', {
     deviceToken: device.deviceToken,
     extensionVersion: S.VERSION,
     ready: ready.ready,
     hasNhanhTab: ready.hasNhanhTab,
     hasAddReturnTab: ready.hasAddReturnTab,
+    hasContentScript: ready.hasContentScript,
+    hookReady: ready.hookReady,
     hasCapturedCsrf: ready.hasCapturedCsrf,
+    hasContentScript: ready.hasContentScript,
+    hookReady: ready.hookReady,
     refererAppId: ready.refererAppId || undefined,
   });
   if (result.ok) {
-    await patchDeviceState({ lastHeartbeatAt: Date.now(), lastError: null });
+    await patchDeviceState({ lastHeartbeatAt: Date.now(), lastReadinessSignature: signature, lastError: null });
     await setBadge(ready.ready ? 'OK' : '…', ready.ready ? '#047857' : '#b45309');
   } else {
     await patchDeviceState({ lastError: result.code });
@@ -688,8 +802,24 @@ async function patchJournal(jobId, entry) {
   await localSet(KEY_JOB_JOURNAL, journal);
 }
 
+const JOB_ERROR_MESSAGES = {
+  no_content_script: 'Tab Nhập hoàn kho trên PC của bạn chưa nhận extension (thường do tab mở trước khi cập nhật). Extension đã thử các tab khác, tải lại tab cũ và mở tab mới nhưng vẫn chưa liên lạc được. Đóng bớt tab Nhanh cũ, tải lại trang Nhập hoàn kho rồi thử lại.',
+  no_nhanh_tab: 'Không mở được tab Nhập hoàn kho trên Nhanh trong Chrome của PC chính chủ. Mở Chrome, đăng nhập Nhanh rồi thử lại.',
+  csrf_missing: 'Extension chưa bắt được mã bảo mật CSRF từ trang Nhanh. Tải lại trang Nhập hoàn kho, bắn/tra cứu một mã trên Nhanh rồi thử lại.',
+  timeout: 'Trang Nhanh không phản hồi kịp. Chưa rõ Nhanh đã xử lý hay chưa; kiểm tra lịch sử trước khi thử lại.',
+  no_response: 'Tab Nhanh không trả kết quả cho extension. Chưa rõ Nhanh đã xử lý hay chưa; kiểm tra lịch sử trước khi thử lại.',
+  network_error: 'Không gọi được Nhanh từ tab trên PC chính chủ. Kiểm tra mạng/đăng nhập Nhanh rồi thử lại.',
+  nhanh_session_expired: 'Phiên Nhanh trên PC chính chủ đã hết hạn. Đăng nhập lại Nhanh trong Chrome rồi thử lại.',
+  nhanh_rejected: 'Nhanh từ chối thao tác này.',
+  return_history_check_failed: 'Không đọc được lịch sử hoàn trên Nhanh nên WMS dừng an toàn, chưa tick.',
+};
 function jobError(code, messages, extra) {
-  return { code, messages: S.sanitizeNhanhMessages(messages || []), ...(extra || {}) };
+  const clean = S.sanitizeNhanhMessages(messages || []);
+  return {
+    code,
+    messages: clean.length ? clean : (JOB_ERROR_MESSAGES[code] ? [JOB_ERROR_MESSAGES[code]] : []),
+    ...(extra || {}),
+  };
 }
 
 // Thuc thi 1 job da claim. Tra {status, result, error} de submit.
@@ -893,6 +1023,8 @@ async function buildStateResponse(extra) {
     pairedAt: ready.pairedAt,
     hasNhanhTab: ready.hasNhanhTab,
     hasAddReturnTab: ready.hasAddReturnTab,
+    hasContentScript: ready.hasContentScript,
+    hookReady: ready.hookReady,
     hasCapturedCsrf: ready.hasCapturedCsrf,
     capturedCsrfAt: capture.csrfAt,
     capturedCsrfSource: capture.csrfSource,
@@ -1005,6 +1137,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         true
       );
       if (refererAppId) handleCapture({ refererAppId, refererAppIdSource }, 'page-hook-ready');
+      sendHeartbeat(false).catch(() => {});
     } else if (type === 'PAGE_CAPTURE') {
       const found = S.sanitizeCapture({ ...message, refererAppId, refererAppIdSource });
       const via = message.via === 'xhr' ? 'xhr' : 'fetch';
@@ -1095,4 +1228,11 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   if (appId && url.includes('/ecommerce/manage/addreturn')) {
     handleCapture({ refererAppId: appId, refererAppIdSource: 'tab' }, 'tab-updated');
   }
+  sendHeartbeat(false).catch(() => {});
 });
+if (chrome.tabs.onRemoved) {
+  chrome.tabs.onRemoved.addListener(() => { sendHeartbeat(false).catch(() => {}); });
+}
+if (chrome.tabs.onActivated) {
+  chrome.tabs.onActivated.addListener(() => { sendHeartbeat(false).catch(() => {}); });
+}

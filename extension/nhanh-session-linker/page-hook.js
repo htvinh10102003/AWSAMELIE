@@ -1,4 +1,4 @@
-// Page hook MAIN world tren nhanh.vn (v0.4.0), run_at document_start.
+// Page hook MAIN world tren nhanh.vn (v0.4.1), run_at document_start.
 //
 // Hai muc dich: (1) thay header that Npos-Csrf-Token-V1 (+ App-Version)
 // ma chinh trang Nhanh gan vao request fetch/XHR cua no, relay ve
@@ -357,7 +357,7 @@
   }
 
 
-  // ---------- thuc thi job same-origin trong tab addreturn (v0.4.0) ----------
+  // ---------- thuc thi job same-origin trong tab addreturn (v0.4.1) ----------
   // Lenh den tu content script (background da verify HMAC + allowlist).
   // Hook tu dung URL/body tu payload da validate lai o day: chi 2 endpoint
   // addreturn/loadorderdata, chi 4 action. Fetch credentials:'include' de

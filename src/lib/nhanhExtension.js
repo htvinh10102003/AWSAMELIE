@@ -1,5 +1,5 @@
 // ============================================================================
-// NHANH EXTENSION (v0.4.0) — hằng số + giao thức WMS <-> extension tự tick
+// NHANH EXTENSION (v0.4.1) — hằng số + giao thức WMS <-> extension tự tick
 // "WMS Nhanh Session Linker" (Chrome MV3, ID cố định nhờ key trong manifest).
 //
 // Mô hình mới: mỗi người ghép PC/extension của chính mình. Extension giữ
@@ -18,15 +18,14 @@
 // ============================================================================
 
 export const NHANH_EXTENSION_ID = 'bjajfiipokleiipgklnaomkocmmlfkee';
-export const NHANH_EXTENSION_VERSION = '0.4.0';
+export const NHANH_EXTENSION_VERSION = '0.4.1';
 export const NHANH_EXTENSION_FILE_NAME = `nhanh-session-linker-v${NHANH_EXTENSION_VERSION}.zip`;
 // File dự kiến: chỉ dùng được sau khi đóng gói + upload lên bucket
 // app-downloads. Trước lúc đó link có thể trả 404 — UI phải ghi rõ.
 export const NHANH_EXTENSION_DOWNLOAD_URL =
   `https://infljrayvhidhfimksfp.supabase.co/storage/v1/object/public/app-downloads/wms/${NHANH_EXTENSION_FILE_NAME}?download=${NHANH_EXTENSION_FILE_NAME}`;
-// PLACEHOLDER: chưa đóng gói zip v0.4.0 nên chưa có SHA-256 thật. Cập nhật
-// hằng số này bằng hash của đúng file zip sẽ upload, không dùng hash v0.3.3.
-export const NHANH_EXTENSION_SHA256 = 'f4e0bd72ca4f18148cbadcc43a4cb582020af44b1ea935332120477765ebb076';
+// SHA-256 của đúng file zip v0.4.1 đã đóng gói/upload.
+export const NHANH_EXTENSION_SHA256 = 'c68ea50e8426c74afd59d658a5a998b6ce5a8503bf744a844b76c54d00453122';
 export const NHANH_EXTENSION_SHA256_IS_PLACEHOLDER =
   NHANH_EXTENSION_SHA256.startsWith('PENDING');
 
@@ -357,9 +356,48 @@ function withJobIds(result, pendingJob) {
   };
 }
 
+
+// Lỗi job extension -> câu cụ thể cho nhân viên, không hiện chung chung
+// "job thất bại". Ưu tiên message Nhanh/extension đã làm sạch; mã quen
+// thuộc thì dịch rõ nguyên nhân + cách xử lý.
+export const EXTENSION_JOB_ERROR_TEXT = {
+  no_content_script: 'Tab Nhập hoàn kho trên PC của bạn chưa nhận extension (thường do tab mở trước khi cập nhật). Extension đã thử các tab khác, tải lại tab cũ và mở tab mới nhưng vẫn chưa liên lạc được. Đóng bớt tab Nhanh cũ, tải lại trang Nhập hoàn kho rồi thử lại.',
+  no_nhanh_tab: 'Không mở được tab Nhập hoàn kho trên Nhanh trong Chrome của PC chính chủ. Mở Chrome, đăng nhập Nhanh rồi thử lại.',
+  csrf_missing: 'Extension chưa bắt được mã bảo mật CSRF từ trang Nhanh. Tải lại trang Nhập hoàn kho, bắn/tra cứu một mã trên Nhanh rồi thử lại.',
+  timeout: 'Trang Nhanh không phản hồi kịp. Chưa rõ Nhanh đã xử lý hay chưa; kiểm tra lịch sử trước khi thử lại.',
+  no_response: 'Tab Nhanh không trả kết quả cho extension. Chưa rõ Nhanh đã xử lý hay chưa; kiểm tra lịch sử trước khi thử lại.',
+  network_error: 'Không gọi được Nhanh từ tab trên PC chính chủ. Kiểm tra mạng/đăng nhập Nhanh rồi thử lại.',
+  nhanh_session_expired: 'Phiên Nhanh trên PC chính chủ đã hết hạn. Đăng nhập lại Nhanh trong Chrome rồi thử lại.',
+  session_expired: 'Phiên Nhanh trên PC chính chủ đã hết hạn. Đăng nhập lại Nhanh trong Chrome rồi thử lại.',
+  nhanh_rejected: 'Nhanh từ chối thao tác này.',
+  business_error: 'Nhanh từ chối thao tác này.',
+  return_history_check_failed: 'Không đọc được lịch sử hoàn trên Nhanh nên WMS dừng an toàn, chưa tick.',
+  extension_internal_error: 'Extension trên PC chính chủ gặp lỗi nội bộ. Tải lại extension trong popup rồi thử lại.',
+  payload_invalid: 'Dữ liệu job gửi cho extension không hợp lệ nên chưa thao tác gì trên Nhanh.',
+};
+
+export function formatExtensionJobError(response) {
+  const code = String(response?.code || response?.error?.code || '').trim();
+  const messages = Array.isArray(response?.messages)
+    ? response.messages
+    : Array.isArray(response?.error?.messages) ? response.error.messages : [];
+  const message = messages.find((m) => typeof m === 'string' && m.trim())
+    || safeMessage(response);
+  const generic = !message
+    || message === 'Extension trên PC chính chủ báo job thất bại.'
+    || message === 'Extension/Nhanh từ chối tick hoàn.';
+  if (!generic) return message;
+  return EXTENSION_JOB_ERROR_TEXT[code]
+    || (code ? `Extension trên PC chính chủ báo lỗi ${code}.` : 'Extension trên PC chính chủ báo job thất bại.');
+}
+
 function resultFromJobStatusResponse(response, pendingJob, state) {
   if (response.result && typeof response.result === 'object') {
-    return withJobIds(response.result, pendingJob);
+    const result = response.result;
+    if (result.ok === false && (result.code || result.messages)) {
+      return withJobIds({ ...result, error: formatExtensionJobError(result) }, pendingJob);
+    }
+    return withJobIds(result, pendingJob);
   }
   if (state === 'succeeded') {
     const rest = { ...response };
@@ -374,8 +412,8 @@ function resultFromJobStatusResponse(response, pendingJob, state) {
   if (state === 'unknown') {
     return withJobIds({
       ok: false,
-      code: response.code || 'extension_job_unknown',
-      error: safeMessage(response)
+      code: response.code || response.error?.code || 'extension_job_unknown',
+      error: formatExtensionJobError(response) !== 'Extension trên PC chính chủ báo job thất bại.' ? formatExtensionJobError(response) : safeMessage(response)
         || 'Job trên PC chính chủ chưa rõ kết quả. Không gửi/tick lại cho tới khi kiểm tra lịch sử Nhanh.',
       ...(response.job
         ? { job: response.job }
@@ -386,8 +424,8 @@ function resultFromJobStatusResponse(response, pendingJob, state) {
   }
   return withJobIds({
     ok: false,
-    code: response.code || 'extension_job_failed',
-    error: safeMessage(response) || 'Extension trên PC chính chủ báo job thất bại.',
+    code: response.code || response.error?.code || 'extension_job_failed',
+    error: formatExtensionJobError(response),
     ...(response.job ? { job: response.job } : {}),
   }, pendingJob);
 }

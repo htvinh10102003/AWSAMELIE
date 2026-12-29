@@ -73,6 +73,7 @@ const NHANH_DEVICE_ERROR_CODES = new Set([
   'nhanh_device_not_paired', 'device_not_paired', 'extension_not_paired',
   'nhanh_device_not_ready', 'device_not_ready', 'extension_not_ready',
   'nhanh_extension_not_ready', 'pc_not_ready',
+  'no_content_script', 'no_nhanh_tab', 'csrf_missing',
 ]);
 
 function isNhanhDeviceErrorCode(code) {
@@ -83,6 +84,9 @@ function nhanhDeviceErrorText(res) {
   const code = String(res?.code || '').trim();
   if (code.includes('not_paired')) {
     return 'PC chính chủ của bạn chưa được ghép extension nên chưa tra cứu/tick được. Ghép PC của chính bạn trước khi bắn tiếp; WMS không mượn phiên của người khác.';
+  }
+  if (['no_content_script', 'no_nhanh_tab', 'csrf_missing'].includes(code)) {
+    return res?.error || 'Tab Nhập hoàn kho trên PC chính chủ chưa sẵn sàng. Tải lại trang Nhanh rồi thử lại.';
   }
   if (code.includes('not_ready')) {
     return 'PC chính chủ của bạn đã ghép nhưng extension chưa sẵn sàng. Mở Chrome trên PC đó, bật extension và đăng nhập Nhanh; job sẽ chờ PC của bạn, không mượn phiên của người khác.';

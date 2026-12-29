@@ -13,6 +13,7 @@ import {
   buildNhanhPairDeviceMessage,
   buildNhanhWakeMessage,
   classifyExtensionJobStatus,
+  formatExtensionJobError,
   classifyNhanhPairResponse,
   getPendingExtensionJob,
   hasReadyNhanhDevice,
@@ -25,17 +26,16 @@ import {
   wakeNhanhExtension,
 } from './nhanhExtension.js';
 
-test('constants: fixed id, version 0.4.0, zip name, SHA placeholder, download url', () => {
+test('constants: fixed id, version 0.4.1, zip name, SHA placeholder, download url', () => {
   assert.equal(NHANH_EXTENSION_ID, 'bjajfiipokleiipgklnaomkocmmlfkee');
-  assert.equal(NHANH_EXTENSION_VERSION, '0.4.0');
-  assert.equal(NHANH_EXTENSION_FILE_NAME, 'nhanh-session-linker-v0.4.0.zip');
-  // Chua dong goi zip v0.4.0: hash phai la placeholder ro rang, cap nhat
-  // hash that sau khi co zip; tuyet doi khong de hash cu cua v0.3.3.
-  assert.equal(NHANH_EXTENSION_SHA256, 'f4e0bd72ca4f18148cbadcc43a4cb582020af44b1ea935332120477765ebb076');
+  assert.equal(NHANH_EXTENSION_VERSION, '0.4.1');
+  assert.equal(NHANH_EXTENSION_FILE_NAME, 'nhanh-session-linker-v0.4.1.zip');
+  // Hash cua dung zip v0.4.1 da dong goi/upload.
+  assert.equal(NHANH_EXTENSION_SHA256, 'c68ea50e8426c74afd59d658a5a998b6ce5a8503bf744a844b76c54d00453122');
   assert.equal(NHANH_EXTENSION_SHA256_IS_PLACEHOLDER, false);
   assert.equal(
     NHANH_EXTENSION_DOWNLOAD_URL,
-    'https://infljrayvhidhfimksfp.supabase.co/storage/v1/object/public/app-downloads/wms/nhanh-session-linker-v0.4.0.zip?download=nhanh-session-linker-v0.4.0.zip',
+    'https://infljrayvhidhfimksfp.supabase.co/storage/v1/object/public/app-downloads/wms/nhanh-session-linker-v0.4.1.zip?download=nhanh-session-linker-v0.4.1.zip',
   );
 });
 
@@ -93,7 +93,7 @@ test('normalizeNhanhDevice doc contract status.device, fallback session cu', () 
         paired: true,
         ready: true,
         lastSeenAt: '2026-12-29T03:00:00Z',
-        extensionVersion: '0.4.0',
+        extensionVersion: '0.4.1',
         deviceName: 'PC kho',
       },
     }),
@@ -101,7 +101,7 @@ test('normalizeNhanhDevice doc contract status.device, fallback session cu', () 
       paired: true,
       ready: true,
       lastSeenAt: '2026-12-29T03:00:00Z',
-      extensionVersion: '0.4.0',
+      extensionVersion: '0.4.1',
       deviceName: 'PC kho',
     },
   );
@@ -119,7 +119,7 @@ test('normalizeNhanhDevice doc contract status.device, fallback session cu', () 
 test('hasReadyNhanhDevice phan biet device ready moi voi device cu', () => {
   const oldDevice = {
     paired: true, ready: true, lastSeenAt: '2026-12-28T00:00:00Z',
-    extensionVersion: '0.4.0', deviceName: 'PC kho',
+    extensionVersion: '0.4.1', deviceName: 'PC kho',
   };
   const baseline = nhanhDeviceBaseline(oldDevice);
   assert.equal(hasReadyNhanhDevice(oldDevice, baseline), false);
@@ -144,7 +144,7 @@ function fakeRuntime(handler) {
 }
 
 test('ping sends WMS_NHANH_PING to fixed id and reports installed', async () => {
-  const runtime = fakeRuntime((cb) => { cb({ ok: true, version: '0.4.0' }); });
+  const runtime = fakeRuntime((cb) => { cb({ ok: true, version: '0.4.1' }); });
   const res = await pingNhanhExtension({ runtime });
   assert.equal(res.installed, true);
   assert.deepEqual(runtime.calls, [{ id: NHANH_EXTENSION_ID, message: { type: NHANH_PING_MESSAGE_TYPE } }]);
@@ -337,4 +337,16 @@ test('pollExtensionJob thieu id / het tran poll / loi status lap lai deu khong g
   );
   assert.equal(unavailable.code, 'extension_job_status_unavailable');
   assert.equal(unavailable.pending, true);
+});
+
+
+test('formatExtensionJobError hien loi cu the thay vi job that bai chung chung', () => {
+  assert.match(formatExtensionJobError({ code: 'no_content_script', error: 'Extension trên PC chính chủ báo job thất bại.' }), /chưa nhận extension/);
+  assert.match(formatExtensionJobError({ code: 'csrf_missing' }), /CSRF/);
+  assert.equal(formatExtensionJobError({ code: 'nhanh_rejected', messages: ['Bạn không có quyền truy cập trang này'] }), 'Bạn không có quyền truy cập trang này');
+  const failed = classifyExtensionJobStatus(
+    { status: 'failed', result: { ok: false, code: 'no_content_script', error: 'Extension trên PC chính chủ báo job thất bại.' } },
+    { extensionJobId: 'ext-9' },
+  );
+  assert.match(failed.result.error, /chưa nhận extension/);
 });

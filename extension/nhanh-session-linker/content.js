@@ -1,4 +1,4 @@
-// Content script isolated tren nhanh.vn (v0.4.0), run_at document_start.
+// Content script isolated tren nhanh.vn (v0.4.1), run_at document_start.
 //
 // Ba viec, khong hon:
 // 1. Relay ban bat header that tu page-hook.js (MAIN world) ve background:
@@ -148,6 +148,7 @@
         ok: true,
         hasPasswordField: hasPasswordField,
         hookReady: hookReady,
+        contentVersion: '0.4.1',
         refererAppId: pageRefererAppId(),
         refererAppIdSource: pageRefererAppId() ? 'content-script' : null,
       });

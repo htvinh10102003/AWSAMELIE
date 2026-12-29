@@ -1,4 +1,4 @@
-// Test logic extension v0.4.0 bang node:test (khong can Chrome that):
+// Test logic extension v0.4.1 bang node:test (khong can Chrome that):
 //   node --test extension/nhanh-session-linker/linker.test.cjs
 // File nay chi de test trong repo, KHONG dong goi vao ZIP phat hanh.
 'use strict';
@@ -21,7 +21,7 @@ function loadShared() {
 
 test('shared: version + extract/sanitize capture', () => {
   const S = loadShared();
-  assert.equal(S.VERSION, '0.4.0');
+  assert.equal(S.VERSION, '0.4.1');
   assert.deepEqual(
     JSON.parse(
       JSON.stringify(
@@ -247,7 +247,7 @@ test('page-hook: khong co jQuery/axios thi bao no-mechanism, khong tu fetch', ()
   assert.equal(posts.filter((p) => p.kind === 'lookup-result').at(-1).result, 'no-mechanism');
 });
 
-// ---------- v0.4.0: job/HMAC/payload ----------
+// ---------- v0.4.1: job/HMAC/payload ----------
 const nodeCrypto = require('node:crypto');
 const sha256 = (t) => nodeCrypto.createHash('sha256').update(t).digest('hex');
 const hmac = (k, t) => nodeCrypto.createHmac('sha256', k).update(t).digest('hex');
@@ -365,7 +365,7 @@ test('page-hook: execute-job fetch same-origin credentials include + CSRF header
 });
 
 // ---------- background voi chrome mock ----------
-function loadBackground() {
+function loadBackground(options = {}) {
   const localStore = new Map();
   const sessionStore = new Map();
   const listeners = {};
@@ -383,6 +383,15 @@ function loadBackground() {
     claimJob: null,
     nhanhQueue: [], // [{transportOk, httpStatus, parsed} | {errorCode}]
     edgeFailActions: new Set(),
+    tabs: options.tabs || [{
+      id: 7, windowId: 1, active: true, status: 'complete',
+      url: 'https://nhanh.vn/ecommerce/manage/addreturn?businessId=176023&appId=8195',
+    }],
+    responsiveTabIds: new Set(options.responsiveTabIds || [7]),
+    reloadRepairsTabIds: new Set(options.reloadRepairsTabIds || []),
+    createdTabResponsive: options.createdTabResponsive !== false,
+    reloadCalls: [],
+    createCalls: [],
   };
   const chrome = {
     runtime: {
@@ -406,16 +415,26 @@ function loadBackground() {
     },
     tabs: {
       onUpdated: { addListener: (fn) => { listeners.tabUpdated = fn; } },
-      query: async () => [{
-        id: 7, windowId: 1, active: true, status: 'complete',
-        url: 'https://nhanh.vn/ecommerce/manage/addreturn?businessId=176023&appId=8195',
-      }],
-      update: async () => {}, create: async () => ({ id: 8, status: 'complete' }),
-      reload: async () => {},
-      get: async () => ({ id: 7, status: 'complete', url: 'https://nhanh.vn/ecommerce/manage/addreturn?businessId=176023&appId=8195' }),
+      onRemoved: { addListener: (fn) => { listeners.tabRemoved = fn; } },
+      onActivated: { addListener: (fn) => { listeners.tabActivated = fn; } },
+      query: async () => clone(script.tabs),
+      update: async () => {},
+      create: async (opts) => {
+        script.createCalls.push(clone(opts));
+        const tab = { id: 99, windowId: 1, active: Boolean(opts.active), status: 'complete', url: opts.url };
+        script.tabs.push(tab);
+        if (script.createdTabResponsive) script.responsiveTabIds.add(99);
+        return clone(tab);
+      },
+      reload: async (tabId) => {
+        script.reloadCalls.push(tabId);
+        if (script.reloadRepairsTabIds.has(tabId)) script.responsiveTabIds.add(tabId);
+      },
+      get: async (tabId) => clone(script.tabs.find((t) => t.id === tabId) || script.tabs[0]),
       sendMessage: async (tabId, msg) => {
         tabMessages.push({ tabId, msg: clone(msg) });
-        if (msg.type === 'GET_PAGE_STATE') return { ok: true, hasPasswordField: false };
+        if (!script.responsiveTabIds.has(tabId)) throw new Error('Could not establish connection. Receiving end does not exist.');
+        if (msg.type === 'GET_PAGE_STATE') return { ok: true, hasPasswordField: false, hookReady: true };
         if (msg.type === 'TRIGGER_READONLY_LOOKUP') return { ok: true, forwarded: true, hookReady: true };
         if (msg.type === 'EXECUTE_NHANH_JOB') {
           const next = script.nhanhQueue.shift();
@@ -497,7 +516,7 @@ test('background: pair sinh deviceToken, khong gui cookie/CSRF, alarm 30s', asyn
   const pairCall = bg.edgeCalls.find((c) => c.body.action === 'devicePair');
   assert.equal(pairCall.body.deviceToken, token);
   assert.equal(pairCall.body.deviceName, 'Chrome kho test');
-  assert.equal(pairCall.body.extensionVersion, '0.4.0');
+  assert.equal(pairCall.body.extensionVersion, '0.4.1');
   assert.equal(pairCall.body.pairingCode, 'ABCDEFGHIJKLMNOP');
   const edgeJson = JSON.stringify(bg.edgeCalls);
   assert.doesNotMatch(edgeJson, /csrf-captured-secret|cookie/i);
@@ -635,9 +654,9 @@ test('background: webRequest 2 moc, tabId=-1 duoc nhan, extension bi loai', asyn
   assert.equal(status.hasCapturedCsrf, false);
 });
 
-test('manifest/popup: v0.4.0, bo quyen cookies, du 3 nut', () => {
+test('manifest/popup: v0.4.1, bo quyen cookies, du 3 nut', () => {
   const manifest = JSON.parse(read('manifest.json'));
-  assert.equal(manifest.version, '0.4.0');
+  assert.equal(manifest.version, '0.4.1');
   assert.ok(!manifest.permissions.includes('cookies'));
   assert.deepEqual(manifest.permissions.sort(), ['alarms', 'storage', 'webRequest']);
   const html = read('popup.html');
@@ -652,4 +671,91 @@ test('manifest/popup: v0.4.0, bo quyen cookies, du 3 nut', () => {
   for (const f of ['background.js', 'shared.js', 'content.js', 'page-hook.js', 'popup.js']) {
     assert.doesNotMatch(read(f), /chrome\.cookies|collectCookies|sendLinkToEdge/, f);
   }
+});
+
+
+test('background v0.4.1: tab cu khong ping duoc thi chua ready, heartbeat ngay khi CSRF doi', async () => {
+  const bg = loadBackground({ responsiveTabIds: [] });
+  const pair = await bg.callExternal({
+    type: 'WMS_PAIR_NHANH_DEVICE', pairingCode: 'ABCD-EFGH-IJKL-MNOP',
+    edgeUrl: EDGE_URL, anonKey: 'anon-test-key', deviceName: 'Chrome kho test',
+  });
+  assert.equal(pair.state, 'paired');
+  await sleep(50);
+  let status = await bg.callExternal({ type: 'STATUS' });
+  assert.equal(status.hasAddReturnTab, true);
+  assert.equal(status.hasContentScript, false);
+  assert.equal(status.ready, false);
+  const heartbeatsBefore = bg.edgeCalls.filter((c) => c.body.action === 'deviceHeartbeat').length;
+  bg.script.responsiveTabIds.add(7);
+  bg.listeners.internal(
+    { type: 'PAGE_CAPTURE', via: 'xhr', path: '/ecommerce/manage/loadorderdata',
+      csrfToken: 'csrf-new-secret', appVersion: '3.1', counters: { xhrSeen: 1, xhrWithCsrf: 1 } },
+    { id: 'test-extension-id', tab: { id: 7, url: 'https://nhanh.vn/ecommerce/manage/addreturn?businessId=176023&appId=8195' },
+      url: 'https://nhanh.vn/ecommerce/manage/addreturn?businessId=176023&appId=8195' },
+    () => {}
+  );
+  await sleep(80);
+  const heartbeats = bg.edgeCalls.filter((c) => c.body.action === 'deviceHeartbeat');
+  assert.ok(heartbeats.length > heartbeatsBefore);
+  assert.equal(heartbeats.at(-1).body.ready, true);
+  assert.equal(heartbeats.at(-1).body.hookReady, true);
+  status = await bg.callExternal({ type: 'STATUS' });
+  assert.equal(status.ready, true);
+});
+
+test('background v0.4.1: job thu tab phan hoi khac, tab cu reload mot lan roi mo moi', async () => {
+  const tabs = [
+    { id: 7, windowId: 1, active: true, status: 'complete', url: 'https://nhanh.vn/ecommerce/manage/addreturn?businessId=176023&appId=8195' },
+    { id: 8, windowId: 1, active: false, status: 'complete', url: 'https://nhanh.vn/ecommerce/manage/addreturn?businessId=176023&appId=8195' },
+  ];
+  const bg = loadBackground({ tabs, responsiveTabIds: [8] });
+  const S = loadShared();
+  const token = await pairAndCapture(bg);
+  bg.script.claimJob = signJob(S, token, {
+    id: 'job-handovers-tabs', action: 'loadhandovers', payload: { businessId: 176023 },
+    expiresAt: new Date(Date.now() + 120000).toISOString(),
+  });
+  bg.script.nhanhQueue = [{ transportOk: true, httpStatus: 200, parsed: { code: 1, data: [] } }];
+  await bg.callExternal({ type: 'WMS_NHANH_WAKE', edgeUrl: EDGE_URL, anonKey: 'anon-test-key' });
+  assert.deepEqual(bg.tabMessages.filter((m) => m.msg.type === 'EXECUTE_NHANH_JOB').map((m) => m.tabId), [8]);
+  assert.deepEqual(bg.script.reloadCalls, []);
+
+  const bg2 = loadBackground({ responsiveTabIds: [], reloadRepairsTabIds: [7] });
+  const token2 = await pairAndCapture(bg2);
+  bg2.script.claimJob = signJob(S, token2, {
+    id: 'job-handovers-reload', action: 'loadhandovers', payload: { businessId: 176023 },
+    expiresAt: new Date(Date.now() + 120000).toISOString(),
+  });
+  bg2.script.nhanhQueue = [{ transportOk: true, httpStatus: 200, parsed: { code: 1, data: [] } }];
+  await bg2.callExternal({ type: 'WMS_NHANH_WAKE', edgeUrl: EDGE_URL, anonKey: 'anon-test-key' });
+  assert.deepEqual(bg2.script.reloadCalls, [7]);
+  assert.deepEqual(bg2.tabMessages.filter((m) => m.msg.type === 'EXECUTE_NHANH_JOB').map((m) => m.tabId), [7]);
+
+  const bg3 = loadBackground({ responsiveTabIds: [], reloadRepairsTabIds: [] });
+  const token3 = await pairAndCapture(bg3);
+  bg3.script.claimJob = signJob(S, token3, {
+    id: 'job-handovers-open', action: 'loadhandovers', payload: { businessId: 176023 },
+    expiresAt: new Date(Date.now() + 120000).toISOString(),
+  });
+  bg3.script.nhanhQueue = [{ transportOk: true, httpStatus: 200, parsed: { code: 1, data: [] } }];
+  await bg3.callExternal({ type: 'WMS_NHANH_WAKE', edgeUrl: EDGE_URL, anonKey: 'anon-test-key' });
+  assert.deepEqual(bg3.script.reloadCalls, [7]);
+  assert.equal(bg3.script.createCalls.length, 1);
+  assert.deepEqual(bg3.tabMessages.filter((m) => m.msg.type === 'EXECUTE_NHANH_JOB').map((m) => m.tabId), [99]);
+});
+
+test('background v0.4.1: khong tab nao phan hoi thi loi cu the no_content_script', async () => {
+  const bg = loadBackground({ responsiveTabIds: [], createdTabResponsive: false });
+  const S = loadShared();
+  const token = await pairAndCapture(bg);
+  bg.script.claimJob = signJob(S, token, {
+    id: 'job-handovers-none', action: 'loadhandovers', payload: { businessId: 176023 },
+    expiresAt: new Date(Date.now() + 120000).toISOString(),
+  });
+  await bg.callExternal({ type: 'WMS_NHANH_WAKE', edgeUrl: EDGE_URL, anonKey: 'anon-test-key' });
+  const result = bg.edgeCalls.filter((c) => c.body.action === 'deviceJobResult').at(-1);
+  assert.equal(result.body.status, 'failed');
+  assert.equal(result.body.error.code, 'no_content_script');
+  assert.match(result.body.error.messages[0], /chưa nhận extension/);
 });
