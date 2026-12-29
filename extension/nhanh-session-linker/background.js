@@ -1,4 +1,4 @@
-// WMS Nhanh Session Linker — background service worker (MV3, v0.4.2).
+// WMS Nhanh Session Linker — background service worker (MV3, v0.4.3).
 //
 // v0.4.2 TU TICK TRONG TRINH DUYET: extension KHONG con doc/gui cookie
 // hay CSRF len Edge/WMS nua (bo quyen "cookies"). Edge nhanh-return-web
@@ -14,8 +14,9 @@
 //     PING/STATUS (tuong thich); LINK cu = alias pair, khong gui cookie.
 //   Extension -> Edge POST {action, ...} (apikey + Bearer anonKey):
 //     devicePair      {pairingCode, deviceToken, deviceName, extensionVersion}
-//     deviceClaim     {deviceToken}            -> {ok, job|null} (chap nhan
-//                                                ca {jobs:[...]} neu Edge tra mang)
+//     deviceClaim     {deviceToken, limit<=5}  -> {ok, jobs:[...], job}
+//                                                (tuong thich job don cu:
+//                                                Edge cu tra {job} van chay)
 //     deviceHeartbeat {deviceToken, extensionVersion, ready, hasNhanhTab,
 //                      hasCapturedCsrf, refererAppId}
 //     deviceJobResult {deviceToken, jobId, status:'succeeded'|'failed'|'unknown',
@@ -38,10 +39,14 @@
 //
 // CSRF: bat header that Npos-Csrf-Token-V1 + App-Version bang webRequest
 // (2 moc, khong loai tabId<0, loai request extension phat sinh) va
-// page-hook MAIN world relay qua content script. Chua co CSRF khi chay
-// job thi kich hoat tra cuu chi doc loadhandovers bang co che trang
-// (jQuery/axios + interceptor gan CSRF) roi cho bat; van khong co thi
-// page-hook thu dung co che trang, cuoi cung bao csrf_missing.
+// page-hook MAIN world relay qua content script; luu theo appId kenh
+// (map), job chi dung ban bat dung appId cua tab/job. Chua co CSRF khi
+// chay job thi kich hoat tra cuu chi doc loadhandovers de bat bo sung
+// nhung KHONG cho: job chay ngay bang co che trang (jQuery > axios >
+// fetch+CSRF trong page-hook), cuoi cung bao csrf_missing.
+// Claim 1 lan toi da 5 job: job doc chay song song, tick tuan tu sau,
+// submit song song. Submit thanh cong thi bao cac tab WMS qua
+// wms-content.js (WMS_NHANH_JOB_DONE) de FE khoi poll.
 importScripts('config.js', 'shared.js');
 
 const S = globalThis.WMS_LINKER_SHARED;
@@ -50,7 +55,8 @@ const DEFAULT_CFG = globalThis.WMS_LINKER_CONFIG || {};
 const KEY_DEVICE = 'nhanhDevice'; // local: {deviceToken, deviceName, pairedAt}
 const KEY_EDGE_CFG = 'edgeConfig'; // local: {edgeUrl, anonKey, savedAt}
 const KEY_DEVICE_STATE = 'deviceState'; // local: moc heartbeat/claim/job gan nhat
-const KEY_PENDING_RESULT = 'pendingJobResult'; // local: ket qua chua gui duoc Edge
+const KEY_PENDING_RESULT = 'pendingJobResult'; // local: ket qua chua gui duoc Edge (tuong thich cu)
+const KEY_PENDING_RESULTS = 'pendingJobResults'; // local: danh sach ket qua chua gui duoc Edge (batch)
 const KEY_JOB_JOURNAL = 'jobJournal'; // local: {jobId: {phase, status, result, error, at}}
 const KEY_PENDING_PAIR = 'pendingPair'; // session: ma ghep dang cho thu lai
 const KEY_LAST_RESULT = 'lastResult'; // session: ket qua ghep gan nhat
@@ -59,14 +65,13 @@ const KEY_DIAG = 'diagnostics'; // session: metadata chan doan
 const KEY_TAB_REPAIR = 'tabRepairAttempts'; // session: {tabId: at} chong reload lap
 const ALARM_POLL = 'nhanh-device-poll';
 const EDGE_TIMEOUT_MS = 15000;
-const CSRF_WAIT_MS = 8000;
 const CONTENT_PING_TIMEOUT_MS = 1200;
 const TAB_READY_WAIT_MS = 15000;
 
 let cycleInFlight = false;
 let cycleQueued = false;
 let cycleQueuedUrgent = false;
-let lastAutoLookupAt = 0;
+const lastAutoLookupAtByAppId = {}; // appId|'unknown' -> moc kich hoat bat CSRF gan nhat
 let createdTabId = null;
 
 // ---------- storage helpers ----------
@@ -104,11 +109,16 @@ async function setLastResult(result) {
   await sessionSet(KEY_LAST_RESULT, { ...result, at: Date.now() });
 }
 
-async function patchDeviceState(patch) {
-  const current = (await localGet(KEY_DEVICE_STATE)) || {};
-  const next = { ...current, ...patch };
-  await localSet(KEY_DEVICE_STATE, next);
-  return next;
+let deviceStateChain = Promise.resolve();
+function patchDeviceState(patch) {
+  const run = deviceStateChain.then(async () => {
+    const current = (await localGet(KEY_DEVICE_STATE)) || {};
+    const next = { ...current, ...patch };
+    await localSet(KEY_DEVICE_STATE, next);
+    return next;
+  });
+  deviceStateChain = run.catch(() => {});
+  return run;
 }
 
 // ---------- diagnostics metadata (khong gia tri nhay cam) ----------
@@ -155,28 +165,72 @@ async function getDiagnostics() {
 }
 
 // ---------- ban bat header that (CSRF + App-Version + appId) ----------
-async function getCapture() {
-  const rec = (await sessionGet(KEY_CAPTURE)) || null;
-  const empty = {
-    csrfToken: null, csrfAt: null, csrfSource: null,
-    appVersion: null, appVersionAt: null,
-    refererAppId: null, refererAppIdAt: null, refererAppIdSource: null,
-  };
-  if (!rec) return empty;
+function captureBucketKey(appId) {
+  const valid = S.validRefererAppId(appId);
+  return valid ? String(valid) : 'unknown';
+}
+
+// Ban ghi cu (phang, 1 CSRF chung) duoc nang cap thanh map theo appId:
+// CSRF bat o kenh nao chi dung cho job/tab dung kenh do, khong tron kenh.
+function normalizeCaptureRecord(rec) {
+  if (!rec || typeof rec !== 'object') return { byAppId: {} };
+  if (rec.byAppId && typeof rec.byAppId === 'object') return rec;
+  const byAppId = {};
+  if (rec.csrfToken || rec.appVersion) {
+    byAppId[captureBucketKey(rec.refererAppId)] = {
+      csrfToken: rec.csrfToken || null, csrfAt: rec.csrfAt || null,
+      csrfSource: rec.csrfSource || null,
+      appVersion: rec.appVersion || null, appVersionAt: rec.appVersionAt || null,
+    };
+  }
+  return { ...rec, byAppId };
+}
+
+// getCapture(appId): chi ban bat dung appId do. getCapture() khong appId:
+// ban bat moi nhat (cho readiness/heartbeat/status). opts.allowLatest=false
+// (khi chay job ma ca job lan tab deu khong ro kenh): chi bucket 'unknown',
+// khong muon CSRF cua kenh khac.
+async function getCapture(appId, opts = {}) {
+  const rec = normalizeCaptureRecord(await sessionGet(KEY_CAPTURE));
   const now = Date.now();
-  const csrfFresh = rec.csrfToken && rec.csrfAt && now - rec.csrfAt <= S.CAPTURE_TTL_MS;
-  const appFresh = rec.appVersion && rec.appVersionAt && now - rec.appVersionAt <= S.CAPTURE_TTL_MS;
-  const refererAppId = S.validRefererAppId(rec.refererAppId);
-  const refererFresh = refererAppId && rec.refererAppIdAt && now - rec.refererAppIdAt <= S.CAPTURE_TTL_MS;
+  const validAppId = S.validRefererAppId(appId);
+  let bucket = null;
+  let bucketAppId = null;
+  if (validAppId) {
+    bucket = rec.byAppId[String(validAppId)] || null;
+    bucketAppId = validAppId;
+  } else if (opts.allowLatest === false) {
+    bucket = rec.byAppId.unknown || null;
+  } else {
+    const freshCsrf = (b) => Boolean(b.csrfToken && b.csrfAt && now - b.csrfAt <= S.CAPTURE_TTL_MS);
+    const entries = Object.entries(rec.byAppId)
+      .filter(([, b]) => b && (b.csrfToken || b.appVersion))
+      .sort((a, b) =>
+        (freshCsrf(b[1]) ? 1 : 0) - (freshCsrf(a[1]) ? 1 : 0) ||
+        Math.max(b[1].csrfAt || 0, b[1].appVersionAt || 0) -
+          Math.max(a[1].csrfAt || 0, a[1].appVersionAt || 0));
+    if (entries.length) {
+      bucket = entries[0][1];
+      bucketAppId = S.validRefererAppId(entries[0][0]);
+    }
+  }
+  const b = bucket || {};
+  const csrfFresh = b.csrfToken && b.csrfAt && now - b.csrfAt <= S.CAPTURE_TTL_MS;
+  const appFresh = b.appVersion && b.appVersionAt && now - b.appVersionAt <= S.CAPTURE_TTL_MS;
+  const recAppId = S.validRefererAppId(rec.refererAppId);
+  const recAppFresh = recAppId && rec.refererAppIdAt && now - rec.refererAppIdAt <= S.CAPTURE_TTL_MS;
+  const refererAppId = validAppId || bucketAppId || (recAppFresh ? recAppId : null);
   return {
-    csrfToken: csrfFresh ? rec.csrfToken : null,
-    csrfAt: csrfFresh ? rec.csrfAt : null,
-    csrfSource: csrfFresh ? rec.csrfSource || null : null,
-    appVersion: appFresh ? rec.appVersion : null,
-    appVersionAt: appFresh ? rec.appVersionAt : null,
-    refererAppId: refererFresh ? refererAppId : null,
-    refererAppIdAt: refererFresh ? rec.refererAppIdAt : null,
-    refererAppIdSource: refererFresh ? S.validRefererAppIdSource(rec.refererAppIdSource) : null,
+    csrfToken: csrfFresh ? b.csrfToken : null,
+    csrfAt: csrfFresh ? b.csrfAt : null,
+    csrfSource: csrfFresh ? b.csrfSource || null : null,
+    appVersion: appFresh ? b.appVersion : null,
+    appVersionAt: appFresh ? b.appVersionAt : null,
+    refererAppId,
+    refererAppIdAt: refererAppId && refererAppId === recAppId && recAppFresh ? rec.refererAppIdAt : null,
+    refererAppIdSource: refererAppId && refererAppId === recAppId && recAppFresh
+      ? S.validRefererAppIdSource(rec.refererAppIdSource) : null,
+    captureAppId: bucketAppId,
   };
 }
 
@@ -185,22 +239,27 @@ function handleCapture(found, source) {
   if (!found) return Promise.resolve();
   captureChain = captureChain
     .then(async () => {
-      const rec = (await sessionGet(KEY_CAPTURE)) || {};
+      const rec = normalizeCaptureRecord(await sessionGet(KEY_CAPTURE));
+      // Bo truong phang cu sau khi da nang cap len map.
+      delete rec.csrfToken; delete rec.csrfAt; delete rec.csrfSource;
+      delete rec.appVersion; delete rec.appVersionAt;
       const now = Date.now();
       let changed = false;
-      if (found.csrfToken && (rec.csrfToken !== found.csrfToken || now - (rec.csrfAt || 0) > 60000)) {
-        rec.csrfToken = found.csrfToken;
-        rec.csrfAt = now;
-        rec.csrfSource = source;
-        changed = true;
-      }
-      if (found.appVersion && (rec.appVersion !== found.appVersion || now - (rec.appVersionAt || 0) > 60000)) {
-        rec.appVersion = found.appVersion;
-        rec.appVersionAt = now;
-        changed = true;
-      }
       const refererAppId = S.validRefererAppId(found.refererAppId);
       const refererAppIdSource = refererAppId ? S.validRefererAppIdSource(found.refererAppIdSource) : null;
+      const key = captureBucketKey(refererAppId);
+      const bucket = rec.byAppId[key] || (rec.byAppId[key] = {});
+      if (found.csrfToken && (bucket.csrfToken !== found.csrfToken || now - (bucket.csrfAt || 0) > 60000)) {
+        bucket.csrfToken = found.csrfToken;
+        bucket.csrfAt = now;
+        bucket.csrfSource = source;
+        changed = true;
+      }
+      if (found.appVersion && (bucket.appVersion !== found.appVersion || now - (bucket.appVersionAt || 0) > 60000)) {
+        bucket.appVersion = found.appVersion;
+        bucket.appVersionAt = now;
+        changed = true;
+      }
       if (refererAppId && (rec.refererAppId !== refererAppId || rec.refererAppIdSource !== refererAppIdSource || now - (rec.refererAppIdAt || 0) > 60000)) {
         rec.refererAppId = refererAppId;
         rec.refererAppIdAt = now;
@@ -372,13 +431,20 @@ async function pingNhanhTabsFast(tabs, appId) {
 }
 
 async function waitForResponsiveTab(tabId, appId) {
-  const deadline = Date.now() + TAB_READY_WAIT_MS;
-  while (Date.now() < deadline) {
+  const startedAt = Date.now();
+  let firstCompleteAt = null;
+  while (Date.now() - startedAt < TAB_READY_WAIT_MS ||
+      (firstCompleteAt && Date.now() - firstCompleteAt < 3000 && Date.now() - startedAt < TAB_READY_WAIT_MS + 5000)) {
     const tab = await chrome.tabs.get(tabId).catch(() => null);
     if (!tab) return null;
     if (tab.status === 'complete') {
+      if (!firstCompleteAt) firstCompleteAt = Date.now();
       const ping = await pingContentScript(tab);
       if (ping && ping.hookReady) return ping;
+      // Content/page-hook chay document_start: trang da complete ma 3s
+      // van khong ping duoc thi tab cu/thieu hook, bo som de mo tab moi
+      // thay vi cho du 15s chan job.
+      if (Date.now() - firstCompleteAt >= 3000) return null;
     }
     await sleep(500);
   }
@@ -388,9 +454,10 @@ async function waitForResponsiveTab(tabId, appId) {
 }
 
 async function openAddReturnTab(appId, focus) {
-  const capture = await getCapture();
+  // Co appId thi mo dung kenh do, khong theo kenh dang bat gan nhat.
+  const capture = appId ? null : await getCapture();
   const created = await chrome.tabs.create({
-    url: S.addReturnUrlForAppId(appId || capture.refererAppId),
+    url: S.addReturnUrlForAppId(appId || (capture && capture.refererAppId)),
     active: Boolean(focus),
   });
   createdTabId = created && typeof created.id === 'number' ? created.id : null;
@@ -398,37 +465,54 @@ async function openAddReturnTab(appId, focus) {
   return waitForResponsiveTab(createdTabId, appId);
 }
 
-// Tim tab chay duoc job: ping lan luot theo uu tien; khong tab nao phan
-// hoi thi reload tab addreturn cu tot nhat MOT lan, van khong duoc thi
-// mo tab addreturn moi. Tra {tab,ping} hoac null.
+// Tim tab chay duoc job: ping theo uu tien; khong tab nao phan hoi thi
+// reload tab addreturn cu tot nhat MOT lan, van khong duoc thi mo tab
+// addreturn moi. Co appId thi KHOA KENH: chi tab addreturn dung appId
+// do (repair/mo moi cung dung appId), tuyet doi khong dung tab kenh
+// khac. Job doc chay song song cung appId thi dung chung 1 lan repair.
+// Tra {tab,ping} hoac null.
+const repairInFlight = new Map();
 async function findResponsiveNhanhTab(appId, opts = {}) {
-  const tabs = await queryNhanhTabs();
-  const checked = await pingNhanhTabsFast(tabs, appId);
-  const ready = checked.find((x) => x.ping && x.ping.hookReady);
-  if (ready) return ready;
-  if (opts.repair === false) return null;
+  const validAppId = S.validRefererAppId(appId);
+  async function search(repair) {
+    const tabs = await queryNhanhTabs();
+    const candidates = validAppId
+      ? tabs.filter((t) => isAddReturnTab(t) && S.refererAppIdFromUrl(t.url) === validAppId)
+      : tabs;
+    const checked = await pingNhanhTabsFast(candidates, validAppId);
+    const ready = checked.find((x) => x.ping && x.ping.hookReady);
+    if (ready) return ready;
+    if (!repair) return null;
 
-  const oldAddReturn = checked.find((x) => isAddReturnTab(x.tab));
-  if (oldAddReturn) {
-    const attempts = (await sessionGet(KEY_TAB_REPAIR)) || {};
-    const lastAttempt = Number(attempts[String(oldAddReturn.tab.id)] || 0);
-    // Reload tab cu toi da 1 lan/2 phut: ghep/job lien tiep khong reload
-    // lap; van khong phan hoi thi mo tab moi o duoi.
-    if (Date.now() - lastAttempt >= 120000) {
-      attempts[String(oldAddReturn.tab.id)] = Date.now();
-      await sessionSet(KEY_TAB_REPAIR, attempts);
-      try {
-        await chrome.tabs.reload(oldAddReturn.tab.id, { bypassCache: true });
-        const repaired = await waitForResponsiveTab(oldAddReturn.tab.id, appId);
-        if (repaired) return repaired;
-      } catch (e) { /* mo tab moi o duoi */ }
+    const oldAddReturn = checked.find((x) => isAddReturnTab(x.tab));
+    if (oldAddReturn) {
+      const attempts = (await sessionGet(KEY_TAB_REPAIR)) || {};
+      const lastAttempt = Number(attempts[String(oldAddReturn.tab.id)] || 0);
+      // Reload tab cu toi da 1 lan/2 phut: ghep/job lien tiep khong reload
+      // lap; van khong phan hoi thi mo tab moi o duoi.
+      if (Date.now() - lastAttempt >= 120000) {
+        attempts[String(oldAddReturn.tab.id)] = Date.now();
+        await sessionSet(KEY_TAB_REPAIR, attempts);
+        try {
+          await chrome.tabs.reload(oldAddReturn.tab.id, { bypassCache: true });
+          const repaired = await waitForResponsiveTab(oldAddReturn.tab.id, validAppId);
+          if (repaired) return repaired;
+        } catch (e) { /* mo tab moi o duoi */ }
+      }
+    }
+    try {
+      return await openAddReturnTab(validAppId, false);
+    } catch (e) {
+      return null;
     }
   }
-  try {
-    return await openAddReturnTab(appId, false);
-  } catch (e) {
-    return null;
+  if (opts.repair === false) return search(false);
+  const key = validAppId ? String(validAppId) : 'any';
+  if (!repairInFlight.has(key)) {
+    const promise = search(true).finally(() => repairInFlight.delete(key));
+    repairInFlight.set(key, promise);
   }
+  return repairInFlight.get(key);
 }
 
 // Giu ham cu cho popup/ghep: uu tien tab phan hoi duoc; chua co thi mo
@@ -452,49 +536,57 @@ function sleep(ms) {
 }
 
 // Kich hoat tra cuu chi doc tren tab de trang tu gui request mang CSRF
-// (toi da 1 lan/15s), roi cho ban bat toi da CSRF_WAIT_MS.
-async function ensureCsrf(tab) {
-  let capture = await getCapture();
-  if (capture.csrfToken) return capture;
-  if (!tab || typeof tab.id !== 'number') return capture;
+// (toi da 1 lan/15s/appId) de bat bo sung cho job sau. KHONG CHO: job
+// hien tai chay ngay bang co che trang (jQuery/axios tu gan CSRF).
+function triggerCaptureNonBlocking(tab, appId) {
+  if (!tab || typeof tab.id !== 'number') return;
+  const key = captureBucketKey(appId);
   const now = Date.now();
-  if (now - lastAutoLookupAt >= S.AUTO_LOOKUP_MIN_INTERVAL_MS) {
-    lastAutoLookupAt = now;
-    let resp = null;
-    try {
-      resp = await chrome.tabs.sendMessage(tab.id, { type: 'TRIGGER_READONLY_LOOKUP', reason: 'job' });
-    } catch (e) {
-      resp = null;
-    }
-    noteDiagnostics(
-      (diag) => S.recordAutoLookupDiag(diag, {
-        at: now,
-        attempt: Boolean(resp && resp.ok),
-        result: resp && resp.ok ? (resp.hookReady ? 'sent' : 'hook-not-ready') : 'no-content-script',
-      }),
-      true
-    );
-  }
-  const deadline = Date.now() + CSRF_WAIT_MS;
-  while (Date.now() < deadline) {
-    await sleep(500);
-    capture = await getCapture();
-    if (capture.csrfToken) return capture;
-  }
-  return capture;
+  if (now - (lastAutoLookupAtByAppId[key] || 0) < S.AUTO_LOOKUP_MIN_INTERVAL_MS) return;
+  lastAutoLookupAtByAppId[key] = now;
+  chrome.tabs.sendMessage(tab.id, { type: 'TRIGGER_READONLY_LOOKUP', reason: 'job' })
+    .then((resp) => {
+      noteDiagnostics(
+        (diag) => S.recordAutoLookupDiag(diag, {
+          at: now,
+          attempt: Boolean(resp && resp.ok),
+          result: resp && resp.ok ? (resp.hookReady ? 'sent' : 'hook-not-ready') : 'no-content-script',
+        }),
+        true
+      );
+    })
+    .catch(() => {
+      noteDiagnostics(
+        (diag) => S.recordAutoLookupDiag(diag, { at: now, attempt: false, result: 'no-content-script' }),
+        true
+      );
+    });
 }
 
 // Gui 1 action vao tab Nhanh thuc thi same-origin. Tra ban ghi tho tu
-// content script: {transportOk, mechanism, errorCode, httpStatus, parsed}.
-// Chi fallback sang tab khac/reload/mo moi khi sendMessage reject vi
-// khong co receiver (request chua toi trang, an toan ca voi tick).
-// Response timeout/no_response la mo ho (co the da gui) -> khong gui lai.
+// content script: {transportOk, mechanism, errorCode, httpStatus,
+// parsed, meta}. Payload co appId thi KHOA KENH: chi tab addreturn dung
+// appId do; khong co tab phan hoi thi repair/mo tab dung appId, khong
+// dung tab kenh khac. Chi fallback sang tab khac/reload/mo moi khi
+// sendMessage reject vi khong co receiver (request chua toi trang, an
+// toan ca voi tick). Response timeout/no_response la mo ho (co the da
+// gui) -> khong gui lai.
 async function execInNhanhTab(action, payload) {
   const clean = S.validateJobPayload(action, payload);
-  if (!clean) return { transportOk: false, errorCode: 'payload_invalid', httpStatus: null, parsed: null };
+  if (!clean) {
+    return {
+      transportOk: false, errorCode: 'payload_invalid', httpStatus: null, parsed: null,
+      meta: S.sanitizeJobMeta({ appId: S.validRefererAppId(payload && payload.appId) }),
+    };
+  }
 
   async function executeOn(tab) {
-    const capture = await ensureCsrf(tab);
+    const tabAppId = S.refererAppIdFromUrl(tab.url);
+    const captureAppId = clean.appId || tabAppId || null;
+    // Capture dung appId cua job/tab; ca hai khong ro kenh thi chi
+    // bucket unknown, khong muon CSRF kenh khac.
+    const capture = await getCapture(captureAppId, { allowLatest: false });
+    if (!capture.csrfToken) triggerCaptureNonBlocking(tab, captureAppId);
     const resp = await chrome.tabs.sendMessage(tab.id, {
       type: 'EXECUTE_NHANH_JOB',
       requestId: S.generateDeviceToken().slice(0, 32),
@@ -506,20 +598,39 @@ async function execInNhanhTab(action, payload) {
       appVersion: capture.appVersion || null,
     });
     if (!resp || typeof resp !== 'object') {
-      return { transportOk: false, errorCode: 'no_response', httpStatus: null, parsed: null };
+      return {
+        transportOk: false, errorCode: 'no_response', httpStatus: null, parsed: null,
+        meta: S.sanitizeJobMeta({ appId: clean.appId, tabAppId, csrfPresent: Boolean(capture.csrfToken) }),
+      };
     }
-    return resp;
+    const respMeta = resp.meta && typeof resp.meta === 'object' ? resp.meta : {};
+    return {
+      ...resp,
+      meta: S.sanitizeJobMeta({
+        mechanism: respMeta.mechanism || resp.mechanism || null,
+        httpStatus: respMeta.httpStatus != null ? respMeta.httpStatus : resp.httpStatus,
+        nhanhCode: respMeta.nhanhCode != null
+          ? respMeta.nhanhCode
+          : resp.parsed && typeof resp.parsed.code === 'number' ? resp.parsed.code : null,
+        appId: respMeta.appId != null ? respMeta.appId : clean.appId,
+        tabAppId: respMeta.tabAppId != null ? respMeta.tabAppId : tabAppId,
+        csrfPresent: respMeta.csrfPresent != null ? respMeta.csrfPresent : Boolean(capture.csrfToken),
+      }),
+    };
   }
 
   const tabs = await queryNhanhTabs();
-  const checked = await pingNhanhTabsFast(tabs, clean.appId || null);
+  const candidates = clean.appId
+    ? tabs.filter((t) => isAddReturnTab(t) && S.refererAppIdFromUrl(t.url) === clean.appId)
+    : tabs;
+  const checked = await pingNhanhTabsFast(candidates, clean.appId || null);
   const responsive = checked.filter((x) => x.ping && x.ping.hookReady);
   for (const { tab } of responsive) {
     try {
       return await executeOn(tab);
     } catch (e) {
       // Tab vua dong/mat content script truoc khi nhan lenh: thu tab
-      // phan hoi tiep theo, request chua duoc gui toi Nhanh.
+      // phan hoi tiep theo (van dung kenh neu payload co appId).
     }
   }
 
@@ -534,22 +645,31 @@ async function execInNhanhTab(action, payload) {
     errorCode: tabs.length ? 'no_content_script' : 'no_nhanh_tab',
     httpStatus: null,
     parsed: null,
+    meta: S.sanitizeJobMeta({ appId: clean.appId, csrfPresent: false }),
   };
 }
 
 // Chay 1 action + phan loai. Tra {kind:'ok'|'business_error'|
 // 'session_expired'|'http_error'|'transport', messages, data, errorCode,
-// httpStatus, mechanism}. data da loc truong theo action.
+// httpStatus, mechanism, meta}. data da loc truong theo action; meta an
+// toan (khong cookie/CSRF) kem ca khi loi.
 async function runNhanhAction(action, payload) {
   const resp = await execInNhanhTab(action, payload);
+  const meta = S.sanitizeJobMeta(resp.meta || {
+    mechanism: resp.mechanism || null,
+    httpStatus: resp.httpStatus || null,
+    nhanhCode: resp.parsed && typeof resp.parsed.code === 'number' ? resp.parsed.code : null,
+    appId: S.validRefererAppId(payload && payload.appId),
+  });
   if (!resp.transportOk) {
     return {
       kind: 'transport',
       errorCode: resp.errorCode || 'network_error',
       httpStatus: resp.httpStatus || null,
-      mechanism: resp.mechanism || null,
+      mechanism: resp.mechanism || meta.mechanism,
       messages: [],
       data: null,
+      meta,
     };
   }
   const classified = S.classifyNhanhResponse(resp.httpStatus, resp.parsed);
@@ -557,9 +677,10 @@ async function runNhanhAction(action, payload) {
     kind: classified.kind,
     errorCode: classified.kind === 'ok' ? null : classified.kind,
     httpStatus: resp.httpStatus || null,
-    mechanism: resp.mechanism || null,
+    mechanism: resp.mechanism || meta.mechanism,
     messages: classified.messages,
     data: classified.kind === 'ok' ? S.sanitizeNhanhData(action, resp.parsed) : null,
+    meta,
   };
 }
 
@@ -809,17 +930,59 @@ async function sendHeartbeat(force) {
   return result;
 }
 
+async function getPendingResults() {
+  const list = await localGet(KEY_PENDING_RESULTS);
+  if (Array.isArray(list)) return list.filter((x) => x && x.jobId);
+  const legacy = await localGet(KEY_PENDING_RESULT);
+  return legacy && legacy.jobId ? [legacy] : [];
+}
+
+let pendingResultChain = Promise.resolve();
+function mutatePendingResults(mutator) {
+  const run = pendingResultChain.then(async () => {
+    const next = mutator(await getPendingResults());
+    await localSet(KEY_PENDING_RESULTS, next);
+    // Giu ban don cu cho tuong thich (popup/test/doc trang thai).
+    if (next.length) await localSet(KEY_PENDING_RESULT, next[next.length - 1]);
+    else await localRemove(KEY_PENDING_RESULT);
+    return next;
+  });
+  pendingResultChain = run.catch(() => {});
+  return run;
+}
+
+// Tra truc tiep cho tab WMS dang mo (wms-content.js relay thanh
+// window.postMessage) de FE khoi poll extensionJobStatus. Chi id +
+// status, khong du lieu job. Loi (tab dong/chua co content script) bo qua.
+async function notifyWmsJobDone(jobId, status) {
+  try {
+    const tabs = await chrome.tabs.query({ url: 'https://wms.vinhstudio.io.vn/*' });
+    await Promise.allSettled(
+      (tabs || [])
+        .filter((t) => t && typeof t.id === 'number')
+        .map((t) => chrome.tabs.sendMessage(t.id, {
+          type: 'WMS_NHANH_JOB_DONE',
+          extensionJobId: String(jobId),
+          status,
+        }))
+    );
+  } catch (e) { /* FE van poll duoc nhu cu */ }
+}
+
 async function submitJobResult(jobId, status, result, error) {
   const device = await getDevice();
   const payload = { jobId, status, result: result || null, error: error || null };
   const resp = await postEdge('deviceJobResult', { deviceToken: device.deviceToken, ...payload });
   if (resp.ok) {
-    const pending = await localGet(KEY_PENDING_RESULT);
-    if (pending && pending.jobId === jobId) await localRemove(KEY_PENDING_RESULT);
+    await mutatePendingResults((list) => list.filter((x) => x.jobId !== jobId));
     await patchDeviceState({ lastJobId: jobId, lastJobStatus: status, lastJobAt: Date.now(), lastError: null });
+    await notifyWmsJobDone(jobId, status);
   } else {
     // Giu ket qua gui lai vong sau; job tick khong chay lai nho journal.
-    await localSet(KEY_PENDING_RESULT, { ...payload, at: Date.now() });
+    await mutatePendingResults((list) => [
+      ...list.filter((x) => x.jobId !== jobId),
+      { ...payload, at: Date.now() },
+    ]);
     await patchDeviceState({ lastError: resp.code });
   }
   return resp;
@@ -828,12 +991,17 @@ async function submitJobResult(jobId, status, result, error) {
 async function getJournal() {
   return (await localGet(KEY_JOB_JOURNAL)) || {};
 }
-async function patchJournal(jobId, entry) {
-  const journal = await getJournal();
-  journal[jobId] = { ...(journal[jobId] || {}), ...entry, at: Date.now() };
-  const ids = Object.keys(journal).sort((a, b) => (journal[b].at || 0) - (journal[a].at || 0));
-  ids.slice(20).forEach((id) => delete journal[id]);
-  await localSet(KEY_JOB_JOURNAL, journal);
+let journalChain = Promise.resolve();
+function patchJournal(jobId, entry) {
+  const run = journalChain.then(async () => {
+    const journal = await getJournal();
+    journal[jobId] = { ...(journal[jobId] || {}), ...entry, at: Date.now() };
+    const ids = Object.keys(journal).sort((a, b) => (journal[b].at || 0) - (journal[a].at || 0));
+    ids.slice(20).forEach((id) => delete journal[id]);
+    await localSet(KEY_JOB_JOURNAL, journal);
+  });
+  journalChain = run.catch(() => {});
+  return run;
 }
 
 const JOB_ERROR_MESSAGES = {
@@ -847,13 +1015,22 @@ const JOB_ERROR_MESSAGES = {
   nhanh_rejected: 'Nhanh từ chối thao tác này.',
   return_history_check_failed: 'Không đọc được lịch sử hoàn trên Nhanh nên WMS dừng an toàn, chưa tick.',
 };
+// Loi job gui Edge: code + thong diep da lam sach + meta an toan
+// (mechanism/httpStatus/nhanhCode/appId/tabAppId/csrfPresent). Whitelist
+// cung truong phu — khong bao gio cookie/CSRF/token lot qua extra.
 function jobError(code, messages, extra) {
   const clean = S.sanitizeNhanhMessages(messages || []);
-  return {
+  const e = extra && typeof extra === 'object' ? extra : {};
+  const out = {
     code,
     messages: clean.length ? clean : (JOB_ERROR_MESSAGES[code] ? [JOB_ERROR_MESSAGES[code]] : []),
-    ...(extra || {}),
   };
+  if ('httpStatus' in e) {
+    out.httpStatus = Number.isInteger(e.httpStatus) ? e.httpStatus : null;
+  }
+  if (typeof e.cause === 'string' && e.cause) out.cause = e.cause.slice(0, 64);
+  if (e.meta) out.meta = S.sanitizeJobMeta(e.meta);
+  return out;
 }
 
 // Thuc thi 1 job da claim. Tra {status, result, error} de submit.
@@ -861,12 +1038,18 @@ async function executeJob(job) {
   const device = await getDevice();
   const verified = await S.verifyJob(job, device.deviceToken);
   if (!verified.ok) {
-    return { status: 'failed', result: null, error: jobError(verified.code) };
+    return {
+      status: 'failed', result: null,
+      error: jobError(verified.code, [], { meta: { appId: S.validRefererAppId(job.payload && job.payload.appId) } }),
+    };
   }
   const action = verified.action;
   const payload = S.validateJobPayload(action, job.payload);
   if (!payload) {
-    return { status: 'failed', result: null, error: jobError('payload_invalid') };
+    return {
+      status: 'failed', result: null,
+      error: jobError('payload_invalid', [], { meta: { appId: S.validRefererAppId(job.payload && job.payload.appId) } }),
+    };
   }
   await patchDeviceState({ lastJobId: verified.id, lastJobAction: action, lastJobAt: Date.now() });
 
@@ -879,11 +1062,11 @@ async function executeJob(job) {
 
   if (action !== 'tick') {
     const r = await runNhanhAction(action, payload);
-    if (r.kind === 'ok') return { status: 'succeeded', result: r.data, error: null };
+    if (r.kind === 'ok') return { status: 'succeeded', result: { ...r.data, meta: r.meta }, error: null };
     return {
       status: 'failed',
       result: null,
-      error: jobError(r.kind === 'transport' ? r.errorCode : r.kind, r.messages, { httpStatus: r.httpStatus }),
+      error: jobError(r.kind === 'transport' ? r.errorCode : r.kind, r.messages, { httpStatus: r.httpStatus, meta: r.meta }),
     };
   }
 
@@ -895,8 +1078,8 @@ async function executeJob(job) {
     const records = after.kind === 'ok' ? after.data.records : [];
     const match = after.kind === 'ok' ? S.verifyTickHistories([], records, journal.returnOrderId || null) : null;
     const outcome = match
-      ? { status: 'succeeded', result: { returnOrderId: match.id || journal.returnOrderId || null, records, verifiedRecordId: match.id }, error: null }
-      : { status: 'unknown', result: { records }, error: jobError('tick_result_unknown') };
+      ? { status: 'succeeded', result: { returnOrderId: match.id || journal.returnOrderId || null, records, verifiedRecordId: match.id, meta: after.meta }, error: null }
+      : { status: 'unknown', result: { records, meta: after.meta }, error: jobError('tick_result_unknown', [], { meta: after.meta }) };
     await patchJournal(verified.id, { phase: 'done', ...outcome });
     return outcome;
   }
@@ -907,7 +1090,7 @@ async function executeJob(job) {
     return {
       status: 'failed',
       result: null,
-      error: jobError('return_history_check_failed', before.messages, { cause: before.kind === 'transport' ? before.errorCode : before.kind }),
+      error: jobError('return_history_check_failed', before.messages, { cause: before.kind === 'transport' ? before.errorCode : before.kind, httpStatus: before.httpStatus, meta: before.meta }),
     };
   }
   const beforeRecords = before.data.records;
@@ -915,8 +1098,8 @@ async function executeJob(job) {
   if (type16) {
     const outcome = {
       status: 'failed',
-      result: { alreadyTicked: true, records: beforeRecords.filter((r) => [16, 17].includes(Number(r.typeId))) },
-      error: jobError('already_ticked_on_nhanh'),
+      result: { alreadyTicked: true, records: beforeRecords.filter((r) => [16, 17].includes(Number(r.typeId))), meta: before.meta },
+      error: jobError('already_ticked_on_nhanh', [], { meta: before.meta }),
     };
     await patchJournal(verified.id, { phase: 'done', ...outcome });
     return outcome;
@@ -938,14 +1121,14 @@ async function executeJob(job) {
     await patchJournal(verified.id, { phase: 'tick-sent', returnOrderId });
     const { match, records } = await verifyAfter(returnOrderId);
     outcome = match
-      ? { status: 'succeeded', result: { returnOrderId: returnOrderId || match.id, records, verifiedRecordId: match.id }, error: null }
-      : { status: 'unknown', result: { returnOrderId, records }, error: jobError('verify_not_found') };
+      ? { status: 'succeeded', result: { returnOrderId: returnOrderId || match.id, records, verifiedRecordId: match.id, meta: tick.meta }, error: null }
+      : { status: 'unknown', result: { returnOrderId, records, meta: tick.meta }, error: jobError('verify_not_found', [], { meta: tick.meta }) };
   } else if (tick.kind === 'business_error' || tick.kind === 'session_expired') {
     // Nhanh tu choi ro rang / phien het han: chua ghi tick.
     outcome = {
       status: 'failed',
       result: null,
-      error: jobError(tick.kind === 'session_expired' ? 'nhanh_session_expired' : 'nhanh_rejected', tick.messages, { httpStatus: tick.httpStatus }),
+      error: jobError(tick.kind === 'session_expired' ? 'nhanh_session_expired' : 'nhanh_rejected', tick.messages, { httpStatus: tick.httpStatus, meta: tick.meta }),
     };
   } else {
     // Timeout/mat mang/HTTP loi sau khi da gui: chua ro Nhanh da ghi
@@ -953,23 +1136,29 @@ async function executeJob(job) {
     // unknown (khong tu gui lai).
     const { match, records } = await verifyAfter(null);
     outcome = match
-      ? { status: 'succeeded', result: { returnOrderId: match.id, records, verifiedRecordId: match.id }, error: null }
-      : { status: 'unknown', result: { records }, error: jobError('tick_result_unknown', tick.messages, { cause: tick.kind === 'transport' ? tick.errorCode : tick.kind }) };
+      ? { status: 'succeeded', result: { returnOrderId: match.id, records, verifiedRecordId: match.id, meta: tick.meta }, error: null }
+      : { status: 'unknown', result: { records, meta: tick.meta }, error: jobError('tick_result_unknown', tick.messages, { cause: tick.kind === 'transport' ? tick.errorCode : tick.kind, httpStatus: tick.httpStatus, meta: tick.meta }) };
   }
   await patchJournal(verified.id, { phase: 'done', ...outcome });
   return outcome;
 }
 
+// Edge moi tra {jobs:[...]}; Edge cu tra {job} don hoac job tran — ca
+// ba dang deu nhan de tuong thich hai chieu khi deploy lech phien ban.
+function extractClaimedJobs(data) {
+  if (!data || typeof data !== 'object') return [];
+  if (Array.isArray(data.jobs)) return data.jobs.filter((j) => j && typeof j === 'object');
+  if (data.job && typeof data.job === 'object') return [data.job];
+  if (data.id && data.action) return [data];
+  return [];
+}
 function extractClaimedJob(data) {
-  if (!data || typeof data !== 'object') return null;
-  if (data.job && typeof data.job === 'object') return data.job;
-  if (Array.isArray(data.jobs) && data.jobs.length) return data.jobs[0];
-  if (data.id && data.action) return data;
-  return null;
+  return extractClaimedJobs(data)[0] || null;
 }
 
-// Mot vong poll: thu lai pair dang cho -> gui pendingResult -> heartbeat
-// -> claim + chay toi da MAX_JOBS_PER_CYCLE job.
+// Mot vong poll: thu lai pair dang cho -> gui pendingResults -> heartbeat
+// -> claim 1 lan toi da MAX_JOBS_PER_CYCLE job -> job doc song song,
+// tick tuan tu sau, submit song song.
 async function runCycle(opts) {
   if (cycleInFlight) {
     cycleQueued = true;
@@ -986,10 +1175,14 @@ async function runCycle(opts) {
     const device = await getDevice();
     if (!device.pairedAt || !device.deviceToken) return { ok: false, code: 'not_paired' };
 
-    const pendingResult = await localGet(KEY_PENDING_RESULT);
-    if (pendingResult && pendingResult.jobId) {
-      const resp = await submitJobResult(pendingResult.jobId, pendingResult.status, pendingResult.result, pendingResult.error);
-      if (!resp.ok) return { ok: false, code: resp.code };
+    const pendingResults = await getPendingResults();
+    if (pendingResults.length) {
+      const resps = await Promise.all(
+        pendingResults.map((pending) =>
+          submitJobResult(pending.jobId, pending.status, pending.result, pending.error))
+      );
+      const failed = resps.find((r) => !r.ok);
+      if (failed) return { ok: false, code: failed.code };
     }
 
     // Wake tu WMS khi tao job: claim ngay, heartbeat de sau job de khong
@@ -998,24 +1191,46 @@ async function runCycle(opts) {
       await sendHeartbeat(Boolean(opts && opts.forceHeartbeat));
     }
 
-    let ran = 0;
-    while (ran < S.MAX_JOBS_PER_CYCLE) {
-      const claim = await postEdge('deviceClaim', { deviceToken: device.deviceToken });
-      await patchDeviceState({ lastClaimAt: Date.now(), lastError: claim.ok ? null : claim.code });
-      if (!claim.ok) return { ok: false, code: claim.code, ran };
-      const job = extractClaimedJob(claim.data);
-      if (!job) break;
-      ran += 1;
-      let outcome;
-      try {
-        outcome = await executeJob(job);
-      } catch (e) {
-        outcome = { status: job.action === 'tick' ? 'unknown' : 'failed', result: null, error: jobError('extension_internal_error') };
+    const claim = await postEdge('deviceClaim', {
+      deviceToken: device.deviceToken,
+      limit: S.MAX_JOBS_PER_CYCLE,
+    });
+    await patchDeviceState({ lastClaimAt: Date.now(), lastError: claim.ok ? null : claim.code });
+    if (!claim.ok) return { ok: false, code: claim.code, ran: 0 };
+    const jobs = extractClaimedJobs(claim.data).slice(0, S.MAX_JOBS_PER_CYCLE);
+    const ran = jobs.length;
+    if (jobs.length) {
+      const submitPromises = [];
+      const runOne = async (job) => {
+        let outcome;
+        try {
+          outcome = await executeJob(job);
+        } catch (e) {
+          outcome = {
+            status: job.action === 'tick' ? 'unknown' : 'failed',
+            result: null,
+            error: jobError('extension_internal_error', [], {
+              meta: { appId: S.validRefererAppId(job.payload && job.payload.appId) },
+            }),
+          };
+        }
+        const jobId = String(job.id == null ? '' : job.id);
+        // Submit ngay khi job xong, khong cho cac job con lai; tat ca
+        // submit chay song song va duoc cho o cuoi vong.
+        if (jobId) {
+          submitPromises.push(submitJobResult(jobId, outcome.status, outcome.result, outcome.error));
+        }
+      };
+      // Job doc (lookup/histories/loadhandovers) song song; tick ghi du
+      // lieu nen chay tuan tu SAU khi job doc xong.
+      await Promise.all(jobs.filter((j) => j.action !== 'tick').map(runOne));
+      for (const job of jobs.filter((j) => j.action === 'tick')) {
+        await runOne(job);
       }
-      const jobId = String(job.id == null ? '' : job.id);
-      if (jobId) {
-        const resp = await submitJobResult(jobId, outcome.status, outcome.result, outcome.error);
-        if (!resp.ok) break; // pendingResult se gui lai vong sau
+      const submits = await Promise.all(submitPromises);
+      if (submits.some((r) => !r.ok)) {
+        // pendingResults se gui lai vong sau; journal chan tick lai.
+        return { ok: false, code: 'job_result_submit_failed', ran };
       }
     }
     if (opts && opts.urgent) sendHeartbeat(false).catch(() => {});

@@ -1,4 +1,4 @@
-// Logic dung chung background + popup (v0.4.2 tu tick Nhanh).
+// Logic dung chung background + popup (v0.4.3 tu tick Nhanh).
 // Nap bang importScripts() trong service worker va <script> trong popup.
 // KHONG log/gui cookie/CSRF/ma ghep/deviceToken/anonKey ra ngoai Edge
 // allowlist; cookie + CSRF khong bao gio roi khoi trinh duyet/trang Nhanh.
@@ -15,7 +15,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.4.2';
+  var VERSION = '0.4.3';
   var WMS_ORIGIN = 'https://wms.vinhstudio.io.vn';
   // Allowlist cung: chi dung mot Edge Function nay, ke ca khi WMS gui
   // edgeUrl khac trong message LINK.
@@ -495,7 +495,7 @@
   }
 
 
-  // ---------- v0.4.2: thiet bi tu tick (khong gui cookie/CSRF ra ngoai) ----------
+  // ---------- v0.4.3: thiet bi tu tick (khong gui cookie/CSRF ra ngoai) ----------
   // Edge chi gui job da ky HMAC; extension thuc thi same-origin trong tab
   // Nhanh addreturn (cookie trinh duyet tu gan, CSRF chi dung trong trang).
   var JOB_ACTIONS = { loadhandovers: true, lookup: true, histories: true, tick: true };
@@ -621,7 +621,11 @@
   function validateJobPayload(action, payload) {
     var p = payload && typeof payload === 'object' ? payload : {};
     var businessId = validateBusinessId(p.businessId);
-    if (action === 'loadhandovers') return { businessId: businessId };
+    if (action === 'loadhandovers') {
+      // Giu appId hop le (kenh) de khoa tab + form mang appId; appId la
+      // thi bo (null) chu khong doan kenh.
+      return { businessId: businessId, appId: validRefererAppId(p.appId) };
+    }
     if (action === 'lookup') {
       var appId = validRefererAppId(p.appId);
       var keyword = String(p.keyword || '').trim().slice(0, 100);
@@ -677,6 +681,7 @@
     if (action === 'loadhandovers') {
       form.set('types[0]', '1'); form.set('mode', '16');
       form.set('act', 'loadhandovers'); form.set('businessId', String(p.businessId));
+      if (p.appId) form.set('appId', String(p.appId));
       url = '/ecommerce/manage/loadorderdata?act=loadhandovers&businessId=' + p.businessId;
     } else if (action === 'lookup') {
       form.set('appId', String(p.appId)); form.set('suggestType', p.suggestType);
@@ -724,6 +729,31 @@
       })
       .filter(Boolean)
       .slice(0, 5);
+  }
+
+
+  // Meta an toan kem ket qua/loi job: chi co che + ma trang thai + appId
+  // kenh + co/khong CSRF. TUYET DOI khong gia tri cookie/CSRF/token.
+  var JOB_MECHANISMS = { jquery: true, axios: true, fetch: true };
+  function sanitizeJobMeta(input) {
+    var m = input && typeof input === 'object' ? input : {};
+    var mechanism = JOB_MECHANISMS[String(m.mechanism || '')] ? String(m.mechanism) : null;
+    var httpStatus =
+      Number.isInteger(m.httpStatus) && m.httpStatus >= 100 && m.httpStatus <= 599
+        ? m.httpStatus
+        : null;
+    var nhanhCode =
+      typeof m.nhanhCode === 'number' && Number.isFinite(m.nhanhCode)
+        ? m.nhanhCode
+        : null;
+    return {
+      mechanism: mechanism,
+      httpStatus: httpStatus,
+      nhanhCode: nhanhCode,
+      appId: validRefererAppId(m.appId),
+      tabAppId: validRefererAppId(m.tabAppId),
+      csrfPresent: m.csrfPresent === true ? true : m.csrfPresent === false ? false : null,
+    };
   }
 
   // Phan loai response Nhanh (trung Edge callNhanh): JSON co code=1 la ok,
@@ -889,6 +919,7 @@
     verifyJob: verifyJob,
     validateJobPayload: validateJobPayload,
     buildNhanhRequest: buildNhanhRequest,
+    sanitizeJobMeta: sanitizeJobMeta,
     classifyNhanhResponse: classifyNhanhResponse,
     sanitizeHistoryRecords: sanitizeHistoryRecords,
     sanitizeNhanhData: sanitizeNhanhData,

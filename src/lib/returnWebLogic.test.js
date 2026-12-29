@@ -92,6 +92,26 @@ test('barcode: cong dung dong, thua khong cong, sai SP, khong nhan dien', () => 
   assert.equal(applyBarcodeScan(lines, 'NOPE-404', inv).result, 'unknown');
 });
 
+test('barcode: khac dau phan cach / bien the ma van dem dung dong PERNILLA 729', () => {
+  const lines = [
+    line({ orderProductId: 1, productId: 1981, productCode: '25AD12-VE438P-PK-M', name: 'VESPERA 438 - Hồng - M' }),
+    line({ orderProductId: 2, productId: 3443, productCode: '26AD9-PE729P-PK-M', name: 'PERNILLA 729 - Hồng - M' }),
+  ];
+  // Sung quet/nhan bo dau gach: van la cung ma.
+  let r = applyBarcodeScan(lines, '26AD9PE729PPKM');
+  assert.equal(r.result, 'counted');
+  assert.equal(r.lineIndex, 1);
+  // Ma tren nhan la bien the khac product_code nhung danh muc ton kho
+  // tro dung product_id cua dong trong don.
+  const inv = new Map([['PE729-HONG-M', { product_id: 3443, product_name: 'PERNILLA 729 - Hồng - M' }]]);
+  r = applyBarcodeScan(lines, 'PE729-HONG-M', inv);
+  assert.equal(r.result, 'counted');
+  assert.equal(r.lineIndex, 1);
+  // SP khac that su van bi chan.
+  const invOther = new Map([['XX-1', { product_id: 999, product_name: 'SP khac' }]]);
+  assert.equal(applyBarcodeScan(lines, 'XX-1', invOther).result, 'wrong_item');
+});
+
 test('barcode: 1 SKU nhieu chiec ban tung chiec den du ky vong', () => {
   let lines = [line({ quantity: 3, expectedReturn: 2 })];
   lines = applyBarcodeScan(lines, 'SOMIN613-XL').lines;

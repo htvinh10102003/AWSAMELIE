@@ -411,6 +411,8 @@ function sanitizeExtensionValue(value: any, depth = 0): any {
   if (value && typeof value === 'object') {
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value).slice(0, 100)) {
+      // csrfPresent chi la co boolean trong meta job, khong phai gia tri CSRF.
+      if (k === 'csrfPresent') { out[k] = v === true ? true : v === false ? false : null; continue; }
       if (/cookie|csrf|token|authorization|password|secret/i.test(k)) continue;
       out[k.slice(0, 100)] = sanitizeExtensionValue(v, depth + 1);
     }
@@ -419,6 +421,27 @@ function sanitizeExtensionValue(value: any, depth = 0): any {
   if (typeof value === 'string') return value.slice(0, 2000);
   return value;
 }
+// Meta an toan cua job extension (co che/HTTP/ma Nhanh/appId kenh/co
+// CSRF hay khong). Whitelist cung khi luu + khi tra extensionJobStatus;
+// khong bao gio gia tri cookie/CSRF/token.
+function sanitizeJobMeta(meta: any) {
+  if (!meta || typeof meta !== 'object') return null;
+  const mechanism = ['jquery', 'axios', 'fetch'].includes(meta.mechanism) ? meta.mechanism : null;
+  const httpStatus = Number.isInteger(meta.httpStatus) && meta.httpStatus >= 100 && meta.httpStatus <= 599
+    ? meta.httpStatus : null;
+  const nhanhCode = typeof meta.nhanhCode === 'number' && Number.isFinite(meta.nhanhCode)
+    ? meta.nhanhCode : null;
+  const out = {
+    mechanism,
+    httpStatus,
+    nhanhCode,
+    appId: validNhanhRefererAppId(meta.appId),
+    tabAppId: validNhanhRefererAppId(meta.tabAppId),
+    csrfPresent: meta.csrfPresent === true ? true : meta.csrfPresent === false ? false : null,
+  };
+  return Object.values(out).some((v) => v != null) ? out : null;
+}
+
 async function deviceFromToken(admin: any, body: any) {
   const token = String(body?.deviceToken || '');
   if (!/^[0-9a-f]{64}$/i.test(token)) return null;
@@ -498,22 +521,31 @@ async function actionDeviceClaim(admin: any, body: any) {
   }
   await admin.from('nhanh_extension_jobs').update({ status: 'expired', finished_at: now.toISOString(), updated_at: now.toISOString() })
     .eq('user_id', auth.device.user_id).eq('status', 'queued').lt('expires_at', now.toISOString());
+  // Claim batch: limit toi da 5 (mac dinh 1 nhu cu). Tra jobs[] kem job
+  // don dau tien de extension cu van doc duoc.
+  const limitRaw = Number(body?.limit);
+  const limit = Number.isFinite(limitRaw) ? Math.min(5, Math.max(1, Math.floor(limitRaw))) : 1;
   const { data: candidates } = await admin.from('nhanh_extension_jobs').select('*')
     .eq('user_id', auth.device.user_id).eq('device_id', auth.device.id).eq('status', 'queued')
-    .gt('expires_at', now.toISOString()).order('created_at', { ascending: true }).limit(1);
-  const candidate = candidates?.[0];
-  if (!candidate) return json({ ok: true, job: null });
-  const lease = new Date(Date.now() + 2 * 60 * 1000).toISOString();
-  const { data: claimed } = await admin.from('nhanh_extension_jobs').update({
-    status: 'claimed', attempts: Number(candidate.attempts || 0) + 1,
-    claimed_at: now.toISOString(), lease_expires_at: lease, updated_at: now.toISOString(),
-  }).eq('id', candidate.id).eq('status', 'queued').select('*').maybeSingle();
-  if (!claimed) return json({ ok: true, job: null });
-  const signature = await hmacHex(auth.token, `${claimed.id}|${claimed.action}|${claimed.payload_hash}|${claimed.expires_at}`);
-  return json({ ok: true, job: {
-    id: claimed.id, action: claimed.action, payload: claimed.payload,
-    payloadHash: claimed.payload_hash, signature, expiresAt: claimed.expires_at,
-  } });
+    .gt('expires_at', now.toISOString()).order('created_at', { ascending: true }).limit(limit);
+  if (!candidates?.length) return json({ ok: true, job: null, jobs: [] });
+  // Lease dai hon theo batch: job doc song song nhung tick chay tuan tu
+  // sau, lease 2 phut cua job don khong du cho tick cuoi batch.
+  const lease = new Date(Date.now() + (2 + (limit - 1) * 2) * 60 * 1000).toISOString();
+  const jobs = [];
+  for (const candidate of candidates) {
+    const { data: claimed } = await admin.from('nhanh_extension_jobs').update({
+      status: 'claimed', attempts: Number(candidate.attempts || 0) + 1,
+      claimed_at: now.toISOString(), lease_expires_at: lease, updated_at: now.toISOString(),
+    }).eq('id', candidate.id).eq('status', 'queued').select('*').maybeSingle();
+    if (!claimed) continue; // job vua bi claim/doi trang thai o noi khac
+    const signature = await hmacHex(auth.token, `${claimed.id}|${claimed.action}|${claimed.payload_hash}|${claimed.expires_at}`);
+    jobs.push({
+      id: claimed.id, action: claimed.action, payload: claimed.payload,
+      payloadHash: claimed.payload_hash, signature, expiresAt: claimed.expires_at,
+    });
+  }
+  return json({ ok: true, job: jobs[0] || null, jobs });
 }
 async function actionDeviceJobResult(admin: any, body: any) {
   const auth = await deviceFromToken(admin, body);
@@ -525,6 +557,8 @@ async function actionDeviceJobResult(admin: any, body: any) {
   const status = ['succeeded','failed','unknown'].includes(body?.status) ? body.status : 'failed';
   const result = sanitizeExtensionValue(body?.result || null);
   const error = sanitizeExtensionValue(body?.error || null);
+  if (result && typeof result === 'object' && 'meta' in result) result.meta = sanitizeJobMeta(result.meta);
+  if (error && typeof error === 'object' && 'meta' in error) error.meta = sanitizeJobMeta(error.meta);
   const now = new Date().toISOString();
   await admin.from('nhanh_extension_jobs').update({
     status, result, error, finished_at: now, updated_at: now, lease_expires_at: null,
@@ -633,6 +667,12 @@ async function actionExtensionJobStatus(admin: any, user: EdgeUser, body: any) {
   } else if (job.status !== 'succeeded') {
     result = { ok: false, code: job.error?.code || 'extension_job_failed', error: (job.error?.messages || [])[0] || 'Extension trên PC chính chủ báo job thất bại.', messages: job.error?.messages || [] };
   } else if (result.ok == null) result = { ok: true, ...result };
+  // Job failed/unknown: kem meta an toan tu job.error de FE/chan doan
+  // biet co che/HTTP/ma Nhanh/kenh, khong lo cookie/CSRF.
+  if (['failed', 'unknown'].includes(job.status)) {
+    const meta = sanitizeJobMeta(job.error?.meta);
+    if (meta && result && typeof result === 'object') result = { ...result, meta };
+  }
   return json({ ok: true, pending: false, status: job.status, extensionJobId: job.id, jobId: job.tick_job_id || undefined, result });
 }
 
@@ -974,11 +1014,30 @@ async function actionRevokeRestricted(admin: any, user: EdgeUser, body: any) {
 // ---------------------------------------------------------------------------
 // Actions: listHandovers / mapping / lookup
 // ---------------------------------------------------------------------------
-async function actionListHandovers(admin: any, user: EdgeUser) {
+async function actionListHandovers(admin: any, user: EdgeUser, body: any = {}) {
   if (!canManageSession(user) || (!canProcessReturns(user) && !canManageMapping(user))) {
     return fail('forbidden', 'Bạn không có quyền xem biên bản hàng hoàn.', 403);
   }
-  const created = await createExtensionJob(admin, user, 'loadhandovers', { businessId: BUSINESS_ID }, { purpose: 'list_handovers' });
+  // Nhan appId hoac channel de extension khoa tab/form dung kenh; khong
+  // gui thi giu payload cu {businessId} (tuong thich FE/extension cu).
+  let appId: number | null = null;
+  const channel = String(body?.channel || '').trim().toLowerCase();
+  if (channel) {
+    const channelInfo = RETURN_CHANNELS[channel];
+    if (!channelInfo) return fail('invalid_channel', 'Kênh không hợp lệ (shopee/tiktok/lazada).');
+    appId = channelInfo.appId;
+  }
+  if (body?.appId != null && body.appId !== '') {
+    const bodyAppId = validNhanhRefererAppId(body.appId);
+    if (!bodyAppId) return fail('invalid_app_id', 'appId kênh không hợp lệ.');
+    if (appId && appId !== bodyAppId) return fail('invalid_app_id', 'appId không khớp kênh đã chọn.');
+    appId = bodyAppId;
+  }
+  const payload = appId ? { businessId: BUSINESS_ID, appId } : { businessId: BUSINESS_ID };
+  const created = await createExtensionJob(admin, user, 'loadhandovers', payload, {
+    purpose: 'list_handovers',
+    context: appId ? { appId, channel: channel || APP_ID_TO_CHANNEL[appId] || null } : {},
+  });
   if ('error' in created) return created.error;
   return pendingExtensionResponse(created, 'Đang chờ PC chính chủ lấy danh sách biên bản từ Nhanh.');
 }
@@ -1543,7 +1602,7 @@ serve(async (req: Request) => {
     case 'check': return actionCheck(admin, user);
     case 'revoke': return actionRevoke(admin, user);
     case 'revokeUserSession': return actionRevokeUserSession(admin, user, body);
-    case 'listHandovers': return actionListHandovers(admin, user);
+    case 'listHandovers': return actionListHandovers(admin, user, body);
     case 'listMappings': return actionStatus(admin, user);
     case 'saveMapping': return actionSaveMapping(admin, user, body);
     case 'lookup': return actionLookup(admin, user, body);

@@ -158,6 +158,99 @@ function summaryComplete(lines) {
   return s.state === 'complete' && s.received === s.expected;
 }
 
+// Anh san pham tu nhieu nguon khac nhau (order_products local, yeu cau tra
+// san, danh muc ton kho, lookup Nhanh): lay truong anh dau tien co gia tri.
+// Provisional local hien anh neu co; lookup ve uu tien anh Nhanh, thieu thi
+// giu anh local da hien, khong bo anh de lay toc do.
+function pickProductImage(row) {
+  if (!row || typeof row !== 'object') return '';
+  const direct = [row.image, row.image_url, row.imageUrl, row.thumbnail,
+    row.thumbnail_url, row.thumbnailUrl, row.avatar, row.photo, row.picture];
+  for (const value of direct) {
+    if (typeof value === 'string' && value.trim()) return value.trim();
+  }
+  for (const list of [row.image_urls, row.imageUrls, row.images]) {
+    if (!Array.isArray(list)) continue;
+    for (const item of list) {
+      if (typeof item === 'string' && item.trim()) return item.trim();
+      const url = item?.url || item?.image_url || item?.imageUrl;
+      if (typeof url === 'string' && url.trim()) return url.trim();
+    }
+  }
+  return '';
+}
+
+// Gop kiem dem da ban trong luc cho lookup (provisional) vao dong da doi
+// chieu Nhanh, theo productId: giu received/manualReceived + phan loai
+// thieu nguoi ban da chon, anh Nhanh thang, thieu anh thi giu anh local.
+// SL da dem vuot ky vong Nhanh thi gioi han ve ky vong (clamped=true de
+// panel bao ro, hang thua tach rieng khong tick vao don nay).
+function mergeCountedLines(verifiedLines, countedLines) {
+  const countedByProduct = new Map();
+  const countedByCode = new Map();
+  (countedLines || []).forEach((l) => {
+    const key = String(l.productId ?? '');
+    if (key && !countedByProduct.has(key)) countedByProduct.set(key, l);
+    const code = normalizeBarcode(l.productCode);
+    if (code && !countedByCode.has(code)) countedByCode.set(code, l);
+  });
+  let clamped = false;
+  const lines = (verifiedLines || []).map((line) => {
+    // Theo productId la chinh; dong local thieu productId thi doi chieu
+    // barcode de khong mat so da dem o buoc provisional.
+    const counted = countedByProduct.get(String(line.productId ?? ''))
+      || countedByCode.get(normalizeBarcode(line.productCode));
+    if (!counted) return line;
+    countedByProduct.delete(String(counted.productId ?? ''));
+    countedByCode.delete(normalizeBarcode(counted.productCode));
+    const cap = Math.min(Number(line.expectedReturn ?? line.quantity ?? 0), Number(line.quantity ?? 0));
+    const received = Math.min(Math.max(0, Number(counted.received || 0)), Math.max(0, cap));
+    if (received !== Number(counted.received || 0)) clamped = true;
+    return {
+      ...line,
+      received,
+      manualReceived: Math.min(Math.max(0, Number(counted.manualReceived || 0)), received),
+      missingDisposition: counted.missingDisposition || line.missingDisposition,
+      image: line.image || counted.image || '',
+    };
+  });
+  return { lines, clamped };
+}
+
+// Cache danh sach bien ban theo kenh vao localStorage: mo lai trang la co
+// ngay danh sach lan lay truoc de chon mapping, khong phai cho job Nhanh.
+// Chi luu id + label, khong luu gi nhay cam; loi storage thi bo qua.
+const HANDOVERS_CACHE_KEY = 'wms.nhanhHandoversByChannel.v1';
+
+function sanitizeHandovers(list) {
+  if (!Array.isArray(list)) return [];
+  return list
+    .filter((h) => h && h.id != null && String(h.id).trim() !== '')
+    .map((h) => ({ id: h.id, label: String(h.label || h.id) }));
+}
+
+function readHandoversCache() {
+  try {
+    const raw = window.localStorage.getItem(HANDOVERS_CACHE_KEY);
+    const parsed = raw ? JSON.parse(raw) : null;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const cache = {};
+    Object.entries(parsed).forEach(([channel, list]) => {
+      const clean = sanitizeHandovers(list);
+      if (clean.length) cache[channel] = clean;
+    });
+    return cache;
+  } catch {
+    return {};
+  }
+}
+
+function writeHandoversCache(cache) {
+  try {
+    window.localStorage.setItem(HANDOVERS_CACHE_KEY, JSON.stringify(cache));
+  } catch { /* storage day/bi chan: cache chi la tien ich, khong chan viec */ }
+}
+
 export default function BanHangHoanPanel({ compact = false }) {
   const [statusData, setStatusData] = useState(null);
   const [statusError, setStatusError] = useState('');
@@ -183,14 +276,23 @@ export default function BanHangHoanPanel({ compact = false }) {
   // Tick unknown: khoa tick lai cung don cho toi khi huy don/kiem tra tay.
   const [tickUnknownBlocked, setTickUnknownBlocked] = useState(false);
   const [revokingUserId, setRevokingUserId] = useState(null);
-  const [handovers, setHandovers] = useState([]);
+  // Bien ban nap tu cache localStorage khi mount (theo kenh dang chon o
+  // form mapping, mac dinh tiktok) de chon mapping ngay; lay moi tu Nhanh
+  // thi ghi de cache. handoversFromCache de UI noi ro dang dung ban luu.
+  const [handovers, setHandovers] = useState(() => readHandoversCache().tiktok || []);
+  const [handoversFromCache, setHandoversFromCache] = useState(
+    () => Boolean(readHandoversCache().tiktok?.length),
+  );
   const [jobs, setJobs] = useState([]);
   const [jobsCanRetry, setJobsCanRetry] = useState(false);
   const [busy, setBusy] = useState(false);
 
   const [scanCode, setScanCode] = useState('');
   const [candidates, setCandidates] = useState([]);
-  const [current, setCurrent] = useState(null); // {order, returnRow, channel, depotId, carrierKey, lines, scanKind, scannedCode}
+  // current.lookupVerified=false: dong local provisional (ban barcode dem
+  // truoc trong luc cho lookup Nhanh, chua tick duoc). =true: da doi chieu
+  // Nhanh, auto-tick/nut Tick moi mo.
+  const [current, setCurrent] = useState(null); // {order, returnRow, channel, depotId, carrierKey, lines, scanKind, scannedCode, lookupVerified}
   const [barcode, setBarcode] = useState('');
   const [scanMessage, setScanMessage] = useState(null); // {tone, text}
   const [chosenHandoverId, setChosenHandoverId] = useState('');
@@ -211,6 +313,14 @@ export default function BanHangHoanPanel({ compact = false }) {
   const [cameraOpen, setCameraOpen] = useState(false);
   const currentRef = useRef(null);
   useEffect(() => { currentRef.current = current; }, [current]);
+  // The he mo don: huy don / mo don khac thi ket qua lookup den muon cua
+  // don cu bi bo, khong ghi de don dang ban.
+  const openGenRef = useRef(0);
+  // Anh SP da thay (lookup Nhanh / local) theo productId + barcode, de don
+  // sau cung SP hien anh ngay o buoc provisional.
+  const productImageCacheRef = useRef(new Map());
+  const mappingChannelRef = useRef(mappingForm.channel);
+  useEffect(() => { mappingChannelRef.current = mappingForm.channel; }, [mappingForm.channel]);
   const mountedRef = useRef(true);
   const pairPollTimerRef = useRef(null);
   const pairPollGenRef = useRef(0);
@@ -250,6 +360,13 @@ export default function BanHangHoanPanel({ compact = false }) {
   // trang thai gon + Quan ly (ca PC/mobile). Chua ghep/het ready thi mo.
   const deviceReady = Boolean(statusData) && device.paired && device.ready && !deviceError;
   const deviceExpanded = Boolean(statusData) && (!deviceReady || showDeviceManage);
+  const inventoryByProductId = useMemo(() => {
+    const map = new Map();
+    inventoryByCode.forEach((row) => {
+      if (row?.product_id != null) map.set(String(row.product_id), row);
+    });
+    return map;
+  }, [inventoryByCode]);
 
   // Loi do device cua minh: hien ro + mo khoi ghep de bam Ghep lai PC.
   // Khong tu xoa khi refresh status (device co the ready nhung Nhanh van
@@ -596,20 +713,40 @@ export default function BanHangHoanPanel({ compact = false }) {
     refreshStatus();
   };
 
+  // Lay bien ban theo dung kenh dang chon o form mapping (appId cua kenh
+  // do), xong cache vao localStorage theo kenh de lan sau mo trang co ngay.
   const handleLoadHandovers = async () => {
+    const channel = mappingForm.channel;
+    const appId = RETURN_CHANNELS[channel]?.appId;
     setBusy(true);
-    const res = await edgeCallWithExtensionJob('listHandovers');
+    const res = await edgeCallWithExtensionJob('listHandovers', { appId });
     setBusy(false);
     if (res.ok) {
       setDeviceError(null);
-      setHandovers(res.handovers || []);
+      const fresh = sanitizeHandovers(res.handovers);
+      // Form co the da doi kenh trong luc cho job: chi hien neu van dung
+      // kenh vua lay, cache thi luon ghi theo kenh cua job.
+      if (mappingChannelRef.current === channel) {
+        setHandovers(fresh);
+        setHandoversFromCache(false);
+      }
+      writeHandoversCache({ ...readHandoversCache(), [channel]: fresh });
       setStatusData((prev) => (prev ? { ...prev, mappings: res.mappings || prev.mappings } : prev));
-      appToast(`Đã lấy ${res.handovers?.length || 0} biên bản Nhận HVC hoàn về từ Nhanh.`, 'success');
+      appToast(`Đã lấy ${fresh.length} biên bản Nhận HVC hoàn về từ Nhanh (${RETURN_CHANNELS[channel]?.label || channel}).`, 'success');
     } else if (noteDeviceError(res)) {
       appAlert(nhanhDeviceErrorText(res));
     } else {
       appAlert(res.error || 'Không lấy được danh sách biên bản.');
     }
+  };
+
+  // Doi kenh mapping: nap bien ban cache cua kenh do (chua co thi trong),
+  // bo chon bien ban cua kenh cu tranh luu mapping sai kenh.
+  const handleMappingChannelChange = (channel) => {
+    setMappingForm((prev) => ({ ...prev, channel, handoverId: '' }));
+    const cached = readHandoversCache()[channel] || [];
+    setHandovers(cached);
+    setHandoversFromCache(cached.length > 0);
   };
 
   const handleSaveMapping = async () => {
@@ -769,7 +906,9 @@ export default function BanHangHoanPanel({ compact = false }) {
       }
       await openCandidate(list[0], code);
     } finally {
-      setBusy(false);
+      // Lookup ve du hang thi openCandidate da kich hoat auto-tick (busy
+      // cua tick); khong tat busy de nut Tick khong mo lai giua chung.
+      if (!tickingRef.current) setBusy(false);
     }
   };
 
@@ -790,8 +929,80 @@ export default function BanHangHoanPanel({ compact = false }) {
     }
     const carrierKey = carrierKeyFromName(order.carrier_name || '');
     const depotId = Number(order.depot_id) || null;
+    const gen = openGenRef.current + 1;
+    openGenRef.current = gen;
+    const isStale = () => !mountedRef.current || openGenRef.current !== gen;
+    setBusy(true);
+
+    const returnProducts = Array.isArray(returnRow?.products) ? returnRow.products : [];
+    const matchReturnProduct = (productCode, name) => returnProducts.find((rp) =>
+      (rp.sku && productCode && normalizeBarcode(rp.sku) === normalizeBarcode(productCode))
+      || (rp.name && name && String(rp.name).trim() === String(name).trim()));
+    const expectedOf = (matchedReturn, quantity) => (matchedReturn
+      ? Math.min(Number(matchedReturn.quantity || quantity), Number(quantity))
+      : Number(quantity));
+    const rememberImage = (productId, productCode, image) => {
+      if (!image) return;
+      if (productId != null) productImageCacheRef.current.set(`id:${productId}`, image);
+      const code = normalizeBarcode(productCode);
+      if (code) productImageCacheRef.current.set(`code:${code}`, image);
+    };
+    const cachedImage = (productId, productCode) =>
+      productImageCacheRef.current.get(`id:${productId}`)
+      || productImageCacheRef.current.get(`code:${normalizeBarcode(productCode)}`)
+      || '';
+    // Dong local provisional tu order_products: du de hien SP + anh (neu co
+    // o local/yeu cau tra/danh muc/cache anh da thay) va ban barcode dem
+    // truoc; orderProductId/SL chuan van lay tu lookup Nhanh khi doi chieu.
+    const buildLocalLines = (dbProducts) => (dbProducts || [])
+      .filter((row) => row && Number(row.quantity) > 0)
+      .map((row) => {
+        const productId = row.product_id;
+        const inventoryRow = inventoryByProductId.get(String(productId));
+        const productCode = row.product_code || inventoryRow?.product_code || '';
+        const name = row.product_name || inventoryRow?.product_name || '';
+        const matchedReturn = matchReturnProduct(productCode, name);
+        const quantity = Number(row.quantity);
+        const expectedReturn = expectedOf(matchedReturn, quantity);
+        const image = pickProductImage(row)
+          || pickProductImage(matchedReturn)
+          || pickProductImage(inventoryRow)
+          || cachedImage(productId, productCode);
+        rememberImage(productId, productCode, image);
+        return {
+          orderProductId: row.order_product_id ?? null,
+          productId,
+          productCode,
+          name,
+          image,
+          quantity,
+          expectedReturn,
+          received: 0,
+          manualReceived: 0,
+          price: Number(row.price || 0),
+          missingDisposition: expectedReturn < quantity ? 'receipt' : 'lost',
+        };
+      });
+    // Xoa current provisional cua dung don nay khi doi chieu that bai /
+    // da tick truoc: khong de kiem dem tam thanh don dang mo.
+    const clearProvisional = () => {
+      setCurrent((prev) => (prev && !prev.lookupVerified
+        && String(prev.order.id) === String(order.id) ? null : prev));
+    };
+
+    // order_products local chay SONG SONG check Don han che: restricted
+    // xong la co san dong local de hien ngay, khong cho lookup Nhanh.
+    // select('*') de lay ca cot anh neu bang co (khong co thi thoi, anh
+    // lay tu nguon khac/cache; lookup ve van co anh Nhanh nhu cu).
+    const orderProductsPromise = supabase
+      .from('order_products')
+      .select('*')
+      .eq('order_id', order.id)
+      .then((res) => res, () => ({ data: null }));
 
     // Don han che: canh bao ngay khi ban trung, truoc lookup/auto-tick.
+    // Restricted chan van giu nguyen: chua qua buoc nay thi chua hien
+    // provisional, chua tao job lookup/checkAlready.
     const restrictedCheck = await edgeCall('checkRestricted', {
       scannedCode,
       scanKind: cand.scanKind,
@@ -801,17 +1012,22 @@ export default function BanHangHoanPanel({ compact = false }) {
       trackingNumber: order.carrier_code,
       returnTrackingNumber: returnRow?.return_tracking_number,
     });
+    if (isStale()) return;
     if (!restrictedCheck.ok) {
+      setBusy(false);
       setScanMessage({ tone: 'error', text: restrictedCheck.error || 'Không kiểm tra được Đơn hạn chế. Đã dừng an toàn.' });
       return;
     }
     const restricted = restrictedCheck.restricted || null;
     if (restricted) { playScanSound('error'); setCameraOpen(false); }
+    // Override theo can.restrictedOverride (fallback field rieng cua
+    // checkRestricted trong luc backend chuyen doi).
+    const canOverrideRestricted = Boolean(restrictedCheck.canOverrideRestricted ?? can.restrictedOverride);
 
     // Chong tick chong + lookup chay song song: ca hai job duoc tao va
     // danh thuc extension cung luc, extension claim lien tiep trong mot
-    // vong. Van await checkAlready truoc de popup tick chong khong bi
-    // lookup lam cham; lookup chi doc nen chay truoc la an toan.
+    // vong. Lookup chi doc nen chay truoc la an toan; tick chi mo khi
+    // ca hai deu xong va khop (lookupVerified).
     let suggestType = SUGGEST_TYPES.tracking;
     let keyword = order.carrier_code || scannedCode;
     if (['return_tracking', 'return_id'].includes(cand.scanKind)) {
@@ -833,12 +1049,55 @@ export default function BanHangHoanPanel({ compact = false }) {
       suggestType,
       keyword,
     });
+
+    // Hien san pham local NGAY (provisional, lookupVerified=false) de ban
+    // barcode dem luon trong luc cho Nhanh; auto-tick + nut Tick chi mo
+    // khi lookupVerified. Khong co dong local thi giu luong cu: cho lookup.
+    const { data: dbProducts } = await orderProductsPromise;
+    if (isStale()) return;
+    const localLines = buildLocalLines(dbProducts);
+    if (localLines.length) {
+      setTickUnknownBlocked(false);
+      setCurrent({
+        order,
+        returnRow,
+        channel,
+        depotId,
+        carrierKey,
+        lines: localLines,
+        scanKind: cand.scanKind,
+        scannedCode,
+        lookupCarrier: null,
+        lookupVerified: false,
+        restricted,
+        canOverrideRestricted,
+      });
+      setCandidates([]);
+      setScanCode('');
+      setChosenHandoverId('');
+      setScanMessage(restricted ? {
+        tone: 'error',
+        text: `ĐƠN HẠN CHẾ: ${restricted.reason}. Đã chặn tự tick. Bắn barcode kiểm đếm trước trong lúc đối chiếu Nhanh; ${canOverrideRestricted ? 'đối chiếu xong xác nhận ngoại lệ bằng nút Tick.' : 'bạn thiếu quyền returns.restricted_override, báo người có quyền xử lý.'}`,
+      } : {
+        tone: 'warn',
+        text: `Đơn gốc ${order.id} · ${RETURN_CHANNELS[channel].label} · ${depotLabel(depotId)} · HVC gốc ${CARRIER_LABELS[carrierKey]}. Đang đối chiếu Nhanh — bắn barcode kiểm đếm trước, đủ hàng sẽ tự tick ngay khi đối chiếu xong.`,
+      });
+      // Mo khoa ban barcode dem truoc (busy chi khoa o quet ma don).
+      setBusy(false);
+      setTimeout(() => barcodeRef.current?.focus(), 50);
+    }
+
     const alreadyCheck = await alreadyPromise;
+    if (isStale()) return;
     if (alreadyCheck.code === 'already_ticked_on_nhanh') {
+      clearProvisional();
+      setBusy(false);
       await notifyAlreadyTicked(alreadyCheck);
       return;
     }
     if (!alreadyCheck.ok) {
+      clearProvisional();
+      setBusy(false);
       playScanSound('error');
       setCameraOpen(false);
       if (noteDeviceError(alreadyCheck)) {
@@ -851,10 +1110,11 @@ export default function BanHangHoanPanel({ compact = false }) {
       return;
     }
 
-    setBusy(true);
     const lookup = await lookupPromise;
-    setBusy(false);
+    if (isStale()) return;
     if (!lookup.ok) {
+      clearProvisional();
+      setBusy(false);
       if (noteDeviceError(lookup)) {
         playScanSound('error');
         setScanMessage({ tone: 'error', text: `${nhanhDeviceErrorText(lookup)} Đơn chưa tra cứu/tick gì trên Nhanh.` });
@@ -869,6 +1129,8 @@ export default function BanHangHoanPanel({ compact = false }) {
       return;
     }
     if (Number(lookup.order?.id) !== Number(order.id)) {
+      clearProvisional();
+      setBusy(false);
       setScanMessage({
         tone: 'error',
         text: `Lookup Nhanh trả đơn ${lookup.order?.id} khác đơn gốc WMS ${order.id}. Đã chặn, kiểm tra lại mã bắn.`,
@@ -876,49 +1138,49 @@ export default function BanHangHoanPanel({ compact = false }) {
       return;
     }
 
-    // Barcode product_code tu order_products (theo product_id), du phong
-    // danh muc ton kho.
-    const { data: dbProducts } = await supabase
-      .from('order_products')
-      .select('product_id, product_code, product_name, quantity, price')
-      .eq('order_id', order.id);
-    const codeByProduct = new Map((dbProducts || []).map((p) => [String(p.product_id), p]));
-
-    const returnProducts = Array.isArray(returnRow?.products) ? returnRow.products : [];
-    const lines = (lookup.order.products || []).map((p) => {
-      const db = codeByProduct.get(String(p.productId));
-      const productCode = db?.product_code
-        || [...inventoryByCode.values()].find((row) => String(row.product_id) === String(p.productId))?.product_code
-        || '';
-      const matchedReturn = returnProducts.find((rp) =>
-        (rp.sku && normalizeBarcode(rp.sku) === normalizeBarcode(productCode))
-        || (rp.name && p.name && String(rp.name).trim() === String(p.name).trim()));
-      const expectedReturn = matchedReturn
-        ? Math.min(Number(matchedReturn.quantity || p.quantity), Number(p.quantity))
-        : Number(p.quantity);
+    // Dong chuan tu lookup Nhanh (orderProductId, SL, anh Nhanh nhu cu);
+    // barcode product_code tu order_products, du phong danh muc ton kho.
+    const codeByProduct = new Map((dbProducts || []).map((row) => [String(row.product_id), row]));
+    const verifiedLines = (lookup.order.products || []).map((prod) => {
+      const db = codeByProduct.get(String(prod.productId));
+      const inventoryRow = inventoryByProductId.get(String(prod.productId));
+      const productCode = db?.product_code || inventoryRow?.product_code || '';
+      const matchedReturn = matchReturnProduct(productCode, prod.name);
+      const quantity = Number(prod.quantity);
+      const expectedReturn = expectedOf(matchedReturn, quantity);
+      // Anh Nhanh nhu cu; Nhanh khong co anh thi giu anh local/cache da hien.
+      const image = prod.image || pickProductImage(prod) || pickProductImage(db)
+        || pickProductImage(matchedReturn) || pickProductImage(inventoryRow)
+        || cachedImage(prod.productId, productCode);
+      rememberImage(prod.productId, productCode, image);
       return {
-        orderProductId: p.orderProductId,
-        productId: p.productId,
+        orderProductId: prod.orderProductId,
+        productId: prod.productId,
         productCode,
-        name: p.name || db?.product_name || '',
-        image: p.image || '',
-        quantity: Number(p.quantity),
+        name: prod.name || db?.product_name || '',
+        image,
+        quantity,
         expectedReturn,
         received: 0,
         manualReceived: 0,
-        price: Number(p.price || db?.price || 0),
+        price: Number(prod.price || db?.price || 0),
         // Phan thieu mac dinh la mat hang (status 2 Dang khieu nai);
         // doi sang 'receipt' neu khach giu lai / hoan mot phan theo san.
-        missingDisposition: expectedReturn < Number(p.quantity) ? 'receipt' : 'lost',
+        missingDisposition: expectedReturn < quantity ? 'receipt' : 'lost',
       };
     });
 
-    // Override theo can.restrictedOverride (fallback field rieng cua
-    // checkRestricted trong luc backend chuyen doi).
-    const canOverrideRestricted = Boolean(restrictedCheck.canOverrideRestricted ?? can.restrictedOverride);
+    // Gop kiem dem da ban o buoc provisional vao dong chuan theo productId.
+    const countedLines = currentRef.current
+      && String(currentRef.current.order.id) === String(order.id)
+      && !currentRef.current.lookupVerified
+      ? currentRef.current.lines
+      : localLines;
+    const { lines, clamped } = mergeCountedLines(verifiedLines, countedLines);
+
     setDeviceError(null);
     setTickUnknownBlocked(false);
-    setCurrent({
+    const nextCurrent = {
       order,
       returnRow,
       channel,
@@ -928,21 +1190,52 @@ export default function BanHangHoanPanel({ compact = false }) {
       scanKind: cand.scanKind,
       scannedCode,
       lookupCarrier: lookup.order.carrier,
+      lookupVerified: true,
       restricted,
       canOverrideRestricted,
-    });
+    };
+    setCurrent(nextCurrent);
     setCandidates([]);
     setScanCode('');
-    setChosenHandoverId('');
+    // Giu bien ban da chon tay o buoc provisional (ambiguous); khong co
+    // provisional thi xoa chon cu cua don truoc.
+    if (!localLines.length) setChosenHandoverId('');
+    setBusy(false);
+
+    const pick = selectHandover(mappings, { channel, depotId, carrierKey });
+    if (!restricted && shouldAutoTick(lines, {
+      canProcess: can.process,
+      handoverStatus: pick?.status || 'none',
+      restricted: false,
+    })) {
+      // Da ban du barcode trong luc cho lookup: doi chieu xong la tu tick
+      // ngay, khong bat bam nut Tick.
+      playScanSound('complete');
+      setScanMessage({ tone: 'ok', text: 'Đã đối chiếu Nhanh, đủ hàng. Đang tự tick hoàn qua PC chính chủ...' });
+      doTick(nextCurrent, pick?.status === 'none' ? { noHandoverAck: true } : {}, true);
+      return;
+    }
+    const summary = summarizeCount(lines);
     setScanMessage(restricted ? {
       tone: 'error',
-      text: `ĐƠN HẠN CHẾ: ${restricted.reason}. Đã chặn tự tick. ${canOverrideRestricted ? 'Kiểm đếm xong, xác nhận ngoại lệ bằng nút bên dưới.' : 'Bạn thiếu quyền returns.restricted_override; báo người có quyền xử lý, không tự tick.'}`,
+      text: `ĐƠN HẠN CHẾ: ${restricted.reason}. Đã chặn tự tick. ${canOverrideRestricted ? 'Kiểm đếm xong, xác nhận ngoại lệ bằng nút Tick.' : 'Bạn thiếu quyền returns.restricted_override; báo người có quyền xử lý, không tự tick.'}`,
+    } : clamped ? {
+      tone: 'warn',
+      text: 'Đã đối chiếu Nhanh: số đã đếm vượt SL kỳ vọng hoàn của Nhanh nên đã giới hạn về kỳ vọng. Tách hàng thừa ra, kiểm tra lại rồi bấm Tick nếu cần.',
+    } : summaryComplete(lines) ? {
+      tone: 'warn',
+      text: pick?.status === 'ambiguous'
+        ? 'Đã đối chiếu Nhanh, đủ hàng nhưng nhiều biên bản trùng tổ hợp. Chọn biên bản rồi bấm Tick.'
+        : 'Đã đối chiếu Nhanh, đủ hàng. Bấm Tick để tick hoàn.',
     } : {
       tone: 'ok',
-      text: `Đơn gốc ${order.id} · ${RETURN_CHANNELS[channel].label} · ${depotLabel(depotId)} · HVC gốc ${CARRIER_LABELS[carrierKey]}. Bắn barcode từng sản phẩm.`,
+      text: summary.received > 0
+        ? `Đã đối chiếu Nhanh, đã nhận ${summary.received}/${summary.expected}. Bắn tiếp barcode còn thiếu, hoặc bấm Tick nếu thiếu/mất.`
+        : `Đơn gốc ${order.id} · ${RETURN_CHANNELS[channel].label} · ${depotLabel(depotId)} · HVC gốc ${CARRIER_LABELS[carrierKey]}. Bắn barcode từng sản phẩm.`,
     });
     setTimeout(() => barcodeRef.current?.focus(), 50);
   };
+
 
   // --- Ban barcode san pham --------------------------------------------------
   const handleBarcode = (raw) => {
@@ -973,19 +1266,19 @@ export default function BanHangHoanPanel({ compact = false }) {
       const nextCurrent = { ...current, lines: result.lines };
       setCurrent(nextCurrent);
       const line = result.lines[result.lineIndex];
-      if (shouldAutoTick(result.lines, {
+      // Auto-tick chi khi da doi chieu Nhanh (lookupVerified). Provisional
+      // ban du thi chi dem, lookup ve openCandidate tu tick ngay.
+      if (current.lookupVerified && shouldAutoTick(result.lines, {
         canProcess: can.process,
         handoverStatus: handoverPick?.status || 'none',
         restricted: Boolean(current.restricted),
       })) {
         playScanSound('complete');
         setScanMessage({ tone: 'ok', text: `Đủ hàng ${line.received}/${line.expectedReturn}. Đang tự tick hoàn qua PC chính chủ...` });
-        // Auto-tick du, khong can bam xac nhan. Nut xac nhan tay van giu
-        // cho barcode kho quet / partial / mat.
         doTick(nextCurrent, handoverPick?.status === 'none' ? { noHandoverAck: true } : {}, true);
       } else {
         playScanSound('ok');
-        setScanMessage(current.restricted && summaryComplete(result.lines) ? { tone: 'error', text: `Đủ hàng nhưng ĐƠN HẠN CHẾ: ${current.restricted.reason}. Không tự tick; ${current.canOverrideRestricted ? 'bấm xác nhận ngoại lệ.' : 'báo người có quyền returns.restricted_override.'}` } : { tone: 'ok', text: `Đã nhận: ${line.name} (${line.received}/${line.expectedReturn})` });
+        setScanMessage(current.restricted && summaryComplete(result.lines) ? { tone: 'error', text: `Đủ hàng nhưng ĐƠN HẠN CHẾ: ${current.restricted.reason}. Không tự tick; ${current.canOverrideRestricted ? 'bấm Tick để xác nhận ngoại lệ.' : 'báo người có quyền returns.restricted_override.'}` } : !current.lookupVerified && summaryComplete(result.lines) ? { tone: 'warn', text: `Đủ hàng ${line.received}/${line.expectedReturn}. Đang đối chiếu Nhanh, xong sẽ tự tick ngay.` } : { tone: 'ok', text: `Đã nhận: ${line.name} (${line.received}/${line.expectedReturn})` });
         barcodeRef.current?.focus();
       }
     } else if (result.result === 'over') {
@@ -998,7 +1291,7 @@ export default function BanHangHoanPanel({ compact = false }) {
       barcodeRef.current?.focus();
     } else {
       playScanSound('error');
-      setScanMessage({ tone: 'error', text: `Không nhận diện được barcode ${result.code}. Kiểm tra tem hoặc xác nhận tay có lý do.` });
+      setScanMessage({ tone: 'error', text: `Không nhận diện được barcode ${result.code}. Kiểm tra lại tem sản phẩm.` });
       barcodeRef.current?.focus();
     }
   };
@@ -1023,6 +1316,11 @@ export default function BanHangHoanPanel({ compact = false }) {
   // --- Tick hoan --------------------------------------------------------------
   const doTick = async (snapshot = current, extra = {}, auto = false) => {
     if (!snapshot || tickingRef.current || tickUnknownBlockedRef.current) return;
+    // Provisional local chua doi chieu Nhanh: tuyet doi chua tick.
+    if (!snapshot.lookupVerified) {
+      appAlert('Đang đối chiếu đơn trên Nhanh. Bắn barcode kiểm đếm trước; đối chiếu xong mới tick được.');
+      return;
+    }
     const built = buildTickLines(snapshot.lines);
     if (!built.ok) {
       appAlert(built.errors.join('\n'));
@@ -1119,6 +1417,10 @@ export default function BanHangHoanPanel({ compact = false }) {
 
   const handleTick = async () => {
     if (!current || !summary) return;
+    if (!current.lookupVerified) {
+      appAlert('Đang đối chiếu đơn trên Nhanh. Bắn barcode kiểm đếm trước; đối chiếu xong mới bấm Tick được.');
+      return;
+    }
     if (tickUnknownBlocked) {
       appAlert('Job tick của đơn này chưa rõ kết quả trên PC chính chủ. Không tick lại cho tới khi kiểm tra lịch sử Nhanh và xử lý job bên dưới.');
       return;
@@ -1536,9 +1838,14 @@ export default function BanHangHoanPanel({ compact = false }) {
                 Yêu cầu trả {current.returnRow.return_id}
               </span>
             )}
+            {!current.lookupVerified && (
+              <span className="text-xs font-bold px-2 py-1 rounded-full bg-amber-100 text-amber-800 flex items-center gap-1">
+                <Loader2 size={12} className="animate-spin" /> Đang đối chiếu Nhanh — kiểm đếm trước, chưa tick
+              </span>
+            )}
             <button
               type="button"
-              onClick={() => { setCurrent(null); setTickUnknownBlocked(false); setScanMessage(null); setTimeout(() => scanRef.current?.focus(), 50); }}
+              onClick={() => { openGenRef.current += 1; setCurrent(null); setTickUnknownBlocked(false); setScanMessage(null); setTimeout(() => scanRef.current?.focus(), 50); }}
               className="ml-auto px-3 py-1.5 rounded-lg border border-slate-300 text-sm font-bold"
             >
               Hủy đơn này
@@ -1591,7 +1898,7 @@ export default function BanHangHoanPanel({ compact = false }) {
               ref={barcodeRef}
               value={barcode}
               onChange={(e) => setBarcode(e.target.value)}
-              placeholder={current.restricted ? 'Bắn barcode kiểm đếm — đơn hạn chế, không tự tick' : 'Bắn barcode sản phẩm — đủ hàng tự tick'}
+              placeholder={current.restricted ? 'Bắn barcode kiểm đếm — đơn hạn chế, không tự tick' : !current.lookupVerified ? 'Bắn barcode kiểm đếm trước — đang đối chiếu Nhanh' : 'Bắn barcode sản phẩm — đủ hàng tự tick'}
               className="flex-1 min-w-0 px-4 py-3 text-base border border-slate-300 rounded-xl outline-none focus:border-slate-900"
               autoComplete="off"
               disabled={busy || autoTicking || tickUnknownBlocked}
@@ -1609,51 +1916,52 @@ export default function BanHangHoanPanel({ compact = false }) {
               const missing = line.quantity - line.received;
               const done = line.received >= line.expectedReturn;
               return (
-                <div key={line.orderProductId} className={`rounded-xl border p-3 ${done ? 'border-emerald-200 bg-emerald-50/50' : 'border-slate-200'}`}>
-                  <div className="flex gap-3">
-                    {line.image ? <img src={line.image} alt="" className="w-12 h-12 rounded-lg object-cover shrink-0" /> : null}
-                    <div className="min-w-0 flex-1">
-                      <div className="font-bold text-slate-900 text-sm">{line.name}</div>
-                      <div className="text-xs text-slate-500">
-                        Barcode: {line.productCode || 'chưa có mã — xác nhận tay'} · SL xuất {line.quantity} · Kỳ vọng hoàn {line.expectedReturn}
+                <div key={line.orderProductId || line.productId || line.productCode || i} className={`rounded-xl border px-3 py-2.5 ${done ? 'border-emerald-200 bg-emerald-50/50' : 'border-slate-200 bg-white'}`}>
+                  <div className="flex items-center gap-3">
+                    {line.image ? (
+                      <img src={line.image} alt="" className="w-16 h-16 rounded-lg object-cover shrink-0 border border-slate-200" />
+                    ) : (
+                      <div className="w-16 h-16 rounded-lg bg-slate-100 border border-slate-200 shrink-0 flex items-center justify-center text-slate-400" aria-hidden="true">
+                        <PackageSearch size={20} />
                       </div>
-                      <div className="text-sm font-bold mt-1">
-                        Đã nhận {line.received}/{line.expectedReturn}
-                        {missing > 0 && (
-                          <span className="text-amber-700"> · Còn thiếu {missing} ({line.missingDisposition === 'receipt' ? 'khách giữ' : 'mất — Đang khiếu nại'})</span>
-                        )}
+                    )}
+                    <div className="min-w-0 flex-1">
+                      <div className="font-bold text-slate-900 text-sm leading-snug line-clamp-2">{line.name}</div>
+                      <div className="text-xs text-slate-500 mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                        <span className="font-mono font-semibold text-slate-700">{line.productCode || 'Chưa có barcode'}</span>
+                        <span>SL xuất {line.quantity}</span>
+                        <span>Kỳ vọng hoàn {line.expectedReturn}</span>
+                      </div>
+                    </div>
+                    <div className="shrink-0 text-right">
+                      <div className={`text-base font-extrabold leading-none ${done ? 'text-emerald-700' : 'text-slate-900'}`}>
+                        {line.received}<span className="text-slate-400 font-bold">/{line.expectedReturn}</span>
+                      </div>
+                      <div className={`mt-1 text-[11px] font-bold px-1.5 py-0.5 rounded-full ${done && missing === 0 ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-800'}`}>
+                        {done && missing === 0 ? 'Đã đủ' : `Còn thiếu ${missing}`}
                       </div>
                     </div>
                   </div>
-                  <div className="flex flex-wrap items-center gap-2 mt-2">
-                    <button
-                      type="button"
-                      onClick={() => adjustLine(i, { received: Math.max(0, line.received - 1) })}
-                      className="px-2.5 py-1.5 rounded-lg border border-slate-300 text-sm font-bold"
-                    >−1</button>
-                    <button
-                      type="button"
-                      disabled={line.received >= line.expectedReturn}
-                      onClick={() => adjustLine(i, { received: line.received + 1, manualReceived: line.manualReceived + 1 })}
-                      className="px-2.5 py-1.5 rounded-lg border border-slate-300 text-sm font-bold disabled:opacity-40"
-                    >+1 tay</button>
-                    <select
-                      value={line.missingDisposition}
-                      onChange={(e) => adjustLine(i, { missingDisposition: e.target.value })}
-                      className="px-2 py-1.5 rounded-lg border border-slate-300 text-sm font-semibold bg-white"
-                      aria-label="Phân loại phần thiếu"
-                    >
-                      <option value="lost">Thiếu = mất hàng (Đang khiếu nại)</option>
-                      <option value="receipt">Thiếu = khách giữ / hoàn một phần</option>
-                    </select>
-                    {line.manualReceived > 0 && (
-                      <span className="text-xs text-slate-500">({line.manualReceived} chiếc xác nhận tay)</span>
-                    )}
-                  </div>
+                  {missing > 0 && (
+                    <div className="flex flex-wrap items-center gap-2 mt-2 pl-[76px]">
+                      <label className="text-xs font-semibold text-slate-500" htmlFor={`missing-${i}`}>Phần thiếu:</label>
+                      <select
+                        id={`missing-${i}`}
+                        value={line.missingDisposition}
+                        onChange={(e) => adjustLine(i, { missingDisposition: e.target.value })}
+                        className="px-2 py-1.5 rounded-lg border border-slate-300 text-xs font-semibold bg-white"
+                        aria-label="Phân loại phần thiếu"
+                      >
+                        <option value="lost">Mất hàng (Đang khiếu nại)</option>
+                        <option value="receipt">Khách giữ / hoàn một phần</option>
+                      </select>
+                    </div>
+                  )}
                 </div>
               );
             })}
           </div>
+
 
           {summary && (
             <div className="text-sm font-semibold text-slate-700">
@@ -1663,19 +1971,19 @@ export default function BanHangHoanPanel({ compact = false }) {
           )}
           <button
             type="button"
-            disabled={busy || tickUnknownBlocked || !can.process || (current.restricted && !current.canOverrideRestricted)}
-            title={tickUnknownBlocked ? 'Job tick chưa rõ kết quả — không tick lại' : !can.process ? 'Thiếu quyền returns.process' : current.restricted && !current.canOverrideRestricted ? 'Thiếu quyền returns.restricted_override' : ''}
+            disabled={busy || autoTicking || tickUnknownBlocked || !current.lookupVerified || !can.process || (current.restricted && !current.canOverrideRestricted)}
+            title={tickUnknownBlocked ? 'Job tick chưa rõ kết quả — không tick lại' : !current.lookupVerified ? 'Đang đối chiếu Nhanh — đối chiếu xong mới Tick được' : !can.process ? 'Thiếu quyền returns.process' : current.restricted && !current.canOverrideRestricted ? 'Thiếu quyền returns.restricted_override' : ''}
             onClick={handleTick}
             className={`w-full py-3.5 rounded-xl bg-slate-900 text-white font-extrabold text-base disabled:opacity-50 ${compact ? 'sticky bottom-20 z-20 shadow-lg' : ''}`}
           >
-            {tickUnknownBlocked ? 'Job chưa rõ kết quả — không tick lại' : autoTicking ? 'Đủ hàng — đang tự tick qua PC chính chủ...' : busy ? 'Đang xử lý...' : current.restricted ? (current.canOverrideRestricted ? 'Xác nhận ngoại lệ đơn hạn chế' : 'Đơn hạn chế — thiếu quyền override') : 'Xác nhận tay / tick ngoại lệ'}
+            {tickUnknownBlocked ? 'Job chưa rõ kết quả — không tick lại' : autoTicking ? 'Đang tự tick...' : !current.lookupVerified ? 'Đang đối chiếu Nhanh...' : busy ? 'Đang xử lý...' : current.restricted ? (current.canOverrideRestricted ? 'Tick — xác nhận ngoại lệ đơn hạn chế' : 'Đơn hạn chế — thiếu quyền override') : 'Tick'}
           </button>
-          <p className="text-xs text-slate-500 font-semibold">{current.restricted ? 'Đơn hạn chế không tự tick dù bắn đủ barcode.' : 'Bắn đủ barcode sẽ tự tick, không cần bấm nút.'} Barcode khó quét hoặc thiếu/mất thì dùng xác nhận tay ở trên.</p>
+          <p className="text-xs text-slate-500 font-semibold">{current.restricted ? 'Đơn hạn chế không tự tick dù bắn đủ barcode.' : 'Bắn đủ barcode sẽ tự tick, không cần bấm Tick.'} Thiếu/mất/khách giữ hoặc ngoại lệ thì kiểm tra phân loại phần thiếu rồi bấm Tick.</p>
           {!can.process && (
             <p className="text-xs text-red-600 font-semibold">Tài khoản thiếu quyền returns.process nên không tick được.</p>
           )}
           {current.restricted && !current.canOverrideRestricted && (
-            <p className="text-xs text-red-600 font-semibold">Đơn hạn chế: thiếu quyền returns.restricted_override nên nút xác nhận ngoại lệ bị khóa.</p>
+            <p className="text-xs text-red-600 font-semibold">Đơn hạn chế: thiếu quyền returns.restricted_override nên nút Tick bị khóa.</p>
           )}
         </div>
       )}
@@ -1759,6 +2067,9 @@ export default function BanHangHoanPanel({ compact = false }) {
           {!can.handoverMappingManage && (
             <p className="text-xs text-red-600 font-semibold">Tài khoản thiếu quyền returns.handover_mapping_manage nên phần quản trị mapping bị khóa.</p>
           )}
+          {handoversFromCache && handovers.length > 0 && (
+            <p className="text-xs text-slate-500 font-semibold">Đang hiện {handovers.length} biên bản {RETURN_CHANNELS[mappingForm.channel]?.label || mappingForm.channel} đã lưu trên máy này. Bấm “Lấy biên bản từ Nhanh” để làm mới theo kênh đang chọn.</p>
+          )}
           {mappings.length ? (
             <div className="space-y-1.5">
               {mappings.map((m) => (
@@ -1775,7 +2086,7 @@ export default function BanHangHoanPanel({ compact = false }) {
             <p className="text-sm text-slate-500">Chưa có mapping nào. Đơn bắn vào sẽ cảnh báo không biên bản (vẫn tick được).</p>
           )}
           <div className="grid grid-cols-2 md:grid-cols-5 gap-2">
-            <select disabled={!can.handoverMappingManage} value={mappingForm.channel} onChange={(e) => setMappingForm({ ...mappingForm, channel: e.target.value })} className="px-2 py-2 rounded-lg border border-slate-300 bg-white text-sm font-semibold">
+            <select disabled={!can.handoverMappingManage} value={mappingForm.channel} onChange={(e) => handleMappingChannelChange(e.target.value)} className="px-2 py-2 rounded-lg border border-slate-300 bg-white text-sm font-semibold">
               {Object.values(RETURN_CHANNELS).map((c) => <option key={c.key} value={c.key}>{c.label}</option>)}
             </select>
             <select disabled={!can.handoverMappingManage} value={mappingForm.depotId} onChange={(e) => setMappingForm({ ...mappingForm, depotId: Number(e.target.value) })} className="px-2 py-2 rounded-lg border border-slate-300 bg-white text-sm font-semibold">

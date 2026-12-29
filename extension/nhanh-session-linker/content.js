@@ -1,4 +1,4 @@
-// Content script isolated tren nhanh.vn (v0.4.2), run_at document_start.
+// Content script isolated tren nhanh.vn (v0.4.3), run_at document_start.
 //
 // Ba viec, khong hon:
 // 1. Relay ban bat header that tu page-hook.js (MAIN world) ve background:
@@ -39,6 +39,30 @@
     } catch (e) {
       /* background dang ngu/loi thi bo, webRequest van la duong song song */
     }
+  }
+
+  // Meta job an toan tu page-hook: whitelist cung, khong cookie/CSRF.
+  function jobMetaOf(data) {
+    var m = data && data.meta && typeof data.meta === 'object' ? data.meta : {};
+    function appId(v) {
+      var n = Number(v);
+      return [8195, 8855, 8142].indexOf(n) >= 0 ? n : null;
+    }
+    return {
+      mechanism:
+        m.mechanism === 'jquery' || m.mechanism === 'axios' || m.mechanism === 'fetch'
+          ? m.mechanism
+          : null,
+      httpStatus:
+        Number.isInteger(m.httpStatus) && m.httpStatus >= 100 && m.httpStatus <= 599
+          ? m.httpStatus
+          : null,
+      nhanhCode:
+        typeof m.nhanhCode === 'number' && Number.isFinite(m.nhanhCode) ? m.nhanhCode : null,
+      appId: appId(m.appId),
+      tabAppId: appId(m.tabAppId) || pageRefererAppId(),
+      csrfPresent: m.csrfPresent === true ? true : m.csrfPresent === false ? false : null,
+    };
   }
 
   function countersOf(data) {
@@ -98,6 +122,7 @@
           mechanism: typeof data.mechanism === 'string' ? data.mechanism.slice(0, 16) : null,
           errorCode: typeof data.errorCode === 'string' ? data.errorCode.slice(0, 64) : null,
           httpStatus: typeof data.httpStatus === 'number' ? data.httpStatus : null,
+          meta: jobMetaOf(data),
           // parsed la JSON Nhanh tra ve (da cap 1MB o page-hook); background
           // loc truong theo action truoc khi gui Edge.
           parsed: data.parsed && typeof data.parsed === 'object' ? data.parsed : null,
@@ -148,7 +173,7 @@
         ok: true,
         hasPasswordField: hasPasswordField,
         hookReady: hookReady,
-        contentVersion: '0.4.2',
+        contentVersion: '0.4.3',
         refererAppId: pageRefererAppId(),
         refererAppIdSource: pageRefererAppId() ? 'content-script' : null,
       });
@@ -165,7 +190,7 @@
         resolve: sendResponse,
         timer: setTimeout(function () {
           delete pendingJobs[requestId];
-          sendResponse({ ok: false, transportOk: false, errorCode: 'timeout', httpStatus: null, parsed: null });
+          sendResponse({ ok: false, transportOk: false, errorCode: 'timeout', httpStatus: null, parsed: null, meta: jobMetaOf({ meta: { tabAppId: pageRefererAppId() } }) });
         }, 25000),
       };
       try {

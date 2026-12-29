@@ -122,6 +122,14 @@ export function normalizeBarcode(code) {
   return String(code || '').trim().toUpperCase();
 }
 
+// Dang chuan de doi chieu barcode: bo moi ky tu khong phai chu/so. Sung
+// ban barcode tren nhan/sung quet co the khac dau gach, khoang trang hoac
+// dau phan cach (vd "26AD9-PE729P-PK-M" vs "26AD9PE729PPKM") nhung van la
+// cung mot ma; doi chieu nguyen van se bao sai san pham oan.
+export function canonicalBarcode(code) {
+  return normalizeBarcode(code).replace(/[^A-Z0-9]/g, '');
+}
+
 // Ban 1 barcode vao danh sach dong. Tra { lines, result, lineIndex } voi
 // result: 'counted' | 'over' (thua, khong cong vuot ky vong) |
 // 'wrong_item' (barcode thuoc SP khac trong danh muc) | 'unknown'.
@@ -129,11 +137,23 @@ export function normalizeBarcode(code) {
 // de phan biet sai SP vs khong nhan dien (co the bo trong).
 export function applyBarcodeScan(lines, rawCode, inventoryByCode) {
   const code = normalizeBarcode(rawCode);
+  const canon = canonicalBarcode(rawCode);
   const next = (lines || []).map((l) => ({ ...l }));
-  if (!code) return { lines: next, result: 'unknown', lineIndex: -1, code };
-  const idx = next.findIndex((l) => normalizeBarcode(l.productCode) === code);
+  if (!code || !canon) return { lines: next, result: 'unknown', lineIndex: -1, code };
+  let idx = next.findIndex((l) => canonicalBarcode(l.productCode) === canon);
+  // Du phong theo product_id: barcode ban vao thuoc danh muc ton kho va
+  // product_id cua no trung mot dong trong don (ma tren nhan co the la
+  // bien the khac product_code cua dong) thi van dem dung dong do.
+  let known = inventoryByCode?.get?.(code) || null;
+  if (!known && inventoryByCode?.forEach) {
+    inventoryByCode.forEach((row, key) => {
+      if (!known && canonicalBarcode(key) === canon) known = row;
+    });
+  }
+  if (idx === -1 && known?.product_id != null) {
+    idx = next.findIndex((l) => String(l.productId) === String(known.product_id));
+  }
   if (idx === -1) {
-    const known = inventoryByCode?.get?.(code);
     return {
       lines: next,
       result: known ? 'wrong_item' : 'unknown',

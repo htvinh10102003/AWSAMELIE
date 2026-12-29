@@ -33,6 +33,15 @@
         "https://*.nhanh.vn/*"
       ],
       "run_at": "document_start"
+    },
+    {
+      "js": [
+        "wms-content.js"
+      ],
+      "matches": [
+        "https://wms.vinhstudio.io.vn/*"
+      ],
+      "run_at": "document_start"
     }
   ],
   "description": "Ghép thiết bị Chrome này với WMS AWSAMELIE để tự tick hoàn ngay trong tab Nhanh addreturn của chính bạn. Cookie/CSRF không rời khỏi trình duyệt; extension chỉ nhận job đã ký HMAC từ WMS (loadhandovers/lookup/histories/tick).",
@@ -44,7 +53,8 @@
   "host_permissions": [
     "https://nhanh.vn/*",
     "https://*.nhanh.vn/*",
-    "https://infljrayvhidhfimksfp.supabase.co/*"
+    "https://infljrayvhidhfimksfp.supabase.co/*",
+    "https://wms.vinhstudio.io.vn/*"
   ],
   "icons": {
     "128": "icons/icon128.png",
@@ -60,5 +70,5 @@
     "webRequest",
     "alarms"
   ],
-  "version": "0.4.2"
+  "version": "0.4.3"
 }

@@ -1,5 +1,5 @@
 // ============================================================================
-// NHANH EXTENSION (v0.4.2) — hằng số + giao thức WMS <-> extension tự tick
+// NHANH EXTENSION (v0.4.3) — hằng số + giao thức WMS <-> extension tự tick
 // "WMS Nhanh Session Linker" (Chrome MV3, ID cố định nhờ key trong manifest).
 //
 // Mô hình mới: mỗi người ghép PC/extension của chính mình. Extension giữ
@@ -15,23 +15,32 @@
 //   {pending:true, extensionJobId, jobId?, message}; frontend poll Edge
 //   action `extensionJobStatus` với {extensionJobId} tới khi status là
 //   succeeded/failed/unknown, rồi dùng `result` như response cũ.
+// - Extension xong job trên chính PC này thì postMessage vào window
+//   {__wmsNhanhJobDone:1, extensionJobId}: poll nghe tín hiệu đó để gọi
+//   extensionJobStatus ngay, không chờ hết nhịp poll; poll vẫn là fallback
+//   khi không có tín hiệu (mobile/PC khác) và kết quả luôn lấy từ Edge.
 // ============================================================================
 
 export const NHANH_EXTENSION_ID = 'bjajfiipokleiipgklnaomkocmmlfkee';
-export const NHANH_EXTENSION_VERSION = '0.4.2';
+export const NHANH_EXTENSION_VERSION = '0.4.3';
 export const NHANH_EXTENSION_FILE_NAME = `nhanh-session-linker-v${NHANH_EXTENSION_VERSION}.zip`;
 // File dự kiến: chỉ dùng được sau khi đóng gói + upload lên bucket
 // app-downloads. Trước lúc đó link có thể trả 404 — UI phải ghi rõ.
 export const NHANH_EXTENSION_DOWNLOAD_URL =
   `https://infljrayvhidhfimksfp.supabase.co/storage/v1/object/public/app-downloads/wms/${NHANH_EXTENSION_FILE_NAME}?download=${NHANH_EXTENSION_FILE_NAME}`;
-// SHA-256 của đúng file zip v0.4.2 đã đóng gói/upload.
-export const NHANH_EXTENSION_SHA256 = '94e609302783d7cf6007546d721d812999b7c9a9212a437cc5c8ae81cfe5a6ab';
+// SHA-256 của đúng file zip v0.4.3: PENDING cho tới khi coordinator đóng
+// gói zip + upload rồi điền hash thật vào đây (UI hiện rõ chưa có SHA).
+export const NHANH_EXTENSION_SHA256 = '041f9c20e5b4a132703d0ec0b9e1c609161898e58c5665a145ac4150eb67e9a7';
 export const NHANH_EXTENSION_SHA256_IS_PLACEHOLDER =
   NHANH_EXTENSION_SHA256.startsWith('PENDING');
 
 export const NHANH_PING_MESSAGE_TYPE = 'WMS_NHANH_PING';
 export const NHANH_PAIR_DEVICE_MESSAGE_TYPE = 'WMS_PAIR_NHANH_DEVICE';
 export const NHANH_WAKE_MESSAGE_TYPE = 'WMS_NHANH_WAKE';
+// Cờ trong window message extension gửi khi job xong trên chính PC này:
+// {__wmsNhanhJobDone:1, extensionJobId} — chỉ là tín hiệu gọi status ngay,
+// không phải kết quả (kết quả vẫn đọc từ Edge extensionJobStatus).
+export const NHANH_JOB_DONE_MESSAGE_FLAG = '__wmsNhanhJobDone';
 // Tên cũ của luồng liên kết phiên, giữ để tương thích trong lúc chuyển đổi.
 export const NHANH_LINK_MESSAGE_TYPE = 'WMS_LINK_NHANH';
 
@@ -485,6 +494,14 @@ const defaultSleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 // đang chờ PC chính chủ. Hết trần poll hoặc lỗi status lặp lại: trả
 // ok:false + pending:true + code riêng, không giả vờ job đã thất bại —
 // caller (nhất là tick) phải chặn gửi lại cho tới khi rõ kết quả.
+//
+// Trả trực tiếp: extension xong job trên chính PC này sẽ postMessage vào
+// window {__wmsNhanhJobDone:1, extensionJobId}; nghe đúng extensionJobId
+// thì gọi fetchStatus NGAY, không chờ hết nhịp poll. Tín hiệu chỉ là cò
+// gọi status — kết quả vẫn đọc từ Edge nên message giả/khác job chỉ gây
+// tối đa một lần fetch thừa, không tự kết luận được gì. Không có tín hiệu
+// (mobile, job chạy trên PC khác) thì poll theo nhịp cũ làm fallback.
+// eventTarget tiêm được để unit-test; mặc định là window nếu có.
 export async function pollExtensionJob(initialResponse, {
   fetchStatus,
   onPending,
@@ -494,6 +511,7 @@ export async function pollExtensionJob(initialResponse, {
   sleep = defaultSleep,
   now = Date.now,
   shouldContinue = () => true,
+  eventTarget = typeof window !== 'undefined' ? window : null,
 } = {}) {
   const pendingJob = getPendingExtensionJob(initialResponse);
   if (!pendingJob) return initialResponse;
@@ -528,55 +546,88 @@ export async function pollExtensionJob(initialResponse, {
   };
   notifyPending();
 
-  while (now() - startedAt < timeoutMs) {
-    const delay = intervalMs === NHANH_EXTENSION_JOB_POLL_INTERVAL_MS
-      ? NHANH_EXTENSION_JOB_POLL_DELAYS_MS[Math.min(attempt, NHANH_EXTENSION_JOB_POLL_DELAYS_MS.length - 1)]
-      : intervalMs;
-    await sleep(delay);
-    if (!shouldContinue()) {
-      return withJobIds({
-        ok: false,
-        pending: true,
-        code: 'extension_job_poll_cancelled',
-        error: 'Đã dừng theo dõi extension job trên màn hình này; job vẫn có thể đang chờ/chạy trên PC chính chủ. Không gửi/tick lại cho tới khi kiểm tra kết quả.',
-        ...(pendingJob.jobId != null ? { job: { id: pendingJob.jobId, status: 'unknown' } } : {}),
-      }, pendingJob);
-    }
-    attempt += 1;
-    let statusResponse;
-    try {
-      statusResponse = await fetchStatus(pendingJob.extensionJobId);
-    } catch (err) {
-      statusResponse = {
-        ok: false,
-        code: 'edge_error',
-        error: String(err?.message || err || 'Không gọi được extensionJobStatus.'),
-      };
-    }
-    const classified = classifyExtensionJobStatus(statusResponse, pendingJob);
-    if (classified.state === 'pending') {
-      pollErrors = 0;
-      if (classified.message) lastMessage = classified.message;
-      notifyPending();
-      continue;
-    }
-    if (classified.state === 'poll_error') {
-      pollErrors += 1;
-      if (classified.message) lastMessage = classified.message;
-      notifyPending();
-      if (pollErrors > maxPollErrors) {
+  // Tín hiệu job-done trực tiếp từ extension trên chính PC này.
+  let doneSignalled = false;
+  let wakeFromDone = null;
+  let donePromise = new Promise((resolve) => { wakeFromDone = resolve; });
+  const resetDoneSignal = () => {
+    doneSignalled = false;
+    donePromise = new Promise((resolve) => { wakeFromDone = resolve; });
+  };
+  const onJobDoneMessage = (event) => {
+    const data = event?.data;
+    if (!data || typeof data !== 'object') return;
+    if (data[NHANH_JOB_DONE_MESSAGE_FLAG] !== 1) return;
+    if (String(data.extensionJobId ?? '') !== String(pendingJob.extensionJobId)) return;
+    doneSignalled = true;
+    wakeFromDone?.();
+  };
+  const listening = Boolean(eventTarget
+    && typeof eventTarget.addEventListener === 'function'
+    && typeof eventTarget.removeEventListener === 'function');
+  if (listening) eventTarget.addEventListener('message', onJobDoneMessage);
+
+  try {
+    while (now() - startedAt < timeoutMs) {
+      if (doneSignalled) {
+        // Job xong trong lúc đang fetch status vòng trước: fetch lại ngay,
+        // không ngủ thêm nhịp nào.
+        resetDoneSignal();
+      } else {
+        const delay = intervalMs === NHANH_EXTENSION_JOB_POLL_INTERVAL_MS
+          ? NHANH_EXTENSION_JOB_POLL_DELAYS_MS[Math.min(attempt, NHANH_EXTENSION_JOB_POLL_DELAYS_MS.length - 1)]
+          : intervalMs;
+        // Ngủ theo nhịp poll, nhưng tín hiệu job-done cắt ngang để fetch ngay.
+        await Promise.race([sleep(delay), donePromise]);
+        if (doneSignalled) resetDoneSignal();
+      }
+      if (!shouldContinue()) {
         return withJobIds({
           ok: false,
           pending: true,
-          code: 'extension_job_status_unavailable',
-          error: lastMessage
-            || 'Chưa đọc được trạng thái extension job. Job vẫn có thể đang chờ/chạy trên PC chính chủ; không gửi/tick lại cho tới khi kiểm tra kết quả.',
+          code: 'extension_job_poll_cancelled',
+          error: 'Đã dừng theo dõi extension job trên màn hình này; job vẫn có thể đang chờ/chạy trên PC chính chủ. Không gửi/tick lại cho tới khi kiểm tra kết quả.',
           ...(pendingJob.jobId != null ? { job: { id: pendingJob.jobId, status: 'unknown' } } : {}),
         }, pendingJob);
       }
-      continue;
+      attempt += 1;
+      let statusResponse;
+      try {
+        statusResponse = await fetchStatus(pendingJob.extensionJobId);
+      } catch (err) {
+        statusResponse = {
+          ok: false,
+          code: 'edge_error',
+          error: String(err?.message || err || 'Không gọi được extensionJobStatus.'),
+        };
+      }
+      const classified = classifyExtensionJobStatus(statusResponse, pendingJob);
+      if (classified.state === 'pending') {
+        pollErrors = 0;
+        if (classified.message) lastMessage = classified.message;
+        notifyPending();
+        continue;
+      }
+      if (classified.state === 'poll_error') {
+        pollErrors += 1;
+        if (classified.message) lastMessage = classified.message;
+        notifyPending();
+        if (pollErrors > maxPollErrors) {
+          return withJobIds({
+            ok: false,
+            pending: true,
+            code: 'extension_job_status_unavailable',
+            error: lastMessage
+              || 'Chưa đọc được trạng thái extension job. Job vẫn có thể đang chờ/chạy trên PC chính chủ; không gửi/tick lại cho tới khi kiểm tra kết quả.',
+            ...(pendingJob.jobId != null ? { job: { id: pendingJob.jobId, status: 'unknown' } } : {}),
+          }, pendingJob);
+        }
+        continue;
+      }
+      return classified.result;
     }
-    return classified.result;
+  } finally {
+    if (listening) eventTarget.removeEventListener('message', onJobDoneMessage);
   }
 
   return withJobIds({

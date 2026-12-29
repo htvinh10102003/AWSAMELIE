@@ -1,4 +1,4 @@
-// Page hook MAIN world tren nhanh.vn (v0.4.2), run_at document_start.
+// Page hook MAIN world tren nhanh.vn (v0.4.3), run_at document_start.
 //
 // Hai muc dich: (1) thay header that Npos-Csrf-Token-V1 (+ App-Version)
 // ma chinh trang Nhanh gan vao request fetch/XHR cua no, relay ve
@@ -357,15 +357,16 @@
   }
 
 
-  // ---------- thuc thi job same-origin trong tab addreturn (v0.4.2) ----------
+  // ---------- thuc thi job same-origin trong tab addreturn (v0.4.3) ----------
   // Lenh den tu content script (background da verify HMAC + allowlist).
   // Hook tu dung URL/body tu payload da validate lai o day: chi 2 endpoint
   // addreturn/loadorderdata, chi 4 action. Fetch credentials:'include' de
-  // trinh duyet tu gan cookie (cookie khong bi doc/gui ra ngoai); CSRF la
-  // header da bat tu request that (background truyen vao, trang von da nam
-  // CSRF cua chinh no). Khong co CSRF thi dung jQuery/axios cua trang de
-  // interceptor cua trang tu gan CSRF. Ket qua tra ve content script kem
-  // requestId; background loc du lieu truoc khi gui Edge.
+  // trinh duyet tu gan cookie (cookie khong bi doc/gui ra ngoai). Uu tien
+  // jQuery cua trang > axios > fetch+CSRF da bat (background truyen vao,
+  // trang von da nam CSRF cua chinh no): co che trang tu gan CSRF dung
+  // phien hien tai qua interceptor/ajaxSetup. Ket qua tra ve content
+  // script kem requestId + meta an toan; background loc du lieu truoc
+  // khi gui Edge.
   var JOB_TIMEOUT_MS = 20000;
   var SUGGEST_TYPES = { returnIdOrReturnTrackingNumber: true, trackingNumber: true };
 
@@ -386,6 +387,8 @@
     if (action === 'loadhandovers') {
       form.set('types[0]', '1'); form.set('mode', '16');
       form.set('act', 'loadhandovers'); form.set('businessId', String(businessId));
+      var handAppId = [8195, 8855, 8142].indexOf(Number(p.appId)) >= 0 ? Number(p.appId) : null;
+      if (handAppId) form.set('appId', String(handAppId));
       url = '/ecommerce/manage/loadorderdata?act=loadhandovers&businessId=' + businessId;
     } else if (action === 'lookup') {
       var appId = [8195, 8855, 8142].indexOf(Number(p.appId)) >= 0 ? Number(p.appId) : null;
@@ -438,63 +441,63 @@
     post(result);
   }
 
+  function tabAppId() {
+    try {
+      var n = Number(new URL(W.location.href).searchParams.get('appId'));
+      return [8195, 8855, 8142].indexOf(n) >= 0 ? n : null;
+    } catch (e) { return null; }
+  }
+
   function executeJob(data) {
     var requestId = String(data.requestId || '');
     if (!requestId) return;
-    var req = buildJobRequest(String(data.action || ''), data.payload);
-    if (!req) {
-      postJobResult(requestId, { transportOk: false, errorCode: 'payload_invalid', httpStatus: null, parsed: null });
-      return;
-    }
+    var payload = data.payload && typeof data.payload === 'object' ? data.payload : {};
+    var jobAppId = [8195, 8855, 8142].indexOf(Number(payload.appId)) >= 0 ? Number(payload.appId) : null;
     var csrfToken = typeof data.csrfToken === 'string' && data.csrfToken.trim().length >= 8
       ? data.csrfToken.trim() : null;
     var appVersion = typeof data.appVersion === 'string' && data.appVersion.trim()
       ? data.appVersion.trim().slice(0, 128) : null;
+    // Meta an toan kem moi ket qua: co che/ma trang thai/appId kenh/co
+    // CSRF hay khong — khong bao gio gia tri cookie/CSRF.
+    function meta(mechanism, httpStatus, parsed) {
+      return {
+        mechanism: mechanism || null,
+        httpStatus: typeof httpStatus === 'number' ? httpStatus : null,
+        nhanhCode: parsed && typeof parsed.code === 'number' && isFinite(parsed.code) ? parsed.code : null,
+        appId: jobAppId,
+        tabAppId: tabAppId(),
+        csrfPresent: Boolean(csrfToken),
+      };
+    }
+    var req = buildJobRequest(String(data.action || ''), payload);
+    if (!req) {
+      postJobResult(requestId, {
+        transportOk: false, mechanism: null, errorCode: 'payload_invalid',
+        httpStatus: null, parsed: null, meta: meta(null, null, null),
+      });
+      return;
+    }
     var m = mechanisms();
 
     function parseAndPost(mechanism, httpStatus, text) {
       var parsed = null;
       try { parsed = JSON.parse(String(text || '').slice(0, 1048576)); } catch (e) { parsed = null; }
+      var hs = typeof httpStatus === 'number' ? httpStatus : null;
       postJobResult(requestId, {
         transportOk: true, mechanism: mechanism,
-        httpStatus: typeof httpStatus === 'number' ? httpStatus : null,
-        parsed: parsed,
+        httpStatus: hs, parsed: parsed, meta: meta(mechanism, hs, parsed),
       });
     }
     function networkPost(mechanism, timeout) {
       postJobResult(requestId, {
         transportOk: false, mechanism: mechanism, errorCode: timeout ? 'timeout' : 'network_error',
-        httpStatus: null, parsed: null,
+        httpStatus: null, parsed: null, meta: meta(mechanism, null, null),
       });
     }
 
-    if (csrfToken && originalFetch) {
-      var controller = typeof AbortController === 'function' ? new AbortController() : null;
-      var timer = controller ? setTimeout(function () { try { controller.abort(); } catch (e) {} }, JOB_TIMEOUT_MS) : null;
-      var headers = {
-        'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
-        Accept: 'application/json, text/javascript, */*; q=0.01',
-        'X-Requested-With': 'XMLHttpRequest',
-        'Npos-Csrf-Token-V1': csrfToken,
-      };
-      if (appVersion) headers['App-Version'] = appVersion;
-      // Dung fetch goc (khong qua hook) de khong tu relay capture cua
-      // chinh job; cookie do trinh duyet tu gan nho credentials include.
-      originalFetch.call(W, req.url, {
-        method: 'POST', credentials: 'include', headers: headers,
-        body: req.body, signal: controller ? controller.signal : undefined,
-      }).then(function (resp) {
-        return resp.text().then(function (text) {
-          if (timer) clearTimeout(timer);
-          parseAndPost('fetch', resp.status, text);
-        });
-      }).catch(function (err) {
-        if (timer) clearTimeout(timer);
-        networkPost('fetch', Boolean(err && err.name === 'AbortError'));
-      });
-      return;
-    }
-
+    // Uu tien co che cua trang: jQuery > axios > fetch+CSRF da bat.
+    // jQuery/axios di qua interceptor/ajaxSetup cua trang nen trang tu
+    // gan CSRF dung phien/kenh hien tai, khong phu thuoc ban bat cu.
     if (m.hasJquery) {
       try {
         var jq = W.jQuery || W.$;
@@ -531,8 +534,36 @@
       return;
     }
 
+    if (csrfToken && originalFetch) {
+      var controller = typeof AbortController === 'function' ? new AbortController() : null;
+      var timer = controller ? setTimeout(function () { try { controller.abort(); } catch (e) {} }, JOB_TIMEOUT_MS) : null;
+      var headers = {
+        'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+        Accept: 'application/json, text/javascript, */*; q=0.01',
+        'X-Requested-With': 'XMLHttpRequest',
+        'Npos-Csrf-Token-V1': csrfToken,
+      };
+      if (appVersion) headers['App-Version'] = appVersion;
+      // Dung fetch goc (khong qua hook) de khong tu relay capture cua
+      // chinh job; cookie do trinh duyet tu gan nho credentials include.
+      originalFetch.call(W, req.url, {
+        method: 'POST', credentials: 'include', headers: headers,
+        body: req.body, signal: controller ? controller.signal : undefined,
+      }).then(function (resp) {
+        return resp.text().then(function (text) {
+          if (timer) clearTimeout(timer);
+          parseAndPost('fetch', resp.status, text);
+        });
+      }).catch(function (err) {
+        if (timer) clearTimeout(timer);
+        networkPost('fetch', Boolean(err && err.name === 'AbortError'));
+      });
+      return;
+    }
+
     postJobResult(requestId, {
-      transportOk: false, errorCode: 'csrf_missing', httpStatus: null, parsed: null,
+      transportOk: false, mechanism: null, errorCode: 'csrf_missing',
+      httpStatus: null, parsed: null, meta: meta(null, null, null),
     });
   }
 

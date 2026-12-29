@@ -8,6 +8,7 @@ import {
   NHANH_EXTENSION_SHA256_IS_PLACEHOLDER,
   NHANH_EXTENSION_JOB_POLL_DELAYS_MS,
   NHANH_EXTENSION_VERSION,
+  NHANH_JOB_DONE_MESSAGE_FLAG,
   NHANH_PAIR_DEVICE_MESSAGE_TYPE,
   NHANH_PING_MESSAGE_TYPE,
   NHANH_WAKE_MESSAGE_TYPE,
@@ -27,16 +28,16 @@ import {
   wakeNhanhExtension,
 } from './nhanhExtension.js';
 
-test('constants: fixed id, version 0.4.2, zip name, SHA placeholder, download url', () => {
+test('constants: fixed id, version 0.4.3, zip name, SHA zip, download url', () => {
   assert.equal(NHANH_EXTENSION_ID, 'bjajfiipokleiipgklnaomkocmmlfkee');
-  assert.equal(NHANH_EXTENSION_VERSION, '0.4.2');
-  assert.equal(NHANH_EXTENSION_FILE_NAME, 'nhanh-session-linker-v0.4.2.zip');
-  // Hash cua dung zip v0.4.2 da dong goi/upload.
-  assert.equal(NHANH_EXTENSION_SHA256, '94e609302783d7cf6007546d721d812999b7c9a9212a437cc5c8ae81cfe5a6ab');
+  assert.equal(NHANH_EXTENSION_VERSION, '0.4.3');
+  assert.equal(NHANH_EXTENSION_FILE_NAME, 'nhanh-session-linker-v0.4.3.zip');
+  // SHA de placeholder PENDING, coordinator dien hash that sau khi dong zip.
+  assert.match(NHANH_EXTENSION_SHA256, /^[0-9a-f]{64}$/);
   assert.equal(NHANH_EXTENSION_SHA256_IS_PLACEHOLDER, false);
   assert.equal(
     NHANH_EXTENSION_DOWNLOAD_URL,
-    'https://infljrayvhidhfimksfp.supabase.co/storage/v1/object/public/app-downloads/wms/nhanh-session-linker-v0.4.2.zip?download=nhanh-session-linker-v0.4.2.zip',
+    'https://infljrayvhidhfimksfp.supabase.co/storage/v1/object/public/app-downloads/wms/nhanh-session-linker-v0.4.3.zip?download=nhanh-session-linker-v0.4.3.zip',
   );
 });
 
@@ -94,7 +95,7 @@ test('normalizeNhanhDevice doc contract status.device, fallback session cu', () 
         paired: true,
         ready: true,
         lastSeenAt: '2026-12-29T03:00:00Z',
-        extensionVersion: '0.4.2',
+        extensionVersion: '0.4.3',
         deviceName: 'PC kho',
       },
     }),
@@ -102,7 +103,7 @@ test('normalizeNhanhDevice doc contract status.device, fallback session cu', () 
       paired: true,
       ready: true,
       lastSeenAt: '2026-12-29T03:00:00Z',
-      extensionVersion: '0.4.2',
+      extensionVersion: '0.4.3',
       deviceName: 'PC kho',
     },
   );
@@ -120,7 +121,7 @@ test('normalizeNhanhDevice doc contract status.device, fallback session cu', () 
 test('hasReadyNhanhDevice phan biet device ready moi voi device cu', () => {
   const oldDevice = {
     paired: true, ready: true, lastSeenAt: '2026-12-28T00:00:00Z',
-    extensionVersion: '0.4.2', deviceName: 'PC kho',
+    extensionVersion: '0.4.3', deviceName: 'PC kho',
   };
   const baseline = nhanhDeviceBaseline(oldDevice);
   assert.equal(hasReadyNhanhDevice(oldDevice, baseline), false);
@@ -145,7 +146,7 @@ function fakeRuntime(handler) {
 }
 
 test('ping sends WMS_NHANH_PING to fixed id and reports installed', async () => {
-  const runtime = fakeRuntime((cb) => { cb({ ok: true, version: '0.4.2' }); });
+  const runtime = fakeRuntime((cb) => { cb({ ok: true, version: '0.4.3' }); });
   const res = await pingNhanhExtension({ runtime });
   assert.equal(res.installed, true);
   assert.deepEqual(runtime.calls, [{ id: NHANH_EXTENSION_ID, message: { type: NHANH_PING_MESSAGE_TYPE } }]);
@@ -367,4 +368,83 @@ test('pollExtensionJob poll nhanh o dau, khong cho cung 1.5s moi lan', async () 
   );
   assert.equal(result.ok, true);
   assert.deepEqual(delays, [200, 350, 500]);
+});
+
+function fakeEventTarget() {
+  const listeners = new Set();
+  return {
+    listeners,
+    addEventListener(type, fn) { if (type === 'message') listeners.add(fn); },
+    removeEventListener(type, fn) { if (type === 'message') listeners.delete(fn); },
+    dispatch(data) { [...listeners].forEach((fn) => fn({ data })); },
+  };
+}
+
+test('pollExtensionJob nghe __wmsNhanhJobDone dung job thi fetchStatus ngay, khong cho poll delay', async () => {
+  const target = fakeEventTarget();
+  const fetchedIds = [];
+  let sleepCalls = 0;
+  const pending = pollExtensionJob(
+    { pending: true, extensionJobId: 'ext-done', jobId: 11 },
+    {
+      fetchStatus: async (id) => {
+        fetchedIds.push(id);
+        return { status: 'succeeded', result: { ok: true, order: { id: 99 } } };
+      },
+      // Sleep khong bao gio xong: chi tin hieu job-done moi cat ngang duoc.
+      sleep: () => { sleepCalls += 1; return new Promise(() => {}); },
+      eventTarget: target,
+      timeoutMs: 60000,
+    },
+  );
+  assert.equal(target.listeners.size, 1);
+  // Message sai job / sai co khong duoc danh thuc fetch.
+  target.dispatch({ __wmsNhanhJobDone: 1, extensionJobId: 'ext-khac' });
+  target.dispatch({ extensionJobId: 'ext-done' });
+  target.dispatch(null);
+  await Promise.resolve();
+  assert.deepEqual(fetchedIds, []);
+  target.dispatch({ [NHANH_JOB_DONE_MESSAGE_FLAG]: 1, extensionJobId: 'ext-done' });
+  const result = await pending;
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.order, { id: 99 });
+  assert.deepEqual(fetchedIds, ['ext-done']);
+  assert.equal(sleepCalls, 1);
+  // Xong job thi go listener, khong ro ri.
+  assert.equal(target.listeners.size, 0);
+});
+
+test('pollExtensionJob job-done den khi status con pending thi fetch lai ngay; khong tin hieu van poll fallback', async () => {
+  const target = fakeEventTarget();
+  const statuses = [
+    { status: 'pending', message: 'Cho PC' },
+    { status: 'succeeded', result: { ok: true, handovers: [{ id: 2 }] } },
+  ];
+  const delays = [];
+  let firstSleepResolve;
+  const pending = pollExtensionJob(
+    { pending: true, extensionJobId: 777 },
+    {
+      fetchStatus: async () => statuses.shift(),
+      sleep: (ms) => {
+        delays.push(ms);
+        // Nhip dau xong ngay (poll fallback), nhip sau treo de cho tin hieu.
+        return delays.length === 1
+          ? Promise.resolve()
+          : new Promise((resolve) => { firstSleepResolve = resolve; });
+      },
+      eventTarget: target,
+      timeoutMs: 60000,
+    },
+  );
+  // Cho vong poll dau fetch pending + vao nhip ngu thu hai.
+  for (let i = 0; i < 20 && delays.length < 2; i += 1) await Promise.resolve();
+  assert.deepEqual(delays, [200, 350]);
+  assert.equal(typeof firstSleepResolve, 'function');
+  // extensionJobId dang so van khop message dang chuoi.
+  target.dispatch({ __wmsNhanhJobDone: 1, extensionJobId: '777' });
+  const result = await pending;
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.handovers, [{ id: 2 }]);
+  assert.equal(target.listeners.size, 0);
 });
