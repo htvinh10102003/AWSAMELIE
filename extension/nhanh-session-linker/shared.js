@@ -1,4 +1,4 @@
-// Logic dung chung background + popup (v0.4.6 tu tick Nhanh).
+// Logic dung chung background + popup (v0.4.7 tu tick Nhanh).
 // Nap bang importScripts() trong service worker va <script> trong popup.
 // KHONG log/gui cookie/CSRF/ma ghep/deviceToken/anonKey ra ngoai Edge
 // allowlist; cookie + CSRF khong bao gio roi khoi trinh duyet/trang Nhanh.
@@ -15,7 +15,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.4.6';
+  var VERSION = '0.4.7';
   var WMS_ORIGIN = 'https://wms.vinhstudio.io.vn';
   // Allowlist cung: chi dung mot Edge Function nay, ke ca khi WMS gui
   // edgeUrl khac trong message LINK.
@@ -495,7 +495,7 @@
   }
 
 
-  // ---------- v0.4.6: thiet bi tu tick (khong gui cookie/CSRF ra ngoai) ----------
+  // ---------- v0.4.7: thiet bi tu tick (khong gui cookie/CSRF ra ngoai) ----------
   // Edge chi gui job da ky HMAC; extension thuc thi same-origin trong tab
   // Nhanh addreturn (cookie trinh duyet tu gan, CSRF chi dung trong trang).
   var JOB_ACTIONS = { loadhandovers: true, lookup: true, histories: true, tick: true };
@@ -503,8 +503,14 @@
     returnIdOrReturnTrackingNumber: true,
     trackingNumber: true,
   };
-  var POLL_PERIOD_MINUTES = 0.5; // alarm 30s
+  var POLL_PERIOD_MINUTES = 0.5; // alarm 30s (fallback)
   var HEARTBEAT_MIN_INTERVAL_MS = 60 * 1000;
+  var IDLE_DETECTION_SECONDS = 15; // nho nhat Chrome cho phep
+  var RECONNECT_COALESCE_MS = 3000;
+  var RECONNECT_STALE_MS = 10000;
+  var RESPONSIVE_TAB_CACHE_MS = 15000;
+  var CAPTURE_RECORD_CACHE_MS = 30000;
+  var UPDATE_CHECK_MIN_INTERVAL_MS = 6 * 60 * 60 * 1000;
   var MAX_JOBS_PER_CYCLE = 5;
 
   function isJobAction(action) { return JOB_ACTIONS[String(action || '')] === true; }
@@ -929,6 +935,12 @@
     JOB_ACTIONS: JOB_ACTIONS,
     POLL_PERIOD_MINUTES: POLL_PERIOD_MINUTES,
     HEARTBEAT_MIN_INTERVAL_MS: HEARTBEAT_MIN_INTERVAL_MS,
+    IDLE_DETECTION_SECONDS: IDLE_DETECTION_SECONDS,
+    RECONNECT_COALESCE_MS: RECONNECT_COALESCE_MS,
+    RECONNECT_STALE_MS: RECONNECT_STALE_MS,
+    RESPONSIVE_TAB_CACHE_MS: RESPONSIVE_TAB_CACHE_MS,
+    CAPTURE_RECORD_CACHE_MS: CAPTURE_RECORD_CACHE_MS,
+    UPDATE_CHECK_MIN_INTERVAL_MS: UPDATE_CHECK_MIN_INTERVAL_MS,
     MAX_JOBS_PER_CYCLE: MAX_JOBS_PER_CYCLE,
     isJobAction: isJobAction,
     sanitizeDeviceName: sanitizeDeviceName,

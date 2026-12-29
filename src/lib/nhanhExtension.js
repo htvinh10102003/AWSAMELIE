@@ -1,5 +1,5 @@
 // ============================================================================
-// NHANH EXTENSION (v0.4.6) — hằng số + giao thức WMS <-> extension tự tick
+// NHANH EXTENSION (v0.4.7) — hằng số + giao thức WMS <-> extension tự tick
 // "WMS Nhanh Session Linker" (Chrome MV3, ID cố định nhờ key trong manifest).
 //
 // Mô hình mới: mỗi người ghép PC/extension của chính mình. Extension giữ
@@ -22,15 +22,38 @@
 // ============================================================================
 
 export const NHANH_EXTENSION_ID = 'bjajfiipokleiipgklnaomkocmmlfkee';
-export const NHANH_EXTENSION_VERSION = '0.4.6';
+// Khi phat hanh Chrome Web Store (unlisted/private), dien ID Store + URL
+// vao day. WMS se ping/wake ca ID cu lan ID Store trong giai doan chuyen
+// doi; nguoi dung cai ban Store roi bam Ghep PC mot lan de thay device cu,
+// sau do Chrome tu update. Chua co ban Store thi de rong, dung zip unpacked.
+export const NHANH_EXTENSION_STORE_ID = '';
+export const NHANH_EXTENSION_STORE_URL = '';
+export const NHANH_EXTENSION_IDS = [
+  NHANH_EXTENSION_ID,
+  ...(NHANH_EXTENSION_STORE_ID ? [NHANH_EXTENSION_STORE_ID] : []),
+];
+export const NHANH_EXTENSION_VERSION = '0.4.7';
 export const NHANH_EXTENSION_FILE_NAME = `nhanh-session-linker-v${NHANH_EXTENSION_VERSION}.zip`;
 // File dự kiến: chỉ dùng được sau khi đóng gói + upload lên bucket
 // app-downloads. Trước lúc đó link có thể trả 404 — UI phải ghi rõ.
 export const NHANH_EXTENSION_DOWNLOAD_URL =
   `https://infljrayvhidhfimksfp.supabase.co/storage/v1/object/public/app-downloads/wms/${NHANH_EXTENSION_FILE_NAME}?download=${NHANH_EXTENSION_FILE_NAME}`;
-// SHA-256 của đúng file zip v0.4.6: PENDING cho tới khi coordinator đóng
+export const NHANH_EXTENSION_UPDATE_URL = NHANH_EXTENSION_STORE_URL || NHANH_EXTENSION_DOWNLOAD_URL;
+
+export function compareExtensionVersions(a, b) {
+  const pa = String(a || '').split('.').map((x) => Number.parseInt(x, 10) || 0);
+  const pb = String(b || '').split('.').map((x) => Number.parseInt(x, 10) || 0);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i += 1) {
+    if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) < (pb[i] || 0) ? -1 : 1;
+  }
+  return 0;
+}
+export function isExtensionUpdateAvailable(currentVersion, latestVersion = NHANH_EXTENSION_VERSION) {
+  return Boolean(currentVersion) && compareExtensionVersions(currentVersion, latestVersion) < 0;
+}
+// SHA-256 của đúng file zip v0.4.7: PENDING cho tới khi coordinator đóng
 // gói zip + upload rồi điền hash thật vào đây (UI hiện rõ chưa có SHA).
-export const NHANH_EXTENSION_SHA256 = '9c27c7435528d70f2101d194af36aa399ceef89b356143c11b7475608f349872';
+export const NHANH_EXTENSION_SHA256 = '4dbfbfa60fe837241dfffdde5b1536548b894d3130b4f6190da11030f688597e';
 export const NHANH_EXTENSION_SHA256_IS_PLACEHOLDER =
   NHANH_EXTENSION_SHA256.startsWith('PENDING');
 
@@ -78,7 +101,7 @@ export function isExtensionMessagingAvailable(runtime = defaultRuntime()) {
 // phân loại. Callback form + chrome.runtime.lastError là đường chính trên
 // Chrome; vẫn đỡ dạng promise nếu trình duyệt trả về. Timeout tự cắt để
 // không treo UI khi extension không trả lời.
-export function sendExtensionMessage(message, {
+function sendExtensionMessageToId(message, {
   runtime = defaultRuntime(),
   extensionId = NHANH_EXTENSION_ID,
   timeoutMs = NHANH_PING_TIMEOUT_MS,
@@ -119,6 +142,43 @@ export function sendExtensionMessage(message, {
   });
 }
 
+function extensionResponseScore(result) {
+  if (!result || !result.ok || result.response == null) return -1;
+  const r = result.response || {};
+  return (r.ready ? 1000 : 0) + (r.paired ? 100 : 0) +
+    Math.max(0, compareExtensionVersions(r.version, '0.0.0')) +
+    String(r.version || '').split('.').reduce((sum, x, i) => sum + (Number(x) || 0) / (10 ** i), 0);
+}
+
+// Gui message toi extension. Khi da co ID Web Store, ping/wake gui song
+// song ca ID unpacked cu va ID Store de khong mat wake trong luc chuyen
+// doi; pair chi gui toi ban tot nhat (uu tien Store, roi version cao).
+export async function sendExtensionMessage(message, options = {}) {
+  const ids = options.extensionId ? [options.extensionId] : NHANH_EXTENSION_IDS;
+  if (ids.length === 1) {
+    const result = await sendExtensionMessageToId(message, { ...options, extensionId: ids[0] });
+    return { ...result, extensionId: ids[0] };
+  }
+  if (message && (message.type === NHANH_PING_MESSAGE_TYPE || message.type === NHANH_WAKE_MESSAGE_TYPE)) {
+    const results = await Promise.all(ids.map(async (extensionId) => ({
+      ...(await sendExtensionMessageToId(message, { ...options, extensionId })), extensionId,
+    })));
+    return results.sort((a, b) => extensionResponseScore(b) - extensionResponseScore(a))[0];
+  }
+  const pings = await Promise.all(ids.map(async (extensionId) => ({
+    ...(await sendExtensionMessageToId(
+      { type: NHANH_PING_MESSAGE_TYPE },
+      { ...options, extensionId, timeoutMs: Math.min(options.timeoutMs || NHANH_PING_TIMEOUT_MS, 1000) },
+    )), extensionId,
+  })));
+  const installed = pings.filter((r) => r.ok && r.response != null);
+  const chosen = installed.find((r) => r.extensionId === NHANH_EXTENSION_STORE_ID) ||
+    installed.sort((a, b) => extensionResponseScore(b) - extensionResponseScore(a))[0];
+  const extensionId = chosen ? chosen.extensionId : NHANH_EXTENSION_ID;
+  const result = await sendExtensionMessageToId(message, { ...options, extensionId });
+  return { ...result, extensionId };
+}
+
 // Ping kiểm tra extension đã cài + đúng ID. Có response (kể cả ok:false kèm
 // lỗi) nghĩa là extension có mặt; undefined/lastError/timeout là chưa thấy.
 export async function pingNhanhExtension(options = {}) {
@@ -130,7 +190,7 @@ export async function pingNhanhExtension(options = {}) {
   if (result.response == null) {
     return { installed: false, reason: 'no_response', error: 'Extension không trả lời ping.' };
   }
-  return { installed: true, response: result.response };
+  return { installed: true, response: result.response, extensionId: result.extensionId };
 }
 
 // Dựng message ghép PC/extension của chính người đang đăng nhập WMS. Trả

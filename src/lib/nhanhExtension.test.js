@@ -4,6 +4,10 @@ import {
   NHANH_EXTENSION_DOWNLOAD_URL,
   NHANH_EXTENSION_FILE_NAME,
   NHANH_EXTENSION_ID,
+  NHANH_EXTENSION_IDS,
+  NHANH_EXTENSION_STORE_ID,
+  compareExtensionVersions,
+  isExtensionUpdateAvailable,
   NHANH_EXTENSION_SHA256,
   NHANH_EXTENSION_SHA256_IS_PLACEHOLDER,
   NHANH_EXTENSION_JOB_POLL_DELAYS_MS,
@@ -28,16 +32,16 @@ import {
   wakeNhanhExtension,
 } from './nhanhExtension.js';
 
-test('constants: fixed id, version 0.4.6, zip name, SHA zip, download url', () => {
+test('constants: fixed id, version 0.4.7, zip name, SHA zip, download url', () => {
   assert.equal(NHANH_EXTENSION_ID, 'bjajfiipokleiipgklnaomkocmmlfkee');
-  assert.equal(NHANH_EXTENSION_VERSION, '0.4.6');
-  assert.equal(NHANH_EXTENSION_FILE_NAME, 'nhanh-session-linker-v0.4.6.zip');
+  assert.equal(NHANH_EXTENSION_VERSION, '0.4.7');
+  assert.equal(NHANH_EXTENSION_FILE_NAME, 'nhanh-session-linker-v0.4.7.zip');
   // SHA de placeholder PENDING, coordinator dien hash that sau khi dong zip.
   assert.match(NHANH_EXTENSION_SHA256, /^[0-9a-f]{64}$/);
   assert.equal(NHANH_EXTENSION_SHA256_IS_PLACEHOLDER, false);
   assert.equal(
     NHANH_EXTENSION_DOWNLOAD_URL,
-    'https://infljrayvhidhfimksfp.supabase.co/storage/v1/object/public/app-downloads/wms/nhanh-session-linker-v0.4.6.zip?download=nhanh-session-linker-v0.4.6.zip',
+    'https://infljrayvhidhfimksfp.supabase.co/storage/v1/object/public/app-downloads/wms/nhanh-session-linker-v0.4.7.zip?download=nhanh-session-linker-v0.4.7.zip',
   );
 });
 
@@ -95,7 +99,7 @@ test('normalizeNhanhDevice doc contract status.device, fallback session cu', () 
         paired: true,
         ready: true,
         lastSeenAt: '2026-12-29T03:00:00Z',
-        extensionVersion: '0.4.6',
+        extensionVersion: '0.4.7',
         deviceName: 'PC kho',
       },
     }),
@@ -103,7 +107,7 @@ test('normalizeNhanhDevice doc contract status.device, fallback session cu', () 
       paired: true,
       ready: true,
       lastSeenAt: '2026-12-29T03:00:00Z',
-      extensionVersion: '0.4.6',
+      extensionVersion: '0.4.7',
       deviceName: 'PC kho',
     },
   );
@@ -121,7 +125,7 @@ test('normalizeNhanhDevice doc contract status.device, fallback session cu', () 
 test('hasReadyNhanhDevice phan biet device ready moi voi device cu', () => {
   const oldDevice = {
     paired: true, ready: true, lastSeenAt: '2026-12-28T00:00:00Z',
-    extensionVersion: '0.4.6', deviceName: 'PC kho',
+    extensionVersion: '0.4.7', deviceName: 'PC kho',
   };
   const baseline = nhanhDeviceBaseline(oldDevice);
   assert.equal(hasReadyNhanhDevice(oldDevice, baseline), false);
@@ -146,7 +150,7 @@ function fakeRuntime(handler) {
 }
 
 test('ping sends WMS_NHANH_PING to fixed id and reports installed', async () => {
-  const runtime = fakeRuntime((cb) => { cb({ ok: true, version: '0.4.6' }); });
+  const runtime = fakeRuntime((cb) => { cb({ ok: true, version: '0.4.7' }); });
   const res = await pingNhanhExtension({ runtime });
   assert.equal(res.installed, true);
   assert.deepEqual(runtime.calls, [{ id: NHANH_EXTENSION_ID, message: { type: NHANH_PING_MESSAGE_TYPE } }]);
@@ -195,7 +199,7 @@ test('sendExtensionMessage survives sync throw and promise form', async () => {
 
   const promiseRuntime = { sendMessage: async () => ({ ok: true }) };
   const promised = await sendExtensionMessage({ type: 'X' }, { runtime: promiseRuntime, timeoutMs: 100 });
-  assert.deepEqual(promised, { ok: true, response: { ok: true } });
+  assert.deepEqual(promised, { ok: true, response: { ok: true }, extensionId: NHANH_EXTENSION_ID });
 });
 
 test('pair poll expiry at ~5 minutes', () => {
@@ -447,4 +451,17 @@ test('pollExtensionJob job-done den khi status con pending thi fetch lai ngay; k
   assert.equal(result.ok, true);
   assert.deepEqual(result.handovers, [{ id: 2 }]);
   assert.equal(target.listeners.size, 0);
+});
+
+
+test('compareExtensionVersions + bao cap nhat extension', () => {
+  assert.equal(compareExtensionVersions('0.4.6', '0.4.7'), -1);
+  assert.equal(compareExtensionVersions('0.4.7', '0.4.7'), 0);
+  assert.equal(compareExtensionVersions('0.5.0', '0.4.9'), 1);
+  assert.equal(isExtensionUpdateAvailable('0.4.6', '0.4.7'), true);
+  assert.equal(isExtensionUpdateAvailable('0.4.7', '0.4.7'), false);
+  assert.equal(isExtensionUpdateAvailable(null, '0.4.7'), false);
+  // Chua co ID Web Store: chi mot ID unpacked hien tai, khong pha ghep.
+  assert.equal(NHANH_EXTENSION_STORE_ID, '');
+  assert.deepEqual(NHANH_EXTENSION_IDS, [NHANH_EXTENSION_ID]);
 });

@@ -1,4 +1,4 @@
-# WMS Nhanh Session Linker (Chrome MV3) — v0.4.6 tự tick trong trình duyệt
+# WMS Nhanh Session Linker (Chrome MV3) — v0.4.7 tự tick trong trình duyệt
 
 Extension ghép **thiết bị Chrome của từng nhân viên** với WMS AWSAMELIE để
 **tự tick hoàn ngay trong tab Nhập hoàn kho (addreturn) trên Nhanh của
@@ -17,10 +17,23 @@ tab addreturn; chạy job thử lần lượt các tab, tab cũ không phản h�
 tự tải lại một lần, vẫn không được thì mở tab mới. Heartbeat gửi ngay
 khi trạng thái sẵn sàng thay đổi.
 
-v0.4.6: sau ghép/cập nhật/khởi động Chrome/wake, extension tự tái dùng
-hoặc mở đúng một tab addreturn ở nền, kích hoạt request chỉ đọc để bắt
-CSRF đúng kênh rồi heartbeat ngay; không chờ nhân viên mở/tải lại trang
-hay bắn mã trên Nhanh, không mở tab trùng/cướp focus.
+v0.4.7: reconnect ngay khi máy wake/mở khóa (`chrome.idle` active,
+ngưỡng 15 giây), Chrome được focus, chuyển tab (chỉ khi claim đã cũ),
+khởi động/cập nhật extension hoặc service worker thức dậy sau sleep.
+Heartbeat + claim chạy song song; alarm 30 giây chỉ còn là fallback.
+Tab addreturn phản hồi được cache 15 giây và bản bắt CSRF cache trong
+service worker để job sau không ping/đọc storage thừa. Sau ghép/cập
+nhật/khởi động/wake, extension tự tái dùng hoặc mở đúng một tab
+addreturn ở nền, kích hoạt request chỉ đọc để bắt CSRF đúng kênh rồi
+heartbeat ngay; không chờ nhân viên mở/tải lại trang hay bắn mã trên
+Nhanh, không mở tab trùng/cướp focus.
+
+Mục tiêu thời gian reconnect: event wake/focus -> bắt đầu heartbeat +
+claim dưới 0,5 giây; claim/heartbeat xong thường 0,5–2 giây tùy mạng
+Edge; sẵn sàng tick thường 1–3 giây nếu tab/CSRF còn hợp lệ, tối đa
+khoảng 6 giây khi phải bắt lại CSRF. `STATUS` trả
+`lastReconnectDurationMs/lastHeartbeatDurationMs/lastClaimDurationMs`
+để đo trên máy thật.
 
 v0.4.3: job ưu tiên cơ chế trang jQuery > axios > fetch+CSRF, không còn
 chờ bắt CSRF trước khi chạy (kích hoạt bắt bổ sung không chặn); CSRF lưu
@@ -43,8 +56,9 @@ FE khỏi poll.
 3. Extension tự sinh `deviceToken` (32 byte hex, lưu
    `chrome.storage.local`), POST Edge action `devicePair`. Ghép xong mở
    sẵn tab addreturn ở nền, gửi heartbeat + claim ngay.
-4. Extension poll job mỗi **30 giây** (alarm, sống qua khởi động lại
-   Chrome) và ngay khi WMS gửi `{type:'WMS_NHANH_WAKE', edgeUrl, anonKey}`.
+4. Extension reconnect ngay khi máy wake/Chrome active/focus và khi WMS
+   gửi `{type:'WMS_NHANH_WAKE', edgeUrl, anonKey}`; alarm **30 giây** chỉ
+   là fallback nếu không có event nào.
    Popup có nút **Thử lại** (poll ngay), **Tải lại trang Nhanh**,
    **Tải lại extension**, trạng thái ghép/sẵn sàng và hộp chẩn đoán
    metadata. Dán mã ghép tay trong popup là đường dự phòng.
@@ -150,7 +164,7 @@ lastJob*/diagnostics`, không bao giờ kèm token/CSRF/cookie). Message
   `chrome.storage.local`; mã ghép chỉ ở `chrome.storage.session` (hạn 5
   phút, tối đa 3 lần thử khi lỗi mạng/5xx). Token chỉ gửi tới Edge trong
   allowlist, không gửi WMS/trang Nhanh/popup, không log.
-- Quyền manifest: `storage`, `webRequest`, `alarms`; host
+- Quyền manifest: `storage`, `webRequest`, `alarms`, `idle` (chỉ để biết máy vừa wake/mở khóa, không lưu/gửi lịch sử idle); host
   `nhanh.vn`/`*.nhanh.vn` + đúng host Supabase của Edge. Không quyền
   `cookies`, không `webRequestBlocking`.
 - Job payload/CSRF đi qua `postMessage` vào MAIN world của trang Nhanh:
@@ -158,11 +172,30 @@ lastJob*/diagnostics`, không bao giờ kèm token/CSRF/cookie). Message
   nhiên để khớp kết quả. Trang Nhanh độc hại vẫn có thể nói dối trong
   response của chính nó — ranh giới tin cậy nằm ở Nhanh, như luồng cũ.
 
-## Cài đặt (thủ công)
+## Cài đặt / cập nhật
+
+Bản ZIP unpacked hiện tại **không tự cập nhật** trên Windows/macOS:
+Chrome chỉ tự update extension từ Chrome Web Store hoặc policy doanh
+nghiệp. WMS sẽ báo khi có bản mới. Cập nhật thủ công mà không mất ghép:
+tải ZIP mới, giải nén **đè đúng thư mục cũ**, mở `chrome://extensions`
+bấm **Reload**; không xóa extension và không đổi thư mục. ID + storage
+ghép được giữ nguyên.
+
+Đường tự update khả thi nhất là phát hành **Chrome Web Store
+Unlisted/Private**. Extension đã sẵn sàng cho đường đó:
+`requestUpdateCheck` khi reconnect và `onUpdateAvailable` tự reload khi
+không chạy job; WMS hỗ trợ song song ID unpacked hiện tại + ID Store
+(`NHANH_EXTENSION_STORE_ID`) trong lúc chuyển đổi. Xem `AUTO-UPDATE.md`
+và `STORE-LISTING.md`. Lưu ý: chưa tìm thấy private key tương ứng khóa
+`key` hiện tại, nên lần phát hành Store đầu tiên nhiều khả năng được cấp
+ID mới; mỗi PC cài bản Store rồi bấm Ghép PC một lần, sau đó tự update.
+Nếu tìm được `key.pem` gốc, script đóng gói hỗ trợ first-upload giữ
+nguyên ID hiện tại.
 
 1. Giải nén ZIP, mở `chrome://extensions`, bật Developer mode, **Load
    unpacked** chọn thư mục chứa `manifest.json`.
-2. Đăng nhập Nhanh, mở trang Nhập hoàn kho; trên WMS bấm ghép thiết bị.
+2. Đăng nhập Nhanh; trên WMS bấm ghép thiết bị. Không cần tự mở trang
+   Nhập hoàn kho.
 3. Popup extension phải báo "Đã ghép" và "Sẵn sàng tự tick". Extension
    tự chuẩn bị tab/CSRF; chỉ khi chưa đăng nhập Nhanh mới cần đăng nhập
    rồi bấm **Thử lại**.

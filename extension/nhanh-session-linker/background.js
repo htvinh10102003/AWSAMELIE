@@ -1,4 +1,4 @@
-// WMS Nhanh Session Linker — background service worker (MV3, v0.4.3).
+// WMS Nhanh Session Linker — background service worker (MV3, v0.4.7).
 //
 // v0.4.2 TU TICK TRONG TRINH DUYET: extension KHONG con doc/gui cookie
 // hay CSRF len Edge/WMS nua (bo quyen "cookies"). Edge nhanh-return-web
@@ -68,12 +68,19 @@ const KEY_READY_KICK = 'readyKickAttempts'; // session: {appId|'any': at} chong 
 const KEY_READY_BOOTSTRAP_TAB = 'readyBootstrapTab'; // session: tab addreturn khong ro appId do extension mo
 const ALARM_POLL = 'nhanh-device-poll';
 const EDGE_TIMEOUT_MS = 15000;
-const CONTENT_PING_TIMEOUT_MS = 1200;
+const CONTENT_PING_TIMEOUT_MS = 800;
 const TAB_READY_WAIT_MS = 15000;
 
 let cycleInFlight = false;
 let cycleQueued = false;
 let cycleQueuedUrgent = false;
+let cycleQueuedReconnect = false;
+let reconnectInFlight = null;
+let lastReconnectStartedAt = 0;
+let pendingExtensionReload = false;
+let captureRecordCache = null;
+let captureRecordCacheAt = 0;
+const responsiveTabCache = new Map(); // appId|'any' -> {tabId,url,appId,at}
 const lastAutoLookupAtByAppId = {}; // appId|'unknown' -> moc kich hoat bat CSRF gan nhat
 
 // ---------- storage helpers ----------
@@ -192,8 +199,16 @@ function normalizeCaptureRecord(rec) {
 // ban bat moi nhat (cho readiness/heartbeat/status). opts.allowLatest=false
 // (khi chay job ma ca job lan tab deu khong ro kenh): chi bucket 'unknown',
 // khong muon CSRF cua kenh khac.
-async function getCapture(appId, opts = {}) {
-  const rec = normalizeCaptureRecord(await sessionGet(KEY_CAPTURE));
+async function loadCaptureRecord() {
+  if (captureRecordCache && Date.now() - captureRecordCacheAt < S.CAPTURE_RECORD_CACHE_MS) {
+    return captureRecordCache;
+  }
+  captureRecordCache = normalizeCaptureRecord(await sessionGet(KEY_CAPTURE));
+  captureRecordCacheAt = Date.now();
+  return captureRecordCache;
+}
+
+function captureFromRecord(rec, appId, opts = {}) {
   const now = Date.now();
   const validAppId = S.validRefererAppId(appId);
   let bucket = null;
@@ -236,12 +251,16 @@ async function getCapture(appId, opts = {}) {
   };
 }
 
+async function getCapture(appId, opts = {}) {
+  return captureFromRecord(await loadCaptureRecord(), appId, opts);
+}
+
 let captureChain = Promise.resolve();
 function handleCapture(found, source) {
   if (!found) return Promise.resolve();
   captureChain = captureChain
     .then(async () => {
-      const rec = normalizeCaptureRecord(await sessionGet(KEY_CAPTURE));
+      const rec = await loadCaptureRecord();
       // Bo truong phang cu sau khi da nang cap len map.
       delete rec.csrfToken; delete rec.csrfAt; delete rec.csrfSource;
       delete rec.appVersion; delete rec.appVersionAt;
@@ -281,6 +300,8 @@ function handleCapture(found, source) {
           true
         );
       }
+      captureRecordCache = rec;
+      captureRecordCacheAt = Date.now();
       if (changed) {
         await sessionSet(KEY_CAPTURE, rec);
         // Readiness co the vua doi (CSRF/appId moi): bao WMS ngay,
@@ -394,6 +415,31 @@ async function pingContentScript(tab) {
   }
 }
 
+function rememberResponsiveTab(tab) {
+  if (!tab || typeof tab.id !== 'number' || !isAddReturnTab(tab)) return;
+  const appId = S.refererAppIdFromUrl(tab.url);
+  const entry = { tabId: tab.id, url: tab.url, appId, at: Date.now() };
+  responsiveTabCache.set(appId ? String(appId) : 'any', entry);
+  responsiveTabCache.set('any', entry);
+}
+function forgetResponsiveTab(tabId) {
+  for (const [key, entry] of responsiveTabCache.entries()) {
+    if (entry.tabId === tabId) responsiveTabCache.delete(key);
+  }
+}
+function cachedResponsiveTab(tabs, appId) {
+  const validAppId = S.validRefererAppId(appId);
+  const entry = responsiveTabCache.get(validAppId ? String(validAppId) : 'any');
+  if (!entry || Date.now() - entry.at > S.RESPONSIVE_TAB_CACHE_MS) return null;
+  const tab = (tabs || []).find((t) => t.id === entry.tabId);
+  if (!tab || tab.url !== entry.url || tab.status !== 'complete' || tab.discarded || tab.frozen) {
+    forgetResponsiveTab(entry.tabId);
+    return null;
+  }
+  if (validAppId && S.refererAppIdFromUrl(tab.url) !== validAppId) return null;
+  return { tab, ping: { tab, hookReady: true, cached: true } };
+}
+
 async function pingNhanhTabs(tabs, appId, managedTabIds) {
   const candidates = sortNhanhTabs(tabs, appId, managedTabIds);
   const pings = await Promise.all(candidates.map((tab) => pingContentScript(tab)));
@@ -412,6 +458,7 @@ async function pingNhanhTabsFast(tabs, appId, managedTabIds) {
   const changed = new Promise((resolve) => { notify = resolve; });
   candidates.forEach((tab, i) => {
     pingContentScript(tab).then((ping) => {
+      if (ping && ping.hookReady) rememberResponsiveTab(tab);
       results[i].ping = ping;
       settled += 1;
       notify();
@@ -425,7 +472,7 @@ async function pingNhanhTabsFast(tabs, appId, managedTabIds) {
       const higherPending = results.some((x) => x.ping === undefined &&
         candidates.indexOf(x.tab) < candidates.indexOf(best.tab));
       if (!higherPending) break;
-      await Promise.race([changed, sleep(200)]);
+      await Promise.race([changed, sleep(100)]);
       break;
     }
     await Promise.race([changed, sleep(100)]);
@@ -469,7 +516,13 @@ async function forgetManagedTab(tabId) {
 }
 // Moi kenh chi giu mot tab extension tao. keepByAppId: {appId: tabId} tab
 // dang dung; khong co thi giu tab active/moi nhat, dong cac tab thua.
-async function pruneManagedTabs(tabs, keepByAppId = {}) {
+let pruneManagedTabsChain = Promise.resolve();
+function pruneManagedTabs(tabs, keepByAppId = {}) {
+  const run = pruneManagedTabsChain.then(() => pruneManagedTabsInner(tabs, keepByAppId));
+  pruneManagedTabsChain = run.catch(() => {});
+  return run;
+}
+async function pruneManagedTabsInner(tabs, keepByAppId = {}) {
   const managed = await getManagedTabs();
   const byId = new Map((tabs || []).map((t) => [t.id, t]));
   let changed = false;
@@ -506,7 +559,7 @@ async function waitForResponsiveTab(tabId, appId) {
       // thay vi cho du 15s chan job.
       if (Date.now() - firstCompleteAt >= 3000) return null;
     }
-    await sleep(500);
+    await sleep(Date.now() - startedAt < 2000 ? 100 : 250);
   }
   const tab = await chrome.tabs.get(tabId).catch(() => null);
   const ping = tab ? await pingContentScript(tab) : null;
@@ -541,6 +594,8 @@ async function findResponsiveNhanhTab(appId, opts = {}) {
     const candidates = validAppId
       ? tabs.filter((t) => isAddReturnTab(t) && S.refererAppIdFromUrl(t.url) === validAppId)
       : tabs.filter(isAddReturnTab);
+    const cached = cachedResponsiveTab(candidates, validAppId);
+    if (cached) return cached;
     const checked = await pingNhanhTabsFast(candidates, validAppId, managedIds);
     const ready = checked.find((x) => x.ping && x.ping.hookReady);
     if (ready) {
@@ -712,12 +767,21 @@ async function execInNhanhTab(action, payload) {
   const candidates = clean.appId
     ? tabs.filter((t) => isAddReturnTab(t) && S.refererAppIdFromUrl(t.url) === clean.appId)
     : tabs.filter(isAddReturnTab);
+  const cached = cachedResponsiveTab(candidates, clean.appId || null);
+  if (cached) {
+    try {
+      return await executeOn(cached.tab);
+    } catch (e) {
+      forgetResponsiveTab(cached.tab.id);
+    }
+  }
   const checked = await pingNhanhTabsFast(candidates, clean.appId || null, await managedTabIdSet());
-  const responsive = checked.filter((x) => x.ping && x.ping.hookReady);
+  const responsive = checked.filter((x) => x.ping && x.ping.hookReady && (!cached || x.tab.id !== cached.tab.id));
   for (const { tab } of responsive) {
     try {
       return await executeOn(tab);
     } catch (e) {
+      forgetResponsiveTab(tab.id);
       // Tab vua dong/mat content script truoc khi nhan lenh: thu tab
       // phan hoi tiep theo (van dung kenh neu payload co appId).
     }
@@ -956,12 +1020,19 @@ async function startPair(input) {
 
 // ---------- san sang / heartbeat / claim ----------
 async function readiness() {
-  const device = await getDevice();
-  const tabs = await queryNhanhTabs();
-  const latestCapture = await getCapture();
+  const [device, tabs, captureRecord, managed] = await Promise.all([
+    getDevice(), queryNhanhTabs(), loadCaptureRecord(), getManagedTabs(),
+  ]);
+  const latestCapture = captureFromRecord(captureRecord);
   const addReturnTabs = tabs.filter(isAddReturnTab);
-  await pruneManagedTabs(tabs);
-  const checked = await pingNhanhTabsFast(addReturnTabs, latestCapture.refererAppId || null, await managedTabIdSet());
+  if (Object.values(managed).some((rows) => rows.length > 1)) {
+    await pruneManagedTabs(tabs);
+  }
+  const managedIds = new Set(Object.values(managed).flat().map((r) => r.tabId));
+  const cached = cachedResponsiveTab(addReturnTabs, latestCapture.refererAppId || null);
+  const checked = cached
+    ? [cached]
+    : await pingNhanhTabsFast(addReturnTabs, latestCapture.refererAppId || null, managedIds);
   const responsiveTabs = checked.filter((x) => x.ping && x.ping.hookReady);
   // CSRF phai dung appId cua tab phan hoi; khong lay ban bat moi nhat cua
   // kenh khac de bao ready gia. Tab khong ro appId chi dung bucket unknown.
@@ -970,14 +1041,17 @@ async function readiness() {
   for (const candidate of responsiveTabs) {
     const candidateAppId = S.refererAppIdFromUrl(candidate.tab.url);
     const candidateCapture = candidateAppId
-      ? await getCapture(candidateAppId)
-      : await getCapture(null, { allowLatest: false });
+      ? captureFromRecord(captureRecord, candidateAppId)
+      : captureFromRecord(captureRecord, null, { allowLatest: false });
     if (!responsive) { responsive = candidate; capture = candidateCapture; }
     if (candidateCapture.csrfToken) { responsive = candidate; capture = candidateCapture; break; }
   }
   if (responsive) {
+    rememberResponsiveTab(responsive.tab);
     const responsiveAppId = S.refererAppIdFromUrl(responsive.tab.url);
-    if (responsiveAppId) await pruneManagedTabs(tabs, { [responsiveAppId]: responsive.tab.id });
+    if (responsiveAppId && (managed[String(responsiveAppId)] || []).length > 1) {
+      await pruneManagedTabs(tabs, { [responsiveAppId]: responsive.tab.id });
+    }
   }
   const hasContentScript = checked.some((x) => Boolean(x.ping));
   const responsiveAppId = responsive ? S.refererAppIdFromUrl(responsive.tab.url) : null;
@@ -993,7 +1067,7 @@ async function readiness() {
     hasCapturedCsrf: Boolean(capture.csrfToken),
     refererAppId: responsiveAppId || capture.refererAppId,
     // San sang that: da ghep + co tab addreturn ping duoc content/hook
-    // + da bat CSRF dung kenh. Tab cu mo truoc khi cap nhat khong tinh.
+    // (cache toi da 15s, qua sleep cache het han nen ping lai) + CSRF dung kenh.
     ready: Boolean(device.pairedAt && responsive && capture.csrfToken),
   };
 }
@@ -1007,14 +1081,15 @@ function readinessSignature(ready) {
 }
 
 async function sendHeartbeat(force) {
-  const device = await getDevice();
-  if (!device.pairedAt || !device.deviceToken) return { ok: false, code: 'not_paired' };
-  const state = (await localGet(KEY_DEVICE_STATE)) || {};
-  const ready = await readiness();
+  const startedAt = Date.now();
+  const [device, state, ready] = await Promise.all([
+    getDevice(), localGet(KEY_DEVICE_STATE).then((v) => v || {}), readiness(),
+  ]);
+  if (!device.pairedAt || !device.deviceToken) return { ok: false, code: 'not_paired', ready };
   const signature = readinessSignature(ready);
   if (!force && state.lastHeartbeatAt && state.lastReadinessSignature === signature &&
       Date.now() - state.lastHeartbeatAt < S.HEARTBEAT_MIN_INTERVAL_MS) {
-    return { ok: true, skipped: true };
+    return { ok: true, skipped: true, ready, durationMs: Date.now() - startedAt };
   }
   const result = await postEdge('deviceHeartbeat', {
     deviceToken: device.deviceToken,
@@ -1025,17 +1100,19 @@ async function sendHeartbeat(force) {
     hasContentScript: ready.hasContentScript,
     hookReady: ready.hookReady,
     hasCapturedCsrf: ready.hasCapturedCsrf,
-    hasContentScript: ready.hasContentScript,
-    hookReady: ready.hookReady,
     refererAppId: ready.refererAppId || undefined,
   });
+  const durationMs = Date.now() - startedAt;
   if (result.ok) {
-    await patchDeviceState({ lastHeartbeatAt: Date.now(), lastReadinessSignature: signature, lastError: null });
+    await patchDeviceState({
+      lastHeartbeatAt: Date.now(), lastReadinessSignature: signature,
+      lastHeartbeatDurationMs: durationMs, lastError: null,
+    });
     await setBadge(ready.ready ? 'OK' : '…', ready.ready ? '#047857' : '#b45309');
   } else {
-    await patchDeviceState({ lastError: result.code });
+    await patchDeviceState({ lastHeartbeatDurationMs: durationMs, lastError: result.code });
   }
-  return result;
+  return { ...result, ready, durationMs };
 }
 
 // Tu chuan bi san sang, khong bat nhan vien mo/tai lai/ban ma tren Nhanh:
@@ -1054,9 +1131,9 @@ async function ensureReadyFast(reason, force) {
     const before = await readiness();
     if (before.ready) return { ok: true, ready: true, skipped: true };
 
-    const tabs = await queryNhanhTabs();
-    const capture = await getCapture();
-    const managed = await getManagedTabs();
+    const [tabs, capture, managed] = await Promise.all([
+      queryNhanhTabs(), getCapture(), getManagedTabs(),
+    ]);
     const inferredAppId = before.refererAppId || capture.refererAppId ||
       S.refererAppIdFromUrl((tabs.find((t) => t.active) || {}).url) ||
       tabs.map((t) => S.refererAppIdFromUrl(t.url)).find(Boolean) ||
@@ -1107,6 +1184,7 @@ async function ensureReadyFast(reason, force) {
       await sendHeartbeat(true).catch(() => {});
       return { ok: false, ready: false, code: 'no_responsive_addreturn_tab' };
     }
+    rememberResponsiveTab(tab);
     const tabAppId = S.refererAppIdFromUrl(tab.url) || inferredAppId;
     let tabCapture = tabAppId
       ? await getCapture(tabAppId)
@@ -1115,15 +1193,15 @@ async function ensureReadyFast(reason, force) {
       triggerCaptureNonBlocking(tab, tabAppId);
       const deadline = Date.now() + 6000;
       while (Date.now() < deadline) {
-        await sleep(250);
+        await sleep(100);
         tabCapture = tabAppId
           ? await getCapture(tabAppId)
           : await getCapture(null, { allowLatest: false });
         if (tabCapture.csrfToken) break;
       }
     }
-    await sendHeartbeat(true).catch(() => {});
-    const after = await readiness();
+    const heartbeat = await sendHeartbeat(true).catch(() => null);
+    const after = (heartbeat && heartbeat.ready) || await readiness();
     return { ok: after.ready, ready: after.ready, reason: reason || null };
   })();
   readyKickInFlight = run.finally(() => { readyKickInFlight = null; });
@@ -1376,26 +1454,27 @@ function extractClaimedJob(data) {
   return extractClaimedJobs(data)[0] || null;
 }
 
-// Mot vong poll: thu lai pair dang cho -> gui pendingResults -> heartbeat
-// -> claim 1 lan toi da MAX_JOBS_PER_CYCLE job -> job doc song song,
-// tick tuan tu sau, submit song song.
+// Mot vong poll: thu lai pair dang cho -> gui pendingResults ->
+// heartbeat+claim (song song khi reconnect; claim truoc khi WMS wake
+// co job) -> job doc song song, tick tuan tu sau, submit song song.
 async function runCycle(opts) {
   if (cycleInFlight) {
     cycleQueued = true;
     if (opts && opts.urgent) cycleQueuedUrgent = true;
+    if (opts && opts.reconnect) cycleQueuedReconnect = true;
     return { ok: true, queued: true };
   }
   cycleInFlight = true;
   try {
-    const pendingPair = await getPendingPair();
+    const [pendingPair, device] = await Promise.all([getPendingPair(), getDevice()]);
     if (pendingPair) {
       const outcome = await attemptPair(pendingPair);
       if (!outcome.ok) return outcome;
     }
-    const device = await getDevice();
     if (!device.pairedAt || !device.deviceToken) return { ok: false, code: 'not_paired' };
     // Alarm/wake deu tu chuan bi tab+CSRF o nen; khong chan claim job.
-    ensureReadyFast(opts && opts.urgent ? 'wake' : 'poll', false).catch(() => {});
+    ensureReadyFast((opts && opts.reason) || (opts && opts.urgent ? 'wake' : 'poll'),
+      Boolean(opts && opts.forceReady)).catch(() => {});
 
     const pendingResults = await getPendingResults();
     if (pendingResults.length) {
@@ -1407,18 +1486,29 @@ async function runCycle(opts) {
       if (failed) return { ok: false, code: failed.code };
     }
 
-    // Wake tu WMS khi tao job: claim ngay, heartbeat de sau job de khong
-    // cong them thoi gian ping tab + Edge truoc khi chay viec.
-    if (!(opts && opts.urgent)) {
+    // Reconnect sau sleep/focus: heartbeat va claim cung luc, khong
+    // xep hang. Wake tu WMS khi tao job: claim ngay, heartbeat sau job.
+    // Poll thuong: heartbeat truoc nhu cu (throttle 60s neu khong doi).
+    let heartbeatPromise = null;
+    if (opts && opts.reconnect) {
+      heartbeatPromise = sendHeartbeat(true).catch(() => null);
+    } else if (!(opts && opts.urgent)) {
       await sendHeartbeat(Boolean(opts && opts.forceHeartbeat));
     }
 
+    const claimStartedAt = Date.now();
     const claim = await postEdge('deviceClaim', {
       deviceToken: device.deviceToken,
       limit: S.MAX_JOBS_PER_CYCLE,
     });
-    await patchDeviceState({ lastClaimAt: Date.now(), lastError: claim.ok ? null : claim.code });
-    if (!claim.ok) return { ok: false, code: claim.code, ran: 0 };
+    await patchDeviceState({
+      lastClaimAt: Date.now(), lastClaimDurationMs: Date.now() - claimStartedAt,
+      lastError: claim.ok ? null : claim.code,
+    });
+    if (!claim.ok) {
+      if (heartbeatPromise) await heartbeatPromise;
+      return { ok: false, code: claim.code, ran: 0 };
+    }
     const jobs = extractClaimedJobs(claim.data).slice(0, S.MAX_JOBS_PER_CYCLE);
     const ran = jobs.length;
     if (jobs.length) {
@@ -1451,21 +1541,82 @@ async function runCycle(opts) {
       }
       const submits = await Promise.all(submitPromises);
       if (submits.some((r) => !r.ok)) {
+        if (heartbeatPromise) await heartbeatPromise;
         // pendingResults se gui lai vong sau; journal chan tick lai.
         return { ok: false, code: 'job_result_submit_failed', ran };
       }
     }
+    if (heartbeatPromise) await heartbeatPromise;
     if (opts && opts.urgent) sendHeartbeat(false).catch(() => {});
     return { ok: true, ran };
   } finally {
     cycleInFlight = false;
     if (cycleQueued) {
       const urgent = cycleQueuedUrgent;
+      const reconnect = cycleQueuedReconnect;
       cycleQueued = false;
       cycleQueuedUrgent = false;
-      runCycle({ forceHeartbeat: true, urgent }).catch(() => {});
+      cycleQueuedReconnect = false;
+      runCycle({ forceHeartbeat: true, urgent, reconnect }).catch(() => {});
+    } else if (pendingExtensionReload) {
+      pendingExtensionReload = false;
+      try { chrome.runtime.reload(); } catch (e) { /* ban unpacked khong tu update */ }
     }
   }
+}
+
+// Ban Web Store/policy: xin Chrome kiem tra update ngay khi reconnect
+// (toi da 6 gio/lan). Ban unpacked khong co update host thi loi nay
+// duoc bo qua; WMS van bao phien ban cu de tai zip thu cong.
+async function requestExtensionUpdateCheck() {
+  try {
+    if (!chrome.runtime.requestUpdateCheck) return;
+    const state = (await localGet(KEY_DEVICE_STATE)) || {};
+    if (state.lastUpdateCheckAt && Date.now() - state.lastUpdateCheckAt < S.UPDATE_CHECK_MIN_INTERVAL_MS) return;
+    await patchDeviceState({ lastUpdateCheckAt: Date.now() });
+    const maybePromise = chrome.runtime.requestUpdateCheck(() => {
+      void (chrome.runtime && chrome.runtime.lastError);
+    });
+    if (maybePromise && typeof maybePromise.catch === 'function') maybePromise.catch(() => {});
+  } catch (e) { /* unpacked/khong ho tro */ }
+}
+
+// Reconnect tuc thi khi may wake/Chrome active/focus/startup. Cac event
+// den cung luc (idle active + focus + tab activated) duoc gop trong 3s;
+// event focus thuong chi chay khi claim da cu hon 10s de khong spam.
+function reconnectNow(reason, opts = {}) {
+  const now = Date.now();
+  if (reconnectInFlight && now - lastReconnectStartedAt < S.RECONNECT_COALESCE_MS) {
+    return reconnectInFlight;
+  }
+  lastReconnectStartedAt = now;
+  const run = (async () => {
+    const startedAt = Date.now();
+    const [device, state] = await Promise.all([
+      getDevice(), localGet(KEY_DEVICE_STATE).then((v) => v || {}),
+    ]);
+    if (!device.pairedAt || !device.deviceToken) return { ok: false, code: 'not_paired', reason };
+    const staleMs = opts.staleMs == null ? S.RECONNECT_STALE_MS : opts.staleMs;
+    const lastClaimAt = Number(state.lastClaimAt || 0);
+    if (!opts.force && lastClaimAt && now - lastClaimAt < staleMs) {
+      return { ok: true, skipped: true, reason };
+    }
+    await patchDeviceState({ lastReconnectAt: now, lastReconnectReason: String(reason || 'reconnect') });
+    const alarmPromise = ensurePollAlarm().catch(() => {});
+    const readyPromise = ensureReadyFast(reason, Boolean(opts.forceReady)).catch(() => null);
+    const cyclePromise = runCycle({
+      forceHeartbeat: true, reconnect: true, reason, forceReady: Boolean(opts.forceReady),
+    });
+    requestExtensionUpdateCheck().catch(() => {});
+    const [, , cycle] = await Promise.all([alarmPromise, readyPromise, cyclePromise]);
+    await patchDeviceState({ lastReconnectDurationMs: Date.now() - startedAt });
+    return { ok: Boolean(cycle && cycle.ok), cycle, reason, durationMs: Date.now() - startedAt };
+  })();
+  const tracked = run.finally(() => {
+    if (reconnectInFlight === tracked) reconnectInFlight = null;
+  });
+  reconnectInFlight = tracked;
+  return reconnectInFlight;
 }
 
 chrome.alarms.onAlarm.addListener((alarm) => {
@@ -1474,21 +1625,46 @@ chrome.alarms.onAlarm.addListener((alarm) => {
 });
 if (chrome.runtime.onStartup) {
   chrome.runtime.onStartup.addListener(() => {
-    ensurePollAlarm().catch(() => {});
-    ensureReadyFast('startup', true).catch(() => {});
-    runCycle({ forceHeartbeat: true }).catch(() => {});
+    reconnectNow('startup', { force: true, forceReady: true }).catch(() => {});
   });
 }
 if (chrome.runtime.onInstalled) {
   chrome.runtime.onInstalled.addListener(() => {
-    ensurePollAlarm().catch(() => {});
     // Cap nhat extension lam mat capture/session va content script tab cu:
     // tu repair/mo mot tab nen + bat CSRF ngay neu da ghep truoc do.
-    ensureReadyFast('installed', true).catch(() => {});
-    runCycle({ forceHeartbeat: true }).catch(() => {});
+    reconnectNow('installed', { force: true, forceReady: true }).catch(() => {});
+  });
+}
+if (chrome.runtime.onUpdateAvailable) {
+  chrome.runtime.onUpdateAvailable.addListener(() => {
+    // Chi ban Web Store/policy moi co event nay. Khong reload giua job;
+    // runCycle xong se reload de ap ban moi, storage/ghep giu nguyen.
+    if (cycleInFlight) pendingExtensionReload = true;
+    else {
+      try { chrome.runtime.reload(); } catch (e) { /* bo qua */ }
+    }
+  });
+}
+if (chrome.idle && chrome.idle.onStateChanged) {
+  try { chrome.idle.setDetectionInterval(S.IDLE_DETECTION_SECONDS); } catch (e) { /* bo qua */ }
+  chrome.idle.onStateChanged.addListener((state) => {
+    // active sau idle/locked la tin hieu may vua wake/mo khoa dang tin
+    // nhat Chrome cap cho extension; reconnect ngay, khong cho alarm.
+    if (state === 'active') {
+      reconnectNow('idle-active', { force: true }).catch(() => {});
+    }
+  });
+}
+if (chrome.windows && chrome.windows.onFocusChanged) {
+  chrome.windows.onFocusChanged.addListener((windowId) => {
+    const none = chrome.windows.WINDOW_ID_NONE == null ? -1 : chrome.windows.WINDOW_ID_NONE;
+    if (windowId !== none) reconnectNow('window-focus').catch(() => {});
   });
 }
 ensurePollAlarm().catch(() => {});
+// Service worker vua duoc danh thuc boi bat ky event nao sau sleep:
+// neu claim da cu hon 45s thi reconnect ngay thay vi cho alarm ke tiep.
+reconnectNow('worker-start', { staleMs: 45000 }).catch(() => {});
 
 // ---------- trang thai tra WMS/popup (khong token/CSRF/cookie) ----------
 async function buildStateResponse(extra) {
@@ -1526,7 +1702,12 @@ async function buildStateResponse(extra) {
     message: last ? last.message : null,
     lastResult: last || null,
     lastHeartbeatAt: deviceState.lastHeartbeatAt || null,
+    lastHeartbeatDurationMs: deviceState.lastHeartbeatDurationMs ?? null,
     lastClaimAt: deviceState.lastClaimAt || null,
+    lastClaimDurationMs: deviceState.lastClaimDurationMs ?? null,
+    lastReconnectAt: deviceState.lastReconnectAt || null,
+    lastReconnectReason: deviceState.lastReconnectReason || null,
+    lastReconnectDurationMs: deviceState.lastReconnectDurationMs ?? null,
     lastJobAt: deviceState.lastJobAt || null,
     lastJobId: deviceState.lastJobId || null,
     lastJobAction: deviceState.lastJobAction || null,
@@ -1682,9 +1863,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   if (type === 'POPUP_RETRY') {
     (async () => {
-      await ensurePollAlarm();
-      ensureReadyFast('retry', true).catch(() => {});
-      const cycle = await runCycle({ forceHeartbeat: true, urgent: true });
+      const reconnect = await reconnectNow('retry', { force: true, forceReady: true });
+      const cycle = reconnect && reconnect.cycle;
       sendResponse(await buildStateResponse({ cycle }));
     })().catch(() => sendResponse({ ok: false, code: 'internal_error', message: 'Extension gặp lỗi nội bộ khi thử lại.' }));
     return true;
@@ -1713,6 +1893,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
 // Tab Nhanh load xong: cap nhat appId kenh tu URL addreturn.
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+  if (changeInfo && (changeInfo.url || changeInfo.status === 'loading' || changeInfo.discarded)) {
+    forgetResponsiveTab(tabId);
+  }
   if (!changeInfo || changeInfo.status !== 'complete') return;
   const url = (tab && tab.url) || '';
   if (!S.isNhanhUrl(url)) return;
@@ -1723,8 +1906,12 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   sendHeartbeat(false).catch(() => {});
 });
 if (chrome.tabs.onRemoved) {
-  chrome.tabs.onRemoved.addListener((tabId) => { forgetManagedTab(tabId).catch(() => {}); sendHeartbeat(false).catch(() => {}); });
+  chrome.tabs.onRemoved.addListener((tabId) => {
+    forgetResponsiveTab(tabId);
+    forgetManagedTab(tabId).catch(() => {});
+    sendHeartbeat(false).catch(() => {});
+  });
 }
 if (chrome.tabs.onActivated) {
-  chrome.tabs.onActivated.addListener(() => { sendHeartbeat(false).catch(() => {}); });
+  chrome.tabs.onActivated.addListener(() => { reconnectNow('tab-activated').catch(() => {}); });
 }

@@ -625,35 +625,43 @@ export function matchRestrictedOrder(rows, identity = {}, now = new Date()) {
   }) || null;
 }
 
-// Popup chan tick chong: hien du bang chung co duoc, huong dan thao tac
-// tren Nhanh. Khong co nut tick tiep tren WMS.
+// Popup chan tick chong: ngan gon, khong lap error/records/status.
+// Chi hien ma hoan, bien ban, thoi gian Viet Nam, nguoi tick neu co.
+function formatTickedAtVietnam(value) {
+  const raw = String(value || '').trim();
+  if (!raw) return '';
+  const naive = raw.match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?$/);
+  if (naive) {
+    const [, y, mo, d, h, mi, sec] = naive;
+    return `${d}/${mo}/${y} ${h}:${mi}${sec ? `:${sec}` : ''}`;
+  }
+  const ms = Date.parse(raw);
+  if (!Number.isFinite(ms)) return raw;
+  const vn = new Date(ms + 7 * 60 * 60 * 1000);
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${pad(vn.getUTCDate())}/${pad(vn.getUTCMonth() + 1)}/${vn.getUTCFullYear()} ` +
+    `${pad(vn.getUTCHours())}:${pad(vn.getUTCMinutes())}:${pad(vn.getUTCSeconds())}`;
+}
+
 export function formatAlreadyTickedMessage(res = {}) {
   const prior = res.priorTick || {};
   const records = Array.isArray(res.records) && res.records.length
     ? res.records
     : (Array.isArray(prior.records) ? prior.records : []);
-  const lines = [
-    res.error || 'Đơn đã được tick hoàn trước đó. WMS đã chặn tick chồng.',
-  ];
-  if (prior.returnOrderId) lines.push(`Mã đơn hoàn đã tick: ${prior.returnOrderId}`);
-  if (prior.handoverId) lines.push(`Biên bản: ${prior.handoverId}`);
-  if (prior.tickedAt) lines.push(`Thời gian tick: ${prior.tickedAt}`);
-  if (prior.tickedBy) lines.push(`Người tick: ${prior.tickedBy}`);
-  if (prior.status) lines.push(`Trạng thái lần tick trước: ${prior.status}`);
-  for (const r of records) {
-    const bits = [
-      r.id ? `mã ${r.id}` : '',
-      r.typeName || (r.typeId ? `type ${r.typeId}` : ''),
-      r.statusName || '',
-      r.totalQuantity ? `${r.totalQuantity} SP` : '',
-      r.handoverId ? `biên bản ${r.handoverId}` : '',
-      r.createdAt || '',
-      r.createdBy ? `người tick ${r.createdBy}` : '',
-    ].filter(Boolean);
-    if (bits.length) lines.push(`• Lịch sử Nhanh: ${bits.join(' · ')}`);
-  }
-  lines.push(
-    'Tick chồng rất dễ gây lỗi số lượng/biên bản. Vui lòng lên Nhanh.vn xóa đơn hoàn cũ rồi thêm đơn hoàn mới theo tổng hàng thực nhận. WMS không tick chồng.',
-  );
-  return lines.join('\n');
+  const record = records.find((r) => [16, 17].includes(Number(r.typeId))) || records[0] || {};
+  const returnOrderId = prior.returnOrderId || record.id || null;
+  const handoverId = prior.handoverId || record.handoverId || null;
+  const tickedAt = formatTickedAtVietnam(prior.tickedAt || record.createdAt);
+  const tickedBy = prior.tickedBy || record.createdBy || null;
+  const details = [
+    returnOrderId ? `Mã hoàn ${returnOrderId}` : '',
+    handoverId ? `biên bản ${handoverId}` : '',
+    tickedAt,
+    tickedBy ? `người tick ${tickedBy}` : '',
+  ].filter(Boolean);
+  return [
+    'Đã tick hoàn trước đó.',
+    details.length ? `${details.join(', ')}.` : '',
+    'Lên Nhanh xóa cũ rồi thêm mới.',
+  ].filter(Boolean).join('\n');
 }

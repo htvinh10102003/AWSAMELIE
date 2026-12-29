@@ -6,10 +6,12 @@ import {
 import { SUPABASE_ANON_KEY, SUPABASE_URL, supabase } from '../lib/supabase';
 import {
   NHANH_EXTENSION_DOWNLOAD_URL, NHANH_EXTENSION_ID, NHANH_EXTENSION_SHA256,
-  NHANH_EXTENSION_SHA256_IS_PLACEHOLDER, NHANH_EXTENSION_VERSION,
+  NHANH_EXTENSION_SHA256_IS_PLACEHOLDER, NHANH_EXTENSION_STORE_URL,
+  NHANH_EXTENSION_UPDATE_URL, NHANH_EXTENSION_VERSION,
   NHANH_PAIR_POLL_INTERVAL_MS, NHANH_PAIR_TIMEOUT_MS,
   buildNhanhPairDeviceMessage, classifyNhanhPairResponse,
-  getPendingExtensionJob, hasReadyNhanhDevice, isNhanhPairPollExpired,
+  getPendingExtensionJob, hasReadyNhanhDevice, isExtensionUpdateAvailable,
+  isNhanhPairPollExpired,
   nhanhDeviceBaseline, normalizeNhanhDevice, pingNhanhExtension,
   pollExtensionJob, sendExtensionMessage, wakeNhanhExtension,
 } from '../lib/nhanhExtension';
@@ -367,6 +369,8 @@ export default function BanHangHoanPanel({ compact = false }) {
   // Device ready + khong loi device -> thu gon khoi ghep/extension, chi
   // trang thai gon + Quan ly (ca PC/mobile). Chua ghep/het ready thi mo.
   const deviceReady = Boolean(statusData) && device.paired && device.ready && !deviceError;
+  const extensionUpdateAvailable = device.paired &&
+    isExtensionUpdateAvailable(device.extensionVersion, NHANH_EXTENSION_VERSION);
   const deviceExpanded = Boolean(statusData) && (!deviceReady || showDeviceManage);
   const inventoryByProductId = useMemo(() => {
     const map = new Map();
@@ -934,8 +938,8 @@ export default function BanHangHoanPanel({ compact = false }) {
     setCandidates([]);
     const text = formatAlreadyTickedMessage(res);
     setScanMessage({ tone: 'error', text });
-    appToast('Đơn đã tick hoàn trước đó — WMS đã chặn tick chồng.', 'error');
-    await appAlert(text, { title: 'Đơn đã tick hoàn trước đó', confirmLabel: 'Đã hiểu, bắn mã khác' });
+    appToast('Đã tick hoàn trước đó.', 'error');
+    await appAlert(text, { title: 'Đã tick hoàn trước đó', confirmLabel: 'Đã hiểu, bắn mã khác' });
     setScanCode('');
     setTimeout(() => scanRef.current?.focus(), 50);
   };
@@ -1755,6 +1759,24 @@ export default function BanHangHoanPanel({ compact = false }) {
           </span>
         </div>
         {statusError && <p className="text-sm text-red-600 mt-2">{statusError}</p>}
+        {extensionUpdateAvailable && (
+          <div className="mt-3 flex flex-wrap items-center gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2.5 text-sm font-semibold text-amber-900">
+            <span>
+              Extension đang v{device.extensionVersion}, đã có v{NHANH_EXTENSION_VERSION}.
+              {NHANH_EXTENSION_STORE_URL
+                ? ' Chrome sẽ tự cập nhật bản Web Store; bấm để kiểm tra/cài ngay.'
+                : ' Bản zip unpacked không tự cập nhật: tải bản mới, giải nén đè đúng thư mục cũ rồi bấm Reload extension — không xóa extension, ghép PC được giữ nguyên.'}
+            </span>
+            <a
+              href={NHANH_EXTENSION_UPDATE_URL}
+              target="_blank"
+              rel="noreferrer"
+              className="ml-auto px-3 py-1.5 rounded-lg bg-slate-900 text-white text-sm font-bold flex items-center gap-1.5"
+            >
+              <Download size={16} /> Cập nhật extension
+            </a>
+          </div>
+        )}
         {deviceExpanded && (
           <>
             {device.paired && (
@@ -1887,7 +1909,7 @@ export default function BanHangHoanPanel({ compact = false }) {
                 </p>
                 <ol className="text-xs text-slate-600 font-semibold mt-2 space-y-1 list-decimal list-inside">
                   <li>Tải file zip ở trên rồi giải nén thành thư mục.</li>
-                  <li>Chrome mở <span className="font-mono">chrome://extensions</span>, bật Developer mode, bấm Load unpacked và chọn thư mục vừa giải nén.</li>
+                  <li>Chrome mở <span className="font-mono">chrome://extensions</span>, bật Developer mode, bấm Load unpacked và chọn thư mục vừa giải nén. Cập nhật bản mới: giải nén đè đúng thư mục cũ rồi bấm Reload, không xóa extension để giữ nguyên ghép PC.</li>
                   <li>Kiểm tra ID extension là <span className="font-mono break-all">{NHANH_EXTENSION_ID}</span>.</li>
                   <li>Đăng nhập tài khoản Nhanh của bạn trên Chrome này.</li>
                   <li>Không cần tự mở trang Nhập hoàn kho; extension sẽ tự chuẩn bị tab và kiểm chứng phiên ở nền.</li>

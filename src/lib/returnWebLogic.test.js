@@ -341,22 +341,22 @@ test('owner sessions: chuan hoa metadata + nhan trang thai tung nguoi', () => {
 });
 
 
-test('popup chan tick chong: ma hoan/bien ban/thoi gian/nguoi tick + huong dan Nhanh', () => {
+test('popup chan tick chong: ngan gon, thoi gian Viet Nam, khong lap', () => {
   const text = formatAlreadyTickedMessage({
-    error: 'Đơn đã được tick hoàn mã hoàn 913392196 trước đó.',
+    error: 'Đơn đã được tick hoàn mã hoàn 913392196 trước đó. Tick chồng rất dễ gây lỗi.',
     priorTick: {
       returnOrderId: '913392196', handoverId: 6962,
       tickedAt: '2026-12-29T03:00:00Z', tickedBy: 'kho@example.com', status: 'ticked',
     },
-    records: [{ id: '913392196', typeId: 16, typeName: 'Đơn hoàn một phần', statusName: 'Đã hoàn', totalQuantity: 1 }],
+    records: [{ id: '913392196', typeId: 16, typeName: 'Đơn hoàn một phần', statusName: 'Đã hoàn', totalQuantity: 1, handoverId: 6962, createdAt: '2026-12-29T03:00:00Z', createdBy: 'kho@example.com' }],
   });
-  assert.match(text, /Mã đơn hoàn đã tick: 913392196/);
-  assert.match(text, /Biên bản: 6962/);
-  assert.match(text, /Người tick: kho@example\.com/);
-  assert.match(text, /Tick chồng rất dễ gây lỗi/);
-  assert.match(text, /xóa đơn hoàn cũ rồi thêm đơn hoàn mới/);
-  assert.match(text, /WMS không tick chồng/);
+  assert.equal(text, [
+    'Đã tick hoàn trước đó.',
+    'Mã hoàn 913392196, biên bản 6962, 29/12/2026 10:00:00, người tick kho@example.com.',
+    'Lên Nhanh xóa cũ rồi thêm mới.',
+  ].join('\n'));
 });
+
 
 test('returnOrderBlockReason: da hoan/da huy chan, dang hoan van tick', () => {
   assert.equal(returnOrderBlockReason(72).code, 'order_already_returned');

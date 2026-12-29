@@ -1,0 +1,9 @@
+{
+  "_comment": "Chi dung khi Chrome duoc quan tri tap trung. Thay ID va update_url bang ban Web Store (https://clients2.google.com/service/update2/crx) hoac CRX tu host da ky dung private key + update manifest XML. Ban unpacked hien tai khong tu update bang file nay.",
+  "ExtensionSettings": {
+    "bjajfiipokleiipgklnaomkocmmlfkee": {
+      "installation_mode": "normal_installed",
+      "update_url": "https://clients2.google.com/service/update2/crx"
+    }
+  }
+}

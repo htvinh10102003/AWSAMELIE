@@ -580,7 +580,7 @@ async function actionDeviceJobResult(admin: any, body: any) {
       } else if (status === 'unknown') {
         await updateJob(admin, tickJob.id, { status: 'unknown', nhanh_return_order_id: returnOrderId || tickJob.nhanh_return_order_id, last_error_code: error?.code || 'tick_unknown', last_error_message: 'Chưa rõ kết quả tick trên Nhanh. Không tự gửi lại.' });
       } else if (error?.code === 'already_ticked_on_nhanh') {
-        await updateJob(admin, tickJob.id, { status: 'already_ticked', last_error_code: error.code, last_error_message: 'Đơn đã tick hoàn trước đó; WMS chặn tick chồng.' });
+        await updateJob(admin, tickJob.id, { status: 'already_ticked', last_error_code: error.code, last_error_message: 'Đã tick hoàn trước đó. Lên Nhanh xóa cũ rồi thêm mới.' });
       } else {
         await updateJob(admin, tickJob.id, { status: 'failed', last_error_code: error?.code || 'extension_tick_failed', last_error_message: (error?.messages || []).join('; ').slice(0, 500) || 'Extension/Nhanh từ chối tick hoàn.' });
       }
@@ -743,7 +743,7 @@ async function actionExtensionJobStatus(admin: any, user: EdgeUser, body: any) {
       || records.find((r: any) => Number(r.typeId) === 17 && Number(r.handoverId || 0) > 0);
     if (receipt) {
       const prior = { source: 'nhanh_history', jobId: null, status: Number(receipt.typeId) === 17 ? 'Đơn tick mất hàng' : (receipt.statusName || 'Đã tick hoàn'), returnOrderId: receipt.id || null, handoverId: receipt.handoverId || null, tickedAt: receipt.createdAt || null, tickedBy: receipt.createdBy || null, records };
-      result = { ok: false, code: 'already_ticked_on_nhanh', error: `Đơn đã được tick hoàn${receipt.id ? ` mã hoàn ${receipt.id}` : ''} trước đó. Tick chồng trên WMS rất dễ gây lỗi số lượng/biên bản nên WMS đã chặn, chưa tick thêm. Vui lòng lên Nhanh.vn xóa đơn hoàn cũ rồi thêm đơn hoàn mới theo tổng hàng thực nhận.`, priorTick: prior, records };
+      result = { ok: false, code: 'already_ticked_on_nhanh', error: 'Đã tick hoàn trước đó. Lên Nhanh xóa cũ rồi thêm mới.', priorTick: prior, records };
     } else result = { ok: true, alreadyTicked: false, records };
   } else if (job.tick_job_id) {
     let { data: tickJob } = await admin.from('nhanh_return_tick_jobs').select('*').eq('id', job.tick_job_id).maybeSingle();
@@ -770,7 +770,7 @@ async function actionExtensionJobStatus(admin: any, user: EdgeUser, body: any) {
     } else if (job.error?.code === 'already_ticked_on_nhanh' || tickJob?.status === 'already_ticked') {
       const receipt = records.find((r: any) => Number(r.typeId) === 16) || records[0] || {};
       const prior = { source: 'nhanh_history', jobId: tickJob?.id || null, status: receipt.statusName || 'Đã tick hoàn', returnOrderId: receipt.id || tickJob?.nhanh_return_order_id || null, handoverId: receipt.handoverId || tickJob?.handover_id || null, tickedAt: receipt.createdAt || tickJob?.verified_at || tickJob?.created_at || null, tickedBy: receipt.createdBy || tickJob?.created_by_email || null, records };
-      result = { ok: false, code: 'already_ticked_on_nhanh', error: `Đơn đã được tick hoàn${prior.returnOrderId ? ` mã hoàn ${prior.returnOrderId}` : ''} trước đó. Tick chồng trên WMS rất dễ gây lỗi số lượng/biên bản nên WMS đã chặn, chưa tick thêm. Vui lòng lên Nhanh.vn xóa đơn hoàn cũ rồi thêm đơn hoàn mới theo tổng hàng thực nhận.`, priorTick: prior, records, job: publicJob(tickJob) };
+      result = { ok: false, code: 'already_ticked_on_nhanh', error: 'Đã tick hoàn trước đó. Lên Nhanh xóa cũ rồi thêm mới.', priorTick: prior, records, job: publicJob(tickJob) };
     } else {
       result = { ok: false, code: job.error?.code || 'extension_job_failed', error: (job.error?.messages || [])[0] || 'Extension trên PC chính chủ báo job thất bại.', messages: job.error?.messages || [], job: publicJob(tickJob), histories: records };
     }
@@ -1464,10 +1464,9 @@ async function findPriorTick(
 }
 
 function alreadyTickedResponse(prior: any, records: any[] = []) {
-  const code = prior?.returnOrderId ? ` mã hoàn ${prior.returnOrderId}` : '';
   return fail(
     'already_ticked_on_nhanh',
-    `Đơn đã được tick hoàn${code} trước đó. Tick chồng trên WMS rất dễ gây lỗi số lượng/biên bản nên WMS đã chặn, chưa tick thêm. Vui lòng lên Nhanh.vn xóa đơn hoàn cũ rồi thêm đơn hoàn mới theo tổng hàng thực nhận.`,
+    'Đã tick hoàn trước đó. Lên Nhanh xóa cũ rồi thêm mới.',
     409,
     { priorTick: prior, records: records.length ? records : (prior?.records || []) },
   );
