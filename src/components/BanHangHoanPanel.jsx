@@ -22,6 +22,7 @@ import {
   buildTickLines, carrierKeyFromName, channelFromPlatformName,
   channelFromSaleChannel, depotLabel, formatAlreadyTickedMessage,
   buildTickJobExcelRows, normalizeBarcode, normalizeOwnerSessionRows, normalizeReturnCanFlags,
+  selectVisibleTickJobs, TICK_JOB_ATTENTION_STATUSES,
   ownerSessionStatusLabel, returnOrderBlockReason, selectHandover, shouldAutoTick, summarizeCount, vnDateKey,
 } from '../lib/returnWebLogic';
 
@@ -291,6 +292,10 @@ export default function BanHangHoanPanel({ compact = false }) {
     () => Boolean(readHandoversCache().tiktok?.length),
   );
   const [jobs, setJobs] = useState([]);
+  const [jobsExpanded, setJobsExpanded] = useState(false);
+  const [showHandovers, setShowHandovers] = useState(false);
+  const [showRestricted, setShowRestricted] = useState(false);
+  const [handoverDuplicateWarnings, setHandoverDuplicateWarnings] = useState([]);
   const [jobsCanRetry, setJobsCanRetry] = useState(false);
   const [exportingJobs, setExportingJobs] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -350,6 +355,29 @@ export default function BanHangHoanPanel({ compact = false }) {
   // extensionVersion, deviceName}; normalize co fallback session cu.
   const device = useMemo(() => normalizeNhanhDevice(statusData), [statusData]);
   const mappings = useMemo(() => statusData?.mappings || [], [statusData]);
+  const visibleJobs = useMemo(
+    () => selectVisibleTickJobs(jobs, jobsExpanded),
+    [jobs, jobsExpanded],
+  );
+  const attentionJobCount = useMemo(
+    () => jobs.filter((job) => TICK_JOB_ATTENTION_STATUSES.has(job.status)).length,
+    [jobs],
+  );
+  const todayMappings = useMemo(
+    () => mappings.filter((m) => m.status === 'active'
+      && String(m.session_date || '').slice(0, 10) === vnDateKey()),
+    [mappings],
+  );
+  const duplicateMappingCount = useMemo(() => {
+    const seen = new Set();
+    let duplicates = 0;
+    for (const m of todayMappings) {
+      const key = `${m.channel}|${m.depot_id}|${m.carrier_key}`;
+      if (seen.has(key)) duplicates += 1;
+      seen.add(key);
+    }
+    return Math.max(duplicates, handoverDuplicateWarnings.length);
+  }, [todayMappings, handoverDuplicateWarnings]);
   // Gate theo can flags cua status. deviceManage chap nhan ca ten moi
   // (deviceManage/pairDevice/extensionManage) lan sessionManage cu.
   const can = useMemo(() => {
@@ -782,6 +810,10 @@ export default function BanHangHoanPanel({ compact = false }) {
           setStatusData((prev) => (prev ? { ...prev, mappings: res.mappings } : prev));
         }
         const dup = res.autoMapping?.duplicates || [];
+        setHandoverDuplicateWarnings((prev) => [
+          ...prev.filter((row) => row.channel !== channel),
+          ...dup.map((row) => ({ ...row, channel })),
+        ]);
         if (!silent) {
           appToast(
             `Đã tự mapping ${res.autoMapping?.mappedCount ?? 0} biên bản hôm nay (${RETURN_CHANNELS[channel].label})${dup.length ? `; trùng ${dup.length} tổ hợp, đã chọn biên bản mới nhất` : ''}.`,
@@ -2154,9 +2186,9 @@ export default function BanHangHoanPanel({ compact = false }) {
                 <div key={line.orderProductId || line.productId || line.productCode || i} className={`rounded-xl border px-3 py-2.5 ${done ? 'border-emerald-200 bg-emerald-50/50' : 'border-slate-200 bg-white'}`}>
                   <div className="flex items-center gap-3">
                     {line.image ? (
-                      <img src={line.image} alt="" className="w-16 h-16 rounded-lg object-cover shrink-0 border border-slate-200" />
+                      <img src={line.image} alt="" className="w-20 h-20 sm:w-24 sm:h-24 md:w-28 md:h-28 rounded-xl object-cover shrink-0 border border-slate-200" />
                     ) : (
-                      <div className="w-16 h-16 rounded-lg bg-slate-100 border border-slate-200 shrink-0 flex items-center justify-center text-slate-400" aria-hidden="true">
+                      <div className="w-20 h-20 sm:w-24 sm:h-24 md:w-28 md:h-28 rounded-xl bg-slate-100 border border-slate-200 shrink-0 flex items-center justify-center text-slate-400" aria-hidden="true">
                         <PackageSearch size={20} />
                       </div>
                     )}
@@ -2245,7 +2277,11 @@ export default function BanHangHoanPanel({ compact = false }) {
             <span className="text-xs font-bold px-2 py-0.5 rounded-full bg-red-100 text-red-700">
               {statusData.restrictedOrders?.length || 0} đang active
             </span>
+            <button type="button" onClick={() => setShowRestricted((v) => !v)} className="ml-auto px-3 py-1.5 rounded-lg border border-slate-300 text-sm font-bold">
+              {showRestricted ? 'Thu gọn' : 'Xem / thêm đơn hạn chế'}
+            </button>
           </div>
+          {showRestricted && (<>
           <p className="text-xs text-slate-500 font-semibold">
             Nhập trước mã đơn gốc/trả/sàn/ID nghi ngờ. Nhân viên bắn trúng sẽ bị cảnh báo ngay, chặn auto-tick; chỉ người có quyền returns.restricted_override xác nhận ngoại lệ.
           </p>
@@ -2295,6 +2331,7 @@ export default function BanHangHoanPanel({ compact = false }) {
               ))}
             </div>
           ) : <p className="text-sm text-slate-500">{can.restrictedManage ? 'Chưa có đơn hạn chế đang active.' : 'Danh sách Đơn hạn chế chỉ hiện với quyền returns.restricted_manage.'}</p>}
+          </>)}
         </div>
       )}
 
@@ -2306,10 +2343,19 @@ export default function BanHangHoanPanel({ compact = false }) {
           <div className="flex items-center gap-2">
             <PackageSearch size={18} className="text-slate-500" />
             <span className="font-bold text-slate-900">Biên bản hôm nay (tự mapping)</span>
-            <button type="button" disabled={busy || !can.handoverMappingManage} title={can.handoverMappingManage ? '' : 'Thiếu quyền returns.handover_mapping_manage'} onClick={handleLoadHandovers} className="ml-auto px-3 py-1.5 rounded-lg border border-slate-300 text-sm font-bold disabled:opacity-50">
-              Lấy lại biên bản hôm nay
+            <span className="text-xs font-bold text-slate-500">{todayMappings.length} biên bản</span>
+            {!todayMappings.length && <span className="text-xs font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800">Thiếu biên bản hôm nay</span>}
+            {duplicateMappingCount > 0 && <span className="text-xs font-bold px-2 py-0.5 rounded-full bg-red-100 text-red-700">Trùng {duplicateMappingCount} tổ hợp</span>}
+            <button type="button" onClick={() => setShowHandovers((v) => !v)} className="ml-auto px-3 py-1.5 rounded-lg border border-slate-300 text-sm font-bold">
+              {showHandovers ? 'Thu gọn' : 'Xem biên bản'}
             </button>
+            {showHandovers && (
+              <button type="button" disabled={busy || !can.handoverMappingManage} title={can.handoverMappingManage ? '' : 'Thiếu quyền returns.handover_mapping_manage'} onClick={handleLoadHandovers} className="px-3 py-1.5 rounded-lg border border-slate-300 text-sm font-bold disabled:opacity-50">
+                Lấy lại biên bản hôm nay
+              </button>
+            )}
           </div>
+          {showHandovers && (<>
           {!can.handoverMappingManage && (
             <p className="text-xs text-red-600 font-semibold">Tài khoản thiếu quyền returns.handover_mapping_manage nên phần quản trị mapping bị khóa.</p>
           )}
@@ -2367,6 +2413,7 @@ export default function BanHangHoanPanel({ compact = false }) {
               Lưu thủ công hôm nay
             </button>
           </div>
+          </>)}
         </div>
       )}
 
@@ -2375,6 +2422,7 @@ export default function BanHangHoanPanel({ compact = false }) {
         <div className="flex items-center gap-2">
           <span className="font-bold text-slate-900">Job tick hôm nay</span>
           <span className="text-xs font-bold text-slate-500">{jobs.length} job</span>
+          {attentionJobCount > 0 && <span className="text-xs font-bold px-2 py-0.5 rounded-full bg-red-100 text-red-700">{attentionJobCount} lỗi/chưa rõ</span>}
           <button
             type="button"
             onClick={handleExportJobsExcel}
@@ -2390,8 +2438,8 @@ export default function BanHangHoanPanel({ compact = false }) {
         </div>
         {jobs.length ? (
           <div className="space-y-1.5 mt-2">
-            {jobs.map((job) => (
-              <div key={job.id} className="text-sm border border-slate-100 rounded-lg px-3 py-2 flex flex-wrap items-center gap-x-2 gap-y-1">
+            {visibleJobs.map((job) => (
+              <div key={job.id} className={`text-sm border rounded-lg px-3 py-2 flex flex-wrap items-center gap-x-2 gap-y-1 ${job.status === 'failed' || job.status === 'blocked' ? 'border-red-300 bg-red-50' : job.status === 'unknown' ? 'border-amber-300 bg-amber-50' : 'border-slate-100'}`}>
                 <span className="font-bold">Đơn {job.originalOrderId}</span>
                 <span className="text-slate-500">{RETURN_CHANNELS[job.channel]?.label || job.channel} · {depotLabel(job.depotId)} · {CARRIER_LABELS[job.carrierKey] || job.carrierKey}</span>
                 <span className="text-slate-500">{job.handoverId ? `Biên bản ${job.handoverId}` : 'Không biên bản'}</span>
@@ -2422,6 +2470,11 @@ export default function BanHangHoanPanel({ compact = false }) {
                 )}
               </div>
             ))}
+            {jobs.length > visibleJobs.length || jobsExpanded ? (
+              <button type="button" onClick={() => setJobsExpanded((v) => !v)} className="w-full py-2 rounded-lg border border-slate-300 text-sm font-bold hover:bg-slate-50">
+                {jobsExpanded ? 'Thu gọn' : `Xem thêm ${jobs.length - visibleJobs.length} job`}
+              </button>
+            ) : null}
           </div>
         ) : (
           <p className="text-sm text-slate-500 mt-2">Hôm nay chưa có job tick nào.</p>

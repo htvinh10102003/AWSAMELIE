@@ -126,6 +126,20 @@ const TICK_JOB_STATUS_LABELS = {
   failed: 'Lỗi, chưa ghi', unknown: 'Chưa rõ kết quả', cancelled: 'Đã hủy',
 };
 
+export const TICK_JOB_ATTENTION_STATUSES = new Set(['failed', 'unknown', 'blocked']);
+
+// Danh sach job mac dinh thu gon: 5 job moi nhat (jobs da sap xep moi
+// nhat truoc) + moi job loi/unknown/blocked nam ngoai 5 job do, de loi
+// khong bi an sau cac job thanh cong moi hon. Mo rong thi hien tat ca.
+export function selectVisibleTickJobs(jobs, expanded = false, limit = 5) {
+  const rows = Array.isArray(jobs) ? jobs : [];
+  if (expanded) return rows;
+  const visibleIds = new Set(rows.slice(0, limit).map((job) => job?.id));
+  return rows.filter((job, index) => (
+    index < limit || TICK_JOB_ATTENTION_STATUSES.has(job?.status) || visibleIds.has(job?.id)
+  ));
+}
+
 // Excel job tick hom nay: mot dong moi san pham, thong tin job lap lai de
 // loc/sap xep duoc. Ma don giu dang chuoi, khong de Excel cat so 0 dau.
 export function buildTickJobExcelRows(jobs) {
