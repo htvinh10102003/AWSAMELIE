@@ -115,6 +115,11 @@ export const PERMISSIONS: PermissionEntry[] = [
   { id: 'sync.trigger', group: 'Tác vụ', label: 'Chạy đồng bộ (đơn / tồn / master / hoàn)' },
   { id: 'returns.check', group: 'Tác vụ', label: 'Kiểm tra & chốt SL đơn hoàn' },
   { id: 'returns.process', group: 'Tác vụ', label: 'Xử lý đơn hoàn' },
+  { id: 'returns.restricted_manage', group: 'Tác vụ', label: 'Quản lý danh sách Đơn hạn chế (thêm / sửa / gỡ)' },
+  { id: 'returns.restricted_override', group: 'Tác vụ', label: 'Xác nhận ngoại lệ Đơn hạn chế khi bắn hoàn' },
+  { id: 'returns.nhanh_session_manage', group: 'Tác vụ', label: 'Liên kết / kiểm tra / thu hồi phiên Nhanh của chính mình' },
+  { id: 'returns.handover_mapping_manage', group: 'Tác vụ', label: 'Cấu hình mapping biên bản hàng hoàn' },
+  { id: 'returns.job_retry', group: 'Tác vụ', label: 'Thử lại job tick hàng hoàn' },
   { id: 'users.create', group: 'Tác vụ', label: 'Tạo tài khoản mới' },
   { id: 'users.manage_roles', group: 'Tác vụ', label: 'Quản lý vai trò & quyền lẻ (chỉ Owner)' },
   { id: 'config.edit', group: 'Tác vụ', label: 'Sửa cấu hình chung' },
@@ -192,7 +197,11 @@ const ADMIN_EXTRA_PAGE_IDS: string[] = [
   'page.system_adjust.cap_nhat_webhook', 'page.system_adjust.upload_video_hoan',
 ];
 
-const USER_ACTION_IDS: string[] = ['orders.history', 'returns.check', 'returns.process'];
+// returns.nhanh_session_manage trong goi Staff (Admin/SuperAdmin ke thua qua
+// USER_ACTION_IDS): chi quan ly phien Nhanh CUA CHINH MINH. 4 quyen con lai
+// (restricted_manage/override, handover_mapping_manage, job_retry) mac dinh
+// chi Manager (cong thuc gan-full) + Owner; cap le/thu hoi le theo tai khoan.
+const USER_ACTION_IDS: string[] = ['orders.history', 'returns.check', 'returns.process', 'returns.nhanh_session_manage'];
 
 const ADMIN_EXTRA_ACTION_IDS: string[] = ['users.create', 'config.edit', 'sync.trigger', 'sheets.scan', 'inventory.sync', 'kpi.manage', 'kpi.enter', 'webhook.retry', 'complaints.video_upload', 'users.view', 'settings.restock_report', 'settings.netpost', 'admin.db_view'];
 

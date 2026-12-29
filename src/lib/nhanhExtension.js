@@ -1,28 +1,31 @@
 // ============================================================================
-// NHANH EXTENSION (v0.2.0) — hằng số + giao thức nhắn tin WMS <-> extension
+// NHANH EXTENSION (v0.3.0) — hằng số + giao thức nhắn tin WMS <-> extension
 // "WMS Nhanh Session Linker" (Chrome MV3, ID cố định nhờ key trong manifest).
+// Mỗi người một phiên: ai có quyền returns.nhanh_session_manage tự liên kết
+// phiên Nhanh của chính mình; mã ghép gắn với actor nên extension gửi phiên
+// của người đang đăng nhập WMS trên Chrome đó.
 //
 // - WMS ping {type:'WMS_NHANH_PING'}; extension có mặt sẽ trả lời qua
 //   chrome.runtime.onMessageExternal (externally_connectable khớp origin WMS).
 // - WMS gửi {type:'WMS_LINK_NHANH', pairingCode, edgeUrl, anonKey}; extension
-//   tự đọc cookie nhanh.vn + CSRF rồi POST thẳng tới Edge nhanh-return-web.
-//   Mã ghép/anon key chỉ đi trong message này, không log, không lưu ở WMS.
-// - Extension trả {ok:true} khi đã liên kết xong, {pendingLogin:true} (hoặc
-//   code/status tương đương) khi đang chờ Owner đăng nhập Nhanh, và
-//   {ok:false, code:'csrf_missing'} khi chưa lấy được CSRF.
+//   tự đọc cookie nhanh.vn + bắt CSRF từ request thật trên trang Nhập hoàn
+//   kho rồi POST thẳng tới Edge nhanh-return-web. Mã ghép/anon key chỉ đi
+//   trong message này, không log, không lưu ở WMS.
+// - Extension trả {ok:true} khi đã liên kết xong; các trạng thái chờ phân
+//   biệt rõ: chờ đăng nhập Nhanh (pendingLogin), chờ bắt CSRF từ request
+//   thật (pendingCsrf / csrf_missing), và Nhanh từ chối phiên
+//   (nhanh_rejected) — xem classifyNhanhLinkResponse.
 // ============================================================================
 
 export const NHANH_EXTENSION_ID = 'bjajfiipokleiipgklnaomkocmmlfkee';
-export const NHANH_EXTENSION_VERSION = '0.2.0';
+export const NHANH_EXTENSION_VERSION = '0.3.0';
 export const NHANH_EXTENSION_FILE_NAME = `nhanh-session-linker-v${NHANH_EXTENSION_VERSION}.zip`;
-// File dự kiến: chỉ dùng được sau khi Owner duyệt upload lên bucket
+// File dự kiến: chỉ dùng được sau khi đóng gói + upload lên bucket
 // app-downloads. Trước lúc đó link có thể trả 404 — UI phải ghi rõ.
 export const NHANH_EXTENSION_DOWNLOAD_URL =
   `https://infljrayvhidhfimksfp.supabase.co/storage/v1/object/public/app-downloads/wms/${NHANH_EXTENSION_FILE_NAME}?download=${NHANH_EXTENSION_FILE_NAME}`;
-// SHA-256 của đúng file zip v0.2.0 đóng gói local 29/12/2026; upload phải
-// dùng nguyên file này, đổi nội dung extension thì đóng gói + cập nhật hash.
-export const NHANH_EXTENSION_SHA256 =
-  '0c55fd7b065989af747c6a9ce8c6ed7339a92bc3f7a78791ba0fb092023fffe1';
+// SHA-256 cua dung file zip v0.3.0 da dong goi; upload nguyen file nay.
+export const NHANH_EXTENSION_SHA256 = '488e5934a8ae540b76cc908c281e09ffb5a9da0f9fe5362dd2fe6367412bf828';
 
 export const NHANH_PING_MESSAGE_TYPE = 'WMS_NHANH_PING';
 export const NHANH_LINK_MESSAGE_TYPE = 'WMS_LINK_NHANH';
@@ -124,19 +127,52 @@ function safeMessage(response) {
   return typeof raw === 'string' && raw.trim() ? raw.trim().slice(0, 500) : '';
 }
 
-// Chuẩn hóa response của extension về 4 nhánh panel xử lý. Chấp nhận vài
-// dạng đặt tên (pendingLogin boolean / code / status) để không vỡ khi
+// Chuẩn hóa response của extension về các nhánh panel xử lý, phân biệt rõ
+// 3 trạng thái chờ/lỗi phiên:
+// - pendingLogin: chờ người dùng đăng nhập Nhanh trên Chrome này.
+// - pendingCsrf: đã đăng nhập nhưng extension còn chờ bắt CSRF từ request
+//   thật (mở/tải lại trang Nhập hoàn kho trên Nhanh) — panel poll tiếp,
+//   không kết luận thất bại. csrf_missing của bản cũ cũng thuộc nhánh này.
+// - rejected: Nhanh từ chối phiên (cookie hết hạn/bị đăng xuất) — dừng,
+//   phải đăng nhập lại rồi liên kết lại, poll thêm cũng vô ích.
+// Chấp nhận vài dạng đặt tên (boolean / code / status) để không vỡ khi
 // extension đổi nhẹ cách trả.
+const PENDING_LOGIN_CODES = new Set([
+  'pendinglogin', 'pending_login', 'pending', 'waiting_login',
+  'login_required', 'not_logged_in', 'notloggedin', 'need_login',
+]);
+const PENDING_CSRF_CODES = new Set([
+  'pendingcsrf', 'pending_csrf', 'waiting_csrf', 'waitingcsrf', 'csrf_pending',
+  'csrf_missing', 'csrf-missing', 'missing_csrf',
+]);
+const REJECTED_CODES = new Set([
+  'nhanh_rejected', 'session_rejected', 'rejected', 'invalid_session',
+  'session_invalid', 'session_expired', 'nhanh_session_expired',
+  'unauthorized', 'forbidden',
+]);
+// Extension v0.3.0 tra state='verifyRejected' + pending=true khi Nhanh tu
+// choi kiem chung nhung con luot thu lai (cookie doi/dang nhap lai se tu
+// gui tiep): panel phai poll tiep, khong ket luan that bai ngay.
+const REJECTED_PENDING_CODES = new Set(['verifyrejected', 'verify_rejected']);
+
 export function classifyNhanhLinkResponse(response) {
   if (!response || typeof response !== 'object') {
     return { kind: 'error', message: 'Extension không trả kết quả liên kết.' };
   }
-  const code = String(response.code || response.status || '').trim().toLowerCase();
-  if (response.pendingLogin === true || code === 'pendinglogin' || code === 'pending_login' || code === 'pending') {
-    return { kind: 'pendingLogin', message: safeMessage(response) };
+  // state/code cu the thang boolean pendingLogin chung (extension dat
+  // pendingLogin=true cho moi trang thai dang cho de ban cu tiep tuc poll).
+  const code = String(response.state || response.code || response.status || '').trim().toLowerCase();
+  if (REJECTED_PENDING_CODES.has(code)) {
+    return { kind: 'rejectedPending', message: safeMessage(response) };
   }
-  if (code === 'csrf_missing' || code === 'csrf-missing') {
-    return { kind: 'csrf_missing', message: safeMessage(response) };
+  if (response.pendingCsrf === true || PENDING_CSRF_CODES.has(code)) {
+    return { kind: 'pendingCsrf', message: safeMessage(response) };
+  }
+  if (response.rejected === true || REJECTED_CODES.has(code)) {
+    return { kind: 'rejected', message: safeMessage(response) };
+  }
+  if (response.pendingLogin === true || PENDING_LOGIN_CODES.has(code)) {
+    return { kind: 'pendingLogin', message: safeMessage(response) };
   }
   if (response.ok === true) return { kind: 'ok', message: safeMessage(response) };
   return { kind: 'error', message: safeMessage(response) || 'Extension báo liên kết thất bại.' };

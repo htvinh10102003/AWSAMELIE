@@ -127,7 +127,7 @@ export const PERMISSIONS = [
   { id: 'page.dashboard.tra_cuu_luan_chuyen', group: 'Trang', label: 'Dashboard / Tra cứu luân chuyển' },
   { id: 'page.print_orders', group: 'Trang', label: 'Đơn in' },
   { id: 'page.print_orders.bao_cao_don', group: 'Trang', label: 'Đơn in / Đơn có thể in' },
-  { id: 'page.print_orders.bao_cao_dac_biet', group: 'Trang', label: 'Đơn in / Đơn hàng' },
+  { id: 'page.print_orders.bao_cao_dac_biet', group: 'Trang', label: 'Đơn in / Báo cáo đặc biệt' },
   { id: 'page.print_orders.check_don', group: 'Trang', label: 'Đơn in / Check đơn' },
   { id: 'page.print_orders.check_hang_giuc_ve', group: 'Trang', label: 'Đơn in / Check hàng giục về' },
   { id: 'page.print_orders.don_da_in', group: 'Trang', label: 'Đơn in / Đơn đã in hôm nay' },
@@ -193,6 +193,11 @@ export const PERMISSIONS = [
   { id: 'sync.trigger', group: 'Tác vụ', label: 'Chạy đồng bộ (đơn / tồn / master / hoàn)' },
   { id: 'returns.check', group: 'Tác vụ', label: 'Kiểm tra & chốt SL đơn hoàn' },
   { id: 'returns.process', group: 'Tác vụ', label: 'Xử lý đơn hoàn' },
+  { id: 'returns.restricted_manage', group: 'Tác vụ', label: 'Quản lý danh sách Đơn hạn chế (thêm / sửa / gỡ)' },
+  { id: 'returns.restricted_override', group: 'Tác vụ', label: 'Xác nhận ngoại lệ Đơn hạn chế khi bắn hoàn' },
+  { id: 'returns.nhanh_session_manage', group: 'Tác vụ', label: 'Liên kết / kiểm tra / thu hồi phiên Nhanh của chính mình' },
+  { id: 'returns.handover_mapping_manage', group: 'Tác vụ', label: 'Cấu hình mapping biên bản hàng hoàn' },
+  { id: 'returns.job_retry', group: 'Tác vụ', label: 'Thử lại job tick hàng hoàn' },
   { id: 'users.create', group: 'Tác vụ', label: 'Tạo tài khoản mới' },
   { id: 'users.manage_roles', group: 'Tác vụ', label: 'Quản lý vai trò & quyền lẻ (chỉ Owner)' },
   { id: 'config.edit', group: 'Tác vụ', label: 'Sửa cấu hình chung' },
@@ -275,7 +280,11 @@ const ADMIN_EXTRA_PAGE_IDS = [
   'page.system_adjust.cap_nhat_webhook', 'page.system_adjust.upload_video_hoan',
 ];
 
-const USER_ACTION_IDS = ['orders.history', 'returns.check', 'returns.process'];
+// returns.nhanh_session_manage trong goi Staff (Admin/SuperAdmin ke thua qua
+// USER_ACTION_IDS): chi quan ly phien Nhanh CUA CHINH MINH. 4 quyen con lai
+// (restricted_manage/override, handover_mapping_manage, job_retry) mac dinh
+// chi Manager (cong thuc gan-full) + Owner; cap le/thu hoi le theo tai khoan.
+const USER_ACTION_IDS = ['orders.history', 'returns.check', 'returns.process', 'returns.nhanh_session_manage'];
 
 const ADMIN_EXTRA_ACTION_IDS = [
   'users.create', 'config.edit', 'sync.trigger',

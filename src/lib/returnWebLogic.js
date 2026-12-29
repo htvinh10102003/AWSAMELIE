@@ -304,6 +304,85 @@ export function isRestrictedActive(row, now = new Date()) {
   return Number.isFinite(expires) && expires > nowMs;
 }
 
+// ----------------------------------------------------------------------------
+// UI-only (khong mirror sang Edge): gate theo can flags cua status moi
+// (moi nguoi mot phien), loi phien cua actor, trang thai phien gon, va
+// chuan hoa danh sach phien Owner xem. Fallback ten field cu de khong vo
+// trong luc backend chuyen doi.
+// ----------------------------------------------------------------------------
+
+export function normalizeReturnCanFlags(statusData, jobsCanRetry = false) {
+  const can = statusData?.can || {};
+  return {
+    process: Boolean(can.process ?? statusData?.canProcess),
+    restrictedManage: Boolean(can.restrictedManage ?? statusData?.canManageRestricted),
+    restrictedOverride: Boolean(can.restrictedOverride ?? statusData?.canOverrideRestricted),
+    sessionManage: Boolean(can.sessionManage ?? statusData?.canManageSession),
+    handoverMappingManage: Boolean(can.handoverMappingManage ?? statusData?.canManageMapping),
+    jobRetry: Boolean(can.jobRetry ?? (jobsCanRetry || statusData?.canRetry)),
+    isOwner: Boolean(can.isOwner ?? statusData?.isOwner),
+  };
+}
+
+// Loi tick/lookup do phien cua chinh actor: chua lien ket / het han.
+export const NHANH_SESSION_ERROR_CODES = ['nhanh_session_not_linked', 'nhanh_session_expired'];
+
+export function isNhanhSessionErrorCode(code) {
+  return NHANH_SESSION_ERROR_CODES.includes(String(code || '').trim());
+}
+
+export function nhanhSessionErrorText(res) {
+  if (String(res?.code || '').trim() === 'nhanh_session_not_linked') {
+    return 'Phiên Nhanh của bạn chưa được liên kết nên chưa tra cứu/tick được. Bấm Liên kết lại để liên kết phiên của chính bạn trước khi bắn tiếp.';
+  }
+  return 'Phiên Nhanh của bạn đã hết hạn hoặc bị Nhanh từ chối nên chưa tra cứu/tick được. Đăng nhập lại Nhanh trên Chrome này rồi bấm Liên kết lại.';
+}
+
+// Phien tot = da lien ket, khong thieu CSRF, cookie chua het han. UI thu
+// gon khoi lien ket khi phien tot; chi mo lai khi chua lien ket / thieu
+// CSRF / het han / co loi phien.
+export function isNhanhSessionUsable(session, now = Date.now()) {
+  if (!session?.linked) return false;
+  if (session.csrfPresent === false) return false;
+  const expiresAt = session.cookieExpiresAt || session.expiresAt;
+  if (expiresAt) {
+    const expiresMs = new Date(expiresAt).getTime();
+    if (Number.isFinite(expiresMs) && expiresMs <= Number(now)) return false;
+  }
+  return true;
+}
+
+// Danh sach phien tung nguoi cho Owner (metadata, khong co cookie/CSRF).
+// Chap nhan vai dang dat ten field de khong vo khi backend doi nhe.
+export function normalizeOwnerSessionRows(sessions) {
+  return (Array.isArray(sessions) ? sessions : []).map((s) => {
+    const status = String(s?.status || '').trim();
+    const linked = Boolean(s?.linked ?? (status === 'linked' || status === 'active'));
+    return {
+      userId: s?.userId ?? s?.user_id ?? s?.id ?? null,
+      name: s?.name || s?.displayName || s?.fullName || s?.userName || '',
+      email: s?.email || s?.userEmail || '',
+      linked,
+      status,
+      csrfPresent: s?.csrfPresent,
+      accountLabelMasked: s?.accountLabelMasked || '',
+      linkedAt: s?.linkedAt || s?.linked_at || null,
+      lastCheckedAt: s?.lastCheckedAt || s?.last_checked_at || null,
+      cookieExpiresAt: s?.cookieExpiresAt || s?.expiresAt || null,
+    };
+  });
+}
+
+export function ownerSessionStatusLabel(row, now = Date.now()) {
+  if (!row?.linked) return 'Chưa liên kết';
+  if (row.csrfPresent === false) return 'Đã liên kết · thiếu CSRF';
+  if (row.cookieExpiresAt) {
+    const expiresMs = new Date(row.cookieExpiresAt).getTime();
+    if (Number.isFinite(expiresMs) && expiresMs <= Number(now)) return 'Đã hết hạn';
+  }
+  return 'Đã liên kết';
+}
+
 export function matchRestrictedOrder(rows, identity = {}, now = new Date()) {
   const codes = new Set([
     identity.scannedCode, identity.originalOrderId, identity.returnId,

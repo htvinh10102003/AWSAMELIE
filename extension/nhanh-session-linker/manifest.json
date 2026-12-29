@@ -1,1 +1,54 @@
-{"action":{"default_icon":{"128":"icons/icon128.png","16":"icons/icon16.png","32":"icons/icon32.png","48":"icons/icon48.png"},"default_popup":"popup.html","default_title":"Liên kết phiên Nhanh vào WMS"},"background":{"service_worker":"background.js"},"content_scripts":[{"js":["content.js"],"matches":["https://nhanh.vn/*","https://*.nhanh.vn/*"],"run_at":"document_idle"}],"description":"Liên kết phiên web Nhanh.vn vào WMS AWSAMELIE bằng một nút bấm trên WMS (mã ghép một lần). Chỉ đọc cookie domain nhanh.vn và gửi thẳng tới Edge Function của WMS.","externally_connectable":{"matches":["https://wms.vinhstudio.io.vn/*"]},"host_permissions":["https://nhanh.vn/*","https://*.nhanh.vn/*","https://infljrayvhidhfimksfp.supabase.co/*"],"icons":{"128":"icons/icon128.png","16":"icons/icon16.png","32":"icons/icon32.png","48":"icons/icon48.png"},"key":"MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAlrC+csn1Nwveo/pmOfv05feNgsx5/axk6yfJ8kEeYIN7qdxoh4kTId/SthqUEPW4xeX0KnMZ3D61Pw+qtP06vf8klBuyzGSCFU2odj038I7QRT7hEKZAs4nxfVSQ181SOUasQeDccw6TDfoIrzi/vBWesjv/aTFD1PgUHmFswkRL/C10uHZTsoKR8uwKRoxUDU/o42xC2uFwlDqW6Wo7pu2Dgru5izVrgd68zLLC4KJql5FJyX/WJBPe5eI7p0d0IdofNQWxNpAJyWxWj9CMbPXIITOimI1wkrFUZU7tk9OeqaIU1DdfNrwDmk+0C4AqXRMPky63RDe0u7l+1tCrrwIDAQAB","manifest_version":3,"name":"WMS Nhanh Session Linker","permissions":["cookies","storage"],"version":"0.2.0"}
+{
+  "action": {
+    "default_icon": {
+      "128": "icons/icon128.png",
+      "16": "icons/icon16.png",
+      "32": "icons/icon32.png",
+      "48": "icons/icon48.png"
+    },
+    "default_popup": "popup.html",
+    "default_title": "Liên kết phiên Nhanh vào WMS"
+  },
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "js": [
+        "content.js"
+      ],
+      "matches": [
+        "https://nhanh.vn/*",
+        "https://*.nhanh.vn/*"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "description": "Liên kết phiên web Nhanh.vn của chính bạn vào WMS AWSAMELIE bằng một nút bấm trên WMS (mã ghép một lần). Chỉ đọc cookie nhanh.vn cho trang addreturn, bắt header CSRF/App-Version từ request thật tới nhanh.vn và gửi thẳng tới Edge Function của WMS.",
+  "externally_connectable": {
+    "matches": [
+      "https://wms.vinhstudio.io.vn/*"
+    ]
+  },
+  "host_permissions": [
+    "https://nhanh.vn/*",
+    "https://*.nhanh.vn/*",
+    "https://infljrayvhidhfimksfp.supabase.co/*"
+  ],
+  "icons": {
+    "128": "icons/icon128.png",
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png"
+  },
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAlrC+csn1Nwveo/pmOfv05feNgsx5/axk6yfJ8kEeYIN7qdxoh4kTId/SthqUEPW4xeX0KnMZ3D61Pw+qtP06vf8klBuyzGSCFU2odj038I7QRT7hEKZAs4nxfVSQ181SOUasQeDccw6TDfoIrzi/vBWesjv/aTFD1PgUHmFswkRL/C10uHZTsoKR8uwKRoxUDU/o42xC2uFwlDqW6Wo7pu2Dgru5izVrgd68zLLC4KJql5FJyX/WJBPe5eI7p0d0IdofNQWxNpAJyWxWj9CMbPXIITOimI1wkrFUZU7tk9OeqaIU1DdfNrwDmk+0C4AqXRMPky63RDe0u7l+1tCrrwIDAQAB",
+  "manifest_version": 3,
+  "name": "WMS Nhanh Session Linker",
+  "permissions": [
+    "cookies",
+    "storage",
+    "webRequest",
+    "alarms"
+  ],
+  "version": "0.3.0"
+}

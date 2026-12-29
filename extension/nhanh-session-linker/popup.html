@@ -6,6 +6,7 @@
   <style>
     body { font-family: system-ui, sans-serif; width: 340px; margin: 0; padding: 16px; color: #0f172a; }
     h1 { font-size: 15px; margin: 0 0 4px; }
+    .version { font-size: 11px; color: #94a3b8; margin: 0 0 8px; }
     p { font-size: 12px; color: #64748b; margin: 0 0 12px; line-height: 1.5; }
     label { display: block; font-size: 12px; font-weight: 700; margin: 10px 0 4px; }
     input { width: 100%; box-sizing: border-box; padding: 9px 10px; border: 1px solid #cbd5e1;
@@ -14,6 +15,9 @@
     button { width: 100%; margin-top: 14px; padding: 11px; border: 0; border-radius: 8px;
              background: #0f172a; color: #fff; font-weight: 700; font-size: 14px; cursor: pointer; }
     button:disabled { opacity: .5; cursor: wait; }
+    #stateBox { margin: 0 0 12px; padding: 10px 12px; border: 1px solid #e2e8f0;
+                border-radius: 8px; font-size: 12px; line-height: 1.5; white-space: pre-wrap; }
+    #stateBox:empty { display: none; }
     #status { margin-top: 12px; font-size: 12px; line-height: 1.5; white-space: pre-wrap; }
     .ok { color: #047857; } .err { color: #b91c1c; } .warn { color: #b45309; }
     .hint { font-size: 11px; color: #94a3b8; margin-top: 4px; line-height: 1.5; }
@@ -21,11 +25,18 @@
 </head>
 <body>
   <h1>Liên kết phiên Nhanh vào WMS</h1>
+  <p class="version">WMS Nhanh Session Linker v0.3.0</p>
   <p>Cách chính: bấm nút <b>Liên kết Nhanh</b> trên WMS — extension tự nhận
-     mã ghép + cấu hình và tự gửi phiên. Popup này chỉ là đường dự phòng
-     khi cần dán mã ghép/CSRF bằng tay.</p>
-  <p>Extension chỉ đọc cookie thuộc domain <b>nhanh.vn</b> và gửi thẳng tới
-     WMS. Cookie/CSRF không được lưu trong extension.</p>
+     mã ghép, mở tab Nhanh và tự gửi phiên của chính bạn. Nếu extension báo
+     đang chờ, hãy đăng nhập Nhanh (nếu được hỏi) rồi <b>tải lại trang Nhanh
+     hoặc thao tác nhẹ</b> (mở danh sách, lọc, chuyển mục) để trang gửi
+     request; extension tự bắt CSRF từ request thật và tự gửi tiếp.</p>
+  <p>Extension chỉ đọc cookie thuộc domain <b>nhanh.vn</b> cho trang
+     addreturn, bắt header CSRF/App-Version từ request thật tới Nhanh và gửi
+     thẳng tới WMS. CSRF bắt được chỉ giữ tạm trong phiên Chrome, không lưu
+     lâu dài.</p>
+
+  <div id="stateBox" role="status"></div>
 
   <label for="pairingCode">Mã ghép (tạo trong WMS, hạn 5 phút)</label>
   <input id="pairingCode" autocomplete="off" spellcheck="false" placeholder="XXXX-XXXX-XXXX-XXXX" />
@@ -33,11 +44,11 @@
   <label for="accountLabel">Nhãn tài khoản dịch vụ (tùy chọn, WMS sẽ che)</label>
   <input id="accountLabel" autocomplete="off" spellcheck="false" placeholder="vd: kho-hoan-01" />
 
-  <label for="csrfToken">CSRF token Npos-Csrf-Token-V1 (chỉ dán nếu extension không tự thấy)</label>
-  <input id="csrfToken" type="password" autocomplete="off" spellcheck="false" placeholder="Để trống để extension tự tìm" />
-  <div class="hint">Nguồn CSRF trên web Nhanh chưa xác minh. Nếu liên kết báo thiếu CSRF,
-    lấy giá trị header Npos-Csrf-Token-V1 trong DevTools của trang Nhanh rồi dán vào đây.
-    Không gửi token này qua chat/Zalo.</div>
+  <label for="csrfToken">CSRF token Npos-Csrf-Token-V1 (chỉ dán nếu extension chưa bắt được)</label>
+  <input id="csrfToken" type="password" autocomplete="off" spellcheck="false" placeholder="Để trống để dùng CSRF bắt từ request thật" />
+  <div class="hint">Đường dự phòng dán tay: lấy giá trị header Npos-Csrf-Token-V1
+    trong DevTools của trang Nhanh rồi dán vào đây. Không gửi token này qua
+    chat/Zalo.</div>
 
   <button id="linkBtn" type="button">Gửi phiên vào WMS</button>
   <div id="status" role="status"></div>

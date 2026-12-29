@@ -13,6 +13,12 @@ import {
   buildHandoversForm,
   matchRestrictedOrder,
   normalizeRestrictedCode,
+  normalizeReturnCanFlags,
+  isNhanhSessionErrorCode,
+  nhanhSessionErrorText,
+  isNhanhSessionUsable,
+  normalizeOwnerSessionRows,
+  ownerSessionStatusLabel,
 } from './returnWebLogic.js';
 
 test('carrier key chuan hoa tu HVC don goc', () => {
@@ -195,4 +201,83 @@ test('don han che: khop alias ma tra/goc/san, het han/thu hoi khong khop, chan a
   assert.equal(matchRestrictedOrder(rows, { scannedCode: '8541739' }, new Date('2027-01-02T00:00:00Z')), null);
   const { shouldAutoTick } = await import('./returnWebLogic.js');
   assert.equal(shouldAutoTick([line({ received: 1 })], { restricted: true }), false);
+});
+
+test('can flags: doc tu status.can moi, fallback field cu, mac dinh khoa', () => {
+  const can = normalizeReturnCanFlags({
+    can: {
+      process: true, restrictedManage: false, restrictedOverride: true,
+      sessionManage: true, handoverMappingManage: false, jobRetry: true,
+      isOwner: true,
+    },
+    // Field cu trai nguoc phai thua can moi.
+    canProcess: false, canManageSession: false,
+  });
+  assert.deepEqual(can, {
+    process: true, restrictedManage: false, restrictedOverride: true,
+    sessionManage: true, handoverMappingManage: false, jobRetry: true,
+    isOwner: true,
+  });
+  const legacy = normalizeReturnCanFlags(
+    { canProcess: true, canManageRestricted: true, canManageMapping: true },
+    true,
+  );
+  assert.equal(legacy.process, true);
+  assert.equal(legacy.restrictedManage, true);
+  assert.equal(legacy.handoverMappingManage, true);
+  assert.equal(legacy.jobRetry, true);
+  assert.deepEqual(normalizeReturnCanFlags(null), {
+    process: false, restrictedManage: false, restrictedOverride: false,
+    sessionManage: false, handoverMappingManage: false, jobRetry: false,
+    isOwner: false,
+  });
+});
+
+test('loi phien actor: nhan dien 2 ma, text nhac lien ket lai phien cua minh', () => {
+  assert.equal(isNhanhSessionErrorCode('nhanh_session_not_linked'), true);
+  assert.equal(isNhanhSessionErrorCode('nhanh_session_expired'), true);
+  assert.equal(isNhanhSessionErrorCode('restricted_order'), false);
+  assert.equal(isNhanhSessionErrorCode(undefined), false);
+  assert.match(nhanhSessionErrorText({ code: 'nhanh_session_not_linked' }), /chưa được liên kết/);
+  assert.match(nhanhSessionErrorText({ code: 'nhanh_session_expired' }), /hết hạn hoặc bị Nhanh từ chối/);
+});
+
+test('phien tot de thu gon UI: linked + CSRF + chua het han', () => {
+  const now = Date.parse('2026-12-29T00:00:00Z');
+  assert.equal(isNhanhSessionUsable({ linked: true, csrfPresent: true }, now), true);
+  assert.equal(isNhanhSessionUsable({ linked: false }, now), false);
+  assert.equal(isNhanhSessionUsable({ linked: true, csrfPresent: false }, now), false);
+  assert.equal(
+    isNhanhSessionUsable({ linked: true, csrfPresent: true, cookieExpiresAt: '2026-12-28T00:00:00Z' }, now),
+    false,
+  );
+  assert.equal(
+    isNhanhSessionUsable({ linked: true, csrfPresent: true, cookieExpiresAt: '2027-01-05T00:00:00Z' }, now),
+    true,
+  );
+  assert.equal(isNhanhSessionUsable(null, now), false);
+});
+
+test('owner sessions: chuan hoa metadata + nhan trang thai tung nguoi', () => {
+  const rows = normalizeOwnerSessionRows([
+    {
+      userId: 'u1', name: 'An', email: 'an@example.com', linked: true,
+      csrfPresent: true, lastCheckedAt: '2026-12-29T01:00:00Z',
+    },
+    { user_id: 'u2', displayName: 'Binh', userEmail: 'binh@example.com', status: 'linked', csrfPresent: false },
+    { id: 'u3', email: 'cuong@example.com', linked: false },
+    {
+      userId: 'u4', email: 'dung@example.com', linked: true, csrfPresent: true,
+      cookieExpiresAt: '2026-12-01T00:00:00Z',
+    },
+  ]);
+  assert.equal(rows[0].name, 'An');
+  assert.equal(rows[1].userId, 'u2');
+  assert.equal(rows[1].linked, true);
+  const now = Date.parse('2026-12-29T00:00:00Z');
+  assert.equal(ownerSessionStatusLabel(rows[0], now), 'Đã liên kết');
+  assert.equal(ownerSessionStatusLabel(rows[1], now), 'Đã liên kết · thiếu CSRF');
+  assert.equal(ownerSessionStatusLabel(rows[2], now), 'Chưa liên kết');
+  assert.equal(ownerSessionStatusLabel(rows[3], now), 'Đã hết hạn');
+  assert.deepEqual(normalizeOwnerSessionRows(undefined), []);
 });

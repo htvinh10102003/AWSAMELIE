@@ -70,7 +70,6 @@ export const PERMISSIONS: PermissionEntry[] = [
   { id: 'page.packing.toc_do_dong_goi_nhan_su', group: 'Trang', label: 'Đóng gói / Theo nhân sự' },
   { id: 'page.return_orders', group: 'Trang', label: 'Báo cáo đơn hoàn' },
   { id: 'page.return_orders.bao_cao_hoan_tong_hop', group: 'Trang', label: 'Báo cáo đơn hoàn / Tổng hợp đơn hoàn' },
-  { id: 'page.return_orders.xu_ly_don_hoan', group: 'Trang', label: 'Báo cáo đơn hoàn / Xử lý Đơn hoàn' },
   { id: 'page.return_orders.kiem_tra_don_hoan', group: 'Trang', label: 'Báo cáo đơn hoàn / Kiểm tra & Chốt SL' },
   { id: 'page.return_orders.bao_cao_hoan_chua_nhan', group: 'Trang', label: 'Báo cáo đơn hoàn / Đơn hoàn chưa nhận' },
   { id: 'page.return_orders.tra_hang_hoan_tien', group: 'Trang', label: 'Báo cáo đơn hoàn / Trả hàng hoàn tiền' },
@@ -78,6 +77,7 @@ export const PERMISSIONS: PermissionEntry[] = [
   { id: 'page.return_orders.quet_nhan_hang', group: 'Trang', label: 'Báo cáo đơn hoàn / Quét nhận hàng' },
   { id: 'page.return_orders.lich_su_kiem_nhan', group: 'Trang', label: 'Báo cáo đơn hoàn / Lịch sử kiểm nhận' },
   { id: 'page.return_orders.can_check_tay', group: 'Trang', label: 'Báo cáo đơn hoàn / Cần check tay' },
+  { id: 'page.return_orders.ban_hang_hoan', group: 'Trang', label: 'Báo cáo đơn hoàn / Xử lý đơn hoàn' },
   { id: 'page.inventory_check', group: 'Trang', label: 'Báo cáo kiểm kê' },
   { id: 'page.inventory_check.thong_ke_kiem_ke', group: 'Trang', label: 'Báo cáo kiểm kê / Báo cáo chung' },
   { id: 'page.inventory_check.danh_sach_kiem_ke', group: 'Trang', label: 'Báo cáo kiểm kê / Danh sách cần kiểm kê' },
@@ -119,6 +119,11 @@ export const PERMISSIONS: PermissionEntry[] = [
   { id: 'sync.trigger', group: 'Tác vụ', label: 'Chạy đồng bộ (đơn / tồn / master / hoàn)' },
   { id: 'returns.check', group: 'Tác vụ', label: 'Kiểm tra & chốt SL đơn hoàn' },
   { id: 'returns.process', group: 'Tác vụ', label: 'Xử lý đơn hoàn' },
+  { id: 'returns.restricted_manage', group: 'Tác vụ', label: 'Quản lý danh sách Đơn hạn chế (thêm / sửa / gỡ)' },
+  { id: 'returns.restricted_override', group: 'Tác vụ', label: 'Xác nhận ngoại lệ Đơn hạn chế khi bắn hoàn' },
+  { id: 'returns.nhanh_session_manage', group: 'Tác vụ', label: 'Liên kết / kiểm tra / thu hồi phiên Nhanh của chính mình' },
+  { id: 'returns.handover_mapping_manage', group: 'Tác vụ', label: 'Cấu hình mapping biên bản hàng hoàn' },
+  { id: 'returns.job_retry', group: 'Tác vụ', label: 'Thử lại job tick hàng hoàn' },
   { id: 'users.create', group: 'Tác vụ', label: 'Tạo tài khoản mới' },
   { id: 'users.manage_roles', group: 'Tác vụ', label: 'Quản lý vai trò & quyền lẻ (chỉ Owner)' },
   { id: 'config.edit', group: 'Tác vụ', label: 'Sửa cấu hình chung' },
@@ -141,6 +146,8 @@ export const PERMISSIONS: PermissionEntry[] = [
   { id: 'users.manage_accounts', group: 'Tác vụ', label: 'Quản lý tài khoản (sửa / xóa / khóa / đá ra)' },
   { id: 'products.view_cost', group: 'Tác vụ', label: 'Xem giá nhập / giá vốn sản phẩm' },
   { id: 'returns.check_delete', group: 'Tác vụ', label: 'Xóa biên bản kiểm tra hoàn / xem toàn bộ lịch sử phiên' },
+  { id: 'admin.zalo_bot', group: 'Tác vụ', label: 'Xem cài đặt bot Zalo & trợ lý AI (chỉ xem)' },
+  { id: 'admin.maintenance_recovery', group: 'Tác vụ', label: 'Tạo mã khôi phục bảo trì' },
   { id: 'bot.connect', group: 'Tác vụ', label: 'Kết nối bot Zalo (mã bot / nhóm / gửi tin thử)' },
   { id: 'bot.reset_owner', group: 'Tác vụ', label: 'Đặt lại chủ bot Zalo' },
   { id: 'bot.ai_config', group: 'Tác vụ', label: 'Cấu hình trợ lý AI bot Zalo' },
@@ -170,10 +177,11 @@ const STAFF_PAGE_IDS: string[] = [
   'page.packing', 'page.packing.dong_goi_don_hang', 'page.packing.toc_do_dong_goi_chung',
   'page.packing.toc_do_dong_goi_nhan_su',
   'page.return_orders', 'page.return_orders.bao_cao_hoan_tong_hop',
-  'page.return_orders.xu_ly_don_hoan', 'page.return_orders.kiem_tra_don_hoan',
+  'page.return_orders.kiem_tra_don_hoan',
   'page.return_orders.bao_cao_hoan_chua_nhan', 'page.return_orders.tra_hang_hoan_tien',
   'page.return_orders.doi_chieu_hang_loat', 'page.return_orders.quet_nhan_hang',
   'page.return_orders.lich_su_kiem_nhan', 'page.return_orders.can_check_tay',
+  'page.return_orders.ban_hang_hoan',
   'page.inventory_check', 'page.inventory_check.thong_ke_kiem_ke',
   'page.inventory_check.danh_sach_kiem_ke',
   'page.standalone_doi_soat',
@@ -193,7 +201,11 @@ const ADMIN_EXTRA_PAGE_IDS: string[] = [
   'page.system_adjust.cap_nhat_webhook', 'page.system_adjust.upload_video_hoan',
 ];
 
-const USER_ACTION_IDS: string[] = ['orders.history', 'returns.check', 'returns.process'];
+// returns.nhanh_session_manage trong goi Staff (Admin/SuperAdmin ke thua qua
+// USER_ACTION_IDS): chi quan ly phien Nhanh CUA CHINH MINH. 4 quyen con lai
+// (restricted_manage/override, handover_mapping_manage, job_retry) mac dinh
+// chi Manager (cong thuc gan-full) + Owner; cap le/thu hoi le theo tai khoan.
+const USER_ACTION_IDS: string[] = ['orders.history', 'returns.check', 'returns.process', 'returns.nhanh_session_manage'];
 
 const ADMIN_EXTRA_ACTION_IDS: string[] = ['users.create', 'config.edit', 'sync.trigger', 'sheets.scan', 'inventory.sync', 'kpi.manage', 'kpi.enter', 'webhook.retry', 'complaints.video_upload', 'users.view', 'settings.restock_report', 'settings.netpost', 'admin.db_view'];
 
@@ -201,7 +213,7 @@ const OWNER_ONLY_IDS: string[] = ['owner.change_owner', 'owner.grant_owner_manag
 
 // Quyền chỉ cấp lẻ theo từng tài khoản (Owner tick trong màn Phân quyền),
 // KHÔNG nằm trong gói mặc định của bất kỳ vai trò nào (kể cả Manager).
-const PER_ACCOUNT_ONLY_IDS: string[] = ['page.print_orders.bao_cao_dac_biet', 'orders.create', 'admin.db_cleanup', 'orders.print_sort_product', 'orders.print_insert_location', 'products.view_cost'];
+const PER_ACCOUNT_ONLY_IDS: string[] = ['page.print_orders.bao_cao_dac_biet', 'orders.create', 'admin.db_cleanup', 'orders.print_sort_product', 'orders.print_insert_location', 'products.view_cost', 'admin.zalo_bot', 'admin.maintenance_recovery', 'bot.connect', 'bot.reset_owner', 'bot.ai_config', 'bot.ai_keys', 'bot.permissions', 'bot.data_sources', 'bot.reports', 'bot.telegram', 'admin.webhook_view'];
 
 const ALL_PERMISSION_IDS: string[] = PERMISSIONS.map((p) => p.id);
 

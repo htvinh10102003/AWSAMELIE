@@ -16,8 +16,10 @@ import { appAlert, appConfirm, appToast } from './AppDialog';
 import {
   CARRIER_LABELS, RETURN_CHANNELS, SUGGEST_TYPES, applyBarcodeScan,
   buildTickLines, carrierKeyFromName, channelFromPlatformName,
-  channelFromSaleChannel, depotLabel, normalizeBarcode, selectHandover,
-  shouldAutoTick, summarizeCount,
+  channelFromSaleChannel, depotLabel, isNhanhSessionErrorCode,
+  isNhanhSessionUsable, nhanhSessionErrorText, normalizeBarcode,
+  normalizeOwnerSessionRows, normalizeReturnCanFlags,
+  ownerSessionStatusLabel, selectHandover, shouldAutoTick, summarizeCount,
 } from '../lib/returnWebLogic';
 
 // ============================================================================
@@ -32,6 +34,13 @@ import {
 //   khach giu (receipt) / hoan mot phan.
 // - Moi thao tac Nhanh di qua Edge nhanh-return-web; frontend khong bao
 //   gio thay cookie/CSRF.
+// - Moi nguoi mot phien (29/12/2026): status tra phien cua chinh actor +
+//   can flags; pair/link/check/revoke la phien cua minh, Owner thay
+//   sessions[] metadata + thu hoi tung nguoi (revokeUserSession).
+//   Gate UI theo can: PC nut khoa kem ly do, mobile an quan tri (don han
+//   che/mapping/job retry/danh sach phien Owner), giu canh bao + camera.
+// - Phien tot thi khoi lien ket tu thu gon con trang thai + nut Quan ly;
+//   chi mo lai khi chua lien ket / thieu CSRF / het han / loi phien.
 // ============================================================================
 
 async function edgeCall(action, body = {}) {
@@ -96,11 +105,21 @@ export default function BanHangHoanPanel({ compact = false }) {
   // linkPending = extension dang cho dang nhap, panel poll status toi ~5 phut.
   const [linkBusy, setLinkBusy] = useState(false);
   const [linkPending, setLinkPending] = useState(false);
+  // Phan biet trang thai cho: 'login' | 'csrf' | 'unknown' (extension chua
+  // phan hoi). Nut lien ket + thong diep doi theo tung trang thai.
+  const [linkPendingKind, setLinkPendingKind] = useState('login');
   const [linkMessage, setLinkMessage] = useState(null); // {tone, text}
   const [showInstallHelp, setShowInstallHelp] = useState(false);
+  // Loi phien cua actor (tick/lookup tra nhanh_session_not_linked/expired):
+  // giu banner + nut Lien ket lai, dong thoi mo lai khoi lien ket.
+  const [sessionError, setSessionError] = useState(null); // {code, text}
+  // Phien tot thi thu gon; nut Quan ly mo kiem tra/thu hoi/tai extension
+  // (+ danh sach phien Owner tren PC).
+  const [showSessionManage, setShowSessionManage] = useState(false);
+  const [revokingUserId, setRevokingUserId] = useState(null);
   const [handovers, setHandovers] = useState([]);
   const [jobs, setJobs] = useState([]);
-  const [canRetry, setCanRetry] = useState(false);
+  const [jobsCanRetry, setJobsCanRetry] = useState(false);
   const [busy, setBusy] = useState(false);
 
   const [scanCode, setScanCode] = useState('');
@@ -140,6 +159,28 @@ export default function BanHangHoanPanel({ compact = false }) {
 
   const session = statusData?.session;
   const mappings = useMemo(() => statusData?.mappings || [], [statusData]);
+  // Gate theo can flags cua status (fallback field cu trong luc chuyen doi).
+  const can = useMemo(
+    () => normalizeReturnCanFlags(statusData, jobsCanRetry),
+    [statusData, jobsCanRetry],
+  );
+  const ownerSessions = useMemo(
+    () => normalizeOwnerSessionRows(statusData?.sessions),
+    [statusData],
+  );
+  // Phien tot + khong loi phien -> thu gon khoi lien ket (ca PC/mobile).
+  const sessionUsable = Boolean(statusData) && isNhanhSessionUsable(session) && !sessionError;
+  const sessionExpanded = Boolean(statusData) && (!sessionUsable || showSessionManage);
+
+  // Loi do phien cua minh: hien ro + mo khoi lien ket de bam Lien ket lai.
+  // Khong tu xoa khi refresh status (backend co the van bao linked trong
+  // khi Nhanh da tu choi) — chi xoa khi lien ket/kiem tra thanh cong.
+  const noteSessionError = useCallback((res) => {
+    if (!isNhanhSessionErrorCode(res?.code)) return false;
+    setSessionError({ code: res.code, text: nhanhSessionErrorText(res) });
+    setShowSessionManage(true);
+    return true;
+  }, []);
 
   const refreshStatus = useCallback(async () => {
     const res = await edgeCall('status');
@@ -155,7 +196,7 @@ export default function BanHangHoanPanel({ compact = false }) {
     const res = await edgeCall('listJobs');
     if (res.ok) {
       setJobs(res.jobs || []);
-      setCanRetry(Boolean(res.canRetry));
+      setJobsCanRetry(Boolean(res.canRetry));
     }
   }, []);
 
@@ -186,7 +227,7 @@ export default function BanHangHoanPanel({ compact = false }) {
     return () => { cancelled = true; };
   }, [refreshStatus, refreshJobs]);
 
-  // --- Quan tri phien (Owner) ---------------------------------------------
+  // --- Phien Nhanh cua toi (moi nguoi tu lien ket phien cua minh) ---------
   const handlePair = async () => {
     setBusy(true);
     const res = await edgeCall('pair');
@@ -202,14 +243,15 @@ export default function BanHangHoanPanel({ compact = false }) {
     if (mountedRef.current) setLinkPending(false);
   }, []);
 
-  // Extension dang cho Owner dang nhap Nhanh (hoac chua phan hoi): poll
-  // status toi ~5 phut, chi bao thanh cong khi thay phien MOI so voi
-  // baseline (tranh bao gia khi phien cu dang linked san).
-  const startLinkPoll = useCallback((baseline, message) => {
+  // Extension dang cho dang nhap Nhanh / cho bat CSRF tu request that
+  // (hoac chua phan hoi): poll status toi ~5 phut, chi bao thanh cong khi
+  // thay phien MOI so voi baseline (tranh bao gia khi phien cu linked san).
+  const startLinkPoll = useCallback((baseline, message, kind = 'login') => {
     stopLinkPoll();
     const gen = linkPollGenRef.current;
     const startedAt = Date.now();
     setLinkPending(true);
+    setLinkPendingKind(kind);
     setLinkMessage({ tone: 'warn', text: message });
     const tick = async () => {
       if (!mountedRef.current || linkPollGenRef.current !== gen) return;
@@ -221,8 +263,12 @@ export default function BanHangHoanPanel({ compact = false }) {
         if (hasNewNhanhSession(res.session, baseline)) {
           stopLinkPoll();
           setPairing(null);
-          setLinkMessage({ tone: 'ok', text: 'Đã liên kết phiên Nhanh qua extension.' });
-          appToast('Đã liên kết phiên Nhanh.', 'success');
+          setSessionError(null);
+          // Lien ket xong tu thu gon khoi lien ket/extension.
+          setShowSessionManage(false);
+          setShowInstallHelp(false);
+          setLinkMessage({ tone: 'ok', text: 'Đã liên kết phiên Nhanh của bạn qua extension.' });
+          appToast('Đã liên kết phiên Nhanh của bạn.', 'success');
           refreshStatus();
           return;
         }
@@ -231,7 +277,7 @@ export default function BanHangHoanPanel({ compact = false }) {
         stopLinkPoll();
         setLinkMessage({
           tone: 'error',
-          text: 'Hết ~5 phút chờ liên kết, chưa thấy phiên Nhanh mới (mã ghép có thể đã hết hạn). Kiểm tra đã đăng nhập đúng tài khoản Nhanh dịch vụ trên Chrome này, rồi bấm Liên kết Nhanh để tạo mã mới — hoặc dùng Tạo mã ghép thủ công.',
+          text: 'Hết ~5 phút chờ liên kết, chưa thấy phiên Nhanh mới (mã ghép có thể đã hết hạn). Kiểm tra đã đăng nhập tài khoản Nhanh của bạn trên Chrome này và đã mở/tải lại trang Nhập hoàn kho trên Nhanh để extension bắt CSRF, rồi bấm Liên kết Nhanh để tạo mã mới — hoặc dùng Tạo mã ghép thủ công.',
         });
         appToast('Chưa liên kết được phiên Nhanh sau ~5 phút chờ.', 'error');
         return;
@@ -297,8 +343,8 @@ export default function BanHangHoanPanel({ compact = false }) {
       if (!sent.ok) {
         if (sent.reason === 'timeout') {
           // Extension co the van dang xu ly: khong ket luan that bai,
-          // chuyen sang poll status nhu nhanh pendingLogin.
-          startLinkPoll(baseline, 'Extension chưa phản hồi kết quả liên kết. WMS đang tự kiểm tra trạng thái phiên tối đa ~5 phút — giữ Chrome mở, hoàn tất đăng nhập Nhanh nếu được yêu cầu.');
+          // chuyen sang poll status nhu nhanh pending.
+          startLinkPoll(baseline, 'Extension chưa phản hồi kết quả liên kết. WMS đang tự kiểm tra trạng thái phiên tối đa ~5 phút — giữ Chrome mở, hoàn tất đăng nhập Nhanh và mở/tải lại trang Nhập hoàn kho trên Nhanh nếu được yêu cầu.', 'unknown');
         } else {
           setShowInstallHelp(true);
           setLinkMessage({
@@ -313,17 +359,25 @@ export default function BanHangHoanPanel({ compact = false }) {
       const result = classifyNhanhLinkResponse(sent.response);
       if (result.kind === 'ok') {
         setPairing(null);
-        setLinkMessage({ tone: 'ok', text: 'Đã liên kết phiên Nhanh qua extension.' });
-        appToast('Đã liên kết phiên Nhanh.', 'success');
+        setSessionError(null);
+        // Lien ket xong tu thu gon khoi lien ket/extension.
+        setShowSessionManage(false);
+        setShowInstallHelp(false);
+        setLinkMessage({ tone: 'ok', text: 'Đã liên kết phiên Nhanh của bạn qua extension.' });
+        appToast('Đã liên kết phiên Nhanh của bạn.', 'success');
         refreshStatus();
       } else if (result.kind === 'pendingLogin') {
-        startLinkPoll(baseline, 'Extension đang chờ đăng nhập Nhanh. Hoàn tất đăng nhập tài khoản Nhanh dịch vụ trên Chrome này; WMS tự kiểm tra tối đa ~5 phút, không cần bấm lại.');
-      } else if (result.kind === 'csrf_missing') {
+        startLinkPoll(baseline, 'Đang chờ đăng nhập Nhanh: hoàn tất đăng nhập tài khoản Nhanh của bạn trên Chrome này, rồi mở/tải lại trang Nhập hoàn kho trên Nhanh. WMS tự kiểm tra tối đa ~5 phút, không cần bấm lại.', 'login');
+      } else if (result.kind === 'pendingCsrf') {
+        startLinkPoll(baseline, 'Đang chờ bắt CSRF từ Nhanh: mở trang Nhập hoàn kho trên Nhanh rồi tải lại trang (hoặc thao tác để phát sinh request thật) để extension bắt CSRF. WMS tự kiểm tra tối đa ~5 phút, không cần bấm lại.', 'csrf');
+      } else if (result.kind === 'rejectedPending') {
+        startLinkPoll(baseline, 'Nhanh từ chối kiểm chứng phiên vừa gửi. Đăng nhập lại tài khoản Nhanh của bạn rồi mở/tải lại trang Nhập hoàn kho trên Nhanh; extension sẽ tự gửi lại và WMS tự kiểm tra tối đa ~5 phút, không cần bấm lại.', 'rejected');
+      } else if (result.kind === 'rejected') {
         setLinkMessage({
           tone: 'error',
-          text: 'Extension chưa lấy được CSRF của Nhanh nên chưa lưu phiên. Mở trang Nhanh, đăng nhập rồi tải lại trang và bấm Liên kết Nhanh lại; nếu vẫn thiếu, mở popup extension dán CSRF và dùng Tạo mã ghép thủ công.',
+          text: 'Nhanh từ chối phiên hiện tại (cookie hết hạn hoặc đã bị đăng xuất) nên chưa liên kết được. Đăng nhập lại tài khoản Nhanh của bạn, mở/tải lại trang Nhập hoàn kho trên Nhanh rồi bấm Liên kết Nhanh lại.',
         });
-        appToast('Chưa lấy được CSRF của Nhanh, chưa liên kết được.', 'error');
+        appToast('Nhanh từ chối phiên, chưa liên kết được.', 'error');
       } else {
         setLinkMessage({
           tone: 'error',
@@ -340,16 +394,35 @@ export default function BanHangHoanPanel({ compact = false }) {
     setBusy(true);
     const res = await edgeCall('check');
     setBusy(false);
-    appToast(res.ok ? 'Phiên Nhanh còn sống.' : (res.error || 'Phiên Nhanh không còn dùng được.'), res.ok ? 'success' : 'error');
+    if (res.ok) {
+      setSessionError(null);
+      // Phien tot thi thu gon lai khoi lien ket.
+      setShowSessionManage(false);
+    } else {
+      noteSessionError(res);
+    }
+    appToast(res.ok ? 'Phiên Nhanh của bạn còn sống.' : (res.error || 'Phiên Nhanh của bạn không còn dùng được.'), res.ok ? 'success' : 'error');
     refreshStatus();
   };
 
   const handleRevoke = async () => {
-    if (!(await appConfirm('Thu hồi phiên Nhanh trong WMS? Cookie đã mã hóa sẽ bị xóa; muốn thu hồi thật cần đăng xuất/đổi mật khẩu tài khoản dịch vụ trên Nhanh.'))) return;
+    if (!(await appConfirm('Thu hồi phiên Nhanh của bạn trong WMS? Cookie đã mã hóa sẽ bị xóa; muốn thu hồi thật cần đăng xuất/đổi mật khẩu tài khoản Nhanh của bạn. Sau khi thu hồi, bạn phải liên kết lại mới bắn được.'))) return;
     setBusy(true);
     const res = await edgeCall('revoke');
     setBusy(false);
-    appToast(res.ok ? 'Đã thu hồi phiên trong WMS.' : (res.error || 'Thu hồi thất bại.'), res.ok ? 'success' : 'error');
+    appToast(res.ok ? 'Đã thu hồi phiên của bạn trong WMS.' : (res.error || 'Thu hồi thất bại.'), res.ok ? 'success' : 'error');
+    refreshStatus();
+  };
+
+  // Owner thu hoi phien cua tung nguoi (chi metadata, khong thay cookie).
+  const handleRevokeUserSession = async (row) => {
+    if (!can.isOwner) return;
+    const who = row.name || row.email || row.userId;
+    if (!(await appConfirm(`Thu hồi phiên Nhanh của ${who}${row.email && row.name ? ` (${row.email})` : ''}? Người này sẽ phải tự liên kết lại mới bắn được.`))) return;
+    setRevokingUserId(row.userId);
+    const res = await edgeCall('revokeUserSession', { userId: row.userId });
+    setRevokingUserId(null);
+    appToast(res.ok ? `Đã thu hồi phiên của ${who}.` : (res.error || 'Thu hồi thất bại.'), res.ok ? 'success' : 'error');
     refreshStatus();
   };
 
@@ -361,12 +434,15 @@ export default function BanHangHoanPanel({ compact = false }) {
       setHandovers(res.handovers || []);
       setStatusData((prev) => (prev ? { ...prev, mappings: res.mappings || prev.mappings } : prev));
       appToast(`Đã lấy ${res.handovers?.length || 0} biên bản Nhận HVC hoàn về từ Nhanh.`, 'success');
+    } else if (noteSessionError(res)) {
+      appAlert(nhanhSessionErrorText(res));
     } else {
       appAlert(res.error || 'Không lấy được danh sách biên bản.');
     }
   };
 
   const handleSaveMapping = async () => {
+    if (!can.handoverMappingManage) return;
     const handover = handovers.find((h) => String(h.id) === String(mappingForm.handoverId));
     setBusy(true);
     const res = await edgeCall('saveMapping', {
@@ -387,6 +463,7 @@ export default function BanHangHoanPanel({ compact = false }) {
   };
 
   const handleSaveRestricted = async () => {
+    if (!can.restrictedManage) return;
     setBusy(true);
     const res = await edgeCall('saveRestricted', {
       ...restrictedForm,
@@ -403,6 +480,7 @@ export default function BanHangHoanPanel({ compact = false }) {
   // Nut "Xoa" tren PC: van revoke mem qua Edge (giu audit), chi bo khoi
   // danh sach dang active.
   const handleDeleteRestricted = async (row) => {
+    if (!can.restrictedManage) return;
     if (!(await appConfirm(`Xóa Đơn hạn chế mã ${row.inputCode}?\nLý do: ${row.reason}\nĐơn sẽ hết bị cảnh báo/chặn auto-tick; lịch sử vẫn được giữ để audit.`))) return;
     setBusy(true);
     const res = await edgeCall('revokeRestricted', { id: row.id });
@@ -429,6 +507,10 @@ export default function BanHangHoanPanel({ compact = false }) {
   const resolveCode = async (rawCode) => {
     const code = String(rawCode || '').trim();
     if (!code) return;
+    if (statusData && !can.process) {
+      setScanMessage({ tone: 'error', text: 'Tài khoản thiếu quyền returns.process nên không tra cứu/tick được.' });
+      return;
+    }
     setBusy(true);
     setCandidates([]);
     setScanMessage(null);
@@ -560,7 +642,11 @@ export default function BanHangHoanPanel({ compact = false }) {
     });
     setBusy(false);
     if (!lookup.ok) {
-      if (lookup.code === 'nhanh_lookup_failed') {
+      if (noteSessionError(lookup)) {
+        playScanSound('error');
+        setScanMessage({ tone: 'error', text: `${nhanhSessionErrorText(lookup)} Đơn chưa tra cứu/tick gì trên Nhanh.` });
+        setTimeout(() => scanRef.current?.focus(), 50);
+      } else if (lookup.code === 'nhanh_lookup_failed') {
         await notifyOrderNotFound(scannedCode, 'Nhanh không trả kết quả tra cứu cho mã này.');
       } else {
         playScanSound('error');
@@ -614,6 +700,9 @@ export default function BanHangHoanPanel({ compact = false }) {
       };
     });
 
+    // Override theo can.restrictedOverride (fallback field rieng cua
+    // checkRestricted trong luc backend chuyen doi).
+    const canOverrideRestricted = Boolean(restrictedCheck.canOverrideRestricted ?? can.restrictedOverride);
     setCurrent({
       order,
       returnRow,
@@ -625,14 +714,14 @@ export default function BanHangHoanPanel({ compact = false }) {
       scannedCode,
       lookupCarrier: lookup.order.carrier,
       restricted,
-      canOverrideRestricted: Boolean(restrictedCheck.canOverrideRestricted),
+      canOverrideRestricted,
     });
     setCandidates([]);
     setScanCode('');
     setChosenHandoverId('');
     setScanMessage(restricted ? {
       tone: 'error',
-      text: `ĐƠN HẠN CHẾ: ${restricted.reason}. Đã chặn tự tick. ${restrictedCheck.canOverrideRestricted ? 'Kiểm đếm xong, xác nhận ngoại lệ bằng nút bên dưới.' : 'Báo Manager/Owner xử lý, không tự tick.'}`,
+      text: `ĐƠN HẠN CHẾ: ${restricted.reason}. Đã chặn tự tick. ${canOverrideRestricted ? 'Kiểm đếm xong, xác nhận ngoại lệ bằng nút bên dưới.' : 'Bạn thiếu quyền returns.restricted_override; báo người có quyền xử lý, không tự tick.'}`,
     } : {
       tone: 'ok',
       text: `Đơn gốc ${order.id} · ${RETURN_CHANNELS[channel].label} · ${depotLabel(depotId)} · HVC gốc ${CARRIER_LABELS[carrierKey]}. Bắn barcode từng sản phẩm.`,
@@ -663,7 +752,7 @@ export default function BanHangHoanPanel({ compact = false }) {
       setCurrent(nextCurrent);
       const line = result.lines[result.lineIndex];
       if (shouldAutoTick(result.lines, {
-        canProcess: Boolean(statusData?.canProcess),
+        canProcess: can.process,
         handoverStatus: handoverPick?.status || 'none',
         restricted: Boolean(current.restricted),
       })) {
@@ -674,7 +763,7 @@ export default function BanHangHoanPanel({ compact = false }) {
         doTick(nextCurrent, handoverPick?.status === 'none' ? { noHandoverAck: true } : {}, true);
       } else {
         playScanSound('ok');
-        setScanMessage(current.restricted && summaryComplete(result.lines) ? { tone: 'error', text: `Đủ hàng nhưng ĐƠN HẠN CHẾ: ${current.restricted.reason}. Không tự tick; ${current.canOverrideRestricted ? 'bấm xác nhận ngoại lệ.' : 'báo Manager/Owner.'}` } : { tone: 'ok', text: `Đã nhận: ${line.name} (${line.received}/${line.expectedReturn})` });
+        setScanMessage(current.restricted && summaryComplete(result.lines) ? { tone: 'error', text: `Đủ hàng nhưng ĐƠN HẠN CHẾ: ${current.restricted.reason}. Không tự tick; ${current.canOverrideRestricted ? 'bấm xác nhận ngoại lệ.' : 'báo người có quyền returns.restricted_override.'}` } : { tone: 'ok', text: `Đã nhận: ${line.name} (${line.received}/${line.expectedReturn})` });
         barcodeRef.current?.focus();
       }
     } else if (result.result === 'over') {
@@ -744,14 +833,26 @@ export default function BanHangHoanPanel({ compact = false }) {
     setAutoTicking(false);
     refreshJobs();
 
+    if (noteSessionError(res)) {
+      // Loi phien cua minh: giu nguyen kiem dem, hien ro + nut Lien ket
+      // lai (banner sessionError), lien ket xong tick lai don nay.
+      playScanSound('error');
+      setScanMessage({
+        tone: 'error',
+        text: `${nhanhSessionErrorText(res)} Đơn chưa tick; kiểm đếm được giữ nguyên, liên kết lại xong bấm xác nhận tick lại.`,
+      });
+      appToast('Lỗi phiên Nhanh của bạn — chưa tick được.', 'error');
+      refreshStatus();
+      return;
+    }
     if (res.code === 'restricted_order') {
       playScanSound('error');
-      setCurrent((prev) => (prev ? { ...prev, restricted: res.restricted || prev.restricted, canOverrideRestricted: Boolean(res.canOverrideRestricted) } : prev));
-      if (res.canOverrideRestricted) {
+      setCurrent((prev) => (prev ? { ...prev, restricted: res.restricted || prev.restricted, canOverrideRestricted: Boolean(res.canOverrideRestricted ?? can.restrictedOverride) } : prev));
+      if (res.canOverrideRestricted ?? can.restrictedOverride) {
         const ok = await appConfirm(`${res.error}\n\nXác nhận ngoại lệ và tick đơn hạn chế này? Hành động sẽ ghi audit.`);
         if (ok) doTick(snapshot, { ...extra, confirmRestricted: true }, false);
       } else {
-        appAlert(res.error || 'Đơn hạn chế. Báo Manager/Owner xử lý.');
+        appAlert(res.error || 'Đơn hạn chế. Báo người có quyền returns.restricted_override xử lý.');
       }
       return;
     }
@@ -766,6 +867,7 @@ export default function BanHangHoanPanel({ compact = false }) {
       return;
     }
     if (res.ok || res.code === 'already_ticked') {
+      setSessionError(null);
       playScanSound('complete');
       appToast(res.code === 'already_ticked' ? 'Đơn đã tick từ trước, không gửi lại.' : auto ? 'Đủ hàng, đã tự tick hoàn trên Nhanh.' : 'Đã tick hoàn trên Nhanh và xác minh lịch sử.', 'success');
       setCurrent(null);
@@ -795,7 +897,7 @@ export default function BanHangHoanPanel({ compact = false }) {
         ? 'Biên bản: nhiều biên bản trùng tổ hợp, cần chọn tay'
         : 'Biên bản: KHÔNG có biên bản khớp — tick sẽ không vào biên bản nào';
     if (current.restricted && !current.canOverrideRestricted) {
-      appAlert(`ĐƠN HẠN CHẾ: ${current.restricted.reason}. Tài khoản của bạn không được xác nhận ngoại lệ; báo Manager/Owner xử lý.`);
+      appAlert(`ĐƠN HẠN CHẾ: ${current.restricted.reason}. Tài khoản của bạn thiếu quyền returns.restricted_override nên không xác nhận ngoại lệ được; báo người có quyền xử lý.`);
       return;
     }
     const restrictedText = current.restricted ? `\n\nĐƠN HẠN CHẾ: ${current.restricted.reason}. Đây là xác nhận ngoại lệ, sẽ ghi audit.` : '';
@@ -806,6 +908,7 @@ export default function BanHangHoanPanel({ compact = false }) {
   };
 
   const handleRetryJob = async (job) => {
+    if (!can.jobRetry) return;
     let confirmUnknownRetry = false;
     if (job.status === 'unknown') {
       confirmUnknownRetry = await appConfirm(
@@ -823,6 +926,7 @@ export default function BanHangHoanPanel({ compact = false }) {
     setBusy(false);
     refreshJobs();
     if (res.ok) appToast('Job đã tick/xác minh xong.', 'success');
+    else if (noteSessionError(res)) appAlert(nhanhSessionErrorText(res));
     else appAlert(res.error || 'Thử lại job thất bại.');
   };
 
@@ -841,58 +945,152 @@ export default function BanHangHoanPanel({ compact = false }) {
 
   return (
     <div className={`space-y-4 ${compact ? 'p-3' : ''}`}>
-      {/* Trang thai phien */}
+      {/* Phien Nhanh cua toi: phien tot thi thu gon con trang thai + nut
+          Quan ly; chi mo khoi lien ket/extension khi chua lien ket, thieu
+          CSRF, het han hoac co loi phien (ca PC va mobile). */}
       <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4">
         <div className="flex flex-wrap items-center gap-2">
           <Link2 size={18} className="text-slate-500" />
-          <span className="font-bold text-slate-900">Phiên web Nhanh</span>
-          {session?.linked ? (
+          <span className="font-bold text-slate-900">Phiên Nhanh của tôi</span>
+          {!statusData && !statusError ? (
+            <span className="text-xs font-bold px-2 py-1 rounded-full bg-slate-100 text-slate-600">
+              Đang đọc trạng thái...
+            </span>
+          ) : sessionUsable ? (
             <span className="text-xs font-bold px-2 py-1 rounded-full bg-emerald-100 text-emerald-700">
+              Đã liên kết{session?.accountLabelMasked ? ` · ${session.accountLabelMasked}` : ''}
+            </span>
+          ) : session?.linked ? (
+            <span className="text-xs font-bold px-2 py-1 rounded-full bg-amber-100 text-amber-800">
               Đã liên kết{session.accountLabelMasked ? ` · ${session.accountLabelMasked}` : ''}
-              {session.csrfPresent ? '' : ' · THIẾU CSRF'}
+              {session.csrfPresent === false ? ' · THIẾU CSRF' : ' · CẦN LIÊN KẾT LẠI'}
             </span>
           ) : (
             <span className="text-xs font-bold px-2 py-1 rounded-full bg-red-100 text-red-700">
-              Chưa liên kết — báo Owner liên kết bằng extension
+              Chưa liên kết — liên kết phiên của bạn trước khi bắn
             </span>
           )}
-          <button type="button" onClick={refreshStatus} className="ml-auto p-2 rounded-lg hover:bg-slate-100" aria-label="Làm mới trạng thái">
-            <RefreshCw size={16} />
-          </button>
+          <span className="ml-auto flex items-center gap-1">
+            {statusData && sessionUsable && (
+              <button
+                type="button"
+                onClick={() => setShowSessionManage((v) => !v)}
+                className="px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs font-bold"
+                aria-expanded={sessionExpanded}
+              >
+                {showSessionManage ? 'Thu gọn' : 'Quản lý'}
+              </button>
+            )}
+            <button type="button" onClick={refreshStatus} className="p-2 rounded-lg hover:bg-slate-100" aria-label="Làm mới trạng thái">
+              <RefreshCw size={16} />
+            </button>
+          </span>
         </div>
         {statusError && <p className="text-sm text-red-600 mt-2">{statusError}</p>}
-        {session?.linked && (
-          <p className="text-xs text-slate-500 mt-1">
-            Kiểm tra gần nhất: {session.lastCheckedAt ? new Date(session.lastCheckedAt).toLocaleString('vi-VN') : '—'}
-            {session.cookieExpiresAt ? ` · Cookie hết hạn dự kiến: ${new Date(session.cookieExpiresAt).toLocaleString('vi-VN')}` : ''}
-          </p>
-        )}
-        {statusData?.canManageSession && (
+        {sessionExpanded && (
           <>
-            <div className="flex flex-wrap gap-2 mt-3">
-              <button type="button" disabled={busy || linkBusy || linkPending} onClick={handleLinkNhanh} className="px-3 py-2 rounded-xl bg-emerald-600 text-white text-sm font-bold disabled:opacity-50 flex items-center gap-1.5">
-                {linkBusy || linkPending ? <Loader2 size={16} className="animate-spin" /> : <Link2 size={16} />}
-                {linkPending ? 'Đang chờ đăng nhập Nhanh...' : linkBusy ? 'Đang liên kết...' : 'Liên kết Nhanh'}
-              </button>
-              <button type="button" disabled={busy || linkBusy || linkPending} onClick={handlePair} className="px-3 py-2 rounded-xl bg-slate-900 text-white text-sm font-bold disabled:opacity-50">
-                Tạo mã ghép thủ công
-              </button>
-              <button type="button" disabled={busy || linkBusy || linkPending || !session?.linked} onClick={handleCheck} className="px-3 py-2 rounded-xl border border-slate-300 text-sm font-bold disabled:opacity-50">
-                Kiểm tra phiên
-              </button>
-              <button type="button" disabled={busy || linkBusy || linkPending || !session?.linked} onClick={handleRevoke} className="px-3 py-2 rounded-xl border border-red-300 text-red-700 text-sm font-bold disabled:opacity-50">
-                Thu hồi phiên
-              </button>
-            </div>
+            {session?.linked && (
+              <p className="text-xs text-slate-500 mt-1">
+                Kiểm tra gần nhất: {session.lastCheckedAt ? new Date(session.lastCheckedAt).toLocaleString('vi-VN') : '—'}
+                {session.cookieExpiresAt ? ` · Cookie hết hạn dự kiến: ${new Date(session.cookieExpiresAt).toLocaleString('vi-VN')}` : ''}
+              </p>
+            )}
+            {!sessionUsable && statusData && (
+              <p className="text-sm font-semibold text-amber-800 mt-2">
+                {sessionError
+                  ? sessionError.text
+                  : 'Phiên Nhanh của bạn chưa sẵn sàng. Liên kết phiên của chính bạn trước khi bắn mã đơn; tick/tra cứu dùng phiên của người đang đăng nhập WMS.'}
+              </p>
+            )}
+            {/* Nut phien cua minh (ca PC/mobile): khoa kem ly do khi
+                thieu quyen returns.nhanh_session_manage. */}
+            {(!compact || can.sessionManage) && (
+              <div className="flex flex-wrap gap-2 mt-3">
+                <button
+                  type="button"
+                  disabled={busy || linkBusy || linkPending || !can.sessionManage}
+                  onClick={handleLinkNhanh}
+                  title={can.sessionManage ? '' : 'Thiếu quyền returns.nhanh_session_manage'}
+                  className="px-3 py-2 rounded-xl bg-emerald-600 text-white text-sm font-bold disabled:opacity-50 flex items-center gap-1.5"
+                >
+                  {linkBusy || linkPending ? <Loader2 size={16} className="animate-spin" /> : <Link2 size={16} />}
+                  {linkPending
+                    ? linkPendingKind === 'csrf'
+                      ? 'Đang chờ bắt CSRF từ Nhanh...'
+                      : linkPendingKind === 'unknown'
+                        ? 'Đang chờ liên kết...'
+                        : 'Đang chờ đăng nhập Nhanh...'
+                    : linkBusy
+                      ? 'Đang liên kết...'
+                      : session?.linked
+                        ? 'Liên kết lại'
+                        : 'Liên kết Nhanh'}
+                </button>
+                <>
+                    <button
+                      type="button"
+                      disabled={busy || linkBusy || linkPending || !can.sessionManage}
+                      onClick={handlePair}
+                      title={can.sessionManage ? '' : 'Thiếu quyền returns.nhanh_session_manage'}
+                      className="px-3 py-2 rounded-xl bg-slate-900 text-white text-sm font-bold disabled:opacity-50"
+                    >
+                      Tạo mã ghép thủ công
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy || linkBusy || linkPending || !session?.linked || !can.sessionManage}
+                      onClick={handleCheck}
+                      title={can.sessionManage ? '' : 'Thiếu quyền returns.nhanh_session_manage'}
+                      className="px-3 py-2 rounded-xl border border-slate-300 text-sm font-bold disabled:opacity-50"
+                    >
+                      Kiểm tra phiên
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy || linkBusy || linkPending || !session?.linked || !can.sessionManage}
+                      onClick={handleRevoke}
+                      title={can.sessionManage ? '' : 'Thiếu quyền returns.nhanh_session_manage'}
+                      className="px-3 py-2 rounded-xl border border-red-300 text-red-700 text-sm font-bold disabled:opacity-50"
+                    >
+                      Thu hồi phiên của tôi
+                    </button>
+                </>
+                {compact && can.sessionManage && (
+                  <span className="text-xs text-slate-500 font-semibold self-center">
+                    Liên kết cần Chrome trên PC có extension; trên điện thoại bấm Liên kết lại sẽ được hướng dẫn mở PC.
+                  </span>
+                )}
+              </div>
+            )}
+            {!can.sessionManage && (
+              <p className="text-xs text-red-600 font-semibold mt-2">
+                Tài khoản thiếu quyền returns.nhanh_session_manage nên chưa tự liên kết/kiểm tra/thu hồi phiên được. Báo quản lý cấp quyền này cho bạn.
+              </p>
+            )}
             {linkMessage && (
               <div className={`mt-3 rounded-xl border px-3 py-2.5 text-sm font-semibold ${toneCls[linkMessage.tone] || toneCls.ok}`}>
                 {linkMessage.text}
               </div>
             )}
-          </>
-        )}
-        {!compact && (
-          <div className={`mt-3 rounded-xl border px-3 py-3 ${showInstallHelp ? 'border-amber-300 bg-amber-50' : 'border-slate-200 bg-slate-50'}`}>
+            {compact && (
+              <div className="mt-3 flex flex-wrap items-center gap-2 text-sm">
+                <span className="font-bold text-slate-900">Extension Liên kết Nhanh v{NHANH_EXTENSION_VERSION}</span>
+                <a
+                  href={NHANH_EXTENSION_DOWNLOAD_URL}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="ml-auto px-3 py-1.5 rounded-lg bg-slate-900 text-white text-sm font-bold flex items-center gap-1.5"
+                >
+                  <Download size={16} /> Tải extension
+                </a>
+                <span className="w-full text-xs text-slate-500 font-semibold">
+                  Cài extension trên Chrome PC, đăng nhập Nhanh, mở/tải lại trang Nhập hoàn kho trên Nhanh rồi bấm Liên kết Nhanh.
+                  SHA-256: <span className="font-mono break-all">{NHANH_EXTENSION_SHA256}</span>
+                </span>
+              </div>
+            )}
+            {!compact && (
+              <div className={`mt-3 rounded-xl border px-3 py-3 ${showInstallHelp ? 'border-amber-300 bg-amber-50' : 'border-slate-200 bg-slate-50'}`}>
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="font-bold text-slate-900 text-sm">Extension Liên kết Nhanh v{NHANH_EXTENSION_VERSION}</span>
                   <a
@@ -905,25 +1103,86 @@ export default function BanHangHoanPanel({ compact = false }) {
                   </a>
                 </div>
                 <p className="text-xs text-slate-500 font-semibold mt-1.5">
-                  File tải dự kiến, sẽ dùng sau khi Owner duyệt upload — trước lúc đó link có thể chưa tải được.
-                  <span className="block mt-1 break-all">SHA-256: <span className="font-mono">{NHANH_EXTENSION_SHA256}</span></span>
+                  File tải dự kiến, sẽ dùng sau khi đóng gói + upload — trước lúc đó link có thể chưa tải được.
+                  <span className="block mt-1 break-all">
+                    SHA-256: <span className="font-mono">{NHANH_EXTENSION_SHA256}</span>
+                    {NHANH_EXTENSION_SHA256 === 'PENDING' ? ' (chưa có hash, cập nhật sau khi đóng gói zip)' : ''}
+                  </span>
                 </p>
                 <ol className="text-xs text-slate-600 font-semibold mt-2 space-y-1 list-decimal list-inside">
                   <li>Tải file zip ở trên rồi giải nén thành thư mục.</li>
                   <li>Chrome mở <span className="font-mono">chrome://extensions</span>, bật Developer mode, bấm Load unpacked và chọn thư mục vừa giải nén.</li>
                   <li>Kiểm tra ID extension là <span className="font-mono break-all">{NHANH_EXTENSION_ID}</span>.</li>
-                  <li>Đăng nhập tài khoản Nhanh dịch vụ trên Chrome này, quay lại WMS bấm Liên kết Nhanh.</li>
-            </ol>
-          </div>
-        )}
-        {pairing && (
-          <div className="mt-3 bg-slate-900 text-white rounded-xl p-3">
-            <div className="text-xs text-slate-300">Mã ghép (chỉ hiện một lần, hạn 5 phút) — nhập vào extension trên Chrome đã đăng nhập tài khoản Nhanh dịch vụ:</div>
-            <div className="text-2xl font-extrabold tracking-widest mt-1">{pairing.pairingCode}</div>
-            <div className="text-xs text-slate-300">Hết hạn: {new Date(pairing.expiresAt).toLocaleTimeString('vi-VN')}</div>
-          </div>
+                  <li>Đăng nhập tài khoản Nhanh của bạn trên Chrome này.</li>
+                  <li>Mở trang Nhập hoàn kho trên Nhanh rồi tải lại trang (hoặc thao tác để phát sinh request thật) để extension bắt được phiên/CSRF.</li>
+                  <li>Quay lại WMS bấm Liên kết Nhanh.</li>
+                </ol>
+              </div>
+            )}
+            {pairing && (
+              <div className="mt-3 bg-slate-900 text-white rounded-xl p-3">
+                <div className="text-xs text-slate-300">Mã ghép của bạn (chỉ hiện một lần, hạn 5 phút) — nhập vào extension trên Chrome đã đăng nhập tài khoản Nhanh của bạn:</div>
+                <div className="text-2xl font-extrabold tracking-widest mt-1">{pairing.pairingCode}</div>
+                <div className="text-xs text-slate-300">Hết hạn: {new Date(pairing.expiresAt).toLocaleTimeString('vi-VN')}</div>
+              </div>
+            )}
+            {/* Owner: danh sach phien tung nguoi trong phan quan ly gon,
+                chi PC (mobile an quan tri). */}
+            {!compact && can.isOwner && (
+              <div className="mt-3 rounded-xl border border-slate-200 px-3 py-3">
+                <div className="font-bold text-slate-900 text-sm">Phiên Nhanh của từng người</div>
+                {ownerSessions.length ? (
+                  <div className="space-y-1.5 mt-2">
+                    {ownerSessions.map((row, i) => (
+                      <div key={row.userId ?? i} className="text-sm border border-slate-100 rounded-lg px-3 py-2 flex flex-wrap items-center gap-x-2 gap-y-1">
+                        <span className="font-bold">{row.name || row.email || row.userId || 'Chưa rõ người dùng'}</span>
+                        {row.name && row.email && <span className="text-slate-500">{row.email}</span>}
+                        <span className={`text-xs font-bold px-2 py-0.5 rounded-full ${row.linked && row.csrfPresent !== false ? 'bg-emerald-100 text-emerald-700' : 'bg-red-100 text-red-700'}`}>
+                          {ownerSessionStatusLabel(row)}
+                        </span>
+                        <span className="text-xs text-slate-500">
+                          Kiểm tra gần nhất: {row.lastCheckedAt ? new Date(row.lastCheckedAt).toLocaleString('vi-VN') : '—'}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={busy || !row.linked || row.userId == null || revokingUserId === row.userId}
+                          onClick={() => handleRevokeUserSession(row)}
+                          className="ml-auto px-2.5 py-1 rounded-lg border border-red-300 text-red-700 text-xs font-bold disabled:opacity-50"
+                        >
+                          {revokingUserId === row.userId ? 'Đang thu hồi...' : 'Thu hồi'}
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-sm text-slate-500 mt-1">Chưa có dữ liệu phiên của người dùng nào.</p>
+                )}
+              </div>
+            )}
+          </>
         )}
       </div>
+
+      {/* Banner loi phien gan khu ban/tick de thay ngay nut lien ket lai */}
+      {sessionError && (
+        <div className="rounded-xl border-2 border-red-300 bg-red-50 px-4 py-3 text-sm font-semibold text-red-800 flex flex-wrap items-center gap-2">
+          <ShieldAlert size={18} className="shrink-0" />
+          <span className="flex-1 min-w-0">{sessionError.text}</span>
+          <button
+            type="button"
+            disabled={busy || linkBusy || linkPending || !can.sessionManage}
+            onClick={handleLinkNhanh}
+            title={can.sessionManage ? '' : 'Thiếu quyền returns.nhanh_session_manage'}
+            className="px-3 py-2 rounded-xl bg-red-600 text-white text-sm font-bold disabled:opacity-50 flex items-center gap-1.5"
+          >
+            {linkBusy || linkPending ? <Loader2 size={16} className="animate-spin" /> : <Link2 size={16} />}
+            Liên kết lại
+          </button>
+          {!can.sessionManage && (
+            <span className="w-full text-xs">Thiếu quyền returns.nhanh_session_manage — báo quản lý cấp quyền để tự liên kết lại.</span>
+          )}
+        </div>
+      )}
 
       {/* Ban ma don */}
       {!current && (
@@ -931,6 +1190,16 @@ export default function BanHangHoanPanel({ compact = false }) {
           <label className="font-bold text-slate-900 flex items-center gap-2">
             <ScanBarcode size={18} /> Bắn mã đơn trả / mã gốc
           </label>
+          {statusData && !sessionUsable && (
+            <p className="text-sm font-semibold text-amber-800 mt-2">
+              Phiên Nhanh của bạn chưa sẵn sàng — liên kết ở khối “Phiên Nhanh của tôi” phía trên trước khi bắn, nếu không tra cứu/tick sẽ bị chặn vì lỗi phiên.
+            </p>
+          )}
+          {statusData && !can.process && (
+            <p className="text-sm font-semibold text-red-600 mt-2">
+              Tài khoản thiếu quyền returns.process nên không tra cứu/tick được.
+            </p>
+          )}
           <form
             className="flex gap-2 mt-3"
             onSubmit={(e) => { e.preventDefault(); resolveCode(scanCode); }}
@@ -944,11 +1213,11 @@ export default function BanHangHoanPanel({ compact = false }) {
               autoComplete="off"
             />
             {compact && (
-              <button type="button" onClick={() => setCameraOpen(true)} className="px-4 py-3 rounded-xl bg-emerald-600 text-white font-bold flex items-center gap-1.5" aria-label="Quét mã đơn bằng camera">
+              <button type="button" disabled={statusData && !can.process} onClick={() => setCameraOpen(true)} className="px-4 py-3 rounded-xl bg-emerald-600 text-white font-bold flex items-center gap-1.5 disabled:opacity-50" aria-label="Quét mã đơn bằng camera">
                 <Camera size={19} /> Quét
               </button>
             )}
-            <button type="submit" disabled={busy} className="px-4 py-3 rounded-xl bg-slate-900 text-white font-bold disabled:opacity-50">
+            <button type="submit" disabled={busy || (statusData && !can.process)} title={statusData && !can.process ? 'Thiếu quyền returns.process' : ''} className="px-4 py-3 rounded-xl bg-slate-900 text-white font-bold disabled:opacity-50">
               {busy ? <Loader2 size={18} className="animate-spin" /> : 'Tra cứu'}
             </button>
           </form>
@@ -1006,7 +1275,7 @@ export default function BanHangHoanPanel({ compact = false }) {
               <ShieldAlert size={20} className="shrink-0 mt-0.5" />
               <span>ĐƠN HẠN CHẾ: {current.restricted.reason}
                 {current.restricted.expiresAt ? ` · Hạn: ${new Date(current.restricted.expiresAt).toLocaleString('vi-VN')}` : ''}
-                <span className="block font-bold mt-1">Đã chặn tự tick. {current.canOverrideRestricted ? 'Manager/Owner xác nhận ngoại lệ bằng nút bên dưới.' : 'Báo Manager/Owner xử lý.'}</span>
+                <span className="block font-bold mt-1">Đã chặn tự tick. {current.canOverrideRestricted ? 'Xác nhận ngoại lệ bằng nút bên dưới.' : 'Thiếu quyền returns.restricted_override — báo người có quyền xử lý.'}</span>
               </span>
             </div>
           )}
@@ -1053,7 +1322,7 @@ export default function BanHangHoanPanel({ compact = false }) {
               disabled={busy || autoTicking}
             />
             {compact && (
-              <button type="button" onClick={() => setCameraOpen(true)} className="px-4 py-3 rounded-xl bg-emerald-600 text-white font-bold flex items-center gap-1.5" aria-label="Quét barcode sản phẩm bằng camera">
+              <button type="button" disabled={statusData && !can.process} onClick={() => setCameraOpen(true)} className="px-4 py-3 rounded-xl bg-emerald-600 text-white font-bold flex items-center gap-1.5 disabled:opacity-50" aria-label="Quét barcode sản phẩm bằng camera">
                 <Camera size={19} /> Quét
               </button>
             )}
@@ -1119,22 +1388,27 @@ export default function BanHangHoanPanel({ compact = false }) {
           )}
           <button
             type="button"
-            disabled={busy || !statusData?.canProcess || (current.restricted && !current.canOverrideRestricted)}
+            disabled={busy || !can.process || (current.restricted && !current.canOverrideRestricted)}
+            title={!can.process ? 'Thiếu quyền returns.process' : current.restricted && !current.canOverrideRestricted ? 'Thiếu quyền returns.restricted_override' : ''}
             onClick={handleTick}
             className={`w-full py-3.5 rounded-xl bg-slate-900 text-white font-extrabold text-base disabled:opacity-50 ${compact ? 'sticky bottom-20 z-20 shadow-lg' : ''}`}
           >
-            {autoTicking ? 'Đủ hàng — đang tự tick...' : busy ? 'Đang xử lý...' : current.restricted ? (current.canOverrideRestricted ? 'Xác nhận ngoại lệ đơn hạn chế' : 'Đơn hạn chế — cần Manager/Owner') : 'Xác nhận tay / tick ngoại lệ'}
+            {autoTicking ? 'Đủ hàng — đang tự tick...' : busy ? 'Đang xử lý...' : current.restricted ? (current.canOverrideRestricted ? 'Xác nhận ngoại lệ đơn hạn chế' : 'Đơn hạn chế — thiếu quyền override') : 'Xác nhận tay / tick ngoại lệ'}
           </button>
           <p className="text-xs text-slate-500 font-semibold">{current.restricted ? 'Đơn hạn chế không tự tick dù bắn đủ barcode.' : 'Bắn đủ barcode sẽ tự tick, không cần bấm nút.'} Barcode khó quét hoặc thiếu/mất thì dùng xác nhận tay ở trên.</p>
-          {!statusData?.canProcess && (
+          {!can.process && (
             <p className="text-xs text-red-600 font-semibold">Tài khoản thiếu quyền returns.process nên không tick được.</p>
+          )}
+          {current.restricted && !current.canOverrideRestricted && (
+            <p className="text-xs text-red-600 font-semibold">Đơn hạn chế: thiếu quyền returns.restricted_override nên nút xác nhận ngoại lệ bị khóa.</p>
           )}
         </div>
       )}
 
-      {/* Don han che: chi quan ly (them/list/xoa) tren PC. Mobile van thay
-          banner canh bao + chan auto-tick khi ban trung o phan kiem dem. */}
-      {!compact && statusData?.canManageRestricted && (
+      {/* Don han che: quan tri chi tren PC + quyen returns.restricted_manage.
+          PC thieu quyen thi khoa form kem ly do; mobile an han quan tri,
+          van thay banner canh bao + chan auto-tick khi ban trung. */}
+      {!compact && statusData && (
         <div className="bg-white rounded-2xl border-2 border-red-200 shadow-sm p-4 space-y-3">
           <div className="flex items-center gap-2">
             <ShieldAlert size={18} className="text-red-600" />
@@ -1144,12 +1418,15 @@ export default function BanHangHoanPanel({ compact = false }) {
             </span>
           </div>
           <p className="text-xs text-slate-500 font-semibold">
-            Nhập trước mã đơn gốc/trả/sàn/ID nghi ngờ. Nhân viên bắn trúng sẽ bị cảnh báo ngay, chặn auto-tick; chỉ Manager/Owner xác nhận ngoại lệ.
+            Nhập trước mã đơn gốc/trả/sàn/ID nghi ngờ. Nhân viên bắn trúng sẽ bị cảnh báo ngay, chặn auto-tick; chỉ người có quyền returns.restricted_override xác nhận ngoại lệ.
           </p>
+          {!can.restrictedManage && (
+            <p className="text-xs text-red-600 font-semibold">Tài khoản thiếu quyền returns.restricted_manage nên phần quản trị Đơn hạn chế bị khóa.</p>
+          )}
           <div className="grid grid-cols-1 md:grid-cols-5 gap-2">
-            <input value={restrictedForm.code} onChange={(e) => setRestrictedForm({ ...restrictedForm, code: e.target.value })}
+            <input disabled={!can.restrictedManage} value={restrictedForm.code} onChange={(e) => setRestrictedForm({ ...restrictedForm, code: e.target.value })}
               placeholder="Mã đơn gốc / mã trả / mã sàn / ID" className="md:col-span-2 px-3 py-2 rounded-lg border border-slate-300 text-sm font-semibold" />
-            <select value={restrictedForm.codeKind} onChange={(e) => setRestrictedForm({ ...restrictedForm, codeKind: e.target.value })}
+            <select disabled={!can.restrictedManage} value={restrictedForm.codeKind} onChange={(e) => setRestrictedForm({ ...restrictedForm, codeKind: e.target.value })}
               className="px-2 py-2 rounded-lg border border-slate-300 bg-white text-sm font-semibold">
               <option value="auto">Tự nhận diện</option>
               <option value="tracking">Mã vận đơn gốc</option>
@@ -1158,18 +1435,19 @@ export default function BanHangHoanPanel({ compact = false }) {
               <option value="order_id">ID đơn Nhanh</option>
               <option value="return_id">ID yêu cầu trả</option>
             </select>
-            <input type="datetime-local" value={restrictedForm.expiresAt}
+            <input disabled={!can.restrictedManage} type="datetime-local" value={restrictedForm.expiresAt}
               onChange={(e) => setRestrictedForm({ ...restrictedForm, expiresAt: e.target.value })}
               className="px-2 py-2 rounded-lg border border-slate-300 text-sm font-semibold" aria-label="Hạn hạn chế" />
-            <button type="button" disabled={busy || !restrictedForm.code.trim() || !restrictedForm.reason.trim()}
+            <button type="button" disabled={busy || !can.restrictedManage || !restrictedForm.code.trim() || !restrictedForm.reason.trim()}
+              title={can.restrictedManage ? '' : 'Thiếu quyền returns.restricted_manage'}
               onClick={handleSaveRestricted} className="px-3 py-2 rounded-lg bg-red-600 text-white text-sm font-bold disabled:opacity-50">
               Thêm hạn chế
             </button>
-            <input value={restrictedForm.reason} onChange={(e) => setRestrictedForm({ ...restrictedForm, reason: e.target.value })}
+            <input disabled={!can.restrictedManage} value={restrictedForm.reason} onChange={(e) => setRestrictedForm({ ...restrictedForm, reason: e.target.value })}
               placeholder="Lý do: nghi tráo hàng, chờ kiểm tra video, khách khiếu nại..."
               className="md:col-span-5 px-3 py-2 rounded-lg border border-slate-300 text-sm font-semibold" />
           </div>
-          {statusData.restrictedOrders?.length ? (
+          {can.restrictedManage && statusData.restrictedOrders?.length ? (
             <div className="space-y-1.5">
               {statusData.restrictedOrders.map((row) => (
                 <div key={row.id} className="text-sm border border-red-100 bg-red-50/50 rounded-lg px-3 py-2 flex flex-wrap items-center gap-x-2 gap-y-1">
@@ -1180,27 +1458,32 @@ export default function BanHangHoanPanel({ compact = false }) {
                     {row.expiresAt ? `Hạn ${new Date(row.expiresAt).toLocaleString('vi-VN')}` : 'Không hạn'}
                     {row.createdByEmail ? ` · ${row.createdByEmail}` : ''}
                   </span>
-                  <button type="button" disabled={busy} onClick={() => handleDeleteRestricted(row)}
+                  <button type="button" disabled={busy || !can.restrictedManage} title={can.restrictedManage ? '' : 'Thiếu quyền returns.restricted_manage'} onClick={() => handleDeleteRestricted(row)}
                     className="ml-auto px-2.5 py-1 rounded-lg border border-red-300 text-red-700 text-xs font-bold disabled:opacity-50">
                     Xóa
                   </button>
                 </div>
               ))}
             </div>
-          ) : <p className="text-sm text-slate-500">Chưa có đơn hạn chế đang active.</p>}
+          ) : <p className="text-sm text-slate-500">{can.restrictedManage ? 'Chưa có đơn hạn chế đang active.' : 'Danh sách Đơn hạn chế chỉ hiện với quyền returns.restricted_manage.'}</p>}
         </div>
       )}
 
-      {/* Mapping bien ban */}
-      {statusData?.canManageMapping && (
+      {/* Mapping bien ban: quan tri chi PC + quyen
+          returns.handover_mapping_manage; PC thieu quyen khoa kem ly do,
+          mobile an han. Lay bien ban dung phien Nhanh cua minh. */}
+      {!compact && statusData && (
         <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 space-y-3">
           <div className="flex items-center gap-2">
             <PackageSearch size={18} className="text-slate-500" />
-            <span className="font-bold text-slate-900">Mapping biên bản phiên hiện tại</span>
-            <button type="button" disabled={busy} onClick={handleLoadHandovers} className="ml-auto px-3 py-1.5 rounded-lg border border-slate-300 text-sm font-bold disabled:opacity-50">
+            <span className="font-bold text-slate-900">Mapping biên bản</span>
+            <button type="button" disabled={busy || !can.handoverMappingManage} title={can.handoverMappingManage ? '' : 'Thiếu quyền returns.handover_mapping_manage'} onClick={handleLoadHandovers} className="ml-auto px-3 py-1.5 rounded-lg border border-slate-300 text-sm font-bold disabled:opacity-50">
               Lấy biên bản từ Nhanh
             </button>
           </div>
+          {!can.handoverMappingManage && (
+            <p className="text-xs text-red-600 font-semibold">Tài khoản thiếu quyền returns.handover_mapping_manage nên phần quản trị mapping bị khóa.</p>
+          )}
           {mappings.length ? (
             <div className="space-y-1.5">
               {mappings.map((m) => (
@@ -1217,23 +1500,24 @@ export default function BanHangHoanPanel({ compact = false }) {
             <p className="text-sm text-slate-500">Chưa có mapping nào. Đơn bắn vào sẽ cảnh báo không biên bản (vẫn tick được).</p>
           )}
           <div className="grid grid-cols-2 md:grid-cols-5 gap-2">
-            <select value={mappingForm.channel} onChange={(e) => setMappingForm({ ...mappingForm, channel: e.target.value })} className="px-2 py-2 rounded-lg border border-slate-300 bg-white text-sm font-semibold">
+            <select disabled={!can.handoverMappingManage} value={mappingForm.channel} onChange={(e) => setMappingForm({ ...mappingForm, channel: e.target.value })} className="px-2 py-2 rounded-lg border border-slate-300 bg-white text-sm font-semibold">
               {Object.values(RETURN_CHANNELS).map((c) => <option key={c.key} value={c.key}>{c.label}</option>)}
             </select>
-            <select value={mappingForm.depotId} onChange={(e) => setMappingForm({ ...mappingForm, depotId: Number(e.target.value) })} className="px-2 py-2 rounded-lg border border-slate-300 bg-white text-sm font-semibold">
+            <select disabled={!can.handoverMappingManage} value={mappingForm.depotId} onChange={(e) => setMappingForm({ ...mappingForm, depotId: Number(e.target.value) })} className="px-2 py-2 rounded-lg border border-slate-300 bg-white text-sm font-semibold">
               <option value={180540}>AMELIE</option>
               <option value={225005}>LUNARA</option>
             </select>
-            <select value={mappingForm.carrierKey} onChange={(e) => setMappingForm({ ...mappingForm, carrierKey: e.target.value })} className="px-2 py-2 rounded-lg border border-slate-300 bg-white text-sm font-semibold">
+            <select disabled={!can.handoverMappingManage} value={mappingForm.carrierKey} onChange={(e) => setMappingForm({ ...mappingForm, carrierKey: e.target.value })} className="px-2 py-2 rounded-lg border border-slate-300 bg-white text-sm font-semibold">
               {Object.entries(CARRIER_LABELS).map(([k, label]) => <option key={k} value={k}>{label}</option>)}
             </select>
             {handovers.length ? (
-              <select value={mappingForm.handoverId} onChange={(e) => setMappingForm({ ...mappingForm, handoverId: e.target.value })} className="px-2 py-2 rounded-lg border border-slate-300 bg-white text-sm font-semibold">
+              <select disabled={!can.handoverMappingManage} value={mappingForm.handoverId} onChange={(e) => setMappingForm({ ...mappingForm, handoverId: e.target.value })} className="px-2 py-2 rounded-lg border border-slate-300 bg-white text-sm font-semibold">
                 <option value="">— Biên bản —</option>
                 {handovers.map((h) => <option key={h.id} value={h.id}>{h.label}</option>)}
               </select>
             ) : (
               <input
+                disabled={!can.handoverMappingManage}
                 value={mappingForm.handoverId}
                 onChange={(e) => setMappingForm({ ...mappingForm, handoverId: e.target.value })}
                 placeholder="Mã biên bản"
@@ -1241,7 +1525,7 @@ export default function BanHangHoanPanel({ compact = false }) {
                 className="px-2 py-2 rounded-lg border border-slate-300 text-sm font-semibold"
               />
             )}
-            <button type="button" disabled={busy || !mappingForm.handoverId} onClick={handleSaveMapping} className="px-3 py-2 rounded-lg bg-slate-900 text-white text-sm font-bold disabled:opacity-50">
+            <button type="button" disabled={busy || !can.handoverMappingManage || !mappingForm.handoverId} title={can.handoverMappingManage ? '' : 'Thiếu quyền returns.handover_mapping_manage'} onClick={handleSaveMapping} className="px-3 py-2 rounded-lg bg-slate-900 text-white text-sm font-bold disabled:opacity-50">
               Lưu mapping
             </button>
           </div>
@@ -1272,15 +1556,21 @@ export default function BanHangHoanPanel({ compact = false }) {
                   {JOB_STATUS_LABEL[job.status] || job.status}
                 </span>
                 {job.lastErrorMessage && <span className="text-xs text-red-600 w-full">{job.lastErrorMessage}</span>}
-                {canRetry && ['failed', 'unknown', 'blocked'].includes(job.status) && (
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => handleRetryJob(job)}
-                    className="ml-auto px-2.5 py-1 rounded-lg border border-slate-300 text-xs font-bold disabled:opacity-50"
-                  >
-                    Thử lại
-                  </button>
+                {!compact && ['failed', 'unknown', 'blocked'].includes(job.status) && (
+                  <span className="ml-auto flex items-center gap-2">
+                    {!can.jobRetry && (
+                      <span className="text-xs text-red-600 font-semibold">Thiếu quyền returns.job_retry</span>
+                    )}
+                    <button
+                      type="button"
+                      disabled={busy || !can.jobRetry}
+                      title={can.jobRetry ? '' : 'Thiếu quyền returns.job_retry'}
+                      onClick={() => handleRetryJob(job)}
+                      className="px-2.5 py-1 rounded-lg border border-slate-300 text-xs font-bold disabled:opacity-50"
+                    >
+                      Thử lại
+                    </button>
+                  </span>
                 )}
               </div>
             ))}

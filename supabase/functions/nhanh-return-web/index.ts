@@ -1,5 +1,6 @@
 // ============================================================================
-// EDGE FUNCTION: nhanh-return-web (slice B, 28/12/2026) — CHUA DEPLOY.
+// EDGE FUNCTION: nhanh-return-web (slice B 28/12/2026; phien theo tung
+// nguoi dung 29/12/2026) — CHUA DEPLOY.
 // Logic map: ban-do-lien-ket-phien-web-nhanh-xu-ly-hoan.md muc 13-14.
 //
 // Muc dich duy nhat: giu phien web Nhanh (cookie + CSRF) da ma hoa va goi
@@ -11,9 +12,17 @@
 // BAO MAT:
 // - Deploy voi verify_jwt = TRUE (mac dinh Supabase). Moi action tru 'link'
 //   deu doi JWT user that + kiem tra quyen bang app_metadata o day.
+// - MOI NGUOI MOT PHIEN: ma ghep gan nguoi tao (pairing.user_id), 'link'
+//   luu phien cho dung nguoi do; status/check/revoke mac dinh phien cua
+//   chinh actor; tick/lookup/listHandovers/jobRetry chi dung phien cua
+//   actor dang thao tac — TUYET DOI khong fallback phien nguoi khac.
+//   Chua lien ket -> nhanh_session_not_linked, het han ->
+//   nhanh_session_expired. Owner xem metadata phien moi nguoi (status.
+//   sessions, khong cookie) + thu hoi tung nguoi (revokeUserSession).
 // - 'link' la duong cua extension: gateway chi can JWT hop le (anon key
 //   cong khai), nhung ham doi MA GHEP 1 lan han 5 phut (chi luu hash) do
-//   Owner tao o action 'pair'. Sai/het han/da dung -> tu choi, dem attempts.
+//   nguoi co returns.nhanh_session_manage tao o action 'pair' (phien cua
+//   chinh minh). Sai/het han/da dung -> tu choi, dem attempts.
 // - Cookie/CSRF ma hoa phong bi AES-256-GCM, khoa o Edge Secret
 //   NHANH_WEB_SESSION_ENC_KEY (base64 32 byte), AAD gan business/session/
 //   version. Thieu khoa hoac thieu CSRF -> FAIL-CLOSED, khong goi Nhanh.
@@ -25,15 +34,28 @@
 //   tu retry ghi. Retry job unknown doi quyen quan ly + doc lai lich su
 //   truoc, chi gui lai khi chac chan chua co ban ghi va nguoi dung xac nhan.
 //
-// Actions: status | pair | link | check | revoke | listHandovers |
-//          listMappings | saveMapping | lookup | tick | listJobs | jobRetry |
-//          checkRestricted | saveRestricted | revokeRestricted
+// Actions: status | pair | link | check | revoke | revokeUserSession |
+//          listHandovers | listMappings | saveMapping | lookup | tick |
+//          listJobs | jobRetry | checkRestricted | saveRestricted |
+//          revokeRestricted
+// Quyen tung action (catalog permissions, thu hoi le thang cap):
+//   pair/check/revoke: returns.nhanh_session_manage (phien cua minh)
+//   revokeUserSession + status.sessions: chi Owner
+//   lookup/tick: page.return_orders.ban_hang_hoan + returns.process
+//                + returns.nhanh_session_manage
+//   listHandovers: (returns.process hoac returns.handover_mapping_manage)
+//                + returns.nhanh_session_manage
+//   saveMapping: returns.handover_mapping_manage
+//   saveRestricted/revokeRestricted: returns.restricted_manage
+//   override don han che (tick/jobRetry): returns.restricted_override
+//   jobRetry: page + returns.process + returns.nhanh_session_manage
+//             + returns.job_retry
 // ============================================================================
 
 import { serve } from 'https://deno.land/std@0.168.0/http/server.ts';
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import { getUserFromReq, type EdgeUser } from '../_shared/auth.ts';
-import { getRole, hasPermission } from '../_shared/permissions.ts';
+import { hasPermission, isOwnerUser } from '../_shared/permissions.ts';
 import {
   APP_ID_TO_CHANNEL,
   RETURN_CHANNELS,
@@ -126,6 +148,19 @@ type SessionPackage = {
   cookies: Array<{ name: string; value: string; domain: string; path: string; expirationDate?: number | null }>;
   csrfToken: string;
   userAgent?: string;
+  // App-Version extension cung cap khi link (neu co) — gui kem moi call
+  // Nhanh. csrfSource chi de chan doan (cookie/manual/html/...), khong
+  // phai gia tri token.
+  appVersion?: string;
+  csrfSource?: string;
+};
+
+// Chan doan an toan cua 1 call Nhanh: khong cookie/CSRF/HTML.
+type NhanhDiagnostics = {
+  httpStatus: number | null;
+  contentType: string | null;
+  nhanhCode: string | null;
+  timeout?: boolean;
 };
 
 async function encryptPackage(
@@ -164,11 +199,11 @@ async function decryptPackage(
 // Goi Nhanh (allowlist) + phan loai ket qua, khong log secret
 // ---------------------------------------------------------------------------
 type NhanhResult =
-  | { kind: 'ok'; data: any; setCookies: string[] }
-  | { kind: 'session_expired'; setCookies: string[] }
-  | { kind: 'business_error'; messages: string[]; setCookies: string[] }
-  | { kind: 'http_error'; status: number; setCookies: string[] }
-  | { kind: 'network_error'; timeout: boolean };
+  | { kind: 'ok'; data: any; setCookies: string[]; diag: NhanhDiagnostics }
+  | { kind: 'session_expired'; setCookies: string[]; diag: NhanhDiagnostics }
+  | { kind: 'business_error'; messages: string[]; setCookies: string[]; diag: NhanhDiagnostics }
+  | { kind: 'http_error'; status: number; setCookies: string[]; diag: NhanhDiagnostics }
+  | { kind: 'network_error'; timeout: boolean; diag: NhanhDiagnostics };
 
 function sanitizeMessages(messages: unknown): string[] {
   if (!Array.isArray(messages)) return [];
@@ -184,7 +219,9 @@ async function callNhanh(
   pkg: SessionPackage,
 ): Promise<NhanhResult> {
   // FAIL-CLOSED: thieu CSRF trong goi phien thi khong goi Nhanh.
-  if (!pkg.csrfToken) return { kind: 'business_error', messages: ['csrf_missing'], setCookies: [] };
+  if (!pkg.csrfToken) {
+    return { kind: 'business_error', messages: ['csrf_missing'], setCookies: [], diag: { httpStatus: null, contentType: null, nhanhCode: null } };
+  }
   const cookieHeader = pkg.cookies.map((c) => `${c.name}=${c.value}`).join('; ');
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), NHANH_TIMEOUT_MS);
@@ -197,6 +234,8 @@ async function callNhanh(
         Accept: 'application/json, text/plain, */*',
         Cookie: cookieHeader,
         'Npos-Csrf-Token-V1': pkg.csrfToken,
+        // Chi gui khi extension da cung cap luc link (khong tu bia version).
+        ...(pkg.appVersion ? { 'App-Version': pkg.appVersion } : {}),
         Referer: `https://nhanh.vn/ecommerce/manage/addreturn?businessId=${BUSINESS_ID}`,
         'User-Agent': pkg.userAgent || 'Mozilla/5.0 (compatible; AWSAMELIE-WMS/1.0)',
       },
@@ -208,18 +247,27 @@ async function callNhanh(
     const text = await res.text();
     let parsed: any = null;
     try { parsed = JSON.parse(text); } catch { /* HTML trang app/dang nhap */ }
+    // Chan doan an toan: chi status/content-type/code, khong HTML/cookie.
+    const diag: NhanhDiagnostics = {
+      httpStatus: res.status,
+      contentType: (res.headers.get('content-type') || '').split(';')[0].trim().slice(0, 100) || null,
+      nhanhCode: parsed && typeof parsed === 'object' && 'code' in parsed
+        ? String(parsed.code).slice(0, 32)
+        : null,
+    };
     if (!parsed || typeof parsed !== 'object' || !('code' in parsed)) {
-      // Tra HTML thay vi JSON = phien het han / token khong phai phien web
-      // (bang chung probe 03/11/2026). Khong luu HTML vao log.
-      return { kind: 'session_expired', setCookies };
+      // Tra HTML thay vi JSON = chua dang nhap / phien het han / token
+      // khong phai phien web (bang chung probe 03/11/2026). Khong luu HTML.
+      return { kind: 'session_expired', setCookies, diag };
     }
     if (Number(parsed.code) !== 1) {
-      return { kind: 'business_error', messages: sanitizeMessages(parsed.messages), setCookies };
+      return { kind: 'business_error', messages: sanitizeMessages(parsed.messages), setCookies, diag };
     }
-    if (!res.ok) return { kind: 'http_error', status: res.status, setCookies };
-    return { kind: 'ok', data: parsed, setCookies };
+    if (!res.ok) return { kind: 'http_error', status: res.status, setCookies, diag };
+    return { kind: 'ok', data: parsed, setCookies, diag };
   } catch (e) {
-    return { kind: 'network_error', timeout: (e as Error)?.name === 'AbortError' };
+    const timeout = (e as Error)?.name === 'AbortError';
+    return { kind: 'network_error', timeout, diag: { httpStatus: null, contentType: null, nhanhCode: null, timeout } };
   } finally {
     clearTimeout(timer);
   }
@@ -264,6 +312,10 @@ function isNhanhDomain(domain: unknown): boolean {
 type SessionRow = {
   id: string;
   business_id: number;
+  // Chu phien (WMS user). Null = phien cu khong ro chu (migration
+  // 20261229): khong dung cho bat ky ai, Owner thu hoi bang sessionId.
+  user_id: string | null;
+  user_email: string | null;
   status: string;
   account_label_masked: string | null;
   linked_at: string;
@@ -275,25 +327,51 @@ type SessionRow = {
   cookie_count: number;
   key_version: number;
   version: number;
+  app_version?: string | null;
+  csrf_source?: string | null;
+  csrf_length?: number | null;
+  last_verify_http_status?: number | null;
+  last_verify_content_type?: string | null;
+  last_verify_nhanh_code?: string | null;
 };
 
-async function getLinkedSession(admin: any): Promise<SessionRow | null> {
+// Phien MOI NHAT cua dung 1 nguoi (moi trang thai) — cho status/revoke.
+// Khong bao gio truy van phien cua nguoi khac o duong thao tac.
+async function getOwnSession(admin: any, userId: string): Promise<SessionRow | null> {
   const { data } = await admin
     .from('nhanh_web_sessions')
     .select('*')
     .eq('business_id', BUSINESS_ID)
+    .eq('user_id', userId)
+    .order('linked_at', { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  return (data as SessionRow) || null;
+}
+
+async function getLinkedSessionForUser(admin: any, userId: string): Promise<SessionRow | null> {
+  const { data } = await admin
+    .from('nhanh_web_sessions')
+    .select('*')
+    .eq('business_id', BUSINESS_ID)
+    .eq('user_id', userId)
     .eq('status', 'linked')
     .maybeSingle();
   return (data as SessionRow) || null;
 }
 
-// Tai + giai ma goi phien. Tra { session, pkg } hoac { error: Response }.
-async function loadSessionPackage(admin: any): Promise<
+// Tai + giai ma goi phien CUA CHINH ACTOR. Khong co fallback phien nguoi
+// khac du actor la Owner/Manager. Tra { session, pkg } hoac { error }.
+async function loadSessionPackage(admin: any, user: EdgeUser): Promise<
   { session: SessionRow; pkg: SessionPackage } | { error: Response }
 > {
-  const session = await getLinkedSession(admin);
+  const session = await getLinkedSessionForUser(admin, user.id);
   if (!session) {
-    return { error: fail('session_not_linked', 'Chưa liên kết phiên web Nhanh. Owner cần liên kết bằng extension trước.', 409) };
+    const latest = await getOwnSession(admin, user.id);
+    if (latest && (latest.status === 'expired' || latest.status === 'error')) {
+      return { error: fail('nhanh_session_expired', 'Phiên Nhanh của bạn đã hết hạn. Liên kết lại phiên của chính bạn bằng extension.', 409) };
+    }
+    return { error: fail('nhanh_session_not_linked', 'Bạn chưa liên kết phiên Nhanh của chính mình. Tạo mã ghép và liên kết bằng extension trước khi bắn hoàn.', 409) };
   }
   const key = await loadEncKey();
   if (!key) {
@@ -308,19 +386,19 @@ async function loadSessionPackage(admin: any): Promise<
     .eq('session_id', session.id)
     .maybeSingle();
   if (!secret) {
-    return { error: fail('session_secret_missing', 'Không tìm thấy gói phiên đã mã hóa. Owner cần liên kết lại.', 409) };
+    return { error: fail('session_secret_missing', 'Không tìm thấy gói phiên đã mã hóa của bạn. Liên kết lại phiên của chính bạn.', 409) };
   }
   let pkg: SessionPackage;
   try {
     pkg = await decryptPackage(key, secret.ciphertext, secret.nonce, session.business_id, session.id, session.version);
   } catch {
-    return { error: fail('session_decrypt_failed', 'Không giải mã được gói phiên. Owner cần liên kết lại.', 503) };
+    return { error: fail('session_decrypt_failed', 'Không giải mã được gói phiên của bạn. Liên kết lại phiên của chính bạn.', 503) };
   }
   if (!pkg.csrfToken) {
-    return { error: fail('csrf_missing', 'Gói phiên thiếu CSRF token (Npos-Csrf-Token-V1). Đã dừng an toàn, không gọi Nhanh. Owner liên kết lại bằng extension có kèm CSRF.', 409) };
+    return { error: fail('csrf_missing', 'Gói phiên của bạn thiếu CSRF token (Npos-Csrf-Token-V1). Đã dừng an toàn, không gọi Nhanh. Liên kết lại bằng extension có kèm CSRF.', 409) };
   }
   if (!Array.isArray(pkg.cookies) || !pkg.cookies.length) {
-    return { error: fail('session_cookie_missing', 'Gói phiên không có cookie. Owner cần liên kết lại.', 409) };
+    return { error: fail('session_cookie_missing', 'Gói phiên của bạn không có cookie. Liên kết lại phiên của chính bạn.', 409) };
   }
   return { session, pkg };
 }
@@ -333,7 +411,14 @@ async function persistSessionAfterCall(
   result: NhanhResult,
 ): Promise<void> {
   const now = new Date().toISOString();
-  const patch: Record<string, unknown> = { last_checked_at: now, updated_at: now };
+  const patch: Record<string, unknown> = {
+    last_checked_at: now,
+    updated_at: now,
+    // Chan doan an toan cua lan goi gan nhat (khong cookie/CSRF/HTML).
+    last_verify_http_status: result.diag.httpStatus,
+    last_verify_content_type: result.diag.contentType,
+    last_verify_nhanh_code: result.diag.nhanhCode,
+  };
   if (result.kind === 'ok') patch.last_success_at = now;
   if (result.kind === 'session_expired') patch.status = 'expired';
   try {
@@ -391,19 +476,30 @@ function maskLabel(label: unknown): string | null {
 }
 
 function publicSession(session: SessionRow | null) {
-  if (!session) return { linked: false };
+  if (!session) return { linked: false, status: 'not_linked' };
   return {
     linked: session.status === 'linked',
     status: session.status,
     businessId: session.business_id,
+    userId: session.user_id ?? null,
+    userEmail: session.user_email ?? null,
+    email: session.user_email ?? null,
     accountLabelMasked: session.account_label_masked,
     linkedAt: session.linked_at,
     lastCheckedAt: session.last_checked_at,
     lastSuccessAt: session.last_success_at,
     cookieExpiresAt: session.cookie_expires_at,
     csrfPresent: session.csrf_present,
+    csrfSource: session.csrf_source ?? null,
+    csrfLength: session.csrf_length ?? null,
     cookieCount: session.cookie_count,
+    appVersion: session.app_version ?? null,
     fingerprint: session.fingerprint,
+    lastVerify: {
+      httpStatus: session.last_verify_http_status ?? null,
+      contentType: session.last_verify_content_type ?? null,
+      nhanhCode: session.last_verify_nhanh_code ?? null,
+    },
   };
 }
 
@@ -413,21 +509,31 @@ function publicSession(session: SessionRow | null) {
 function canViewPage(user: EdgeUser): boolean {
   return hasPermission(user, PAGE_PERM);
 }
-function canProcess(user: EdgeUser): boolean {
+// Quyen xu ly hoan co ban (chua tinh phien rieng) — dung cho checkRestricted.
+function canProcessReturns(user: EdgeUser): boolean {
   return hasPermission(user, PAGE_PERM) && hasPermission(user, 'returns.process');
 }
+// Chi quan ly phien CUA CHINH MINH; quan ly phien nguoi khac chi Owner
+// qua revokeUserSession/status.sessions, khong co quyen catalog nao mo.
 function canManageSession(user: EdgeUser): boolean {
-  // Chi Owner (owner.view_rotate_secrets chi co trong goi Owner).
-  return hasPermission(user, 'owner.view_rotate_secrets');
+  return hasPermission(user, 'returns.nhanh_session_manage');
+}
+// Du dieu kien quyen de tick/lookup bang phien cua minh (phien da lien
+// ket hay chua la viec cua loadSessionPackage, tra code rieng).
+function canProcess(user: EdgeUser): boolean {
+  return canProcessReturns(user) && canManageSession(user);
 }
 function canManageMapping(user: EdgeUser): boolean {
-  return hasPermission(user, 'config.edit_sensitive') || getRole(user) === 'manager' || canManageSession(user);
+  return hasPermission(user, 'returns.handover_mapping_manage');
 }
 function canManageRestricted(user: EdgeUser): boolean {
-  return canManageSession(user) || getRole(user) === 'manager';
+  return hasPermission(user, 'returns.restricted_manage');
+}
+function canOverrideRestricted(user: EdgeUser): boolean {
+  return hasPermission(user, 'returns.restricted_override');
 }
 function canRetryJob(user: EdgeUser): boolean {
-  return canProcess(user) && (canManageSession(user) || getRole(user) === 'manager' || hasPermission(user, 'returns.check_delete'));
+  return canProcess(user) && hasPermission(user, 'returns.job_retry');
 }
 
 // ---------------------------------------------------------------------------
@@ -435,32 +541,67 @@ function canRetryJob(user: EdgeUser): boolean {
 // ---------------------------------------------------------------------------
 async function actionStatus(admin: any, user: EdgeUser) {
   if (!canViewPage(user) && !canManageSession(user)) {
-    return fail('forbidden', 'Bạn không có quyền xem trang Bắn hàng hoàn.', 403);
+    return fail('forbidden', 'Bạn không có quyền xem trang Xử lý đơn hoàn.', 403);
   }
-  const session = await getLinkedSession(admin);
+  // session = phien cua CHINH actor (moi trang thai, de FE biet het han).
+  const session = await getOwnSession(admin, user.id);
   const { data: mappings } = await admin
     .from('nhanh_return_handover_mappings')
     .select('*')
     .order('channel')
     .order('depot_id')
     .order('carrier_key');
+  const owner = isOwnerUser(user);
+  // Chi Owner thay metadata phien moi nguoi (ban moi nhat/nguoi, khong
+  // cookie/CSRF). Nguoi khac khong nhan truong sessions.
+  let sessions: unknown[] | undefined;
+  if (owner) {
+    const { data: rows } = await admin
+      .from('nhanh_web_sessions')
+      .select('*')
+      .eq('business_id', BUSINESS_ID)
+      .order('linked_at', { ascending: false })
+      .limit(500);
+    const seen = new Set<string>();
+    sessions = [];
+    for (const row of (rows || []) as SessionRow[]) {
+      const key = row.user_id || `orphan:${row.id}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      sessions.push({ sessionId: row.id, ...publicSession(row) });
+    }
+  }
   return json({
     ok: true,
     session: publicSession(session),
+    ...(owner ? { sessions } : {}),
+    isOwner: owner,
+    // Can flags gom 1 object cho FE moi + field phang cho FE cu.
+    can: {
+      process: canProcess(user),
+      restrictedManage: canManageRestricted(user),
+      restrictedOverride: canOverrideRestricted(user),
+      sessionManage: canManageSession(user),
+      handoverMappingManage: canManageMapping(user),
+      jobRetry: canRetryJob(user),
+      isOwner: owner,
+    },
     mappings: mappings || [],
     canManageSession: canManageSession(user),
     canManageMapping: canManageMapping(user),
     canProcess: canProcess(user),
     canManageRestricted: canManageRestricted(user),
+    canOverrideRestricted: canOverrideRestricted(user),
+    canRetryJob: canRetryJob(user),
     restrictedOrders: canManageRestricted(user) ? await listRestrictedOrders(admin) : [],
   });
 }
 
 async function actionPair(admin: any, user: EdgeUser) {
   if (!canManageSession(user)) {
-    return fail('forbidden', 'Chỉ Owner mới tạo được mã ghép liên kết phiên Nhanh.', 403);
+    return fail('forbidden', 'Bạn không có quyền liên kết phiên Nhanh của chính mình (returns.nhanh_session_manage).', 403);
   }
-  // Vo hieu ma cu chua dung cua Owner nay (chi 1 ma song tai 1 thoi diem).
+  // Vo hieu ma cu chua dung cua CHINH nguoi nay (chi 1 ma song/nguoi).
   await admin.from('nhanh_web_pairing_codes')
     .update({ used_at: new Date().toISOString() })
     .eq('created_by', user.id)
@@ -473,14 +614,17 @@ async function actionPair(admin: any, user: EdgeUser) {
   const { error } = await admin.from('nhanh_web_pairing_codes').insert({
     code_hash: await sha256Hex(code),
     business_id: BUSINESS_ID,
+    // Ma ghep gan nguoi tao: link chi luu phien cho dung nguoi nay.
+    user_id: user.id,
+    user_email: user.email ?? null,
     created_by: user.id,
     created_by_email: user.email ?? null,
     expires_at: expiresAt,
   });
   if (error) return fail('pair_create_failed', 'Không tạo được mã ghép. Kiểm tra migration đã chạy chưa.', 500);
   await audit(admin, user, 'pair_created', { expiresAt });
-  // Ma chi hien 1 lan cho Owner; DB chi giu hash.
-  return json({ ok: true, pairingCode: display, expiresAt, ttlSeconds: PAIR_TTL_MS / 1000 });
+  // Ma chi hien 1 lan cho nguoi tao; DB chi giu hash.
+  return json({ ok: true, pairingCode: display, expiresAt, ttlSeconds: PAIR_TTL_MS / 1000, userId: user.id });
 }
 
 async function actionLink(admin: any, body: any) {
@@ -503,6 +647,13 @@ async function actionLink(admin: any, body: any) {
   }
   if (Number(pairing.attempts || 0) >= 10) {
     return fail('pairing_code_locked', 'Mã ghép đã bị khóa do thử sai nhiều lần. Tạo mã mới.', 429);
+  }
+  // Chu phien = nguoi tao ma ghep. Ma cu khong gan nguoi -> tu choi
+  // (fail-closed), khong doan chu phien.
+  const ownerUserId: string | null = pairing.user_id || pairing.created_by || null;
+  const ownerEmail: string | null = pairing.user_email || pairing.created_by_email || null;
+  if (!ownerUserId) {
+    return fail('pairing_code_no_owner', 'Mã ghép không gắn người dùng WMS. Tạo mã ghép mới trong WMS rồi liên kết lại.', 401);
   }
 
   const key = await loadEncKey();
@@ -528,20 +679,45 @@ async function actionLink(admin: any, body: any) {
   const totalSize = cookies.reduce((sum: number, c: any) => sum + c.name.length + c.value.length, 0);
   if (totalSize > 64 * 1024) return fail('cookies_too_large', 'Gói cookie quá lớn, đã từ chối lưu.', 400);
 
-  // CSRF: extension tu tim cookie csrf hoac Owner dan tay trong popup.
+  // CSRF: extension tu tim cookie csrf hoac nguoi dung dan tay trong popup.
   // Thieu CSRF van luu phien nhung moi call Nhanh se fail-closed; o day
   // khong the kiem chung phien neu thieu CSRF -> tu choi luu de tranh
   // phien "da lien ket" ma khong dung duoc.
   const csrfToken = String(body?.csrfToken || '').trim().slice(0, 4096);
   if (!csrfToken) {
-    return fail('csrf_missing', 'Chưa có CSRF token (Npos-Csrf-Token-V1). Extension không tự thấy thì Owner dán token vào ô CSRF trong popup rồi gửi lại. Chưa lưu gì cả.', 400);
+    return fail('csrf_missing', 'Chưa có CSRF token (Npos-Csrf-Token-V1). Extension không tự thấy thì dán token vào ô CSRF trong popup rồi gửi lại. Chưa lưu gì cả.', 400);
   }
+
+  // App-Version + nguon CSRF: chi nhan khi extension cung cap, lam sach
+  // chat (khong nhan gia tri tuy y dai/la). Khong co thi de trong.
+  const rawAppVersion = String(body?.appVersion || body?.app_version || body?.extensionVersion || '').trim();
+  const appVersion = /^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$/.test(rawAppVersion) ? rawAppVersion : undefined;
+  const rawCsrfSource = String(body?.csrfSource || body?.csrf_source || '').trim().toLowerCase();
+  const csrfSource = /^[a-z0-9][a-z0-9_-]{0,31}$/.test(rawCsrfSource)
+    ? rawCsrfSource
+    // Extension cu khong gui nguon: suy tu cookie co ten chua csrf trung
+    // gia tri token thi 'cookie', con lai 'provided'. Chi ghi nhan nguon,
+    // khong ghi gia tri.
+    : (cookies.some((c: any) => /csrf/i.test(c.name) && c.value === csrfToken) ? 'cookie' : 'provided');
 
   const pkg: SessionPackage = {
     cookies,
     csrfToken,
     userAgent: String(body?.userAgent || '').slice(0, 300) || undefined,
+    appVersion,
+    csrfSource,
   };
+  // Chan doan an toan dung chung cho audit + response loi (khong gia tri
+  // cookie/CSRF, chi so luong/nguon/do dai).
+  const safeDiag = (diag: NhanhDiagnostics) => ({
+    httpStatus: diag.httpStatus,
+    contentType: diag.contentType,
+    nhanhCode: diag.nhanhCode,
+    cookieCount: cookies.length,
+    csrfSource,
+    csrfLength: csrfToken.length,
+    appVersion: appVersion ?? null,
+  });
 
   // Kiem chung phien bang request chi doc (list bien ban) truoc khi luu.
   const probe = await callNhanh('loadhandovers', buildHandoversForm(BUSINESS_ID), pkg);
@@ -549,15 +725,27 @@ async function actionLink(admin: any, body: any) {
     await admin.from('nhanh_web_pairing_codes')
       .update({ attempts: Number(pairing.attempts || 0) + 1 })
       .eq('id', pairing.id);
-    const message = probe.kind === 'session_expired'
-      ? 'Phiên Nhanh không hợp lệ hoặc đã hết hạn (Nhanh trả trang đăng nhập). Đăng nhập lại tài khoản dịch vụ rồi tạo mã ghép mới.'
-      : 'Không kiểm chứng được phiên Nhanh (lỗi mạng/Nhanh từ chối). Chưa lưu gì cả, thử lại sau.';
-    return fail('session_verify_failed', message, 400);
+    await audit(admin, { id: ownerUserId, email: ownerEmail } as EdgeUser, 'session_link_verify_failed', {
+      result: probe.kind,
+      ...safeDiag(probe.diag),
+    });
+    if (probe.kind === 'session_expired') {
+      // Nhanh tra HTML trang dang nhap thay vi JSON: chua dang nhap /
+      // phien da chet. Khac han loi verify (mang/HTTP/code nghiep vu).
+      return fail('nhanh_not_logged_in', 'Chưa đăng nhập Nhanh hoặc phiên đã hết hạn (Nhanh trả trang đăng nhập). Đăng nhập Nhanh trên Chrome rồi liên kết lại.', 401, {
+        diagnostics: safeDiag(probe.diag),
+      });
+    }
+    return fail('nhanh_session_verify_failed', 'Không kiểm chứng được phiên Nhanh (lỗi mạng/Nhanh từ chối). Chưa lưu gì cả, thử lại sau.', 502, {
+      result: probe.kind,
+      diagnostics: safeDiag(probe.diag),
+    });
   }
   mergeSetCookies(pkg, probe.setCookies);
 
-  // Thay phien cu: thu hoi ban cu (xoa ciphertext) roi ghi ban moi.
-  const old = await getLinkedSession(admin);
+  // Thay phien cu CUA CHINH chu phien nay (xoa ciphertext) roi ghi ban
+  // moi. Phien cua nguoi khac khong bi dung toi.
+  const old = await getLinkedSessionForUser(admin, ownerUserId);
   if (old) {
     await admin.from('nhanh_web_session_secrets').delete().eq('session_id', old.id);
     await admin.from('nhanh_web_sessions')
@@ -573,16 +761,24 @@ async function actionLink(admin: any, body: any) {
     .from('nhanh_web_sessions')
     .insert({
       business_id: BUSINESS_ID,
+      user_id: ownerUserId,
+      user_email: ownerEmail,
       status: 'linked',
       account_label_masked: maskLabel(body?.accountLabel),
-      linked_by: pairing.created_by,
-      linked_by_email: pairing.created_by_email,
+      linked_by: ownerUserId,
+      linked_by_email: ownerEmail,
       linked_at: now,
       last_checked_at: now,
       last_success_at: now,
       cookie_expires_at: expirations.length ? new Date(Math.min(...expirations) * 1000).toISOString() : null,
       fingerprint: (await sha256Hex(cookies.map((c: any) => `${c.name}=${c.value}`).join(';'))).slice(0, 16),
       csrf_present: true,
+      csrf_source: csrfSource,
+      csrf_length: csrfToken.length,
+      app_version: appVersion ?? null,
+      last_verify_http_status: probe.diag.httpStatus,
+      last_verify_content_type: probe.diag.contentType,
+      last_verify_nhanh_code: probe.diag.nhanhCode,
       cookie_count: cookies.length,
       cookie_domains: [...new Set(cookies.map((c: any) => c.domain))],
       key_version: KEY_VERSION,
@@ -609,48 +805,120 @@ async function actionLink(admin: any, body: any) {
   await admin.from('nhanh_web_pairing_codes')
     .update({ used_at: now, used_session_id: session.id })
     .eq('id', pairing.id);
-  await audit(admin, { id: pairing.created_by, email: pairing.created_by_email } as EdgeUser, 'session_linked', {
-    cookieCount: cookies.length,
+  await audit(admin, { id: ownerUserId, email: ownerEmail } as EdgeUser, 'session_linked', {
     replacedPrevious: Boolean(old),
+    ...safeDiag(probe.diag),
   });
   return json({ ok: true, session: publicSession(session as SessionRow) });
 }
 
 async function actionCheck(admin: any, user: EdgeUser) {
-  if (!canManageSession(user)) return fail('forbidden', 'Chỉ Owner mới kiểm tra phiên Nhanh thủ công.', 403);
-  const loaded = await loadSessionPackage(admin);
+  if (!canManageSession(user)) {
+    return fail('forbidden', 'Bạn không có quyền kiểm tra phiên Nhanh của chính mình (returns.nhanh_session_manage).', 403);
+  }
+  const loaded = await loadSessionPackage(admin, user);
   if ('error' in loaded) return loaded.error;
   const result = await callNhanh('loadhandovers', buildHandoversForm(BUSINESS_ID), loaded.pkg);
   await persistSessionAfterCall(admin, loaded.session, loaded.pkg, result);
-  const session = await getLinkedSession(admin);
-  await audit(admin, user, 'session_checked', { result: result.kind });
+  const session = await getOwnSession(admin, user.id);
+  await audit(admin, user, 'session_checked', {
+    result: result.kind,
+    httpStatus: result.diag.httpStatus,
+    contentType: result.diag.contentType,
+    nhanhCode: result.diag.nhanhCode,
+    cookieCount: loaded.pkg.cookies.length,
+    csrfSource: loaded.pkg.csrfSource ?? null,
+    csrfLength: loaded.pkg.csrfToken.length,
+    appVersion: loaded.pkg.appVersion ?? null,
+  });
+  if (result.kind === 'session_expired') {
+    return fail('nhanh_session_expired', 'Phiên Nhanh của bạn đã hết hạn. Liên kết lại phiên của chính bạn bằng extension.', 409, {
+      result: result.kind,
+      session: publicSession(session || loaded.session),
+    });
+  }
   return json({
     ok: result.kind === 'ok',
     result: result.kind,
     session: publicSession(session || loaded.session),
-    ...(result.kind !== 'ok' ? { error: 'Phiên Nhanh không còn dùng được hoặc Nhanh đang lỗi.' } : {}),
+    ...(result.kind !== 'ok'
+      ? { code: 'nhanh_session_verify_failed', error: 'Không kiểm chứng được phiên Nhanh của bạn (Nhanh đang lỗi hoặc từ chối).' }
+      : {}),
   });
 }
 
-async function actionRevoke(admin: any, user: EdgeUser) {
-  if (!canManageSession(user)) return fail('forbidden', 'Chỉ Owner mới thu hồi phiên Nhanh.', 403);
-  const session = await getLinkedSession(admin);
-  if (!session) return json({ ok: true, revoked: false });
+// Thu hoi 1 ban ghi phien (xoa ciphertext + danh dau revoked).
+async function revokeSessionRow(admin: any, session: SessionRow): Promise<void> {
   await admin.from('nhanh_web_session_secrets').delete().eq('session_id', session.id);
   await admin.from('nhanh_web_sessions')
     .update({ status: 'revoked', updated_at: new Date().toISOString() })
     .eq('id', session.id);
-  await audit(admin, user, 'session_revoked', {});
+}
+
+// revoke: thu hoi phien CUA CHINH actor.
+async function actionRevoke(admin: any, user: EdgeUser) {
+  if (!canManageSession(user)) {
+    return fail('forbidden', 'Bạn không có quyền thu hồi phiên Nhanh của chính mình (returns.nhanh_session_manage).', 403);
+  }
+  const session = await getOwnSession(admin, user.id);
+  if (!session || session.status === 'revoked') {
+    return json({ ok: true, revoked: false, session: publicSession(session) });
+  }
+  await revokeSessionRow(admin, session);
+  await audit(admin, user, 'session_revoked', { sessionId: session.id });
   return json({
     ok: true,
     revoked: true,
-    note: 'Đã xóa bản sao phiên trong WMS. Muốn thu hồi thật, hãy đăng xuất/đổi mật khẩu tài khoản dịch vụ trên Nhanh.',
+    session: publicSession({ ...session, status: 'revoked' }),
+    note: 'Đã xóa bản sao phiên của bạn trong WMS. Muốn thu hồi thật, hãy đăng xuất/đổi mật khẩu tài khoản Nhanh của bạn.',
+  });
+}
+
+// revokeUserSession {userId} (hoac {sessionId} cho phien cu khong ro chu):
+// CHI Owner thu hoi phien cua nguoi khac. Idempotent: khong co phien dang
+// song thi revoked=false.
+async function actionRevokeUserSession(admin: any, user: EdgeUser, body: any) {
+  if (!isOwnerUser(user)) {
+    return fail('forbidden', 'Chỉ Owner mới thu hồi được phiên Nhanh của người khác.', 403);
+  }
+  const targetUserId = String(body?.userId || '').trim();
+  const targetSessionId = String(body?.sessionId || '').trim();
+  let session: SessionRow | null = null;
+  if (targetSessionId) {
+    const { data } = await admin
+      .from('nhanh_web_sessions')
+      .select('*')
+      .eq('business_id', BUSINESS_ID)
+      .eq('id', targetSessionId)
+      .maybeSingle();
+    session = (data as SessionRow) || null;
+    if (!session) return fail('session_not_found', 'Không tìm thấy phiên cần thu hồi.', 404);
+  } else if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(targetUserId)) {
+    session = await getOwnSession(admin, targetUserId);
+  } else {
+    return fail('invalid_user_id', 'Thiếu userId (uuid) của người cần thu hồi phiên.');
+  }
+  if (!session || session.status === 'revoked') {
+    return json({ ok: true, revoked: false, userId: session?.user_id ?? targetUserId ?? null, session: publicSession(session) });
+  }
+  await revokeSessionRow(admin, session);
+  await audit(admin, user, 'session_revoked_by_owner', {
+    sessionId: session.id,
+    targetUserId: session.user_id,
+    targetUserEmail: session.user_email,
+  });
+  return json({
+    ok: true,
+    revoked: true,
+    userId: session.user_id,
+    session: publicSession({ ...session, status: 'revoked' }),
   });
 }
 
 
 // ---------------------------------------------------------------------------
-// Don han che: Owner/Manager nhap truoc, ban trung canh bao + chan auto-tick
+// Don han che: returns.restricted_manage nhap truoc, ban trung canh bao
+// + chan auto-tick; override can returns.restricted_override.
 // ---------------------------------------------------------------------------
 function publicRestricted(row: any) {
   if (!row) return null;
@@ -735,7 +1003,7 @@ async function resolveRestrictedIdentity(admin: any, code: string) {
 }
 
 async function actionCheckRestricted(admin: any, user: EdgeUser, body: any) {
-  if (!canProcess(user)) return fail('forbidden', 'Bạn không có quyền bắn hàng hoàn.', 403);
+  if (!canProcessReturns(user)) return fail('forbidden', 'Bạn không có quyền bắn hàng hoàn.', 403);
   try {
     const hit = await findRestricted(admin, {
       scannedCode: body?.scannedCode, originalOrderId: body?.originalOrderId,
@@ -753,14 +1021,14 @@ async function actionCheckRestricted(admin: any, user: EdgeUser, body: any) {
       });
       await audit(admin, user, 'restricted_hit', { restrictedId: hit.id, originalOrderId: body?.originalOrderId || hit.original_order_id });
     }
-    return json({ ok: true, restricted: publicRestricted(hit), canOverrideRestricted: canManageRestricted(user) });
+    return json({ ok: true, restricted: publicRestricted(hit), canOverrideRestricted: canOverrideRestricted(user) });
   } catch {
     return fail('restricted_check_failed', 'Không kiểm tra được danh sách Đơn hạn chế. Đã dừng an toàn, chưa tick.', 503);
   }
 }
 
 async function actionSaveRestricted(admin: any, user: EdgeUser, body: any) {
-  if (!canManageRestricted(user)) return fail('forbidden', 'Chỉ Owner/Manager mới quản lý Đơn hạn chế.', 403);
+  if (!canManageRestricted(user)) return fail('forbidden', 'Bạn không có quyền quản lý Đơn hạn chế (returns.restricted_manage).', 403);
   const code = String(body?.code || '').trim().slice(0, 100);
   const reason = String(body?.reason || '').trim().slice(0, 500);
   const codeKind = ['auto','order_id','tracking','return_tracking','return_id','ecom_order'].includes(body?.codeKind) ? body.codeKind : 'auto';
@@ -799,7 +1067,7 @@ async function actionSaveRestricted(admin: any, user: EdgeUser, body: any) {
 }
 
 async function actionRevokeRestricted(admin: any, user: EdgeUser, body: any) {
-  if (!canManageRestricted(user)) return fail('forbidden', 'Chỉ Owner/Manager mới gỡ Đơn hạn chế.', 403);
+  if (!canManageRestricted(user)) return fail('forbidden', 'Bạn không có quyền gỡ Đơn hạn chế (returns.restricted_manage).', 403);
   const id = String(body?.id || '');
   if (!id) return fail('invalid_restricted_id', 'Thiếu Đơn hạn chế cần gỡ.');
   const { data, error } = await admin.from('nhanh_return_restricted_orders').update({
@@ -816,15 +1084,18 @@ async function actionRevokeRestricted(admin: any, user: EdgeUser, body: any) {
 // Actions: listHandovers / mapping / lookup
 // ---------------------------------------------------------------------------
 async function actionListHandovers(admin: any, user: EdgeUser) {
-  if (!canProcess(user) && !canManageMapping(user)) {
+  if (!canManageSession(user) || (!canProcessReturns(user) && !canManageMapping(user))) {
     return fail('forbidden', 'Bạn không có quyền xem biên bản hàng hoàn.', 403);
   }
-  const loaded = await loadSessionPackage(admin);
+  const loaded = await loadSessionPackage(admin, user);
   if ('error' in loaded) return loaded.error;
   const result = await callNhanh('loadhandovers', buildHandoversForm(BUSINESS_ID), loaded.pkg);
   await persistSessionAfterCall(admin, loaded.session, loaded.pkg, result);
+  if (result.kind === 'session_expired') {
+    return fail('nhanh_session_expired', 'Phiên Nhanh của bạn đã hết hạn. Liên kết lại phiên của chính bạn bằng extension.', 409, { result: result.kind });
+  }
   if (result.kind !== 'ok') {
-    return fail('nhanh_handovers_failed', 'Không lấy được danh sách biên bản từ Nhanh (phiên hết hạn hoặc Nhanh lỗi).', 502, { result: result.kind });
+    return fail('nhanh_handovers_failed', 'Không lấy được danh sách biên bản từ Nhanh (Nhanh đang lỗi hoặc từ chối).', 502, { result: result.kind });
   }
   const rows = Array.isArray(result.data?.data) ? result.data.data : [];
   const handovers = rows.map((h: any) => ({
@@ -846,7 +1117,7 @@ async function actionListHandovers(admin: any, user: EdgeUser) {
 
 async function actionSaveMapping(admin: any, user: EdgeUser, body: any) {
   if (!canManageMapping(user)) {
-    return fail('forbidden', 'Bạn không có quyền cấu hình mapping biên bản.', 403);
+    return fail('forbidden', 'Bạn không có quyền cấu hình mapping biên bản (returns.handover_mapping_manage).', 403);
   }
   const channel = String(body?.channel || '');
   const channelInfo = RETURN_CHANNELS[channel];
@@ -905,7 +1176,7 @@ async function actionLookup(admin: any, user: EdgeUser, body: any) {
     return fail('invalid_suggest_type', 'Loại mã chưa được xác minh payload (chỉ mã trả / mã vận đơn gốc).');
   }
   if (!keyword) return fail('invalid_keyword', 'Thiếu mã cần tra cứu.');
-  const loaded = await loadSessionPackage(admin);
+  const loaded = await loadSessionPackage(admin, user);
   if ('error' in loaded) return loaded.error;
   const result = await callNhanh(
     'addreturn',
@@ -914,7 +1185,7 @@ async function actionLookup(admin: any, user: EdgeUser, body: any) {
   );
   await persistSessionAfterCall(admin, loaded.session, loaded.pkg, result);
   if (result.kind === 'session_expired') {
-    return fail('session_expired', 'Phiên web Nhanh đã hết hạn. Báo Owner liên kết lại.', 409);
+    return fail('nhanh_session_expired', 'Phiên Nhanh của bạn đã hết hạn. Liên kết lại phiên của chính bạn bằng extension.', 409);
   }
   if (result.kind !== 'ok') {
     return fail('nhanh_lookup_failed', 'Nhanh không trả kết quả tra cứu cho mã này.', 502, {
@@ -1003,6 +1274,8 @@ function publicJob(job: any) {
     lastErrorMessage: job.last_error_message,
     scannedCode: job.scanned_code,
     scanKind: job.scan_kind,
+    sessionUserId: job.session_user_id ?? null,
+    sessionId: job.session_id ?? null,
     createdByEmail: job.created_by_email,
     createdAt: job.created_at,
     verifiedAt: job.verified_at,
@@ -1012,7 +1285,9 @@ function publicJob(job: any) {
 // Gui 1 job da co (tick moi hoac retry). Khong tu retry khi unknown:
 // ham nay chi duoc goi tu tick dau tien hoac jobRetry da qua cong xac nhan.
 async function executeTickJob(admin: any, user: EdgeUser, job: any): Promise<Response> {
-  const loaded = await loadSessionPackage(admin);
+  // Phien cua ACTOR dang tick/retry — khong dung phien nguoi tao job hay
+  // bat ky ai khac neu actor chua lien ket/het han.
+  const loaded = await loadSessionPackage(admin, user);
   if ('error' in loaded) {
     await updateJob(admin, job.id, { status: 'blocked', last_error_code: 'session_unavailable' });
     return loaded.error;
@@ -1020,6 +1295,8 @@ async function executeTickJob(admin: any, user: EdgeUser, job: any): Promise<Res
   const lines = (job.manifest || []) as TickLine[];
   await updateJob(admin, job.id, {
     status: 'sending',
+    session_user_id: user.id,
+    session_id: loaded.session.id,
     attempts: Number(job.attempts || 0) + 1,
     sent_at: new Date().toISOString(),
     last_error_code: null,
@@ -1056,11 +1333,11 @@ async function executeTickJob(admin: any, user: EdgeUser, job: any): Promise<Res
   if (result.kind === 'session_expired') {
     await updateJob(admin, job.id, {
       status: 'failed',
-      last_error_code: 'session_expired',
-      last_error_message: 'Phiên web Nhanh đã hết hạn, Nhanh chưa ghi tick này. Báo Owner liên kết lại rồi thử lại job.',
+      last_error_code: 'nhanh_session_expired',
+      last_error_message: 'Phiên Nhanh của bạn đã hết hạn, Nhanh chưa ghi tick này. Liên kết lại phiên của chính bạn rồi thử lại job.',
     });
     const { data: fresh } = await admin.from('nhanh_return_tick_jobs').select('*').eq('id', job.id).single();
-    return fail('session_expired', 'Phiên web Nhanh đã hết hạn. Báo Owner liên kết lại.', 409, { job: publicJob(fresh) });
+    return fail('nhanh_session_expired', 'Phiên Nhanh của bạn đã hết hạn. Liên kết lại phiên của chính bạn.', 409, { job: publicJob(fresh) });
   }
 
   if (result.kind !== 'ok') {
@@ -1163,7 +1440,8 @@ async function actionTick(admin: any, user: EdgeUser, body: any) {
   if (!depotId) return fail('depot_unknown', 'Đơn gốc thiếu kho (depot_id), đã chặn tick. Không đoán kho từ tên sản phẩm.', 409);
   const carrierKey = carrierKeyFromName(order.carrier_name || '');
 
-  // Don han che: fail-closed, chan auto/staff; Manager/Owner xac nhan ngoai le.
+  // Don han che: fail-closed, chan auto/staff; chi nguoi co
+  // returns.restricted_override xac nhan ngoai le moi qua.
   let restrictedHit: any = null;
   try {
     restrictedHit = await findRestricted(admin, {
@@ -1174,7 +1452,7 @@ async function actionTick(admin: any, user: EdgeUser, body: any) {
   } catch {
     return fail('restricted_check_failed', 'Không kiểm tra được danh sách Đơn hạn chế. Đã dừng an toàn, chưa tick.', 503);
   }
-  if (restrictedHit && !(body?.confirmRestricted === true && canManageRestricted(user))) {
+  if (restrictedHit && !(body?.confirmRestricted === true && canOverrideRestricted(user))) {
     await scanHistory(admin, user, {
       scanned_code: String(body?.scannedCode || '').slice(0, 100) || null,
       normalized_code: normalizeRestrictedCode(body?.scannedCode) || null,
@@ -1183,8 +1461,8 @@ async function actionTick(admin: any, user: EdgeUser, body: any) {
       channel, depot_id: depotId, carrier_key: carrierKey,
       result: 'restricted_blocked', detail: { restrictedId: restrictedHit.id, reason: restrictedHit.reason },
     });
-    return fail('restricted_order', `ĐƠN HẠN CHẾ: ${restrictedHit.reason}. Đã chặn tick tự động. ${canManageRestricted(user) ? 'Xác nhận ngoại lệ để tiếp tục.' : 'Báo Manager/Owner xử lý.'}`, 409, {
-      restricted: publicRestricted(restrictedHit), canOverrideRestricted: canManageRestricted(user),
+    return fail('restricted_order', `ĐƠN HẠN CHẾ: ${restrictedHit.reason}. Đã chặn tick tự động. ${canOverrideRestricted(user) ? 'Xác nhận ngoại lệ để tiếp tục.' : 'Báo người có quyền xác nhận ngoại lệ xử lý.'}`, 409, {
+      restricted: publicRestricted(restrictedHit), canOverrideRestricted: canOverrideRestricted(user),
     });
   }
   if (restrictedHit) {
@@ -1303,7 +1581,7 @@ async function actionTick(admin: any, user: EdgeUser, body: any) {
 
   // Doc lich su hoan truoc khi gui: da co ban ghi type 16/17 thi canh bao
   // da tick tu truoc, chi gui lai khi nguoi dung xac nhan tick sua.
-  const loaded = await loadSessionPackage(admin);
+  const loaded = await loadSessionPackage(admin, user);
   if ('error' in loaded) return loaded.error;
   if (body?.confirmRetick !== true) {
     const histories = await fetchHistories(admin, loaded.session, loaded.pkg, { orderId: originalOrderId });
@@ -1339,6 +1617,8 @@ async function actionTick(admin: any, user: EdgeUser, body: any) {
       payload_hash: payloadHash,
       scanned_code: String(body?.scannedCode || '').slice(0, 100) || null,
       scan_kind: String(body?.scanKind || '').slice(0, 50) || null,
+      session_user_id: user.id,
+      session_id: loaded.session.id,
       created_by: user.id,
       created_by_email: user.email ?? null,
     })
@@ -1353,7 +1633,7 @@ async function actionTick(admin: any, user: EdgeUser, body: any) {
 
 async function actionJobRetry(admin: any, user: EdgeUser, body: any) {
   if (!canRetryJob(user)) {
-    return fail('forbidden', 'Chỉ Manager/Owner (hoặc quyền xóa kiểm tra hoàn) mới thử lại job tick.', 403);
+    return fail('forbidden', 'Bạn không có quyền thử lại job tick (cần returns.job_retry cùng quyền xử lý hoàn và phiên Nhanh của chính mình).', 403);
   }
   const jobId = String(body?.jobId || '');
   const { data: job } = await admin
@@ -1374,9 +1654,9 @@ async function actionJobRetry(admin: any, user: EdgeUser, body: any) {
       scannedCode: job.scanned_code, originalOrderId: job.original_order_id,
       returnId: job.return_id, ecomOrderId: job.ecom_order_id,
     });
-    if (hit && body?.confirmRestricted !== true) {
-      return fail('restricted_order', `ĐƠN HẠN CHẾ: ${hit.reason}. Xác nhận ngoại lệ trước khi thử lại job.`, 409, {
-        restricted: publicRestricted(hit), canOverrideRestricted: true, job: publicJob(job),
+    if (hit && !(body?.confirmRestricted === true && canOverrideRestricted(user))) {
+      return fail('restricted_order', `ĐƠN HẠN CHẾ: ${hit.reason}. ${canOverrideRestricted(user) ? 'Xác nhận ngoại lệ trước khi thử lại job.' : 'Bạn không có quyền xác nhận ngoại lệ (returns.restricted_override).'}`, 409, {
+        restricted: publicRestricted(hit), canOverrideRestricted: canOverrideRestricted(user), job: publicJob(job),
       });
     }
     if (hit) await audit(admin, user, 'restricted_override_retry', { restrictedId: hit.id, jobId: job.id });
@@ -1386,7 +1666,7 @@ async function actionJobRetry(admin: any, user: EdgeUser, body: any) {
 
   // Truoc khi gui lai: doc lich su. Da co ban ghi khop thi danh dau ticked,
   // khong gui nua. Job unknown ma chua thay ban ghi: doi xac nhan ro rang.
-  const loaded = await loadSessionPackage(admin);
+  const loaded = await loadSessionPackage(admin, user);
   if ('error' in loaded) return loaded.error;
   const histories = await fetchHistories(admin, loaded.session, loaded.pkg, {
     orderId: Number(job.original_order_id),
@@ -1417,7 +1697,7 @@ async function actionListJobs(admin: any, user: EdgeUser, body: any) {
     .order('created_at', { ascending: false }).limit(50);
   if (body?.originalOrderId) query = query.eq('original_order_id', Number(body.originalOrderId));
   const { data } = await query;
-  return json({ ok: true, jobs: (data || []).map(publicJob), canRetry: canRetryJob(user) });
+  return json({ ok: true, jobs: (data || []).map(publicJob), canRetry: canRetryJob(user), canRetryJob: canRetryJob(user) });
 }
 
 // ---------------------------------------------------------------------------
@@ -1448,6 +1728,7 @@ serve(async (req: Request) => {
     case 'pair': return actionPair(admin, user);
     case 'check': return actionCheck(admin, user);
     case 'revoke': return actionRevoke(admin, user);
+    case 'revokeUserSession': return actionRevokeUserSession(admin, user, body);
     case 'listHandovers': return actionListHandovers(admin, user);
     case 'listMappings': return actionStatus(admin, user);
     case 'saveMapping': return actionSaveMapping(admin, user, body);
