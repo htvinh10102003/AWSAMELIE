@@ -1442,8 +1442,8 @@ export default function BanHangHoanPanel({ compact = false }) {
     }
   };
 
-  // Tem/barcode mo khong ban duoc: mot bam "Nhan tay" tren the san pham
-  // nhan du phan con thieu cua dong do. Du toan don + da doi chieu Nhanh
+  // Tem/barcode mo khong ban duoc: moi bam "Nhan tay" tren the san pham
+  // chi nhan 1 chiec (SL 2 bam 2 lan). Du toan don + da doi chieu Nhanh
   // thi tu tick nhu ban barcode; chua doi chieu/don han che thi giu kiem
   // dem va cho Tick/xac nhan ngoai le nhu binh thuong.
   const handleManualReceive = (index) => {
@@ -2127,10 +2127,10 @@ export default function BanHangHoanPanel({ compact = false }) {
                           type="button"
                           disabled={busy || autoTicking || tickUnknownBlocked}
                           onClick={() => handleManualReceive(i)}
-                          title="Tem/barcode mờ không bắn được: nhận đủ phần còn thiếu của dòng này"
+                          title="Tem/barcode mờ không bắn được: bấm từng chiếc, đủ số lượng sẽ tự tick"
                           className="px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-extrabold disabled:opacity-50"
                         >
-                          Nhận tay{expectedMissing > 1 ? ` · đủ ${expectedMissing}` : ''}
+                          Nhận tay
                         </button>
                       )}
                       <label className="text-xs font-semibold text-slate-500" htmlFor={`missing-${i}`}>Phần thiếu:</label>
@@ -2167,7 +2167,7 @@ export default function BanHangHoanPanel({ compact = false }) {
           >
             {tickUnknownBlocked ? 'Job chưa rõ kết quả — không tick lại' : autoTicking ? 'Đang tự tick...' : !current.lookupVerified ? 'Đang đối chiếu Nhanh...' : busy ? 'Đang xử lý...' : current.restricted ? (current.canOverrideRestricted ? 'Tick — xác nhận ngoại lệ đơn hạn chế' : 'Đơn hạn chế — thiếu quyền override') : 'Tick'}
           </button>
-          <p className="text-xs text-slate-500 font-semibold">{current.restricted ? 'Đơn hạn chế không tự tick dù bắn đủ barcode.' : 'Bắn đủ barcode sẽ tự tick, không cần bấm Tick.'} Tem/barcode mờ thì bấm Nhận tay trên thẻ sản phẩm để nhận đủ phần còn thiếu. Thiếu/mất/khách giữ hoặc ngoại lệ thì kiểm tra phân loại phần thiếu rồi bấm Tick.</p>
+          <p className="text-xs text-slate-500 font-semibold">{current.restricted ? 'Đơn hạn chế không tự tick dù bắn đủ barcode.' : 'Bắn đủ barcode sẽ tự tick, không cần bấm Tick.'} Tem/barcode mờ thì bấm Nhận tay trên thẻ sản phẩm từng chiếc, đủ số lượng sẽ tự tick. Thiếu/mất/khách giữ hoặc ngoại lệ thì kiểm tra phân loại phần thiếu rồi bấm Tick.</p>
           {!can.process && (
             <p className="text-xs text-red-600 font-semibold">Tài khoản thiếu quyền returns.process nên không tick được.</p>
           )}

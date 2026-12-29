@@ -138,22 +138,22 @@ test('barcode: 1 SKU nhieu chiec ban tung chiec den du ky vong', () => {
   assert.equal(applyBarcodeScan(lines, 'SOMIN613-XL').result, 'over');
 });
 
-test('nhan tay: mot bam nhan du phan con thieu, khong vuot ky vong', () => {
-  // Tem mo, dong 3 chiec ky vong hoan 2, da ban 1 -> nhan tay them 1.
-  let r = applyManualReceive([line({ quantity: 3, expectedReturn: 2, received: 1, manualReceived: 0 })], 0);
+test('nhan tay: bam tung chiec, SL 2 bam 2 lan moi du', () => {
+  // Tem mo, SL 2: bam lan 1 chi nhan 1, chua du de tu tick.
+  let r = applyManualReceive([line({ quantity: 2, expectedReturn: 2, received: 0, manualReceived: 0 })], 0);
   assert.equal(r.result, 'counted');
   assert.equal(r.added, 1);
-  assert.equal(r.lines[0].received, 2);
-  assert.equal(r.lines[0].manualReceived, 1);
-  // Chua ban chiec nao, ky vong 3 -> nhan tay du ca 3.
-  r = applyManualReceive([line({ quantity: 3, expectedReturn: 3, received: 0 })], 0);
-  assert.equal(r.added, 3);
-  assert.equal(r.lines[0].received, 3);
-  assert.equal(r.lines[0].manualReceived, 3);
-  // Da du ky vong thi khong cong them.
-  r = applyManualReceive([line({ quantity: 2, expectedReturn: 1, received: 1 })], 0);
-  assert.equal(r.result, 'over');
   assert.equal(r.lines[0].received, 1);
+  assert.equal(r.lines[0].manualReceived, 1);
+  // Bam lan 2 moi du 2.
+  r = applyManualReceive(r.lines, 0);
+  assert.equal(r.added, 1);
+  assert.equal(r.lines[0].received, 2);
+  assert.equal(r.lines[0].manualReceived, 2);
+  // Da du ky vong thi khong cong them.
+  r = applyManualReceive(r.lines, 0);
+  assert.equal(r.result, 'over');
+  assert.equal(r.lines[0].received, 2);
 });
 
 test('buildTickLines: du / thieu mat status2 / khach giu receipt / mat toan bo', () => {

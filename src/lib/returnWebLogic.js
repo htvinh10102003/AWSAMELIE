@@ -306,20 +306,19 @@ export function applyBarcodeScan(lines, rawCode, inventoryByCode) {
   return { lines: next, result: 'counted', lineIndex: idx, code };
 }
 
-// Nhan tay khi tem/barcode mo: mot bam nhan du phan con thieu cua dong
-// (toi expectedReturn, khong vuot ky vong hoan), ghi manualReceived de
-// phan biet voi so da ban barcode. Khong co -1/+1 tung chiec.
+// Nhan tay khi tem/barcode mo: moi bam chi nhan 1 chiec (SL 2 bam 2 lan,
+// du moi tu tick), khong nhan tat ca mot lan, khong vuot ky vong hoan.
+// Ghi manualReceived de phan biet voi so da ban barcode.
 export function applyManualReceive(lines, lineIndex) {
   const next = (lines || []).map((l) => ({ ...l }));
   const line = next[lineIndex];
   if (!line) return { lines: next, result: 'unknown', lineIndex: -1, added: 0 };
   const expected = Number(line.expectedReturn ?? line.quantity ?? 0);
   const received = Number(line.received || 0);
-  const added = Math.max(0, expected - received);
-  if (added === 0) return { lines: next, result: 'over', lineIndex, added: 0 };
-  line.received = received + added;
-  line.manualReceived = Number(line.manualReceived || 0) + added;
-  return { lines: next, result: 'counted', lineIndex, added };
+  if (received >= expected) return { lines: next, result: 'over', lineIndex, added: 0 };
+  line.received = received + 1;
+  line.manualReceived = Number(line.manualReceived || 0) + 1;
+  return { lines: next, result: 'counted', lineIndex, added: 1 };
 }
 
 // Tong ket kiem dem: complete (du moi dong), partial (thieu 1 phan),
