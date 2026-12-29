@@ -2619,20 +2619,21 @@ export default function BanHangHoanPanel({ compact = false }) {
         </div>
       )}
 
-      {/* Phu mot hang desktop: han che | bien ban map tay | job */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-3 items-start">
+      {/* Phu gon mot hang: han che | bien ban; job full width ben duoi */}
+      <div className="space-y-3">
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 items-start">
       {/* Don han che: quan tri chi tren PC + quyen returns.restricted_manage.
           PC thieu quyen thi khoa form kem ly do; mobile an han quan tri,
           van thay banner canh bao + chan auto-tick khi ban trung. */}
       {!compact && statusData && (
         <div className="bg-white rounded-2xl border border-red-200 shadow-sm p-3 space-y-2 min-w-0">
-          <div className="flex items-center gap-2">
-            <ShieldAlert size={18} className="text-red-600" />
-            <span className="font-bold text-slate-900">Đơn hạn chế</span>
+          <div className="flex flex-wrap items-center gap-2">
+            <ShieldAlert size={18} className="text-red-600 shrink-0" />
+            <span className="font-bold text-slate-900 whitespace-nowrap">Đơn hạn chế</span>
             <span className="text-xs font-bold px-2 py-0.5 rounded-full bg-red-100 text-red-700">
               {statusData.restrictedOrders?.length || 0} đang active
             </span>
-            <button type="button" onClick={() => setShowRestricted((v) => !v)} className="ml-auto px-3 py-1.5 rounded-lg border border-slate-300 text-sm font-bold">
+            <button type="button" onClick={() => setShowRestricted((v) => !v)} className="ml-auto px-3 py-1.5 rounded-lg border border-slate-300 text-sm font-bold whitespace-nowrap shrink-0">
               {showRestricted ? 'Thu gọn' : 'Xem / thêm'}
             </button>
           </div>
@@ -2694,13 +2695,13 @@ export default function BanHangHoanPanel({ compact = false }) {
           moi ngay theo kenh+kho+HVC; xoa/chong trung o form nay. */}
       {!compact && statusData && (
         <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-3 space-y-2 min-w-0">
-          <div className="flex items-center gap-2 min-w-0">
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
             <PackageSearch size={18} className="text-slate-500 shrink-0" />
-            <span className="font-bold text-slate-900 truncate">Biên bản hôm nay (map tay)</span>
+            <span className="font-bold text-slate-900">Biên bản hôm nay (map tay)</span>
             <span className="text-xs font-bold text-slate-500 shrink-0">{todayMappings.length}</span>
             {!todayMappings.length && <span className="text-xs font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 shrink-0">Chưa map</span>}
             {duplicateMappingCount > 0 && <span className="text-xs font-bold px-2 py-0.5 rounded-full bg-red-100 text-red-700 shrink-0">Trùng {duplicateMappingCount}</span>}
-            <button type="button" onClick={() => setShowHandovers((v) => !v)} className="ml-auto px-3 py-1.5 rounded-lg border border-slate-300 text-sm font-bold shrink-0">
+            <button type="button" onClick={() => setShowHandovers((v) => !v)} className="ml-auto px-3 py-1.5 rounded-lg border border-slate-300 text-sm font-bold whitespace-nowrap shrink-0">
               {showHandovers ? 'Thu gọn' : 'Map tay'}
             </button>
           </div>
@@ -2762,17 +2763,19 @@ export default function BanHangHoanPanel({ compact = false }) {
         </div>
       )}
 
-      {/* Job tick hom nay (gio Viet Nam), qua ngay tu trong */}
-      <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-3 min-w-0">
-        <div className="flex items-center gap-2 min-w-0">
-          <span className="font-bold text-slate-900 truncate">Job tick hôm nay</span>
+      </div>
+
+      {/* Job tick hom nay full width (gio Viet Nam), qua ngay tu trong */}
+      <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-3 min-w-0 w-full">
+        <div className="flex flex-wrap items-center gap-2 min-w-0">
+          <span className="font-bold text-slate-900 whitespace-nowrap">Job tick hôm nay</span>
           <span className="text-xs font-bold text-slate-500">{jobs.length} job</span>
           {attentionJobCount > 0 && <span className="text-xs font-bold px-2 py-0.5 rounded-full bg-red-100 text-red-700">{attentionJobCount} lỗi/chưa rõ</span>}
           <button
             type="button"
             onClick={handleExportJobsExcel}
             disabled={exportingJobs || !jobs.length}
-            className="ml-auto inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 text-xs font-bold disabled:opacity-50"
+            className="ml-auto inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 text-xs font-bold whitespace-nowrap shrink-0 disabled:opacity-50"
           >
             {exportingJobs ? <Loader2 size={14} className="animate-spin" /> : <Download size={14} />}
             Xuất Excel
