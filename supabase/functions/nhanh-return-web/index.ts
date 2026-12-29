@@ -70,6 +70,9 @@ import {
   channelFromPlatformName,
   channelFromSaleChannel,
   selectHandover,
+  deriveDailyHandoverMappings,
+  vnDayWindow,
+  returnOrderBlockReason,
   buildNhanhAjaxHeaders,
   mergeNhanhSetCookies,
   nhanhCookieMetadata,
@@ -618,6 +621,87 @@ async function actionDeviceJobResult(admin: any, body: any) {
   }
   return json({ ok: true, status });
 }
+
+// Tu mapping bien ban hom nay tu danh sach Nhanh vua lay: het ngay tu
+// chuyen, khong giu ID cu. Moi to hop kenh+kho+HVC chi 1 dong active
+// ngay hom nay; trung bien ban thi derive da chon moi nhat.
+async function syncDailyHandoverMappings(admin: any, user: EdgeUser, channel: string, handovers: any[]) {
+  const derived = deriveDailyHandoverMappings(handovers || [], channel);
+  const nowIso = new Date().toISOString();
+  const { data: existingRows } = await admin.from('nhanh_return_handover_mappings')
+    .select('*').eq('channel', channel).order('created_at', { ascending: false });
+  const existing = existingRows || [];
+  const keepIds = new Set<string>();
+  for (const m of derived.mappings) {
+    const sameCombo = existing.filter((r: any) => Number(r.depot_id) === m.depot_id && r.carrier_key === m.carrier_key);
+    const sameDay = sameCombo.filter((r: any) => String(r.session_date || '').slice(0, 10) === derived.dateKey);
+    const row = {
+      channel, app_id: m.app_id, depot_id: m.depot_id, depot_label: m.depot_label,
+      carrier_key: m.carrier_key, handover_id: m.handover_id, handover_label: m.handover_label,
+      session_date: derived.dateKey, valid_from: m.valid_from, valid_until: m.valid_until,
+      status: 'active',
+      note: m.duplicateCount > 1
+        ? `auto-daily; trung ${m.duplicateCount} bien ban (${m.candidateIds.join(',')}), chon moi nhat`
+        : 'auto-daily',
+      updated_by: user.id, updated_by_email: user.email ?? null, updated_at: nowIso,
+    };
+    let saved: any = null;
+    if (sameDay.length) {
+      const target = sameDay[0];
+      const { data } = await admin.from('nhanh_return_handover_mappings')
+        .update(row).eq('id', target.id).select('*').single();
+      saved = data || target;
+      // Chong trung: xoa han cac dong cung to hop + cung ngay con lai.
+      const dupIds = sameDay.slice(1).map((r: any) => r.id);
+      if (dupIds.length) await admin.from('nhanh_return_handover_mappings').delete().in('id', dupIds);
+    } else {
+      const { data, error } = await admin.from('nhanh_return_handover_mappings')
+        .insert({ ...row, created_by: user.id, created_by_email: user.email ?? null })
+        .select('*').single();
+      if (error) {
+        // Unique index combo+ngay: nguoi khac vua auto-map cung luc thi
+        // doc lai va cap nhat dong do, khong tao trung.
+        const { data: raced } = await admin.from('nhanh_return_handover_mappings').select('*')
+          .eq('channel', channel).eq('depot_id', m.depot_id).eq('carrier_key', m.carrier_key)
+          .eq('session_date', derived.dateKey).maybeSingle();
+        if (raced) {
+          const { data: upd } = await admin.from('nhanh_return_handover_mappings')
+            .update(row).eq('id', raced.id).select('*').single();
+          saved = upd || raced;
+        }
+      } else saved = data;
+    }
+    if (saved?.id) keepIds.add(saved.id);
+  }
+  // Mapping kenh nay khong thuoc hom nay / to hop hom nay khong con bien
+  // ban thi het hieu luc ngay, khong de ID hom qua lot vao tick.
+  const staleIds = existing.filter((r: any) => !keepIds.has(r.id)).map((r: any) => r.id);
+  if (staleIds.length) {
+    await admin.from('nhanh_return_handover_mappings')
+      .update({ status: 'expired', updated_by: user.id, updated_by_email: user.email ?? null, updated_at: nowIso })
+      .in('id', staleIds);
+  }
+  const { data: mappings } = await admin.from('nhanh_return_handover_mappings').select('*')
+    .order('session_date', { ascending: false }).order('channel').order('depot_id').order('carrier_key')
+    .limit(100);
+  await audit(admin, user, 'handover_auto_mapped', {
+    channel, dateKey: derived.dateKey,
+    mapped: derived.mappings.map((m: any) => ({ depotId: m.depot_id, carrierKey: m.carrier_key, handoverId: m.handover_id, duplicateCount: m.duplicateCount })),
+    duplicates: derived.duplicates.length, ignored: derived.ignored.length,
+  });
+  return {
+    mappings: mappings || [],
+    autoMapping: {
+      channel, dateKey: derived.dateKey, mappedCount: derived.mappings.length,
+      duplicates: derived.duplicates.map((m: any) => ({
+        depotId: m.depot_id, carrierKey: m.carrier_key,
+        chosenHandoverId: m.handover_id, candidateIds: m.candidateIds,
+      })),
+      ignoredCount: derived.ignored.length,
+    },
+  };
+}
+
 async function actionExtensionJobStatus(admin: any, user: EdgeUser, body: any) {
   let jobId = String(body?.extensionJobId || body?.jobId || '');
   let job: any = null;
@@ -636,25 +720,41 @@ async function actionExtensionJobStatus(admin: any, user: EdgeUser, body: any) {
   }
   let result: any = job.result || {};
   if (job.action === 'loadhandovers' && job.status === 'succeeded') {
-    const { data: mappings } = await admin.from('nhanh_return_handover_mappings').select('*')
-      .order('channel').order('depot_id').order('carrier_key');
-    result = { ok: true, handovers: (result.handovers || []).map((h: any) => ({ ...h, carrierKey: carrierKeyFromName(h.carrierName) })), mappings: mappings || [] };
+    const handovers = (result.handovers || []).map((h: any) => ({ ...h, carrierKey: carrierKeyFromName(h.carrierName || h.label) }));
+    const channel = String(job.context?.channel || APP_ID_TO_CHANNEL[Number(job.context?.appId || job.payload?.appId)] || '');
+    const synced = channel && RETURN_CHANNELS[channel]
+      ? await syncDailyHandoverMappings(admin, user, channel, handovers)
+      : { mappings: [], autoMapping: null };
+    result = { ok: true, handovers, mappings: synced.mappings, autoMapping: synced.autoMapping };
   } else if (job.action === 'lookup' && job.status === 'succeeded') {
     const order = result.order || {};
     if (order.carrier) order.carrier = { ...order.carrier, carrierKey: carrierKeyFromName(order.carrier.name) };
     result = { ok: true, order };
   } else if (job.action === 'histories' && job.purpose === 'check_already_ticked' && job.status === 'succeeded') {
     const records = (result.records || []).filter((r: any) => [16,17].includes(Number(r.typeId)));
-    const receipt = records.find((r: any) => Number(r.typeId) === 16);
+    // Type 16 = da tick hoan. Type 17 kem bien ban = da tick mat/den bu
+    // va da vao bien ban khac -> chan tick chong. Type 17 khong bien ban
+    // co the la ban ghi Nhanh tao san, khong tu chan.
+    const receipt = records.find((r: any) => Number(r.typeId) === 16)
+      || records.find((r: any) => Number(r.typeId) === 17 && Number(r.handoverId || 0) > 0);
     if (receipt) {
-      const prior = { source: 'nhanh_history', jobId: null, status: receipt.statusName || 'Đã tick hoàn', returnOrderId: receipt.id || null, handoverId: receipt.handoverId || null, tickedAt: receipt.createdAt || null, tickedBy: receipt.createdBy || null, records };
+      const prior = { source: 'nhanh_history', jobId: null, status: Number(receipt.typeId) === 17 ? 'Đơn tick mất hàng' : (receipt.statusName || 'Đã tick hoàn'), returnOrderId: receipt.id || null, handoverId: receipt.handoverId || null, tickedAt: receipt.createdAt || null, tickedBy: receipt.createdBy || null, records };
       result = { ok: false, code: 'already_ticked_on_nhanh', error: `Đơn đã được tick hoàn${receipt.id ? ` mã hoàn ${receipt.id}` : ''} trước đó. Tick chồng trên WMS rất dễ gây lỗi số lượng/biên bản nên WMS đã chặn, chưa tick thêm. Vui lòng lên Nhanh.vn xóa đơn hoàn cũ rồi thêm đơn hoàn mới theo tổng hàng thực nhận.`, priorTick: prior, records };
     } else result = { ok: true, alreadyTicked: false, records };
   } else if (job.tick_job_id) {
     const { data: tickJob } = await admin.from('nhanh_return_tick_jobs').select('*').eq('id', job.tick_job_id).maybeSingle();
     const records = result.records || [];
     if (job.status === 'succeeded' || tickJob?.status === 'ticked') {
-      result = { ok: true, code: 'ticked', job: publicJob(tickJob), histories: records };
+      const manifest = Array.isArray(tickJob?.manifest) ? tickJob.manifest : [];
+      const lostOnly = manifest.length > 0
+        && manifest.every((l: any) => Number(l.received || 0) === 0)
+        && manifest.some((l: any) => Number(l.lost || 0) > 0);
+      result = {
+        ok: true,
+        code: lostOnly ? 'lost_ticked' : 'ticked',
+        note: lostOnly ? 'Đơn tick mất hàng' : undefined,
+        job: publicJob(tickJob), histories: records,
+      };
     } else if (job.status === 'unknown' || tickJob?.status === 'unknown') {
       result = { ok: false, code: tickJob?.last_error_code === 'unknown_retry_needs_confirm' ? 'unknown_retry_needs_confirm' : 'tick_unknown', error: tickJob?.last_error_code === 'unknown_retry_needs_confirm' ? 'Job chưa rõ kết quả và chưa thấy bản ghi hoàn khi đọc lại. Xác nhận đã kiểm tra tay trên Nhanh rồi mới gửi lại.' : 'Chưa rõ kết quả tick trên Nhanh. Kiểm tra lịch sử trước khi thử lại.', job: publicJob(tickJob), histories: records };
     } else if (job.error?.code === 'already_ticked_on_nhanh' || tickJob?.status === 'already_ticked') {
@@ -689,9 +789,11 @@ async function actionStatus(admin: any, user: EdgeUser) {
   const { data: mappings } = await admin
     .from('nhanh_return_handover_mappings')
     .select('*')
+    .order('session_date', { ascending: false })
     .order('channel')
     .order('depot_id')
-    .order('carrier_key');
+    .order('carrier_key')
+    .limit(100);
   const owner = isOwnerUser(user);
   // Chi Owner thay metadata phien moi nguoi (ban moi nhat/nguoi, khong
   // cookie/CSRF). Nguoi khac khong nhan truong sessions.
@@ -1058,6 +1160,8 @@ async function actionSaveMapping(admin: any, user: EdgeUser, body: any) {
     return fail('invalid_carrier', 'HVC đơn gốc không hợp lệ.');
   }
   const status = ['active', 'paused', 'closed', 'expired'].includes(body?.status) ? body.status : 'active';
+  const day = vnDayWindow();
+  const sessionDate = String(body?.sessionDate || day.dateKey).slice(0, 10);
   const row = {
     channel,
     app_id: channelInfo.appId,
@@ -1066,17 +1170,30 @@ async function actionSaveMapping(admin: any, user: EdgeUser, body: any) {
     carrier_key: carrierKey,
     handover_id: handoverId,
     handover_label: String(body?.handoverLabel || '').slice(0, 200) || null,
-    session_date: body?.sessionDate || null,
-    valid_from: body?.validFrom || null,
-    valid_until: body?.validUntil || null,
+    session_date: sessionDate,
+    valid_from: body?.validFrom || (sessionDate === day.dateKey ? day.validFrom : null),
+    valid_until: body?.validUntil || (sessionDate === day.dateKey ? day.validUntil : null),
     status,
     note: String(body?.note || '').slice(0, 500) || null,
     updated_by: user.id,
     updated_by_email: user.email ?? null,
     updated_at: new Date().toISOString(),
   };
+  // Chong trung: mot to hop + mot ngay chi mot dong. Luu lai thi cap
+  // nhat dong cu (ke ca khi FE khong gui id), xoa cac dong trung con lai.
+  const { data: sameRows } = await admin.from('nhanh_return_handover_mappings').select('*')
+    .eq('channel', channel).eq('depot_id', depotId).eq('carrier_key', carrierKey)
+    .eq('session_date', sessionDate).order('created_at', { ascending: false });
+  const target = (sameRows || []).find((r: any) => String(r.id) === String(body?.id || '')) || (sameRows || [])[0] || null;
   let saved;
-  if (body?.id) {
+  if (target) {
+    const { data, error } = await admin
+      .from('nhanh_return_handover_mappings').update(row).eq('id', target.id).select('*').single();
+    if (error) return fail('mapping_save_failed', 'Không lưu được mapping biên bản.', 500);
+    saved = data;
+    const dupIds = (sameRows || []).filter((r: any) => r.id !== target.id).map((r: any) => r.id);
+    if (dupIds.length) await admin.from('nhanh_return_handover_mappings').delete().in('id', dupIds);
+  } else if (body?.id) {
     const { data, error } = await admin
       .from('nhanh_return_handover_mappings').update(row).eq('id', body.id).select('*').single();
     if (error) return fail('mapping_save_failed', 'Không lưu được mapping biên bản.', 500);
@@ -1086,11 +1203,114 @@ async function actionSaveMapping(admin: any, user: EdgeUser, body: any) {
       .from('nhanh_return_handover_mappings')
       .insert({ ...row, created_by: user.id, created_by_email: user.email ?? null })
       .select('*').single();
-    if (error) return fail('mapping_save_failed', 'Không lưu được mapping biên bản.', 500);
+    if (error) return fail('mapping_save_failed', 'Không lưu được mapping biên bản (có thể vừa có người lưu cùng tổ hợp). Tải lại danh sách.', 500);
     saved = data;
   }
   await audit(admin, user, 'mapping_saved', { channel, depotId, carrierKey, handoverId, status });
   return json({ ok: true, mapping: saved });
+}
+
+
+async function actionDeleteMapping(admin: any, user: EdgeUser, body: any) {
+  if (!canManageMapping(user)) {
+    return fail('forbidden', 'Bạn không có quyền xóa mapping biên bản (returns.handover_mapping_manage).', 403);
+  }
+  const id = String(body?.id || '');
+  if (!id) return fail('invalid_mapping_id', 'Thiếu mapping cần xóa.');
+  const { data: existing } = await admin.from('nhanh_return_handover_mappings')
+    .select('*').eq('id', id).maybeSingle();
+  if (!existing) return fail('mapping_not_found', 'Mapping không còn tồn tại.', 404);
+  const { error } = await admin.from('nhanh_return_handover_mappings').delete().eq('id', id);
+  if (error) return fail('mapping_delete_failed', 'Không xóa được mapping biên bản.', 500);
+  await audit(admin, user, 'mapping_deleted', {
+    mappingId: id, channel: existing.channel, depotId: existing.depot_id,
+    carrierKey: existing.carrier_key, handoverId: existing.handover_id,
+    sessionDate: existing.session_date,
+  });
+  const { data: mappings } = await admin.from('nhanh_return_handover_mappings').select('*')
+    .order('session_date', { ascending: false }).order('channel').order('depot_id').order('carrier_key').limit(100);
+  return json({ ok: true, deletedId: id, mappings: mappings || [] });
+}
+
+
+// DB chua kip Nhanh: dong bo lang 1 don theo ID qua API chinh thuc roi
+// frontend doc lai. Khong log/bao loi stale ra UI; that bai tra ok:false
+// gon de frontend tiep tuc luong binh thuong.
+async function actionSyncOrderById(admin: any, user: EdgeUser, body: any) {
+  if (!canProcess(user)) return fail('forbidden', 'Bạn không có quyền bắn/tick hàng hoàn.', 403);
+  const orderId = Number(body?.orderId);
+  if (!Number.isInteger(orderId) || orderId <= 0) return json({ ok: false, code: 'invalid_order' });
+  try {
+    const { data: configs } = await admin.from('system_configs').select('key,value')
+      .in('key', ['nhanh_app_id', 'nhanh_business_id', 'nhanh_access_token']);
+    const cfg = Object.fromEntries((configs || []).map((c: any) => [c.key, c.value]));
+    if (!cfg.nhanh_app_id || !cfg.nhanh_access_token) return json({ ok: false, code: 'sync_unavailable' });
+    const res = await fetch(
+      `https://pos.open.nhanh.vn/v3.0/order/list?appId=${encodeURIComponent(cfg.nhanh_app_id)}&businessId=${encodeURIComponent(cfg.nhanh_business_id || BUSINESS_ID)}`,
+      {
+        method: 'POST',
+        headers: { Authorization: cfg.nhanh_access_token, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ filters: { ids: [orderId] }, paginator: { size: 1 } }),
+      },
+    );
+    const parsed = await res.json().catch(() => null);
+    const rows = Array.isArray(parsed?.data) ? parsed.data : [];
+    const order = rows.find((r: any) => Number(r?.info?.id) === orderId);
+    if (!res.ok || Number(parsed?.code) !== 1 || !order) return json({ ok: false, code: 'sync_not_found' });
+    const info = order.info || {};
+    const carrier = order.carrier || {};
+    const channel = order.channel || {};
+    const ship = order.shippingAddress || {};
+    const safeDate = (v: any) => {
+      const n = Number(v);
+      return Number.isFinite(n) && n > 0 ? new Date(n * 1000).toISOString() : null;
+    };
+    const payload: any = {
+      id: String(orderId),
+      status: Number(info.status || 0) || null,
+      created_at: safeDate(info.createdAt) || new Date().toISOString(),
+      carrier_code: carrier.carrierCode || '',
+      carrier_name: carrier.carrierName || '',
+      sale_channel: channel.saleChannel || null,
+      created_by_name: info.createdBy?.name || info.createdByName || '',
+      raw_data: order,
+      ecom_order_id: channel.ecomOrderId || channel.appOrderId || null,
+      depot_id: info.depotId || null,
+      description: info.description || '',
+      private_description: info.privateDescription || '',
+      tracking_url: info.trackingUrl || '',
+      traffic_source: channel.trafficSource?.name || channel.trafficSource || '',
+    };
+    if (safeDate(info.updatedAt)) payload.updated_at = safeDate(info.updatedAt);
+    if (safeDate(info.packedAt)) payload.packed_at = safeDate(info.packedAt);
+    if (Array.isArray(info.handoverIds) && info.handoverIds.length) payload.handover_ids = info.handoverIds.map(String);
+    if (ship.name) payload.customer_name = ship.name;
+    if (ship.mobile) payload.customer_phone = ship.mobile;
+    if (ship.address) payload.customer_address = ship.address;
+    const { error: upsertError } = await admin.from('orders').upsert(payload, { onConflict: 'id' });
+    if (upsertError) return json({ ok: false, code: 'sync_write_failed' });
+    if (Array.isArray(order.products)) {
+      const products = order.products.map((prod: any) => ({
+        order_id: String(orderId),
+        product_id: prod.id == null || String(prod.id).trim() === '' ? null : String(prod.id).trim(),
+        product_code: String(prod.code || prod.productCode || ''),
+        product_name: prod.name || prod.productName || '',
+        quantity: Number(prod.quantity || 0),
+        price: Number(prod.price || 0),
+      }));
+      const withId = products.filter((r: any) => r.product_id);
+      if (withId.length) {
+        await admin.from('order_products').upsert(withId, { onConflict: 'order_id,product_id' });
+        const keep = withId.map((r: any) => r.product_id);
+        const { data: oldRows } = await admin.from('order_products').select('product_id').eq('order_id', String(orderId));
+        const stale = (oldRows || []).map((r: any) => r.product_id).filter((id: any) => id && !keep.includes(id));
+        if (stale.length) await admin.from('order_products').delete().eq('order_id', String(orderId)).in('product_id', stale);
+      }
+    }
+    return json({ ok: true, orderId });
+  } catch {
+    return json({ ok: false, code: 'sync_failed' });
+  }
 }
 
 async function actionLookup(admin: any, user: EdgeUser, body: any) {
@@ -1283,6 +1503,12 @@ async function actionTick(admin: any, user: EdgeUser, body: any) {
     .eq('id', originalOrderId)
     .maybeSingle();
   if (!order) return fail('order_not_found', 'Không tìm thấy đơn gốc trong WMS. Đồng bộ đơn trước khi tick.', 404);
+  const statusBlock = returnOrderBlockReason(order.status);
+  if (statusBlock) {
+    return fail(statusBlock.code, statusBlock.code === 'order_cancelled'
+      ? `Đơn gốc ${originalOrderId} đã hủy (trạng thái ${statusBlock.status}). WMS đã chặn tick, chưa tick gì trên Nhanh.`
+      : `Đơn gốc ${originalOrderId} đã hoàn xong (trạng thái ${statusBlock.status} - Đã chuyển hoàn). WMS đã chặn tick chồng, chưa tick thêm.`, 409, { orderStatus: statusBlock.status });
+  }
 
   let channel = channelFromSaleChannel(order.sale_channel);
   if (!channel && body?.returnId) {
@@ -1394,28 +1620,29 @@ async function actionTick(admin: any, user: EdgeUser, body: any) {
     .select('*')
     .eq('status', 'active');
   const picked = selectHandover(mappings || [], { channel, depotId, carrierKey });
+  const totalReceived = lines.reduce((sum, l) => sum + Number(l.received || 0), 0);
+  const totalLost = lines.reduce((sum, l) => sum + Number(l.lost || 0), 0);
+  // Mat toan bo: khong co hang nhan ve de vao bien ban Nhan HVC hoan.
+  // Kem handoverId khien Nhanh ghi don mat (type 17) roi bao "Don hang
+  // hoan 1 phan da duoc them vao bien ban khac" (904680981, 29/12).
+  // Tick mat dung cach: handoverId rong, status 2 Dang khieu nai.
+  const lostOnly = totalReceived === 0 && totalLost > 0;
   let handoverId: number | null = null;
   let noHandoverAck = false;
-  if (picked.status === 'matched') {
+  if (lostOnly) {
+    noHandoverAck = true;
+  } else if (picked.status === 'matched') {
     handoverId = Number(picked.handover!.handover_id);
     if (body?.handoverId && Number(body.handoverId) !== handoverId) {
-      return fail('handover_mismatch', 'Biên bản client chọn không khớp mapping tự chọn, đã chặn để tránh tick sai biên bản.', 409, {
+      return fail('handover_mismatch', 'Biên bản client chọn không khớp biên bản hôm nay tự chọn, đã chặn để tránh tick sai biên bản.', 409, {
         expectedHandoverId: handoverId,
       });
     }
-  } else if (picked.status === 'ambiguous') {
-    const chosen = Number(body?.handoverId);
-    if (!picked.candidates.some((c) => Number(c.handover_id) === chosen)) {
-      return fail('handover_ambiguous', 'Có nhiều biên bản cùng tổ hợp kênh + kho + HVC đang active. Chọn tay một biên bản và sửa mapping.', 409, {
-        candidates: picked.candidates.map((c) => ({ handoverId: c.handover_id, label: c.handover_label })),
-      });
-    }
-    handoverId = chosen;
   } else {
     // Khong co bien ban khop: van tick duoc (Vinh chot muc 14.6) nhung
     // bat buoc canh bao + xac nhan ro rang truoc.
     if (body?.noHandoverAck !== true) {
-      return fail('no_handover_mapping', `Không có biên bản khớp tổ hợp ${channelInfo.label} + kho ${depotId} + HVC ${carrierKey}. Tick sẽ không vào biên bản nào. Xác nhận vẫn tick để tiếp tục.`, 409, {
+      return fail('no_handover_mapping', `Không có biên bản hôm nay khớp tổ hợp ${channelInfo.label} + kho ${depotId} + HVC ${carrierKey}. Tick sẽ không vào biên bản nào. Xác nhận vẫn tick để tiếp tục.`, 409, {
         combo: { channel, depotId, carrierKey },
       });
     }
@@ -1605,6 +1832,8 @@ serve(async (req: Request) => {
     case 'listHandovers': return actionListHandovers(admin, user, body);
     case 'listMappings': return actionStatus(admin, user);
     case 'saveMapping': return actionSaveMapping(admin, user, body);
+    case 'deleteMapping': return actionDeleteMapping(admin, user, body);
+    case 'syncOrderById': return actionSyncOrderById(admin, user, body);
     case 'lookup': return actionLookup(admin, user, body);
     case 'checkAlreadyTicked': return actionCheckAlreadyTicked(admin, user, body);
     case 'tick': return actionTick(admin, user, body);

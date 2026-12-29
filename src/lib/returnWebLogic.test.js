@@ -5,6 +5,9 @@ import {
   channelFromSaleChannel,
   channelFromPlatformName,
   selectHandover,
+  deriveDailyHandoverMappings,
+  vnDateKey,
+  returnOrderBlockReason,
   applyBarcodeScan,
   summarizeCount,
   buildTickLines,
@@ -45,32 +48,46 @@ test('kenh tu sale_channel va platform_name', () => {
 
 const mapping = (over = {}) => ({
   channel: 'tiktok', depot_id: 180540, carrier_key: 'GHN',
-  handover_id: 6963, status: 'active', ...over,
+  handover_id: 6963, status: 'active', session_date: '2026-12-29', ...over,
 });
+const NOW = new Date('2026-12-29T03:00:00Z'); // 10:00 VN 29/12
 
-test('selectHandover: ma tra SPX nhung don goc GHN thi chon bien ban GHN', () => {
+test('selectHandover: chi bien ban hom nay, HVC don goc, trung chon moi nhat', () => {
   const mappings = [
     mapping({ carrier_key: 'SPX', handover_id: 7001 }),
-    mapping({ carrier_key: 'GHN', handover_id: 6963 }),
+    mapping({ handover_id: 6963, updated_at: '2026-12-29T01:00:00Z' }),
+    mapping({ handover_id: 6993, updated_at: '2026-12-29T02:00:00Z' }),
+    mapping({ handover_id: 8000, session_date: '2026-12-28', updated_at: '2026-12-29T02:30:00Z' }),
+    mapping({ handover_id: 8001, session_date: null }),
   ];
-  const picked = selectHandover(mappings, { channel: 'tiktok', depotId: 180540, carrierKey: 'GHN' });
+  const picked = selectHandover(mappings, { channel: 'tiktok', depotId: 180540, carrierKey: 'GHN' }, NOW);
   assert.equal(picked.status, 'matched');
-  assert.equal(picked.handover.handover_id, 6963);
+  assert.equal(picked.handover.handover_id, 6993);
+  assert.equal(picked.duplicate, true);
+  assert.equal(selectHandover([], { channel: 'shopee', depotId: 225005, carrierKey: 'SPX' }, NOW).status, 'none');
+  assert.equal(selectHandover([mapping({ session_date: '2026-12-28' })], { channel: 'tiktok', depotId: 180540, carrierKey: 'GHN' }, NOW).status, 'none');
+  assert.equal(selectHandover([mapping({ status: 'paused' })], { channel: 'tiktok', depotId: 180540, carrierKey: 'GHN' }, NOW).status, 'none');
+  assert.equal(selectHandover([mapping()], { channel: 'tiktok', depotId: 225005, carrierKey: 'GHN' }, NOW).status, 'none');
+  assert.equal(vnDateKey(new Date('2026-12-29T17:30:00Z')), '2026-12-30');
 });
 
-test('selectHandover: thieu mapping -> none, trung -> ambiguous, het han bi loai', () => {
-  assert.equal(selectHandover([], { channel: 'shopee', depotId: 225005, carrierKey: 'SPX' }).status, 'none');
-  const dup = [mapping(), mapping({ handover_id: 6964 })];
-  assert.equal(selectHandover(dup, { channel: 'tiktok', depotId: 180540, carrierKey: 'GHN' }).status, 'ambiguous');
-  const expired = [mapping({ valid_until: '2026-12-01T00:00:00Z' })];
-  assert.equal(
-    selectHandover(expired, { channel: 'tiktok', depotId: 180540, carrierKey: 'GHN' }, new Date('2026-12-28T00:00:00Z')).status,
-    'none',
-  );
-  const paused = [mapping({ status: 'paused' })];
-  assert.equal(selectHandover(paused, { channel: 'tiktok', depotId: 180540, carrierKey: 'GHN' }).status, 'none');
-  // Khong fallback sang kho khac.
-  assert.equal(selectHandover([mapping()], { channel: 'tiktok', depotId: 225005, carrierKey: 'GHN' }).status, 'none');
+test('deriveDailyHandoverMappings: tu map ngay moi theo kho/HVC, trung lay moi nhat', () => {
+  const derived = deriveDailyHandoverMappings([
+    { id: 6993, label: '6993 - 29/12 - Amelie - Giaohangnhanh', depotName: 'Amelie', carrierName: 'Giaohangnhanh', createdDate: '2026-12-29 08:00:00' },
+    { id: 6996, label: '6996 - 29/12 - Amelie - JT Express', depotName: 'Amelie', carrierName: 'JT Express', createdDate: '29/12/2026 08:05' },
+    { id: 6997, label: '6997 - 29/12 - Amelie - JT Express', depotName: 'Amelie', carrierName: 'JT Express', createdDate: '29/12/2026 09:00' },
+    { id: 6995, label: '6995 - 29/12 - Lunara - JT Express', depotName: 'Lunara', carrierName: 'JT Express' },
+    { id: 6962, label: '6962 - 28/12 - Amelie - JT Express', depotName: 'Amelie', carrierName: 'JT Express' },
+  ], 'tiktok', NOW);
+  assert.equal(derived.dateKey, '2026-12-29');
+  assert.deepEqual(derived.mappings.map((m) => [m.depot_id, m.carrier_key, m.handover_id]), [
+    [180540, 'GHN', 6993],
+    [180540, 'JT', 6997],
+    [225005, 'JT', 6995],
+  ]);
+  assert.equal(derived.duplicates.length, 1);
+  assert.deepEqual(derived.duplicates[0].candidateIds, [6997, 6996]);
+  assert.ok(derived.mappings.every((m) => m.session_date === '2026-12-29' && m.valid_until.startsWith('2026-12-29T16:59:59')));
 });
 
 const line = (over = {}) => ({
@@ -319,4 +336,12 @@ test('popup chan tick chong: ma hoan/bien ban/thoi gian/nguoi tick + huong dan N
   assert.match(text, /Tick chồng rất dễ gây lỗi/);
   assert.match(text, /xóa đơn hoàn cũ rồi thêm đơn hoàn mới/);
   assert.match(text, /WMS không tick chồng/);
+});
+
+test('returnOrderBlockReason: da hoan/da huy chan, dang hoan van tick', () => {
+  assert.equal(returnOrderBlockReason(72).code, 'order_already_returned');
+  assert.equal(returnOrderBlockReason(63).code, 'order_cancelled');
+  assert.equal(returnOrderBlockReason(71), null);
+  assert.equal(returnOrderBlockReason(74), null);
+  assert.equal(returnOrderBlockReason(60), null);
 });

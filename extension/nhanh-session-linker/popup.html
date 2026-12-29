@@ -21,10 +21,6 @@
     #stateBox { margin: 0 0 12px; padding: 10px 12px; border: 1px solid #e2e8f0;
                 border-radius: 8px; font-size: 12px; line-height: 1.5; white-space: pre-wrap; }
     #stateBox:empty { display: none; }
-    #diagBox { margin: 0 0 12px; padding: 10px 12px; border: 1px dashed #cbd5e1;
-               border-radius: 8px; font-size: 11px; color: #475569; line-height: 1.6;
-               white-space: pre-wrap; word-break: break-word; }
-    #diagBox:empty { display: none; }
     #status { margin-top: 12px; font-size: 12px; line-height: 1.5; white-space: pre-wrap; }
     .ok { color: #047857; } .err { color: #b91c1c; } .warn { color: #b45309; }
     .hint { font-size: 11px; color: #94a3b8; margin-top: 4px; line-height: 1.5; }
@@ -32,24 +28,16 @@
 </head>
 <body>
   <h1>WMS Nhanh — tự tick hoàn</h1>
-  <p class="version">WMS Nhanh Session Linker v0.4.3</p>
-  <p>Cách chính: bấm nút <b>ghép thiết bị</b> trên WMS — extension tự sinh
-     mã thiết bị, ghép với WMS rồi tự nhận job tick (kiểm tra chữ ký HMAC)
-     và thực thi ngay trong tab <b>Nhập hoàn kho</b> trên Nhanh của chính
-     bạn. Hãy giữ Chrome mở và đăng nhập Nhanh; extension tự kiểm tra job
-     mỗi 30 giây và khi WMS đánh thức.</p>
-  <p><b>Cookie và CSRF không rời khỏi trình duyệt này</b> — extension không
-     đọc/gửi cookie lên WMS nữa. Hộp chẩn đoán chỉ hiện metadata (số
-     lượng/thời điểm/đường dẫn), không bao giờ hiện giá trị CSRF/cookie.</p>
+  <p class="version">WMS Nhanh Session Linker v0.4.4</p>
+  <p>Giữ Chrome mở và đăng nhập Nhanh. Extension tự tick hoàn bằng tài khoản của bạn.</p>
 
   <div class="actions">
-    <button id="retryBtn" class="primary" type="button">Thử lại (kiểm tra job ngay)</button>
+    <button id="retryBtn" class="primary" type="button">Thử lại</button>
     <button id="reloadNhanhBtn" type="button">Tải lại trang Nhanh</button>
     <button id="reloadExtensionBtn" type="button">Tải lại extension</button>
   </div>
 
   <div id="stateBox" role="status"></div>
-  <div id="diagBox" role="status"></div>
 
   <label for="pairingCode">Mã ghép thủ công (tạo trong WMS, hạn 5 phút)</label>
   <input id="pairingCode" autocomplete="off" spellcheck="false" placeholder="XXXX-XXXX-XXXX-XXXX" />

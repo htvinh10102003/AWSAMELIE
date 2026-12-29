@@ -1124,12 +1124,32 @@ async function executeJob(job) {
       ? { status: 'succeeded', result: { returnOrderId: returnOrderId || match.id, records, verifiedRecordId: match.id, meta: tick.meta }, error: null }
       : { status: 'unknown', result: { returnOrderId, records, meta: tick.meta }, error: jobError('verify_not_found', [], { meta: tick.meta }) };
   } else if (tick.kind === 'business_error' || tick.kind === 'session_expired') {
-    // Nhanh tu choi ro rang / phien het han: chua ghi tick.
-    outcome = {
-      status: 'failed',
-      result: null,
-      error: jobError(tick.kind === 'session_expired' ? 'nhanh_session_expired' : 'nhanh_rejected', tick.messages, { httpStatus: tick.httpStatus, meta: tick.meta }),
-    };
+    // Tick mat kem bien ban: Nhanh co the da ghi don mat type 17 roi moi
+    // bao "Don hang hoan 1 phan da duoc them vao bien ban khac"
+    // (904680981). Doc lai lich su: co ban ghi moi thi day la
+    // "Don tick mat hang" thanh cong, khong hien nhu loi chua ghi.
+    const { match, records } = tick.kind === 'business_error'
+      ? await verifyAfter(null)
+      : { match: null, records: [] };
+    if (match) {
+      const lostTick = S.isLostTickPayload(payload) || Number(match.typeId) === 17;
+      outcome = {
+        status: 'succeeded',
+        result: {
+          returnOrderId: match.id, records, verifiedRecordId: match.id, meta: tick.meta,
+          code: lostTick ? 'lost_ticked' : 'ticked',
+          note: lostTick ? 'Đơn tick mất hàng' : undefined,
+          nhanhMessages: tick.messages,
+        },
+        error: null,
+      };
+    } else {
+      outcome = {
+        status: 'failed',
+        result: records.length ? { records, meta: tick.meta } : null,
+        error: jobError(tick.kind === 'session_expired' ? 'nhanh_session_expired' : 'nhanh_rejected', tick.messages, { httpStatus: tick.httpStatus, meta: tick.meta }),
+      };
+    }
   } else {
     // Timeout/mat mang/HTTP loi sau khi da gui: chua ro Nhanh da ghi
     // chua -> doc lai lich su, thay ban ghi moi thi succeeded, con lai

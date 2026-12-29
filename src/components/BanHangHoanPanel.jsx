@@ -20,7 +20,7 @@ import {
   buildTickLines, carrierKeyFromName, channelFromPlatformName,
   channelFromSaleChannel, depotLabel, formatAlreadyTickedMessage,
   normalizeBarcode, normalizeOwnerSessionRows, normalizeReturnCanFlags,
-  ownerSessionStatusLabel, selectHandover, shouldAutoTick, summarizeCount,
+  ownerSessionStatusLabel, returnOrderBlockReason, selectHandover, shouldAutoTick, summarizeCount, vnDateKey,
 } from '../lib/returnWebLogic';
 
 // ============================================================================
@@ -226,7 +226,12 @@ function sanitizeHandovers(list) {
   if (!Array.isArray(list)) return [];
   return list
     .filter((h) => h && h.id != null && String(h.id).trim() !== '')
-    .map((h) => ({ id: h.id, label: String(h.label || h.id) }));
+    .map((h) => ({
+      id: h.id, label: String(h.label || h.id),
+      depotName: String(h.depotName || ''), carrierName: String(h.carrierName || ''),
+      carrierKey: String(h.carrierKey || ''), createdDate: String(h.createdDate || ''),
+      description: String(h.description || ''),
+    }));
 }
 
 function readHandoversCache() {
@@ -320,6 +325,8 @@ export default function BanHangHoanPanel({ compact = false }) {
   // sau cung SP hien anh ngay o buoc provisional.
   const productImageCacheRef = useRef(new Map());
   const mappingChannelRef = useRef(mappingForm.channel);
+  const handoversRefreshRef = useRef(new Map()); // channel -> Promise
+  const handoversAutoAttemptRef = useRef(new Map()); // channel|date -> ts
   useEffect(() => { mappingChannelRef.current = mappingForm.channel; }, [mappingForm.channel]);
   const mountedRef = useRef(true);
   const pairPollTimerRef = useRef(null);
@@ -713,32 +720,76 @@ export default function BanHangHoanPanel({ compact = false }) {
     refreshStatus();
   };
 
-  // Lay bien ban theo dung kenh dang chon o form mapping (appId cua kenh
-  // do), xong cache vao localStorage theo kenh de lan sau mo trang co ngay.
-  const handleLoadHandovers = async () => {
-    const channel = mappingForm.channel;
-    const appId = RETURN_CHANNELS[channel]?.appId;
-    setBusy(true);
-    const res = await edgeCallWithExtensionJob('listHandovers', { appId });
-    setBusy(false);
-    if (res.ok) {
-      setDeviceError(null);
-      const fresh = sanitizeHandovers(res.handovers);
-      // Form co the da doi kenh trong luc cho job: chi hien neu van dung
-      // kenh vua lay, cache thi luon ghi theo kenh cua job.
-      if (mappingChannelRef.current === channel) {
-        setHandovers(fresh);
-        setHandoversFromCache(false);
+  // Tu mapping bien ban hom nay: lay danh sach Nhanh theo kenh, Edge tu
+  // upsert mapping ngay hien tai (het ngay tu chuyen, trung chon moi
+  // nhat). Nguoi dung khong phai mapping lai moi sang; chi canh bao khi
+  // thieu/trung. Cung kenh dang chay thi dung chung 1 job.
+  const refreshHandovers = useCallback(async (channel, { silent = true } = {}) => {
+    if (!RETURN_CHANNELS[channel]) return { ok: false, error: 'Kênh không hợp lệ.' };
+    const inFlight = handoversRefreshRef.current.get(channel);
+    if (inFlight) return inFlight;
+    const promise = (async () => {
+      const appId = RETURN_CHANNELS[channel].appId;
+      const res = await edgeCallWithExtensionJob('listHandovers', { appId, channel });
+      if (res.ok) {
+        setDeviceError(null);
+        const fresh = sanitizeHandovers(res.handovers);
+        if (mappingChannelRef.current === channel) {
+          setHandovers(fresh);
+          setHandoversFromCache(false);
+        }
+        writeHandoversCache({ ...readHandoversCache(), [channel]: fresh });
+        if (res.mappings) {
+          setStatusData((prev) => (prev ? { ...prev, mappings: res.mappings } : prev));
+        }
+        const dup = res.autoMapping?.duplicates || [];
+        if (!silent) {
+          appToast(
+            `Đã tự mapping ${res.autoMapping?.mappedCount ?? 0} biên bản hôm nay (${RETURN_CHANNELS[channel].label})${dup.length ? `; trùng ${dup.length} tổ hợp, đã chọn biên bản mới nhất` : ''}.`,
+            dup.length ? 'error' : 'success',
+          );
+        } else if (dup.length) {
+          appToast(`Biên bản ${RETURN_CHANNELS[channel].label} hôm nay bị trùng ${dup.length} tổ hợp; hệ thống đã chọn biên bản mới nhất.`, 'error');
+        }
+      } else if (!silent) {
+        if (noteDeviceError(res)) appAlert(nhanhDeviceErrorText(res));
+        else appAlert(res.error || 'Không lấy được danh sách biên bản.');
       }
-      writeHandoversCache({ ...readHandoversCache(), [channel]: fresh });
-      setStatusData((prev) => (prev ? { ...prev, mappings: res.mappings || prev.mappings } : prev));
-      appToast(`Đã lấy ${fresh.length} biên bản Nhận HVC hoàn về từ Nhanh (${RETURN_CHANNELS[channel]?.label || channel}).`, 'success');
-    } else if (noteDeviceError(res)) {
-      appAlert(nhanhDeviceErrorText(res));
-    } else {
-      appAlert(res.error || 'Không lấy được danh sách biên bản.');
-    }
+      return res;
+    })();
+    handoversRefreshRef.current.set(channel, promise);
+    try { return await promise; } finally { handoversRefreshRef.current.delete(channel); }
+  }, [edgeCallWithExtensionJob, noteDeviceError]);
+
+  const handleLoadHandovers = async () => {
+    setBusy(true);
+    await refreshHandovers(mappingForm.channel, { silent: false });
+    setBusy(false);
   };
+
+  // PC ready + mapping chua phai hom nay -> tu lay ca 3 kenh (tuan tu de
+  // extension khong nhay tab lien tuc), toi da 1 lan/kenh/ngay/phien mo
+  // trang; loi thi lan ban don sau se thu lai theo kenh cua don.
+  useEffect(() => {
+    if (!statusData || !device.paired || !device.ready) return;
+    const today = vnDateKey();
+    const staleChannels = Object.keys(RETURN_CHANNELS).filter((channel) => {
+      const key = `${channel}|${today}`;
+      if (handoversAutoAttemptRef.current.has(key)) return false;
+      return !(statusData.mappings || []).some((m) => m.channel === channel
+        && String(m.session_date || '').slice(0, 10) === today && m.status === 'active');
+    });
+    if (!staleChannels.length) return;
+    staleChannels.forEach((channel) => handoversAutoAttemptRef.current.set(`${channel}|${today}`, Date.now()));
+    let cancelled = false;
+    (async () => {
+      for (const channel of staleChannels) {
+        if (cancelled || !mountedRef.current) return;
+        await refreshHandovers(channel, { silent: true });
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [statusData, device.paired, device.ready, refreshHandovers]);
 
   // Doi kenh mapping: nap bien ban cache cua kenh do (chua co thi trong),
   // bo chon bien ban cua kenh cu tranh luu mapping sai kenh.
@@ -768,6 +819,20 @@ export default function BanHangHoanPanel({ compact = false }) {
     } else {
       appAlert(res.error || 'Không lưu được mapping.');
     }
+  };
+
+  const handleDeleteMapping = async (row) => {
+    if (!can.handoverMappingManage) return;
+    const label = `${RETURN_CHANNELS[row.channel]?.label || row.channel} · ${depotLabel(row.depot_id)} · ${CARRIER_LABELS[row.carrier_key] || row.carrier_key} → ${row.handover_label || row.handover_id}`;
+    if (!(await appConfirm(`Xóa mapping biên bản ${label}?`))) return;
+    setBusy(true);
+    const res = await edgeCall('deleteMapping', { id: row.id });
+    setBusy(false);
+    if (res.ok) {
+      appToast('Đã xóa mapping biên bản.', 'success');
+      if (res.mappings) setStatusData((prev) => (prev ? { ...prev, mappings: res.mappings } : prev));
+      else refreshStatus();
+    } else appAlert(res.error || 'Không xóa được mapping.');
   };
 
   const handleSaveRestricted = async () => {
@@ -801,6 +866,21 @@ export default function BanHangHoanPanel({ compact = false }) {
 
   // Ma khong thay don: popup ro + am thanh loi, khong tick. Dong popup
   // thi xoa ma cu va focus lai o quet de ban tiep ngay.
+
+  const notifyOrderStatusBlocked = async (order, reason) => {
+    playScanSound('error');
+    const text = reason.code === 'order_cancelled'
+      ? `Đơn gốc ${order.id} đã hủy (trạng thái ${reason.status}). WMS đã chặn tick, chưa tick gì trên Nhanh.`
+      : `Đơn gốc ${order.id} đã hoàn xong (trạng thái ${reason.status} - Đã chuyển hoàn). WMS đã chặn tick chồng, chưa tick thêm.`;
+    setScanMessage({ tone: 'error', text });
+    await appAlert(text, {
+      title: reason.code === 'order_cancelled' ? 'Đơn đã hủy — không tick' : 'Đơn đã hoàn — không tick chồng',
+      confirmLabel: 'Bắn mã khác',
+    });
+    setScanCode('');
+    setTimeout(() => scanRef.current?.focus(), 50);
+  };
+
   const notifyOrderNotFound = async (code, detail) => {
     const text = `Không thấy đơn với mã đã bắn: ${code}. ${detail || 'Kiểm tra lại mã hoặc chờ đồng bộ rồi bắn lại.'} Chưa tick gì trên Nhanh.`;
     playScanSound('error');
@@ -823,6 +903,46 @@ export default function BanHangHoanPanel({ compact = false }) {
     await appAlert(text, { title: 'Đơn đã tick hoàn trước đó', confirmLabel: 'Đã hiểu, bắn mã khác' });
     setScanCode('');
     setTimeout(() => scanRef.current?.focus(), 50);
+  };
+
+
+  // DB chua kip Nhanh: tra lang qua extension/API, dong bo don roi doc
+  // lai. Khong toast/log/bao loi stale; chi khi ca Nhanh cung khong thay
+  // moi bao Khong thay don nhu binh thuong.
+  const tryResolveViaNhanh = async (code, orderCols, returnCols, returnRowHint = null) => {
+    const findSynced = async (orderId, scanKind) => {
+      await edgeCall('syncOrderById', { orderId }).catch(() => null);
+      const { data: order } = await supabase.from('orders').select(orderCols)
+        .eq('id', Number(orderId)).maybeSingle();
+      if (!order) return null;
+      let returnRow = returnRowHint;
+      if (!returnRow && order.ecom_order_id) {
+        const { data } = await supabase.from('ecom_return_orders').select(returnCols)
+          .eq('original_ecom_order_id', order.ecom_order_id).limit(5);
+        returnRow = data?.[0] || null;
+      }
+      return { order, returnRow, scanKind };
+    };
+    try {
+      if (/^\d+$/.test(code)) {
+        const byId = await findSynced(Number(code), 'order_id');
+        if (byId) return byId;
+      }
+      const channels = ['tiktok', 'shopee', 'lazada'];
+      for (const suggestType of [SUGGEST_TYPES.return, SUGGEST_TYPES.tracking]) {
+        for (const channel of channels) {
+          const res = await edgeCallWithExtensionJob('lookup', {
+            appId: RETURN_CHANNELS[channel].appId, suggestType, keyword: code,
+          }).catch(() => null);
+          const orderId = Number(res?.order?.id || 0);
+          if (res?.ok && orderId > 0) {
+            const found = await findSynced(orderId, suggestType === SUGGEST_TYPES.return ? 'return_tracking' : 'tracking');
+            if (found) return found;
+          }
+        }
+      }
+    } catch { /* lang: stale khong bao/log */ }
+    return null;
   };
 
   // --- Ban ma don: quy ve don goc duy nhat ---------------------------------
@@ -895,6 +1015,8 @@ export default function BanHangHoanPanel({ compact = false }) {
 
       const list = [...found.values()];
       if (!list.length) {
+        const viaNhanh = await tryResolveViaNhanh(code, orderCols, returnCols);
+        if (viaNhanh) { await openCandidate(viaNhanh, code); return; }
         await notifyOrderNotFound(code);
         return;
       }
@@ -914,13 +1036,23 @@ export default function BanHangHoanPanel({ compact = false }) {
 
   const openCandidate = async (cand, scannedCode) => {
     if (!cand.order) {
-      await notifyOrderNotFound(
+      const viaNhanh = await tryResolveViaNhanh(
         scannedCode,
-        'Có yêu cầu trả nhưng chưa tìm thấy đơn gốc trong WMS. Không suy kho/HVC từ mã trả; chờ đồng bộ đơn gốc rồi bắn lại.',
+        'id, status, sale_channel, depot_id, carrier_name, carrier_code, ecom_order_id',
+        'return_id, platform_name, shop_id, original_ecom_order_id, return_tracking_number, products, nhanh_status_name',
+        cand.returnRow,
       );
+      if (viaNhanh) { await openCandidate(viaNhanh, scannedCode); return; }
+      await notifyOrderNotFound(scannedCode);
       return;
     }
     const { order, returnRow } = cand;
+    const localStatusBlock = returnOrderBlockReason(order.status);
+    if (localStatusBlock) {
+      setCurrent(null);
+      await notifyOrderStatusBlocked(order, localStatusBlock);
+      return;
+    }
     const channel = channelFromSaleChannel(order.sale_channel)
       || channelFromPlatformName(returnRow?.platform_name);
     if (!channel) {
@@ -1049,6 +1181,9 @@ export default function BanHangHoanPanel({ compact = false }) {
       suggestType,
       keyword,
     });
+    // Bien ban mat theo ngay: tu lay + auto-mapping kenh cua don song
+    // song lookup; tick chi chon bien ban sau khi refresh xong.
+    const handoversPromise = refreshHandovers(channel, { silent: true });
 
     // Hien san pham local NGAY (provisional, lookupVerified=false) de ban
     // barcode dem luon trong luc cho Nhanh; auto-tick + nut Tick chi mo
@@ -1128,6 +1263,14 @@ export default function BanHangHoanPanel({ compact = false }) {
       }
       return;
     }
+    const lookupStatusBlock = returnOrderBlockReason(lookup.order?.status);
+    if (lookupStatusBlock) {
+      clearProvisional();
+      setBusy(false);
+      setCurrent(null);
+      await notifyOrderStatusBlocked(order, lookupStatusBlock);
+      return;
+    }
     if (Number(lookup.order?.id) !== Number(order.id)) {
       clearProvisional();
       setBusy(false);
@@ -1202,7 +1345,10 @@ export default function BanHangHoanPanel({ compact = false }) {
     if (!localLines.length) setChosenHandoverId('');
     setBusy(false);
 
-    const pick = selectHandover(mappings, { channel, depotId, carrierKey });
+    const handoversRes = await handoversPromise;
+    if (isStale()) return;
+    const freshMappings = handoversRes?.ok && handoversRes.mappings ? handoversRes.mappings : mappings;
+    const pick = selectHandover(freshMappings, { channel, depotId, carrierKey });
     if (!restricted && shouldAutoTick(lines, {
       canProcess: can.process,
       handoverStatus: pick?.status || 'none',
@@ -1224,8 +1370,8 @@ export default function BanHangHoanPanel({ compact = false }) {
       text: 'Đã đối chiếu Nhanh: số đã đếm vượt SL kỳ vọng hoàn của Nhanh nên đã giới hạn về kỳ vọng. Tách hàng thừa ra, kiểm tra lại rồi bấm Tick nếu cần.',
     } : summaryComplete(lines) ? {
       tone: 'warn',
-      text: pick?.status === 'ambiguous'
-        ? 'Đã đối chiếu Nhanh, đủ hàng nhưng nhiều biên bản trùng tổ hợp. Chọn biên bản rồi bấm Tick.'
+      text: pick?.duplicate
+        ? 'Đã đối chiếu Nhanh, đủ hàng. Biên bản hôm nay bị trùng, hệ thống đã chọn biên bản mới nhất.'
         : 'Đã đối chiếu Nhanh, đủ hàng. Bấm Tick để tick hoàn.',
     } : {
       tone: 'ok',
@@ -1388,11 +1534,18 @@ export default function BanHangHoanPanel({ compact = false }) {
       refreshJobs();
       return;
     }
+    if (['order_already_returned', 'order_cancelled'].includes(res.code)) {
+      setCurrent(null);
+      await notifyOrderStatusBlocked(snapshot.order, {
+        code: res.code, status: res.orderStatus || snapshot.order.status,
+      });
+      return;
+    }
     if (res.ok || res.code === 'already_ticked') {
       setDeviceError(null);
       setTickUnknownBlocked(false);
       playScanSound('complete');
-      appToast(res.code === 'already_ticked' ? 'Đơn đã tick từ trước, không gửi lại.' : auto ? 'Đủ hàng, đã tự tick hoàn trên Nhanh.' : 'Đã tick hoàn trên Nhanh và xác minh lịch sử.', 'success');
+      appToast(res.code === 'lost_ticked' || res.note === 'Đơn tick mất hàng' ? 'Đơn tick mất hàng — Nhanh đã ghi mất hàng (Đang khiếu nại).' : res.code === 'already_ticked' ? 'Đơn đã tick từ trước, không gửi lại.' : auto ? 'Đủ hàng, đã tự tick hoàn trên Nhanh.' : 'Đã tick hoàn trên Nhanh và xác minh lịch sử.', 'success');
       setCurrent(null);
       setScanMessage(null);
       setTimeout(() => scanRef.current?.focus(), 50);
@@ -1432,10 +1585,8 @@ export default function BanHangHoanPanel({ compact = false }) {
       pending: 'Chưa bắn sản phẩm nào',
     }[summary.state];
     const handoverText = handoverPick?.status === 'matched'
-      ? `Biên bản: ${handoverPick.handover.handover_label || handoverPick.handover.handover_id}`
-      : handoverPick?.status === 'ambiguous'
-        ? 'Biên bản: nhiều biên bản trùng tổ hợp, cần chọn tay'
-        : 'Biên bản: KHÔNG có biên bản khớp — tick sẽ không vào biên bản nào';
+      ? `Biên bản hôm nay: ${handoverPick.handover.handover_label || handoverPick.handover.handover_id}${handoverPick.duplicate ? ' (trùng, đã chọn mới nhất)' : ''}`
+      : 'Biên bản: KHÔNG có biên bản hôm nay khớp — tick sẽ không vào biên bản nào';
     if (current.restricted && !current.canOverrideRestricted) {
       appAlert(`ĐƠN HẠN CHẾ: ${current.restricted.reason}. Tài khoản của bạn thiếu quyền returns.restricted_override nên không xác nhận ngoại lệ được; báo người có quyền xử lý.`);
       return;
@@ -1864,29 +2015,20 @@ export default function BanHangHoanPanel({ compact = false }) {
           {handoverPick?.status === 'matched' && (
             <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm font-semibold text-emerald-800 flex gap-2">
               <CheckCircle2 size={16} className="shrink-0 mt-0.5" />
-              Biên bản tự chọn: {handoverPick.handover.handover_label || handoverPick.handover.handover_id}
+              Biên bản hôm nay tự chọn: {handoverPick.handover.handover_label || handoverPick.handover.handover_id}
             </div>
           )}
           {handoverPick?.status === 'none' && (
             <div className="rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-sm font-semibold text-amber-800 flex gap-2">
               <AlertTriangle size={16} className="shrink-0 mt-0.5" />
-              Không có biên bản khớp tổ hợp {RETURN_CHANNELS[current.channel].label} + {depotLabel(current.depotId)} + {CARRIER_LABELS[current.carrierKey]}.
+              Không có biên bản hôm nay khớp tổ hợp {RETURN_CHANNELS[current.channel].label} + {depotLabel(current.depotId)} + {CARRIER_LABELS[current.carrierKey]}.
               Vẫn tick được nhưng đơn sẽ không vào biên bản nào.
             </div>
           )}
-          {handoverPick?.status === 'ambiguous' && (
-            <div className="rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-sm font-semibold text-amber-800 space-y-2">
-              <div className="flex gap-2"><ShieldAlert size={16} className="shrink-0 mt-0.5" /> Nhiều biên bản cùng tổ hợp đang active. Chọn tay một biên bản và báo quản lý sửa mapping.</div>
-              <select
-                value={chosenHandoverId}
-                onChange={(e) => setChosenHandoverId(e.target.value)}
-                className="w-full px-3 py-2 rounded-lg border border-amber-300 bg-white"
-              >
-                <option value="">— Chọn biên bản —</option>
-                {handoverPick.candidates.map((c) => (
-                  <option key={c.id} value={c.handover_id}>{c.handover_label || c.handover_id}</option>
-                ))}
-              </select>
+          {handoverPick?.status === 'matched' && handoverPick.duplicate && (
+            <div className="rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-sm font-semibold text-amber-800 flex gap-2">
+              <AlertTriangle size={16} className="shrink-0 mt-0.5" />
+              Biên bản hôm nay bị trùng {handoverPick.candidates.length} dòng cùng tổ hợp; hệ thống đã chọn biên bản mới nhất {handoverPick.handover.handover_label || handoverPick.handover.handover_id}.
             </div>
           )}
 
@@ -2059,16 +2201,17 @@ export default function BanHangHoanPanel({ compact = false }) {
         <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 space-y-3">
           <div className="flex items-center gap-2">
             <PackageSearch size={18} className="text-slate-500" />
-            <span className="font-bold text-slate-900">Mapping biên bản</span>
+            <span className="font-bold text-slate-900">Biên bản hôm nay (tự mapping)</span>
             <button type="button" disabled={busy || !can.handoverMappingManage} title={can.handoverMappingManage ? '' : 'Thiếu quyền returns.handover_mapping_manage'} onClick={handleLoadHandovers} className="ml-auto px-3 py-1.5 rounded-lg border border-slate-300 text-sm font-bold disabled:opacity-50">
-              Lấy biên bản từ Nhanh
+              Lấy lại biên bản hôm nay
             </button>
           </div>
           {!can.handoverMappingManage && (
             <p className="text-xs text-red-600 font-semibold">Tài khoản thiếu quyền returns.handover_mapping_manage nên phần quản trị mapping bị khóa.</p>
           )}
+          <p className="text-xs text-slate-500 font-semibold">Biên bản mất theo ngày: hệ thống tự lấy danh sách Nhanh và tự mapping theo kênh + kho + HVC gốc mỗi ngày, hết ngày tự chuyển. Chỉ cảnh báo khi thiếu hoặc trùng (trùng thì chọn biên bản mới nhất).</p>
           {handoversFromCache && handovers.length > 0 && (
-            <p className="text-xs text-slate-500 font-semibold">Đang hiện {handovers.length} biên bản {RETURN_CHANNELS[mappingForm.channel]?.label || mappingForm.channel} đã lưu trên máy này. Bấm “Lấy biên bản từ Nhanh” để làm mới theo kênh đang chọn.</p>
+            <p className="text-xs text-slate-500 font-semibold">Đang hiện {handovers.length} biên bản {RETURN_CHANNELS[mappingForm.channel]?.label || mappingForm.channel} đã lưu trên máy này.</p>
           )}
           {mappings.length ? (
             <div className="space-y-1.5">
@@ -2078,12 +2221,17 @@ export default function BanHangHoanPanel({ compact = false }) {
                   <span>{depotLabel(m.depot_id)}</span>
                   <span>{CARRIER_LABELS[m.carrier_key] || m.carrier_key}</span>
                   <span className="text-slate-500">→ {m.handover_label || m.handover_id}</span>
-                  <span className={`text-xs font-bold px-2 py-0.5 rounded-full ${m.status === 'active' ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-100 text-slate-600'}`}>{m.status}</span>
+                  <span className={`text-xs font-bold px-2 py-0.5 rounded-full ${m.status === 'active' && String(m.session_date || '').slice(0, 10) === vnDateKey() ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-100 text-slate-600'}`}>
+                    {String(m.session_date || '').slice(0, 10) === vnDateKey() ? 'hôm nay' : (m.session_date ? `ngày ${String(m.session_date).slice(0, 10)}` : 'chưa có ngày')}
+                  </span>
+                  <button type="button" disabled={busy || !can.handoverMappingManage} title={can.handoverMappingManage ? 'Xóa mapping này' : 'Thiếu quyền returns.handover_mapping_manage'} onClick={() => handleDeleteMapping(m)} className="ml-auto px-2.5 py-1 rounded-lg border border-red-300 text-red-700 text-xs font-bold disabled:opacity-50">
+                    Xóa
+                  </button>
                 </div>
               ))}
             </div>
           ) : (
-            <p className="text-sm text-slate-500">Chưa có mapping nào. Đơn bắn vào sẽ cảnh báo không biên bản (vẫn tick được).</p>
+            <p className="text-sm text-slate-500">Chưa có biên bản hôm nay. Hệ thống sẽ tự lấy khi PC sẵn sàng/bắn đơn; nếu vẫn thiếu sẽ cảnh báo (vẫn tick được).</p>
           )}
           <div className="grid grid-cols-2 md:grid-cols-5 gap-2">
             <select disabled={!can.handoverMappingManage} value={mappingForm.channel} onChange={(e) => handleMappingChannelChange(e.target.value)} className="px-2 py-2 rounded-lg border border-slate-300 bg-white text-sm font-semibold">
@@ -2112,7 +2260,7 @@ export default function BanHangHoanPanel({ compact = false }) {
               />
             )}
             <button type="button" disabled={busy || !can.handoverMappingManage || !mappingForm.handoverId} title={can.handoverMappingManage ? '' : 'Thiếu quyền returns.handover_mapping_manage'} onClick={handleSaveMapping} className="px-3 py-2 rounded-lg bg-slate-900 text-white text-sm font-bold disabled:opacity-50">
-              Lưu mapping
+              Lưu thủ công hôm nay
             </button>
           </div>
         </div>

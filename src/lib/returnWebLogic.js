@@ -79,31 +79,166 @@ export const CARRIER_LABELS = {
   OTHER: 'HVC khác',
 };
 
-// Chon bien ban theo mapping phien hien tai (muc 13.2 + 14.6):
-// - Chi xet mapping active, con trong cua so valid_from/valid_until.
-// - Khop tuyet doi kenh + depot + carrier_key (HVC don goc). Khong fallback.
-// - Dung 1 -> matched. Khong co -> none (van tick duoc khong bien ban sau
-//   khi canh bao + xac nhan, theo Vinh chot o muc 14.6).
-// - Nhieu -> ambiguous, khong tu doan; nguoi co quyen chon tay 1 bien ban.
+
+// Don goc da hoan xong/da huy thi chan tick ngay, popup ro, khong unknown.
+// 71 Dang chuyen hoan + 74 Xac nhan hoan van tick nhan hang duoc;
+// 72 Da chuyen hoan = da hoan xong. 58/63/64 = da huy.
+export function returnOrderBlockReason(status) {
+  const code = Number(status);
+  if (code === 72) return { code: 'order_already_returned', status: code, label: 'Đã chuyển hoàn' };
+  if ([58, 63, 64].includes(code)) return { code: 'order_cancelled', status: code, label: 'Đã hủy' };
+  return null;
+}
+
+// Bien ban mat theo ngay: chi dung bien ban cua ngay hien tai (gio VN,
+// UTC+7 bang so hoc, khong dung Intl timezone). Mapping cu/session_date
+// khac hom nay khong bao gio duoc chon, du status van active.
+export function vnDateKey(now = new Date()) {
+  const ms = now instanceof Date ? now.getTime() : new Date(now).getTime();
+  const d = new Date(ms + 7 * 60 * 60 * 1000);
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`;
+}
+
+export function vnDayWindow(now = new Date()) {
+  const dateKey = vnDateKey(now);
+  const startUtcMs = Date.parse(`${dateKey}T00:00:00+07:00`);
+  return {
+    dateKey,
+    validFrom: new Date(startUtcMs).toISOString(),
+    validUntil: new Date(startUtcMs + 24 * 60 * 60 * 1000 - 1).toISOString(),
+  };
+}
+
+function validDateKey(year, month, day) {
+  const y = Number(year); const m = Number(month); const d = Number(day);
+  if (!Number.isInteger(y) || !Number.isInteger(m) || !Number.isInteger(d)) return null;
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== m - 1 || dt.getUTCDate() !== d) return null;
+  return `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+}
+
+// Ngay cua bien ban tu createdDate/label Nhanh. Nhan ISO, dd/MM/yyyy,
+// dd-MM-yyyy, dd/MM (label "6996 - 29/12 - Amelie - JT Express").
+export function handoverDateKey(handover, now = new Date()) {
+  const texts = [handover?.createdDate, handover?.created_date, handover?.createdAt, handover?.label, handover?.description]
+    .map((v) => String(v || '').trim()).filter(Boolean);
+  for (const text of texts) {
+    let m = text.match(/(20\d{2})[-/](\d{1,2})[-/](\d{1,2})/);
+    if (m) { const key = validDateKey(m[1], m[2], m[3]); if (key) return key; }
+    m = text.match(/\b(\d{1,2})[-/](\d{1,2})[-/](20\d{2})\b/);
+    if (m) { const key = validDateKey(m[3], m[2], m[1]); if (key) return key; }
+  }
+  const today = vnDateKey(now);
+  const todayYear = Number(today.slice(0, 4));
+  for (const text of texts) {
+    const m = text.match(/\b(\d{1,2})\/(\d{1,2})\b/);
+    if (!m) continue;
+    const candidates = [todayYear - 1, todayYear, todayYear + 1]
+      .map((y) => validDateKey(y, m[2], m[1])).filter(Boolean)
+      .sort((a, b) => Math.abs(Date.parse(a) - Date.parse(today)) - Math.abs(Date.parse(b) - Date.parse(today)));
+    if (candidates[0]) return candidates[0];
+  }
+  return null;
+}
+
+export function depotIdFromHandover(handover) {
+  const text = [handover?.depotName, handover?.depot_label, handover?.label, handover?.description]
+    .map((v) => String(v || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, ''))
+    .join(' ');
+  if (/\blunara\b|\bluna\b/.test(text)) return 225005;
+  if (/\bamelie\b|\bame\b/.test(text)) return 180540;
+  return null;
+}
+
+function handoverSortValue(h) {
+  const raw = String(h?.createdDate || h?.createdAt || '');
+  const parsed = Date.parse(raw);
+  return [Number.isFinite(parsed) ? parsed : 0, Number(h?.id || h?.handover_id || 0)];
+}
+
+// Tu danh sach Nhanh cua mot kenh -> mapping hom nay theo kho + HVC goc.
+// Trung cung to hop: chon bien ban moi nhat (createdDate, sau do ID lon
+// nhat) va ghi duplicateCount de UI canh bao, khong bat chon tay.
+export function deriveDailyHandoverMappings(handovers, channel, now = new Date()) {
+  const { dateKey, validFrom, validUntil } = vnDayWindow(now);
+  const groups = new Map();
+  const ignored = [];
+  for (const h of handovers || []) {
+    const id = Number(h?.id);
+    if (!Number.isInteger(id) || id <= 0) continue;
+    const sessionDate = handoverDateKey(h, now);
+    const depotId = depotIdFromHandover(h);
+    const carrierKey = h?.carrierKey || carrierKeyFromName(h?.carrierName || h?.label || '');
+    if (sessionDate !== dateKey || !depotId || !carrierKey || carrierKey === 'OTHER') {
+      ignored.push({ id, sessionDate, depotId, carrierKey });
+      continue;
+    }
+    const key = `${depotId}|${carrierKey}`;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(h);
+  }
+  const mappings = [...groups.entries()].map(([key, rows]) => {
+    const [depotId, carrierKey] = key.split('|');
+    const sorted = [...rows].sort((a, b) => {
+      const av = handoverSortValue(a); const bv = handoverSortValue(b);
+      return bv[0] - av[0] || bv[1] - av[1];
+    });
+    const chosen = sorted[0];
+    return {
+      channel,
+      app_id: RETURN_CHANNELS[channel]?.appId || null,
+      depot_id: Number(depotId),
+      depot_label: DEPOTS[Number(depotId)] || null,
+      carrier_key: carrierKey,
+      handover_id: Number(chosen.id),
+      handover_label: String(chosen.label || chosen.id).slice(0, 200),
+      session_date: dateKey,
+      valid_from: validFrom,
+      valid_until: validUntil,
+      status: 'active',
+      duplicateCount: sorted.length,
+      candidateIds: sorted.map((r) => Number(r.id)),
+    };
+  }).sort((a, b) => a.depot_id - b.depot_id || a.carrier_key.localeCompare(b.carrier_key));
+  return {
+    dateKey,
+    mappings,
+    duplicates: mappings.filter((m) => m.duplicateCount > 1),
+    ignored,
+  };
+}
+
+// Chon bien ban hom nay theo kenh + kho + HVC don goc. Nhieu dong trung
+// (du lieu cu/chua dedupe) thi chon dong moi nhat va canh bao duplicate;
+// khong con trang thai ambiguous bat nguoi dung chon tay.
 export function selectHandover(mappings, combo, now = new Date()) {
   const { channel, depotId, carrierKey } = combo || {};
+  const today = vnDateKey(now);
   const nowMs = now instanceof Date ? now.getTime() : new Date(now).getTime();
   const candidates = (mappings || []).filter((m) => {
     if (!m || m.status !== 'active') return false;
     if (m.channel !== channel) return false;
     if (Number(m.depot_id) !== Number(depotId)) return false;
     if (m.carrier_key !== carrierKey) return false;
+    const sessionDate = String(m.session_date || '').slice(0, 10);
+    if (sessionDate !== today) return false;
     if (m.valid_from && new Date(m.valid_from).getTime() > nowMs) return false;
     if (m.valid_until && new Date(m.valid_until).getTime() < nowMs) return false;
     return true;
+  }).sort((a, b) => {
+    const at = Date.parse(a.updated_at || a.created_at || '') || 0;
+    const bt = Date.parse(b.updated_at || b.created_at || '') || 0;
+    return bt - at || Number(b.handover_id || 0) - Number(a.handover_id || 0);
   });
-  if (candidates.length === 1) {
-    return { status: 'matched', handover: candidates[0], candidates };
-  }
-  if (candidates.length === 0) {
-    return { status: 'none', handover: null, candidates };
-  }
-  return { status: 'ambiguous', handover: null, candidates };
+  if (!candidates.length) return { status: 'none', handover: null, candidates, duplicate: false, dateKey: today };
+  return {
+    status: 'matched',
+    handover: candidates[0],
+    candidates,
+    duplicate: candidates.length > 1,
+    dateKey: today,
+  };
 }
 
 // ----------------------------------------------------------------------------

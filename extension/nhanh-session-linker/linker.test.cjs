@@ -1,4 +1,4 @@
-// Test logic extension v0.4.3 bang node:test (khong can Chrome that):
+// Test logic extension v0.4.4 bang node:test (khong can Chrome that):
 //   node --test extension/nhanh-session-linker/linker.test.cjs
 // File nay chi de test trong repo, KHONG dong goi vao ZIP phat hanh.
 'use strict';
@@ -21,7 +21,7 @@ function loadShared() {
 
 test('shared: version + extract/sanitize capture', () => {
   const S = loadShared();
-  assert.equal(S.VERSION, '0.4.3');
+  assert.equal(S.VERSION, '0.4.4');
   assert.deepEqual(
     JSON.parse(
       JSON.stringify(
@@ -309,7 +309,7 @@ test('shared: validate payload + form body tung action', () => {
   assert.equal(new URLSearchParams(hist.body).get('tab'), 'loadOrderReturnHistories');
   const hand = S.buildNhanhRequest('loadhandovers', {});
   assert.match(hand.url, /loadorderdata\?act=loadhandovers/);
-  // v0.4.3: loadhandovers giu appId hop le + form mang appId, appId la bi bo
+  // v0.4.4: loadhandovers giu appId hop le + form mang appId, appId la bi bo
   assert.deepEqual(
     JSON.parse(JSON.stringify(S.validateJobPayload('loadhandovers', { businessId: 176023, appId: 8855 }))),
     { businessId: 176023, appId: 8855 }
@@ -343,6 +343,10 @@ test('shared: classify + sanitize data + chan type16 + verify sau tick', () => {
   assert.equal(records[0].typeId, 17);
   assert.doesNotMatch(JSON.stringify(records), /0900|customerPhone/);
   assert.equal(S.findType16Record(records).id, '11');
+  assert.equal(S.findType16Record([{ id: '12', typeId: 17, handoverId: 6990 }]).id, '12');
+  assert.equal(S.findType16Record([{ id: '13', typeId: 17, handoverId: null }]), null);
+  assert.equal(S.isLostTickPayload({ lines: [{ received: 0, lost: 1 }] }), true);
+  assert.equal(S.isLostTickPayload({ lines: [{ received: 1, lost: 1 }] }), false);
   // type17 cu khong phai bang chung tick moi; ban ghi moi type16 thi co
   assert.equal(S.verifyTickHistories(records.slice(0, 1), records.slice(0, 1), null), null);
   assert.equal(S.verifyTickHistories([], records, null).id, '11');
@@ -551,7 +555,7 @@ test('background: pair sinh deviceToken, khong gui cookie/CSRF, alarm 30s', asyn
   const pairCall = bg.edgeCalls.find((c) => c.body.action === 'devicePair');
   assert.equal(pairCall.body.deviceToken, token);
   assert.equal(pairCall.body.deviceName, 'Chrome kho test');
-  assert.equal(pairCall.body.extensionVersion, '0.4.3');
+  assert.equal(pairCall.body.extensionVersion, '0.4.4');
   assert.equal(pairCall.body.pairingCode, 'ABCDEFGHIJKLMNOP');
   const edgeJson = JSON.stringify(bg.edgeCalls);
   assert.doesNotMatch(edgeJson, /csrf-captured-secret|cookie/i);
@@ -689,9 +693,9 @@ test('background: webRequest 2 moc, tabId=-1 duoc nhan, extension bi loai', asyn
   assert.equal(status.hasCapturedCsrf, false);
 });
 
-test('manifest/popup: v0.4.3, bo quyen cookies, du 3 nut, wms-content', () => {
+test('manifest/popup: v0.4.4, bo quyen cookies, du 3 nut, wms-content', () => {
   const manifest = JSON.parse(read('manifest.json'));
-  assert.equal(manifest.version, '0.4.3');
+  assert.equal(manifest.version, '0.4.4');
   assert.ok(!manifest.permissions.includes('cookies'));
   const wmsScript = manifest.content_scripts.find((c) => c.js.includes('wms-content.js'));
   assert.deepEqual(wmsScript.matches, ['https://wms.vinhstudio.io.vn/*']);
@@ -712,7 +716,7 @@ test('manifest/popup: v0.4.3, bo quyen cookies, du 3 nut, wms-content', () => {
 });
 
 
-test('background v0.4.3: tab cu khong ping duoc thi chua ready, heartbeat ngay khi CSRF doi', async () => {
+test('background v0.4.4: tab cu khong ping duoc thi chua ready, heartbeat ngay khi CSRF doi', async () => {
   const bg = loadBackground({ responsiveTabIds: [] });
   const pair = await bg.callExternal({
     type: 'WMS_PAIR_NHANH_DEVICE', pairingCode: 'ABCD-EFGH-IJKL-MNOP',
@@ -742,7 +746,7 @@ test('background v0.4.3: tab cu khong ping duoc thi chua ready, heartbeat ngay k
   assert.equal(status.ready, true);
 });
 
-test('background v0.4.3: job thu tab phan hoi khac, tab cu reload mot lan roi mo moi', async () => {
+test('background v0.4.4: job thu tab phan hoi khac, tab cu reload mot lan roi mo moi', async () => {
   const tabs = [
     { id: 7, windowId: 1, active: true, status: 'complete', url: 'https://nhanh.vn/ecommerce/manage/addreturn?businessId=176023&appId=8195' },
     { id: 8, windowId: 1, active: false, status: 'complete', url: 'https://nhanh.vn/ecommerce/manage/addreturn?businessId=176023&appId=8195' },
@@ -783,7 +787,7 @@ test('background v0.4.3: job thu tab phan hoi khac, tab cu reload mot lan roi mo
   assert.deepEqual(bg3.tabMessages.filter((m) => m.msg.type === 'EXECUTE_NHANH_JOB').map((m) => m.tabId), [99]);
 });
 
-test('background v0.4.3: khong tab nao phan hoi thi loi cu the no_content_script', async () => {
+test('background v0.4.4: khong tab nao phan hoi thi loi cu the no_content_script', async () => {
   const bg = loadBackground({ responsiveTabIds: [], createdTabResponsive: false });
   const S = loadShared();
   const token = await pairAndCapture(bg);
@@ -799,7 +803,7 @@ test('background v0.4.3: khong tab nao phan hoi thi loi cu the no_content_script
 });
 
 
-test('background v0.4.3: wake claim job ngay, heartbeat sau job', async () => {
+test('background v0.4.4: wake claim job ngay, heartbeat sau job', async () => {
   const bg = loadBackground();
   const S = loadShared();
   const token = await pairAndCapture(bg);
@@ -815,8 +819,8 @@ test('background v0.4.3: wake claim job ngay, heartbeat sau job', async () => {
   assert.ok(actions.indexOf('deviceJobResult') < actions.indexOf('deviceHeartbeat') || !actions.includes('deviceHeartbeat'));
 });
 
-// ---------- v0.4.3: co che trang, khoa kenh, batch, tra truc tiep ----------
-test('page-hook v0.4.3: uu tien jQuery > axios > fetch+CSRF, meta day du', async () => {
+// ---------- v0.4.4: co che trang, khoa kenh, batch, tra truc tiep ----------
+test('page-hook v0.4.4: uu tien jQuery > axios > fetch+CSRF, meta day du', async () => {
   const { sandbox, posts, dispatch, fetchCalls } = loadPageHook();
   dispatch({ __wmsNhanhHook: 1, kind: 'content-ready' });
   const ajaxCalls = [];
@@ -864,7 +868,7 @@ test('page-hook v0.4.3: uu tien jQuery > axios > fetch+CSRF, meta day du', async
   assert.equal(result.meta.nhanhCode, 1);
 });
 
-test('background v0.4.3: khoa kenh appId, capture dung kenh, khong cho CSRF', async () => {
+test('background v0.4.4: khoa kenh appId, capture dung kenh, khong cho CSRF', async () => {
   // Chi co tab Shopee 8195 phan hoi + CSRF bat o 8195; job TikTok 8855
   // khong duoc chay o tab 8195, phai mo tab 8855 va khong muon CSRF 8195.
   const bg = loadBackground();
@@ -896,7 +900,7 @@ test('background v0.4.3: khoa kenh appId, capture dung kenh, khong cho CSRF', as
     m.msg.extensionJobId === 'job-handovers-8855' && m.msg.status === 'succeeded'));
 });
 
-test('background v0.4.3: claim batch 1 lan, doc song song, tick tuan tu sau, submit song song', async () => {
+test('background v0.4.4: claim batch 1 lan, doc song song, tick tuan tu sau, submit song song', async () => {
   const bg = loadBackground();
   const S = loadShared();
   const token = await pairAndCapture(bg);
@@ -949,7 +953,7 @@ test('background v0.4.3: claim batch 1 lan, doc song song, tick tuan tu sau, sub
   assert.ok(bg.script.submitMaxActive >= 2, 'submit song song');
 });
 
-test('background v0.4.3: jobError kem meta an toan, khong lo CSRF', async () => {
+test('background v0.4.4: jobError kem meta an toan, khong lo CSRF', async () => {
   const bg = loadBackground();
   const S = loadShared();
   const token = await pairAndCapture(bg);
@@ -976,7 +980,7 @@ test('background v0.4.3: jobError kem meta an toan, khong lo CSRF', async () => 
   assert.doesNotMatch(JSON.stringify(bg.edgeCalls), /SECRET-CSRF|SECRET-COOKIE|csrf-captured-secret/);
 });
 
-test('wms-content v0.4.3: relay WMS_NHANH_JOB_DONE thanh postMessage', () => {
+test('wms-content v0.4.4: relay WMS_NHANH_JOB_DONE thanh postMessage', () => {
   const posts = [];
   let listener = null;
   const sandbox = {

@@ -1,4 +1,4 @@
-// WMS Nhanh Session Linker — popup (v0.4.3 tu tick).
+// WMS Nhanh Session Linker — popup (v0.4.4 tu tick).
 // Hien trang thai ghep/san sang (da ghep chua, co tab Nhanh addreturn
 // chua, da bat CSRF chua, heartbeat/claim/job gan nhat), nut thu lai
 // (wake vong poll ngay), tai lai trang Nhanh, tai lai extension, va duong
@@ -13,7 +13,6 @@
   var reloadExtensionBtn = document.getElementById('reloadExtensionBtn');
   var statusEl = document.getElementById('status');
   var stateBoxEl = document.getElementById('stateBox');
-  var diagBoxEl = document.getElementById('diagBox');
   var hasRuntimeConfig = false;
 
   function setStatus(text, cls) {
@@ -40,67 +39,14 @@
     }
     lines.push(
       resp.ready
-        ? 'Sẵn sàng tự tick: đã ghép + tab Nhập hoàn kho đã nhận extension + đã bắt CSRF.'
-        : 'Chưa sẵn sàng tự tick: tab Nhập hoàn kho ' + fmtBool(resp.hasAddReturnTab) +
-          ', extension trong tab ' + fmtBool(resp.hookReady) +
-          ', CSRF đã bắt ' + fmtBool(resp.hasCapturedCsrf) +
-          (resp.refererAppId ? ', appId kênh ' + resp.refererAppId : ', chưa rõ appId kênh') +
-          '. Mở/đăng nhập Nhanh rồi tải lại trang Nhanh nếu cần.'
+        ? 'Sẵn sàng tự tick hoàn.'
+        : 'Chưa sẵn sàng. Mở/đăng nhập Nhanh, vào trang Nhập hoàn kho rồi bấm Tải lại trang Nhanh.'
     );
-    if (resp.lastResult && resp.lastResult.message) lines.push(resp.lastResult.message);
-    if (resp.lastHeartbeatAt || resp.lastClaimAt) {
-      lines.push('Heartbeat gần nhất ' + fmtTime(resp.lastHeartbeatAt) +
-        '; kiểm tra job gần nhất ' + fmtTime(resp.lastClaimAt) + ' (tự động mỗi 30 giây).');
-    }
-    if (resp.lastJobAt) {
-      lines.push('Job gần nhất: ' + (resp.lastJobAction || '—') + ' → ' +
-        (resp.lastJobStatus || 'đang chạy') + ' lúc ' + fmtTime(resp.lastJobAt) + '.');
-    }
-    if (resp.lastError) lines.push('Lỗi gần nhất: ' + resp.lastError);
     if (!hasRuntimeConfig && !resp.paired) {
       lines.push('Extension chưa nhận cấu hình từ WMS. Hãy bấm nút ghép thiết bị trên WMS trước.');
     }
     stateBoxEl.textContent = lines.join('\n');
     stateBoxEl.className = resp.ready ? 'ok' : resp.paired || resp.pendingPair ? 'warn' : 'err';
-    renderDiagnostics(resp.diagnostics);
-  }
-
-  // Hop chan doan: chi metadata background da whitelist.
-  function renderDiagnostics(diag) {
-    if (!diagBoxEl) return;
-    if (!diag || typeof diag !== 'object') {
-      diagBoxEl.textContent = '';
-      return;
-    }
-    var wr = diag.webRequest || {};
-    var ph = diag.pageHook || {};
-    var al = diag.autoLookup || {};
-    var lines = ['Chẩn đoán bắt CSRF (chỉ metadata):'];
-    lines.push(
-      '• webRequest: thấy ' + (wr.seen || 0) + ' lượt request Nhanh (2 mốc), ' +
-        (wr.withCsrf || 0) + ' có CSRF, ' + (wr.withAppVersion || 0) + ' có App-Version' +
-        (wr.lastAt
-          ? '; gần nhất ' + fmtTime(wr.lastAt) + ' ' + String(wr.lastMethod || '').toUpperCase() +
-            ' ' + (wr.lastHost || '') + (wr.lastPath || '') + ' (CSRF: ' + fmtBool(wr.lastHasCsrf) + ')'
-          : '')
-    );
-    lines.push(
-      '• Hook trong trang: ' +
-        (ph.readyAt ? 'đã cài lúc ' + fmtTime(ph.readyAt) : 'chưa thấy (tab mở trước khi cập nhật extension thì tải lại trang)') +
-        '; fetch ' + (ph.fetchSeen || 0) + ' (' + (ph.fetchWithCsrf || 0) + ' có CSRF)' +
-        ', XHR ' + (ph.xhrSeen || 0) + ' (' + (ph.xhrWithCsrf || 0) + ' có CSRF)' +
-        '; jQuery: ' + fmtBool(ph.hasJquery) + ', axios: ' + fmtBool(ph.hasAxios)
-    );
-    lines.push(
-      '• Tự tra cứu chỉ đọc để bắt CSRF: ' + (al.attempts || 0) + ' lần' +
-        (al.lastResult ? '; gần nhất ' + al.lastResult + ' lúc ' + fmtTime(al.lastResultAt || al.lastAt) : ' (chưa chạy)')
-    );
-    var cap = diag.capture || {};
-    if (cap.csrfHashShort) {
-      lines.push('• CSRF hash rút gọn: ' + cap.csrfHashShort +
-        '; số CSRF khác nhau đã thấy trong phiên Chrome: ' + (cap.csrfDistinctCount || 0));
-    }
-    diagBoxEl.textContent = lines.join('\n');
   }
 
   function refreshState() {
