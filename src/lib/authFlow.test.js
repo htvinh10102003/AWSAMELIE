@@ -14,6 +14,7 @@ import {
 test('safeNextPath giữ path nội bộ hợp lệ, kể cả query/hash và location object', () => {
   assert.equal(safeNextPath('/order-report-special'), '/order-report-special');
   assert.equal(safeNextPath('/mobile?tab=packing#top'), '/mobile?tab=packing#top');
+  assert.equal(safeNextPath('/auth/nhanh/callback'), '/auth/nhanh/callback');
   assert.equal(
     safeNextPath({ pathname: '/admin', search: '?tab=users', hash: '#list' }),
     '/admin?tab=users#list',

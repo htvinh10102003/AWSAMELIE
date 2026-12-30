@@ -22,6 +22,7 @@ export const PASSWORD_SET_MESSAGE =
   'Đã đặt mật khẩu thành công. Vui lòng đăng nhập lại bằng mật khẩu mới.';
 
 const BLOCKED_NEXT_PREFIXES = ['/login', '/auth'];
+const ALLOWED_AUTH_NEXT_PATHS = new Set(['/auth/nhanh/callback']);
 
 function decodePathname(pathname) {
   let decoded = pathname;
@@ -80,6 +81,7 @@ function sanitizeNextPath(value) {
   const normalizedPathname = decodedPathname.replace(/\/+$/, '') || '/';
   if (normalizedPathname === '/') return null;
   if (
+    !ALLOWED_AUTH_NEXT_PATHS.has(normalizedPathname) &&
     BLOCKED_NEXT_PREFIXES.some(
       (prefix) => normalizedPathname === prefix || normalizedPathname.startsWith(`${prefix}/`),
     )

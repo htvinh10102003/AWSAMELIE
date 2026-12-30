@@ -2,8 +2,11 @@ import React from 'react'
 import ReactDOM from 'react-dom/client'
 import App from './App'
 import './index.css'
+import { rescueNhanhRootCallback } from './lib/nhanhOAuth'
 import './themes/tet-2027/tet.css'
 import './themes/christmas-2026/christmas.css'
+
+rescueNhanhRootCallback()
 
 ReactDOM.createRoot(document.getElementById('root')).render(
   <React.StrictMode>

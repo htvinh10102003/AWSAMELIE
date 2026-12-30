@@ -18,6 +18,7 @@ const PackingSpeed = lazy(() => import('./pages/PackingSpeed'));
 const PackingOrders = lazy(() => import('./pages/PackingOrders'));
 const Login = lazy(() => import('./pages/Login'));
 const AuthCallback = lazy(() => import('./pages/AuthCallback'));
+const NhanhAuthCallback = lazy(() => import('./pages/NhanhAuthCallback'));
 const SetPassword = lazy(() => import('./pages/SetPassword'));
 const UnderDevelopment = lazy(() => import('./pages/UnderDevelopment'));
 const DeclaredFeeReport = lazy(() => import('./pages/DeclaredFeeReport'));
@@ -65,6 +66,7 @@ export default function App() {
         {/* Callback Google OAuth + đặt mật khẩu từ link invite/recovery:
             ngoài Layout, tự xử lý session trong từng trang. */}
         <Route path="/auth/callback" element={<AuthCallback />} />
+        <Route path="/auth/nhanh/callback" element={<NhanhAuthCallback />} />
         <Route path="/auth/set-password" element={<SetPassword />} />
 
         {/* Giao diện điện thoại riêng, ngoài Layout desktop, tự kiểm tra đăng nhập trong trang */}

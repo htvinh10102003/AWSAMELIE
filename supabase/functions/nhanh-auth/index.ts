@@ -443,9 +443,15 @@ serve(async (req) => {
 
         const body = await req.json().catch(() => ({}));
 
-        // ⚡️ PHÒNG VỆ VẠN NĂNG: Quét sạch mọi kiểu đặt tên từ Frontend (Camel, Snake, DB Name)
-        const appId = body.nhanh_app_id || body.app_id || body.appId;
-        const businessId = body.nhanh_business_id || body.business_id || body.businessId;
+        // Callback chi gui accessCode + verifyCode. App/Business lay tu
+        // cau hinh da luu de popup khong can biet/hien thong tin ket noi.
+        const { data: savedConfigs } = await supabaseAdmin
+            .from('system_configs')
+            .select('key,value')
+            .in('key', ['nhanh_app_id', 'nhanh_business_id']);
+        const savedConfigMap = Object.fromEntries((savedConfigs || []).map((row: any) => [row.key, row.value]));
+        const appId = String(body.nhanh_app_id || body.app_id || body.appId || savedConfigMap.nhanh_app_id || '').trim();
+        const businessId = String(body.nhanh_business_id || body.business_id || body.businessId || savedConfigMap.nhanh_business_id || '').trim();
         // Batch 2026-12-08: Secret Key doc tu bang system_secrets (RLS chi
         // Owner, sua tren web Admin) TRUOC — Owner tu sua tren web Admin;
         // Edge Secret NHANH_SECRET_KEY chi la du phong khi bang chua co
@@ -454,19 +460,17 @@ serve(async (req) => {
         // anon key cung doc duoc).
         const dbSecret = await getSystemSecret(supabaseAdmin, 'nhanh_secret_key');
         const secretKey = (dbSecret || Deno.env.get('NHANH_SECRET_KEY') || body.nhanh_secret_key || body.secret_key || body.secretKey || '').trim();
-        const accessCode = body.nhanh_access_code || body.access_code || body.accessCode || body.code;
-        const verifyCode = body.nhanh_verify_code || body.verify_code || body.verifyCode || '';
+        const accessCode = String(body.nhanh_access_code || body.access_code || body.accessCode || body.code || '').trim();
+        const verifyCode = String(body.nhanh_verify_code || body.verify_code || body.verifyCode || '').trim();
 
-        console.log(`🔑 Nhận yêu cầu verify - AppID: ${appId}, BusinessID: ${businessId}`);
-
-        // Nếu vẫn thiếu, nhè thẳng danh sách các key nhận được ra màn hình để soi
-        if (!appId || !secretKey || !accessCode) {
-            const receivedKeys = Object.keys(body).join(', ') || 'Không có dữ liệu';
-            return new Response(JSON.stringify({ 
-                error: `Frontend gửi sai tên biến! Hệ thống nhận được các key: [${receivedKeys}]. Nhưng cần phải có đầy đủ thông tin về App ID, Secret Key và Access Code.` 
-            }), { 
-                status: 400, 
-                headers: { ...corsHeaders, "Content-Type": "application/json" } 
+        // Khong log accessCode/verifyCode/token/secret o bat ky nhanh nao.
+        if (!/^\d+$/.test(appId) || !secretKey || !accessCode || accessCode.length > 512 ||
+            (verifyCode && !/^[A-Za-z0-9]{12,64}$/.test(verifyCode))) {
+            return new Response(JSON.stringify({
+                error: 'Thiếu hoặc sai cấu hình App ID, Secret Key, Access Code/Verify Code. Hãy kiểm tra Admin rồi cấp quyền lại.'
+            }), {
+                status: 400,
+                headers: { ...corsHeaders, "Content-Type": "application/json" }
             });
         }
 
@@ -491,18 +495,19 @@ serve(async (req) => {
                 })
         });
 
-        const nhanhData = await res.json();
-        
-        if (nhanhData.code !== 1) {
-            const errorMsg = nhanhData.messages || nhanhData.message || JSON.stringify(nhanhData);
-            return new Response(JSON.stringify({ error: `Nhanh.vn từ chối cấp Token: ${errorMsg}` }), { 
-                status: 400, 
-                headers: { ...corsHeaders, "Content-Type": "application/json" } 
+        const nhanhData = await res.json().catch(() => null);
+
+        if (!res.ok || nhanhData?.code !== 1 || !nhanhData?.data?.accessToken) {
+            return new Response(JSON.stringify({
+                error: 'Nhanh.vn từ chối cấp Token. Access Code có thể đã hết hạn/đã dùng, hoặc Verify Code không khớp. Hãy cấp quyền lại.'
+            }), {
+                status: 400,
+                headers: { ...corsHeaders, "Content-Type": "application/json" }
             });
         }
 
-        const accessToken = nhanhData.data.accessToken;
-        console.log("✅ Đổi Token từ Nhanh.vn thành công!");
+        const accessToken = String(nhanhData.data.accessToken);
+        const resolvedBusinessId = String(nhanhData.data.businessId || businessId || '').trim();
 
         // 2. Ghi cấu hình bằng Service Role.
         // KEEP trong system_configs (Batch 3, co tinh): nhanh_app_id,
@@ -511,25 +516,23 @@ serve(async (req) => {
         // Edge Secrets (khong ghi duoc luc chay) khong dung duoc.
         // nhanh_secret_key KHONG ghi nua — nam o Edge Secret NHANH_SECRET_KEY.
         const configsToUpdate = [
-            { key: 'nhanh_app_id', value: String(appId) },
-            { key: 'nhanh_business_id', value: String(businessId) },
-            { key: 'nhanh_access_token', value: String(accessToken) }
+            { key: 'nhanh_app_id', value: appId },
+            ...(resolvedBusinessId ? [{ key: 'nhanh_business_id', value: resolvedBusinessId }] : []),
+            { key: 'nhanh_access_token', value: accessToken },
+            { key: 'nhanh_token_updated_at', value: new Date().toISOString() },
         ];
 
-        // Cập nhật tuần tự từng dòng theo Key vào Database
-        for (const config of configsToUpdate) {
-            const { error: dbError } = await supabaseAdmin
-                .from('system_configs')
-                .update({ value: config.value })
-                .eq('key', config.key);
+        const { error: dbError } = await supabaseAdmin
+            .from('system_configs')
+            .upsert(configsToUpdate, { onConflict: 'key' });
 
-            if (dbError) {
-                console.error(`❌ Lỗi khi update key [${config.key}]:`, dbError.message);
-                return new Response(JSON.stringify({ error: `Lỗi lưu Database tại dòng ${config.key}: ${dbError.message}` }), { 
-                    headers: { ...corsHeaders, "Content-Type": "application/json" }, 
-                    status: 400 
-                });
-            }
+        if (dbError) {
+            return new Response(JSON.stringify({
+                error: 'Đã đổi được Token nhưng chưa lưu được vào WMS. Hãy thử cấp quyền lại.'
+            }), {
+                headers: { ...corsHeaders, "Content-Type": "application/json" },
+                status: 500
+            });
         }
 
         return new Response(JSON.stringify({ success: true, message: "Hệ thống đã cập nhật và kích hoạt Token mới thành công!" }), { 
@@ -537,9 +540,8 @@ serve(async (req) => {
             status: 200 
         });
 
-    } catch (error: any) {
-        console.error("❌ Lỗi hệ thống Edge Function:", error.message);
-        return new Response(JSON.stringify({ error: error.message }), { 
+    } catch (_error: any) {
+        return new Response(JSON.stringify({ error: 'Không đổi/lưu được Token Nhanh lúc này. Hãy thử cấp quyền lại.' }), { 
             headers: { ...corsHeaders, "Content-Type": "application/json" }, 
             status: 500 
         });

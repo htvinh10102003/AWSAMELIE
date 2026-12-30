@@ -30,6 +30,7 @@ import QRCode from 'qrcode';
 import { appAlert, appConfirm, appDanger, appToast } from '../components/AppDialog';
 import { ADMIN_GROUPS, normalizeAdminLocation } from '../lib/adminTaxonomy';
 import { SUPABASE_LIMIT_KEYS, parseSupabaseLimits, describeDbUsage } from '../lib/supabaseLimits';
+import { NHANH_OAUTH_CALLBACK_URL, buildNhanhAuthLink } from '../lib/nhanhOAuth';
 
 // --- UTILS ---
 const formatBytes = (bytes, decimals = 2) => {
@@ -45,14 +46,10 @@ const formatBytes = (bytes, decimals = 2) => {
 // https://pos.nhanh.vn/oauth?appId={appId}&service=pos&verifyCode={verifyCode}&returnLink={returnLink}
 // - verifyCode: random 12-64 ký tự [a-zA-Z0-9], tạo ở Admin, gắn vào link
 //   rồi gửi kèm lúc đổi access code lấy token (chống CSRF, giống OAuth state).
-// - returnLink: domain chính của app, phải nằm trong Redirect URL của app
-//   trên open.nhanh.vn thì Nhanh mới chịu cấp quyền. PHẢI KHỚP CHÍNH XÁC
-//   ký tự với Redirect URL đã đăng ký (app WMS đăng ký
-//   https://wms.vinhstudio.io.vn/ — KHÔNG có www; thừa www là Nhanh báo
-//   "Invalid appId or returnLink or service or verifyCode", 2026-12-08).
-// Hàm thuần (module-level) để test Node trích xuất được.
-const NHANH_AUTH_RETURN_LINK = 'https://wms.vinhstudio.io.vn/';
-const buildNhanhAuthLink = (appId, verifyCode) => `https://pos.nhanh.vn/oauth?appId=${appId || 'YOUR_APPID'}&service=pos&verifyCode=${verifyCode || 'YOUR_VERIFY_CODE'}&returnLink=${NHANH_AUTH_RETURN_LINK}`;
+// - returnLink: callback riêng của WMS. Redirect URL của app trên
+//   open.nhanh.vn PHẢI khớp chính xác NHANH_OAUTH_CALLBACK_URL; nếu app
+//   còn đăng ký root cũ, Nhanh sẽ từ chối link callback. Callback hiện
+//   popup Access Code + nút copy/lưu, không redirect qua login/order.
 const makeVerifyCode = (len = 32) => {
   const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
   let out = '';
@@ -2031,7 +2028,7 @@ export default function Admin() {
                         <button type="button" onClick={handleCopyAuthLink} disabled={!isAuthLinkReady} className="px-4 py-3 bg-amber-600 text-white text-sm font-bold rounded-xl hover:bg-amber-700 transition whitespace-nowrap flex items-center justify-center gap-2 disabled:opacity-50">{authLinkCopied ? <Check size={15} /> : <Copy size={15} />} {authLinkCopied ? 'Đã copy link' : 'Sao chép link'}</button>
                         <a href={nhanhAuthLink} target="_blank" rel="noreferrer" className={`px-4 py-3 bg-white border border-amber-300/60 text-amber-800 text-sm font-bold rounded-xl hover:bg-amber-100/60 transition whitespace-nowrap flex items-center justify-center gap-2 ${!isAuthLinkReady ? 'opacity-50 pointer-events-none' : ''}`}><ExternalLink size={15} /> Mở link</a>
                       </div>
-                      <p className="text-xs text-amber-700/80 mt-2 leading-relaxed">Mở link trên, đăng nhập, tick đủ quyền (kể cả sàn TMĐT), copy Access Code về paste vào ô dưới rồi bấm Lưu Token mới.</p>
+                      <p className="text-xs text-amber-700/80 mt-2 leading-relaxed">Trước khi mở link: vào open.nhanh.vn, đặt Redirect URL của app đúng chính xác <span className="font-mono font-bold">{NHANH_OAUTH_CALLBACK_URL}</span>. Sau đó mở link trên, đăng nhập, tick đủ quyền (kể cả sàn TMĐT, In đơn hàng) rồi xác nhận. Nhanh sẽ quay về popup “Access code của bạn là …”; bấm <b>Lưu vào WMS</b> để tự đổi và lưu token, hoặc Sao chép rồi dán vào ô dưới.</p>
                       <p className="text-xs font-bold text-amber-800 mt-1 leading-relaxed">Chú ý: Cần đăng nhập Nhanh.vn đúng với Appid đang liên kết.</p>
                     </div>
                   </div>
