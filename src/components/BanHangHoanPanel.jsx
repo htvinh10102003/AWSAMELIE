@@ -2451,8 +2451,8 @@ export default function BanHangHoanPanel({ compact = false }) {
       {/* Kiem dem san pham: popup lon tap trung, tick xong current=null
           nen tu dong va focus lai o ban don tiep theo. */}
       {current && createPortal((
-        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-950/55 backdrop-blur-md p-2 sm:p-4 lg:p-5 overflow-hidden" role="dialog" aria-modal="true" aria-label={`Xử lý đơn hoàn ${current.order.id}`}>
-        <div className="w-full max-w-[1440px] max-h-full overflow-y-auto overscroll-contain bg-white rounded-2xl border-2 border-slate-300 shadow-2xl p-3 sm:p-5 lg:p-6 space-y-3">
+        <div className="fixed bottom-0 z-[1000] flex items-center justify-center bg-slate-950/55 backdrop-blur-md p-2 sm:p-4 overflow-hidden" style={{ left: 'var(--wms-content-left, 0px)', right: 'var(--wms-content-right, 0px)', top: 'var(--wms-content-top, 0px)' }} role="dialog" aria-modal="true" aria-label={`Xử lý đơn hoàn ${current.order.id}`}>
+        <div className="w-full max-w-[var(--wms-return-popup-max,1100px)] max-h-full overflow-y-auto overscroll-contain bg-white rounded-2xl border-2 border-slate-300 shadow-2xl p-3 sm:p-5 lg:p-6 space-y-3">
           <div className="flex flex-wrap items-center gap-2">
             <Undo2 size={18} className="text-slate-500" />
             <span className="font-extrabold text-lg text-slate-900">Đơn gốc {current.order.id}</span>
@@ -2564,15 +2564,15 @@ export default function BanHangHoanPanel({ compact = false }) {
               const expectedMissing = Math.max(0, line.expectedReturn - line.received);
               const done = line.expectedReturn > 0 && line.received >= line.expectedReturn;
               const imageSizeClass = current.lines.length === 1
-                ? 'w-32 h-44 sm:w-[min(30vw,320px)] sm:h-[min(50dvh,430px)] xl:w-[360px] xl:h-[min(54dvh,480px)]'
+                ? 'w-32 h-44 sm:w-[min(28vw,var(--wms-return-image-w,280px))] sm:h-[min(46dvh,var(--wms-return-image-h,360px))]'
                 : current.lines.length === 2
-                  ? 'w-28 h-40 sm:w-[min(24vw,250px)] sm:h-[min(42dvh,340px)] lg:w-[270px] lg:h-[min(44dvh,360px)]'
-                  : 'w-24 h-32 sm:w-[min(20vw,200px)] sm:h-[min(34dvh,270px)] lg:w-52 lg:h-[min(36dvh,290px)]';
+                  ? 'w-28 h-40 sm:w-[min(22vw,220px)] sm:h-[min(40dvh,300px)]'
+                  : 'w-24 h-32 sm:w-[min(18vw,180px)] sm:h-[min(34dvh,240px)]';
               const actionOffsetClass = current.lines.length === 1
-                ? 'sm:pl-[calc(min(30vw,320px)+1.25rem)] xl:pl-[380px]'
+                ? 'sm:pl-[calc(min(28vw,var(--wms-return-image-w,280px))+1.25rem)]'
                 : current.lines.length === 2
-                  ? 'sm:pl-[calc(min(24vw,250px)+1.25rem)] lg:pl-[290px]'
-                  : 'sm:pl-[calc(min(20vw,200px)+1.25rem)] lg:pl-[228px]';
+                  ? 'sm:pl-[calc(min(22vw,220px)+1.25rem)]'
+                  : 'sm:pl-[calc(min(18vw,180px)+1.25rem)]';
               return (
                 <div key={line.orderProductId || line.productId || line.productCode || i} className={`rounded-2xl border px-3 py-3 sm:px-4 sm:py-4 ${done ? 'border-emerald-200 bg-emerald-50/50' : 'border-slate-200 bg-white'}`}>
                   <div className="flex items-center gap-3 sm:gap-5">
@@ -2584,8 +2584,8 @@ export default function BanHangHoanPanel({ compact = false }) {
                       </div>
                     )}
                     <div className="min-w-0 flex-1">
-                      <div className={`font-extrabold text-slate-900 leading-tight line-clamp-3 ${current.lines.length === 1 ? 'text-2xl sm:text-4xl lg:text-5xl' : 'text-xl sm:text-3xl lg:text-4xl'}`}>{line.name}</div>
-                      <div className="text-base sm:text-xl text-slate-600 mt-3 flex flex-wrap items-center gap-x-4 gap-y-2">
+                      <div className={`font-extrabold text-slate-900 leading-tight line-clamp-3 ${current.lines.length === 1 ? 'text-2xl sm:text-3xl' : 'text-xl sm:text-2xl'}`}>{line.name}</div>
+                      <div className="text-sm sm:text-base text-slate-600 mt-2 flex flex-wrap items-center gap-x-4 gap-y-2">
                         <span className="font-mono text-sm sm:text-base font-semibold text-slate-500">{line.productCode || 'Chưa có barcode'}</span>
                         <span className="font-bold">SL Xuất {line.quantity}</span>
                         <span className="font-bold">SL Hoàn {current.amendment ? line.originalExpectedReturn : line.expectedReturn}</span>
@@ -2593,7 +2593,7 @@ export default function BanHangHoanPanel({ compact = false }) {
                       </div>
                     </div>
                     <div className="shrink-0 text-right">
-                      <div className={`text-4xl sm:text-5xl font-extrabold leading-none ${done ? 'text-emerald-700' : 'text-slate-900'}`}>
+                      <div className={`text-3xl sm:text-4xl font-extrabold leading-none ${done ? 'text-emerald-700' : 'text-slate-900'}`}>
                         {line.received}<span className="text-slate-400 font-bold">/{line.expectedReturn}</span>
                       </div>
                       <div className={`mt-1 text-[11px] font-bold px-1.5 py-0.5 rounded-full ${done && missing === 0 ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-800'}`}>

@@ -166,6 +166,26 @@ export default function Layout() {
     return { pinned: true, position: 'left' }; 
   });
   const [showLayoutSettings, setShowLayoutSettings] = useState(false);
+
+  // Popup don hoan can giua vung noi dung con lai: sidebar co dinh
+  // (pinned, 300px) thi overlay khong phu sidebar va popup toi da
+  // 1100px/anh 280x360; sidebar thu gon (72px) hoac layout top moi
+  // duoc rong/to hon. CSS vars de portal ngoai Layout doc duoc.
+  useEffect(() => {
+    const root = document.documentElement;
+    const expanded = !!layoutPrefs.pinned && layoutPrefs.position !== 'top';
+    const sideWidth = layoutPrefs.position === 'top' ? 0 : (layoutPrefs.pinned ? 300 : 72);
+    root.style.setProperty('--wms-content-left', layoutPrefs.position === 'left' ? `${sideWidth}px` : '0px');
+    root.style.setProperty('--wms-content-right', layoutPrefs.position === 'right' ? `${sideWidth}px` : '0px');
+    root.style.setProperty('--wms-content-top', layoutPrefs.position === 'top' ? '64px' : '0px');
+    root.style.setProperty('--wms-return-popup-max', expanded ? '1100px' : '1280px');
+    root.style.setProperty('--wms-return-image-w', expanded ? '280px' : '320px');
+    root.style.setProperty('--wms-return-image-h', expanded ? '360px' : '400px');
+    return () => {
+      ['--wms-content-left','--wms-content-right','--wms-content-top','--wms-return-popup-max','--wms-return-image-w','--wms-return-image-h']
+        .forEach((key) => root.style.removeProperty(key));
+    };
+  }, [layoutPrefs.pinned, layoutPrefs.position]);
   const layoutSettingsRef = useRef(null);
 
   const [menuStates, setMenuStates] = useState({
