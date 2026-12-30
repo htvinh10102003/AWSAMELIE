@@ -9,6 +9,8 @@ import InsertLocationPrint from '../components/InsertLocationPrint';
 import PrintOrderSettings from '../components/PrintOrderSettings';
 import PrintSettings from '../components/PrintSettings';
 import { confirmPrintCustomerAlerts } from '../lib/printCustomerAlertsApi';
+import { createNhanhPrintLinks } from '../lib/nhanhPrintLabel';
+import { smartPrintRecommendation } from '../lib/smartPrint';
 import { isOwnerUser, hasPermission } from '../lib/permissions';
 import { Search, CheckCircle, AlertTriangle, XCircle, RefreshCw, MessageSquare, Lock, User, ChevronDown, Printer, ChevronLeft, ChevronRight, Copy, Send, Settings2, PackageSearch, Pencil, Save, Download, Plus } from 'lucide-react';
 import { appAlert, appConfirm } from '../components/AppDialog';
@@ -3087,62 +3089,68 @@ export default function OrderReport({ initialSpecialMode = false }) {
         ? printLabelsLiveResults.filter(r => !r.ok).length
         : (printLabelsResult?.failCount ?? printLabelsLiveResults.filter(r => !r.ok).length);
     const printLabelsDisplayLabelUrls = printLabelsDisplayResults.filter(r => r.ok && r.labelUrl).map(r => r.labelUrl);
-    // Mở trang in của Nhanh cho đúng các đơn truyền vào (mẫu từ báo cáo
-    // cũ), rồi popup list các đơn vừa in: khổ A thì list mã vận đơn,
-    // khổ K80 thì list ID đơn. Dùng chung cho: in đơn đã tick, in 1 đơn
-    // trong popup, và in các đơn vừa gửi xong.
-    const openNhanhPrint = async (printItems, printSize) => {
-        if (!businessId) { appAlert("️ Chưa cấu hình Business ID!"); return; }
+    // In qua API printlabel moi cua Nhanh (Edge tao link PDF han 24h,
+    // chia lo 100 don). API khong doi trang thai/ghi nguoi dong goi;
+    // WMS van ghi log in/nguoi in bang logOrderPrint nhu truoc.
+    const openNhanhPrint = async (printItems, printSize, options = {}) => {
         if (!printItems || printItems.length === 0) return;
         const orderIds = printItems.map(item => typeof item === 'object' ? item.id : item);
-        // Mở tab trắng đồng bộ trước hộp cảnh báo để trình duyệt không
-        // chặn popup; hủy/lỗi kiểm tra thì đóng tab, không in.
         const printTab = window.open('', '_blank');
         if (!(await confirmPrintCustomerAlerts(orderIds))) {
             if (printTab) { try { printTab.close(); } catch (e) { /* bỏ qua */ } }
             return;
         }
-        const idString = orderIds.join(',');
-        let printUrl = "";
-        if (orderIds.length === 1) {
-            printUrl = `https://pos.nhanh.vn/order/manage/pickup?storeId=${businessId}&businessId=${businessId}&ids=${idString}&emptyLayout=true&printDialogMode=manual&format=print${printSize === 'K80' ? '&typePrint=k80' : ''}`;
-        } else {
-            printUrl = `https://pos.nhanh.vn/order/manage/pickup?ids=${idString}&storeId=${businessId}&format=print&printDialogMode=manual&noclose=1${printSize === 'K80' ? '&typePrint=k80' : ''}`;
+        let result;
+        try {
+            result = await createNhanhPrintLinks(orderIds, printSize, options);
+        } catch (e) {
+            if (printTab) { try { printTab.close(); } catch (_) { /* bỏ qua */ } }
+            appAlert(e?.message || 'Không tạo được link in qua Nhanh.');
+            return;
         }
-        if (printTab) printTab.location.href = printUrl;
-        else window.open(printUrl, '_blank');
-        // Ghi log in don (best-effort, khong anh huong viec in).
-        logOrderPrint(orderIds, printSize);
+        const printedSet = new Set((result.orderIds || []).map(String));
+        if (printTab) printTab.location.href = result.printUrls[0];
+        else window.open(result.printUrls[0], '_blank');
+        result.printUrls.slice(1).forEach((url) => window.open(url, '_blank'));
+        logOrderPrint(result.orderIds, options.overlayLocations ? 'nhanh-location' : printSize);
+        if (result.failed?.length) {
+            appAlert(`Đã tạo link in ${result.orderIds.length} đơn. ${result.failed.length} đơn không in được: ${result.failed.map((f) => f.orderId).join(', ')}`);
+        }
         setPrintList({
             size: printSize,
-            items: printItems.map(item => typeof item === 'object'
-                ? { id: item.id, carrier_code: item.carrier_code || '' }
-                : { id: item, carrier_code: '' }),
+            items: printItems
+                .filter(item => printedSet.has(String(typeof item === 'object' ? item.id : item)))
+                .map(item => typeof item === 'object'
+                    ? { id: item.id, carrier_code: item.carrier_code || '' }
+                    : { id: item, carrier_code: '' }),
         });
         setPrintCopied(false);
     };
-    // In bill tùy chỉnh: mở trang /in-bill vẽ theo mẫu đã lưu trong Cài
-    // đặt in (A4/A5, K80 hoặc Có vị trí). Khác openNhanhPrint ở chỗ mẫu
-    // này do mình vẽ, không mở trang in của web Nhanh.
-    const openBillPrint = async (printItems, template) => {
-        const ids = (printItems || []).map(item => typeof item === 'object' ? item.id : item).filter(Boolean);
-        if (ids.length === 0) return;
-        const printTab = window.open('', '_blank');
-        if (!(await confirmPrintCustomerAlerts(ids))) {
-            if (printTab) { try { printTab.close(); } catch (e) { /* bỏ qua */ } }
-            return;
+    // In ma don san cho 1 don trong popup: lay nhan PDF san qua
+    // ecom/getprintlabel, gop/overlay canh bao khach nhu luong hang loat.
+    const openEcomLabelPrint = async (order) => {
+        if (!order?.id) return;
+        if (!(await confirmPrintCustomerAlerts([order.id]))) return;
+        try {
+            const labelUrl = await fetchEcomLabelWithRetry(order.id);
+            await downloadMergedLabels([labelUrl], [order.id]);
+            logOrderPrint([order.id], 'ecom-label');
+        } catch (e) {
+            appAlert(e?.message || 'Không lấy được mã đơn sàn.');
         }
-        const billUrl = `/in-bill?ids=${ids.join(',')}&template=${template}&alertAck=1`;
-        if (printTab) printTab.location.href = billUrl;
-        else window.open(billUrl, '_blank');
-        logOrderPrint(ids, `bill-${template}`);
     };
-    const BillPrintButtons = ({ items, small, onDone }) => (
+    // Bill Nhanh qua API printlabel. Bill co vi tri dung kho A6 va
+    // overlay vi tri ke len dung trang tung don o Edge.
+    const NhanhBillButtons = ({ items, small, onDone }) => (
         <div className="flex flex-wrap items-center gap-2 pt-1">
-            <span className={`${small ? 'text-xs' : 'text-sm'} font-medium text-slate-500`}>In bill tùy chỉnh:</span>
-            <button onClick={() => { openBillPrint(items, 'a4'); onDone?.(); }} className={`${small ? 'px-3 py-1.5 text-xs' : 'px-4 py-2 text-sm'} bg-white border border-slate-300 font-bold rounded-lg hover:bg-slate-50 flex items-center gap-2`}><Printer size={small ? 13 : 15} /> Bill A4/A5</button>
-            <button onClick={() => { openBillPrint(items, 'k80'); onDone?.(); }} className={`${small ? 'px-3 py-1.5 text-xs' : 'px-4 py-2 text-sm'} bg-white border border-slate-300 font-bold rounded-lg hover:bg-slate-50 flex items-center gap-2`}><Printer size={small ? 13 : 15} /> Bill K80</button>
-            <button onClick={() => { openBillPrint(items, 'location'); onDone?.(); }} className={`${small ? 'px-3 py-1.5 text-xs' : 'px-4 py-2 text-sm'} bg-white border border-slate-300 font-bold rounded-lg hover:bg-slate-50 flex items-center gap-2`}><Printer size={small ? 13 : 15} /> Bill có vị trí</button>
+            <span className={`${small ? 'text-xs' : 'text-sm'} font-medium text-slate-500`}>Bill Nhanh:</span>
+            <button onClick={() => { openNhanhPrint(items, 'A4'); onDone?.(); }} className={`${small ? 'px-3 py-1.5 text-xs' : 'px-4 py-2 text-sm'} bg-white border border-slate-300 font-bold rounded-lg hover:bg-slate-50 flex items-center gap-2`}><Printer size={small ? 13 : 15} /> Bill A4/A5</button>
+            <button onClick={() => { openNhanhPrint(items, 'K80'); onDone?.(); }} className={`${small ? 'px-3 py-1.5 text-xs' : 'px-4 py-2 text-sm'} bg-white border border-slate-300 font-bold rounded-lg hover:bg-slate-50 flex items-center gap-2`}><Printer size={small ? 13 : 15} /> Bill K80</button>
+            {canInsertLocation ? (
+                <button onClick={() => { openNhanhPrint(items, 'A6', { type: 'order', paper: 'a6', overlayLocations: true }); onDone?.(); }} className={`${small ? 'px-3 py-1.5 text-xs' : 'px-4 py-2 text-sm'} bg-white border border-slate-300 font-bold rounded-lg hover:bg-slate-50 flex items-center gap-2`}><Printer size={small ? 13 : 15} /> Bill có vị trí</button>
+            ) : (
+                <LockedButton notice="Bạn không có quyền in chèn vị trí (cần quyền orders.print_insert_location)." className={`${small ? 'px-3 py-1.5 text-xs' : 'px-4 py-2 text-sm'} bg-white border border-slate-300 font-bold rounded-lg text-slate-400 flex items-center gap-2`}>Bill có vị trí</LockedButton>
+            )}
         </div>
     );
     const executePrint = async (printSize) => {
@@ -4043,18 +4051,48 @@ export default function OrderReport({ initialSpecialMode = false }) {
                                 <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-slate-900/50" onClick={() => setShowDetailPrintChooser(false)}>
                                     <div className="bg-white rounded-2xl shadow-xl w-full max-w-sm overflow-hidden" onClick={(e) => e.stopPropagation()}>
                                         <div className="px-6 py-4 border-b border-slate-900 flex justify-between items-center bg-slate-900">
-                                            <h3 className="font-bold text-white">Chọn khổ in — #{detailOrder.id}</h3>
+                                            <h3 className="font-bold text-white">Chọn cách in — #{detailOrder.id}</h3>
                                             <button onClick={() => setShowDetailPrintChooser(false)} className="text-slate-300 hover:text-white"><XCircle size={20} /></button>
                                         </div>
                                         <div className="p-5 space-y-4">
+                                            {(() => {
+                                                const smart = smartPrintRecommendation(detailOrder, hasRealCarrier(detailOrder));
+                                                const printableEcom = isPrintableEcomOrder(detailOrder);
+                                                return (
+                                                    <>
+                                                        <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2">
+                                                            <p className="text-sm font-bold text-emerald-800">Gợi ý: {smart.label}</p>
+                                                            <p className="text-xs text-emerald-700 mt-0.5">{smart.reason}</p>
+                                                        </div>
+                                                        {isMarketplaceChannel(detailOrder) && (
+                                                            <div>
+                                                                <p className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-2">Mã đơn sàn</p>
+                                                                {canPrintOrder ? (
+                                                                    <button
+                                                                        onClick={() => { setShowDetailPrintChooser(false); openEcomLabelPrint(detailOrder); }}
+                                                                        disabled={!printableEcom}
+                                                                        title={printableEcom ? 'Lấy nhãn PDF sàn để dán kiện' : 'Đơn chưa có mã vận đơn thật nên chưa lấy được mã đơn sàn'}
+                                                                        className={`px-4 py-2 text-sm font-bold rounded-lg flex items-center gap-2 ${printableEcom ? 'bg-amber-600 text-white hover:bg-amber-700' : 'bg-slate-100 text-slate-400 cursor-not-allowed'}`}
+                                                                    >
+                                                                        <Printer size={15} /> In mã đơn sàn{smart.primary === 'ecom-label' ? ' · Gợi ý' : ''}
+                                                                    </button>
+                                                                ) : (
+                                                                    <LockedButton notice="Bạn không có quyền in mã đơn sàn (cần quyền orders.print)." className="px-4 py-2 bg-slate-100 text-slate-400 text-sm font-bold rounded-lg">In mã đơn sàn</LockedButton>
+                                                                )}
+                                                                {!printableEcom && <p className="text-xs text-slate-500 mt-1">Chưa có mã vận đơn thật nên chưa in được mã đơn sàn.</p>}
+                                                            </div>
+                                                        )}
+                                                    </>
+                                                );
+                                            })()}
                                             <div>
-                                                <p className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-2">In qua Nhanh.vn</p>
+                                                <p className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-2">Bill Nhanh.vn</p>
                                                 <div className="flex flex-wrap gap-2">
                                                     <button onClick={() => { setShowDetailPrintChooser(false); openNhanhPrint([{ id: detailOrder.id, carrier_code: detailOrder.carrier_code || '' }], 'A4'); }} className="px-4 py-2 bg-emerald-600 text-white text-sm font-bold rounded-lg hover:bg-emerald-700 flex items-center gap-2"><Printer size={15} /> Khổ A4/A5</button>
                                                     <button onClick={() => { setShowDetailPrintChooser(false); openNhanhPrint([{ id: detailOrder.id, carrier_code: detailOrder.carrier_code || '' }], 'K80'); }} className="px-4 py-2 bg-white border border-slate-300 text-sm font-bold rounded-lg hover:bg-slate-50 flex items-center gap-2"><Printer size={15} /> Khổ K80</button>
                                                 </div>
                                             </div>
-                                            <BillPrintButtons items={[{ id: detailOrder.id, carrier_code: detailOrder.carrier_code || '' }]} onDone={() => setShowDetailPrintChooser(false)} />
+                                            <NhanhBillButtons items={[{ id: detailOrder.id, carrier_code: detailOrder.carrier_code || '' }]} onDone={() => setShowDetailPrintChooser(false)} />
                                         </div>
                                     </div>
                                 </div>
@@ -4370,7 +4408,7 @@ export default function OrderReport({ initialSpecialMode = false }) {
                                     <button onClick={() => openNhanhPrint((bulkSendResult.results || []).filter(r => r.ok).map(r => ({ id: r.id, carrier_code: r.carrierCode || '' })), 'A4')} className="px-4 py-2 bg-emerald-600 text-white text-sm font-bold rounded-lg hover:bg-emerald-700 flex items-center gap-2"><Printer size={15} /> In đơn hàng (A4/A5)</button>
                                     <button onClick={() => openNhanhPrint((bulkSendResult.results || []).filter(r => r.ok).map(r => ({ id: r.id, carrier_code: r.carrierCode || '' })), 'K80')} className="px-4 py-2 bg-white border border-slate-300 text-sm font-bold rounded-lg hover:bg-slate-50 flex items-center gap-2"><Printer size={15} /> In khổ K80</button>
                                 </div>
-                                <BillPrintButtons items={(bulkSendResult.results || []).filter(r => r.ok).map(r => ({ id: r.id, carrier_code: r.carrierCode || '' }))} />
+                                <NhanhBillButtons items={(bulkSendResult.results || []).filter(r => r.ok).map(r => ({ id: r.id, carrier_code: r.carrierCode || '' }))} />
                                 </>
                             )}
                             {(bulkSendResult.results || []).filter(r => r.ok).length > 0 && (
@@ -4650,7 +4688,7 @@ export default function OrderReport({ initialSpecialMode = false }) {
                                                         className="px-3 py-1.5 bg-white border border-slate-300 text-xs font-bold rounded-lg hover:bg-slate-50 disabled:opacity-50 flex items-center gap-1"
                                                     ><Printer size={13} /> In lại (K80)</button>
                                                 </div>
-                                                {okItems.length > 0 && <BillPrintButtons small items={okItems.map(it => ({ id: it.id, carrier_code: it.carrierCode || '' }))} />}
+                                                {okItems.length > 0 && <NhanhBillButtons small items={okItems.map(it => ({ id: it.id, carrier_code: it.carrierCode || '' }))} />}
                                             </>
                                         )}
                                         {isEcomEntry && ecomLabelUrls.length >= 2 && (
@@ -4776,7 +4814,7 @@ export default function OrderReport({ initialSpecialMode = false }) {
                                             <button onClick={() => openNhanhPrint([{ id: actionOrder.id, carrier_code: actionOrder.carrier_code || '' }], 'A4')} className="px-4 py-2 bg-white border border-slate-300 text-sm font-bold rounded-lg hover:bg-slate-50 flex items-center gap-2"><Printer size={15} /> In đơn hàng (A4/A5)</button>
                                             <button onClick={() => openNhanhPrint([{ id: actionOrder.id, carrier_code: actionOrder.carrier_code || '' }], 'K80')} className="px-4 py-2 bg-white border border-slate-300 text-sm font-bold rounded-lg hover:bg-slate-50 flex items-center gap-2"><Printer size={15} /> In khổ K80</button>
                                         </div>
-                                        <BillPrintButtons items={[{ id: actionOrder.id, carrier_code: actionOrder.carrier_code || '' }]} />
+                                        <NhanhBillButtons items={[{ id: actionOrder.id, carrier_code: actionOrder.carrier_code || '' }]} />
                                         </div>
                                     )}
                                 </div>

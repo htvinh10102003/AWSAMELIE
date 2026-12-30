@@ -1,7 +1,7 @@
 import { useEffect, useState, useRef } from 'react';
 import { Link, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { supabase } from '../lib/supabase';
-import { dropStaleDoneIds, filterPendingQueue, markPrintRequestDoneLocal, readDonePrintRequestIds, remainingQueueCount, toPrintRequestView, buildNhanhPrintUrl } from '../utils/printQueue';
+import { dropStaleDoneIds, filterPendingQueue, markPrintRequestDoneLocal, readDonePrintRequestIds, remainingQueueCount, toPrintRequestView } from '../utils/printQueue';
 import UserAvatar from './UserAvatar';
 import { getUserRole, isAdminRole, isSuperAdminRole, roleLabel } from '../lib/roles';
 import { getExtraGrants, isOwnerUser, isApprovedAccount, canAccessRoute, effectivePermissions, getRevokedPermissions } from '../lib/permissions';
@@ -21,6 +21,7 @@ import { TET_IMG_LANTERN, TET_IMG_SILK, TET_IMG_MAI, TET_IMG_FRAME } from '../th
 import { TET_DEFAULTS } from '../lib/tetConfig';
 import { appAlert, appConfirm } from './AppDialog';
 import { confirmPrintCustomerAlerts } from '../lib/printCustomerAlertsApi';
+import { createNhanhPrintLinks } from '../lib/nhanhPrintLabel';
 import { 
   TrendingUp, Printer, Timer, Settings, PackageSearch, LogOut, Undo2, ScanLine, 
   Boxes, AlertTriangle, X, Wrench, ChevronDown, ChevronRight, UserCog, CalendarDays, 
@@ -143,9 +144,6 @@ export default function Layout() {
   const printRequest = printQueue.length > 0 ? printQueue[0] : null;
   const [isPrintClosing, setIsPrintClosing] = useState(false);
   const [isPrintMerging, setIsPrintMerging] = useState(false);
-  // Business ID Nhanh.vn (system_configs key 'nhanh_business_id') —
-  // để mở trang in Nhanh khổ K80 / A4/A5 cho đơn sàn trong popup in.
-  const [printBusinessId, setPrintBusinessId] = useState('');
   const [dontShowAgain, setDontShowAgain] = useState(false);
   const [isNotifClosing, setIsNotifClosing] = useState(false);
   const [bannerNotif, setBannerNotif] = useState(null);
@@ -247,19 +245,6 @@ export default function Layout() {
       setPrintQueue(filterPendingQueue(mine.map(toPrintRequestView), readDonePrintRequestIds()));
     } catch { /* Giữ queue cũ, không crash giao diện */ }
   };
-
-  // Business ID Nhanh.vn cho nút in qua Nhanh K80 / A4/A5 trong
-  // popup in đơn sàn (cùng key OrderReport dùng). Lỗi thì để trống,
-  // bấm nút sẽ báo chưa cấu hình.
-  useEffect(() => {
-    let alive = true;
-    supabase.from('system_configs').select('value').eq('key', 'nhanh_business_id').maybeSingle()
-      .then(({ data }) => {
-        if (alive && data?.value) setPrintBusinessId(String(data.value).trim());
-      })
-      .catch(() => { /* Giữ trống */ });
-    return () => { alive = false; };
-  }, []);
 
   useEffect(() => {
     const fetchUserAndConfigs = async () => {
@@ -627,33 +612,41 @@ export default function Layout() {
     }, 300);
   };
 
-  // In đơn sàn qua trang in Nhanh.vn (phiếu lấy hàng): chọn khổ K80
-  // hoặc A4/A5. Mở trang Nhanh với các mã đơn trong file rồi đánh
-  // dấu file đã in như nút In ngay (file nhãn PDF gộp sẵn vẫn mở
-  // bằng In ngay, không đổi). Đơn admin không dùng nút này.
+  // In qua API printlabel moi cua Nhanh: Edge tao link PDF han 24h,
+  // chia lo 100 don. Chi danh dau da in cac yeu cau co don tao link
+  // thanh cong; don loi van o hang doi de xu ly lai.
   const handlePrintViaNhanh = async (printSize) => {
     if (!printRequest || isPrintMerging) return;
-    // In qua Nhanh cung gom cac yeu cau don san dang cho (chot tai
-    // thoi diem bam) thanh 1 luot in; yeu cau moi den cho luot sau.
     const snapshot = printQueue.filter((r) => !r.expired && r.channel !== 'admin');
     const targets = snapshot.length ? snapshot : [printRequest];
     const orderIds = [...new Set(targets.flatMap((r) => r.orderIds || []))];
-    const url = buildNhanhPrintUrl(printBusinessId, orderIds, printSize);
-    if (!url) {
-      if (!printBusinessId) appAlert('Chưa cấu hình Business ID Nhanh.vn!');
-      else appAlert('Không có mã đơn trong file in này.');
-      return;
-    }
+    if (!orderIds.length) { appAlert('Không có mã đơn trong file in này.'); return; }
     const printTab = window.open('', '_blank');
     if (!(await confirmPrintCustomerAlerts(orderIds))) {
       if (printTab) { try { printTab.close(); } catch (e) { /* bỏ qua */ } }
       return;
     }
-    if (printTab) printTab.location.href = url;
-    else window.open(url, '_blank');
+    let result;
+    try {
+      result = await createNhanhPrintLinks(orderIds, printSize);
+    } catch (e) {
+      if (printTab) { try { printTab.close(); } catch (_) { /* bỏ qua */ } }
+      appAlert(e?.message || 'Không tạo được link in qua Nhanh.');
+      return;
+    }
+    if (printTab) printTab.location.href = result.printUrls[0];
+    else window.open(result.printUrls[0], '_blank');
+    result.printUrls.slice(1).forEach((url) => window.open(url, '_blank'));
+    const printedSet = new Set((result.orderIds || []).map(String));
+    const doneTargets = targets.filter((r) => (r.orderIds || []).length > 0
+      && (r.orderIds || []).every((id) => printedSet.has(String(id))));
+    if (result.failed?.length) {
+      appAlert(`Đã tạo link in ${result.orderIds.length} đơn. ${result.failed.length} đơn chưa in được, vẫn giữ trong hàng đợi.`);
+    }
+    if (!doneTargets.length) return;
     setIsPrintClosing(true);
     setTimeout(async () => {
-      await markPrintRequestsDone(targets.map((r) => r.id));
+      await markPrintRequestsDone(doneTargets.map((r) => r.id));
       setIsPrintClosing(false);
     }, 300);
   };

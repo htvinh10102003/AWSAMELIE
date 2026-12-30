@@ -1,6 +1,7 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { nhanhOrderListByIdBody, pickExactNhanhOrder } from "./orderMatch.ts";
+import { chunkPrintOrderIds, invalidPrintOrderIds, normalizePrintOrderIds, resolveNhanhPrintOptions } from "./printLabel.ts";
 import { PDFDocument, rgb } from 'https://esm.sh/pdf-lib@1.17.1';
 import fontkit from 'https://esm.sh/@pdf-lib/fontkit@1.1.1';
 
@@ -369,7 +370,7 @@ export const PERMISSIONS: PermissionEntry[] = [
   { id: 'page.print_orders.in_don_spx', group: 'Trang', label: 'Đơn in / In Đơn SPX Tự Động' },
   { id: 'page.print_orders.don_da_xoa', group: 'Trang', label: 'Đơn in / Đơn đã xóa' },
   { id: 'page.print_orders.gui_don_san', group: 'Trang', label: 'Đơn in / Gửi đơn sàn' },
-  { id: 'page.print_orders.in_bill', group: 'Trang', label: 'Đơn in / In bill tùy chỉnh' },
+  { id: 'page.print_orders.in_bill', group: 'Trang', label: 'Đơn in / In bill Nhanh' },
   { id: 'page.packing', group: 'Trang', label: 'Đóng gói' },
   { id: 'page.packing.dong_goi_don_hang', group: 'Trang', label: 'Đóng gói / Đóng gói đơn hàng' },
   { id: 'page.packing.toc_do_dong_goi_chung', group: 'Trang', label: 'Đóng gói / Đóng gói chung' },
@@ -1202,6 +1203,7 @@ serve(async (req) => {
         ecomReadyToShip: 'orders.print',
         ecomGetLabel: 'orders.print',
         ecomMergeLabels: 'orders.print',
+        printLabel: 'orders.print',
         syncDeleted: 'sync.trigger',
         sendHistory: 'orders.send_history',
         productDetail: 'products.view_cost',
@@ -1373,6 +1375,221 @@ serve(async (req) => {
       });
       return parseNhanh(res);
     };
+
+
+    // API in don moi cua Nhanh (order/printlabel): tao link PDF/HTML
+    // toi da 100 don/lan, link han 24h. API khong doi trang thai don
+    // va khong ghi nguoi dong goi; WMS van ghi log in o frontend/bot.
+    // Co canh bao khach thi tai PDF ve, overlay dung trang tung don
+    // (docs: moi don 1 trang; lech so trang thi dung, khong in sai).
+
+    const loadOrderLocationLines = async (ids: number[]) => {
+      const linesByOrder = new Map<string, string[]>();
+      const products: any[] = [];
+      for (let i = 0; i < ids.length; i += 200) {
+        const { data, error } = await supabaseAdmin.from('order_products')
+          .select('order_id, product_id, product_code, product_name, quantity')
+          .in('order_id', ids.slice(i, i + 200));
+        if (error) throw new Error(`Không tải được sản phẩm để chèn vị trí: ${error.message}`);
+        products.push(...(data || []));
+      }
+      const locByProduct = new Map<string, string[]>();
+      const locByCode = new Map<string, string[]>();
+      const locByName = new Map<string, string[]>();
+      const addLoc = (map: Map<string, string[]>, key: string, loc: string) => {
+        if (!key || !loc) return;
+        const list = map.get(key) || [];
+        if (!list.includes(loc)) list.push(loc);
+        map.set(key, list);
+      };
+      const productIds = [...new Set(products.map((x) => String(x.product_id || '')).filter(Boolean))];
+      const codes = [...new Set(products.map((x) => String(x.product_code || '')).filter(Boolean))];
+      const names = [...new Set(products.map((x) => String(x.product_name || '')).filter(Boolean))];
+      for (let i = 0; i < productIds.length; i += 500) {
+        const { data, error } = await supabaseAdmin.from('product_inventories')
+          .select('product_id, location_code').in('product_id', productIds.slice(i, i + 500));
+        if (error) throw new Error(`Không tải được vị trí kệ: ${error.message}`);
+        (data || []).forEach((r: any) => addLoc(locByProduct, String(r.product_id), String(r.location_code || '').trim()));
+      }
+      for (let i = 0; i < codes.length; i += 500) {
+        const { data } = await supabaseAdmin.from('product_inventories')
+          .select('product_code, location_code').in('product_code', codes.slice(i, i + 500));
+        (data || []).forEach((r: any) => addLoc(locByCode, String(r.product_code), String(r.location_code || '').trim()));
+      }
+      for (let i = 0; i < names.length; i += 500) {
+        const { data } = await supabaseAdmin.from('product_inventories')
+          .select('product_name, location_code').in('product_name', names.slice(i, i + 500));
+        (data || []).forEach((r: any) => addLoc(locByName, String(r.product_name), String(r.location_code || '').trim()));
+      }
+      for (const product of products) {
+        const locations = locByProduct.get(String(product.product_id || ''))
+          || locByCode.get(String(product.product_code || ''))
+          || locByName.get(String(product.product_name || ''))
+          || [];
+        const qty = Number(product.quantity) || 1;
+        const line = `${product.product_name || product.product_code || 'Sản phẩm'} x${qty} -- ${locations.join(', ') || '—'}`;
+        const key = String(product.order_id);
+        linesByOrder.set(key, [...(linesByOrder.get(key) || []), line]);
+      }
+      return linesByOrder;
+    };
+
+    const drawLocationOverlay = async (pdf: any, chunk: number[], linesByOrder: Map<string, string[]>) => {
+      if (pdf.getPageCount() !== chunk.length) {
+        throw new Error('PDF bill Nhanh lệch số trang so với số đơn nên dừng chèn vị trí để tránh nhầm đơn.');
+      }
+      pdf.registerFontkit(fontkit);
+      const font = await pdf.embedFont(await loadOverlayFontBytes(supabaseAdmin));
+      chunk.forEach((orderId, pageIndex) => {
+        const lines = linesByOrder.get(String(orderId)) || [];
+        if (!lines.length) return;
+        const page = pdf.getPages()[pageIndex];
+        const pageW = page.getWidth();
+        const pageH = page.getHeight();
+        const fontSize = pageW < 260 ? 8 : 10;
+        const padding = 5;
+        const boxWidth = Math.min(pageW - 16, Math.max(180, pageW * 0.72));
+        const usable = boxWidth - padding * 2;
+        const wrapped: string[] = [];
+        for (const line of lines) {
+          let cur = '';
+          for (const word of line.split(/\s+/)) {
+            const next = cur ? `${cur} ${word}` : word;
+            if (!cur || font.widthOfTextAtSize(next, fontSize) <= usable) cur = next;
+            else { wrapped.push(cur); cur = word; }
+          }
+          if (cur) wrapped.push(cur);
+        }
+        const maxLines = Math.max(3, Math.floor((pageH * 0.34) / (fontSize * 1.3)));
+        const shown = wrapped.slice(0, maxLines);
+        if (wrapped.length > shown.length) shown[shown.length - 1] = `${shown[shown.length - 1]} … (+${wrapped.length - shown.length} dòng)`;
+        const lineHeight = fontSize * 1.3;
+        const boxHeight = shown.length * lineHeight + padding * 2;
+        const x = 8;
+        const yTop = 8;
+        page.drawRectangle({
+          x, y: pageH - yTop - boxHeight, width: boxWidth, height: boxHeight,
+          color: rgb(1, 1, 1), borderColor: rgb(0, 0, 0), borderWidth: 1,
+        });
+        let textY = pageH - yTop - padding - fontSize;
+        for (const line of shown) {
+          page.drawText(line, { x: x + padding, y: textY, size: fontSize, font, color: rgb(0, 0, 0) });
+          textY -= lineHeight;
+        }
+      });
+    };
+
+    const createNhanhPrintLinks = async (rawIds: unknown[], optionsPayload: any) => {
+      const ids = normalizePrintOrderIds(rawIds);
+      if (!ids.length) throw new Error('Thiếu ID đơn hàng hợp lệ để in qua Nhanh.');
+      const options = resolveNhanhPrintOptions(optionsPayload);
+      if (options.error) throw new Error(options.error);
+      const overlayLocations = optionsPayload?.overlayLocations === true;
+      const alertCtx = await loadAlertContext(supabaseAdmin, ids);
+      const locationLines = overlayLocations ? await loadOrderLocationLines(ids) : new Map();
+      const hasAlertNotes = [...alertCtx.notes.values()].some((notes) => notes.length > 0);
+      const format = hasAlertNotes || overlayLocations ? 'pdf' : options.format;
+      const printUrls: string[] = [];
+      const printedIds: number[] = [];
+      const failed: Array<{ orderId: number; error: string }> = [];
+      let expiresAt: number | null = null;
+
+      for (const initialChunk of chunkPrintOrderIds(ids)) {
+        let chunk = [...initialChunk];
+        while (chunk.length) {
+          const r = await callPos('/order/printlabel', {
+            ids: chunk,
+            type: options.type,
+            paper: options.paper,
+            format,
+          });
+          if (r.code !== 1 || !r.data?.printLink) {
+            const invalidIds = invalidPrintOrderIds(r).filter((id) => chunk.includes(id));
+            if (invalidIds.length) {
+              invalidIds.forEach((orderId) => failed.push({
+                orderId,
+                error: 'Đơn không tồn tại trên Nhanh hoặc token không được cấp kho của đơn.',
+              }));
+              chunk = chunk.filter((id) => !invalidIds.includes(id));
+              continue;
+            }
+            const message = nhanhErr(r);
+            if (r.errorCode === 'ERR_403') {
+              throw new Error('Token Nhanh chưa có quyền In đơn hàng (orderPrintLabel). Vào open.nhanh.vn cấp quyền này cho app rồi cấp lại token trong Admin WMS.');
+            }
+            if (r.errorCode) throw new Error(`Nhanh printlabel ${r.errorCode}: ${message}`);
+            throw new Error(message);
+          }
+          const printLink = String(r.data.printLink);
+          const chunkExpiresAt = Number(r.data.expiredAt) || null;
+          if (chunkExpiresAt) expiresAt = expiresAt === null ? chunkExpiresAt : Math.min(expiresAt, chunkExpiresAt);
+          if (!hasAlertNotes && !overlayLocations) {
+            printUrls.push(printLink);
+          } else {
+            const res = await fetchWithRetry(printLink, { method: 'GET' });
+            const contentType = res.headers.get('content-type') || '';
+            if (!res.ok || !contentType.toLowerCase().includes('application/pdf')) {
+              throw new Error('Nhanh không trả PDF in đơn để gắn ghi chú/vị trí. Chưa in để tránh sót thông tin.');
+            }
+            const pdf = await PDFDocument.load(await res.arrayBuffer());
+            if (pdf.getPageCount() !== chunk.length) {
+              throw new Error('PDF in qua Nhanh lệch số trang so với số đơn nên dừng overlay để tránh ghi chú sang đơn khác.');
+            }
+            const manifest = buildPageManifest(chunk.map((orderId) => ({ orderId, ok: true, pageCount: 1 })));
+            if (overlayLocations) await drawLocationOverlay(pdf, chunk, locationLines);
+            await drawAlertOverlay(pdf, manifest, alertCtx, supabaseAdmin);
+            const path = `printlabel/${crypto.randomUUID()}.pdf`;
+            const { error: uploadErr } = await supabaseAdmin.storage.from('print-jobs')
+              .upload(path, await pdf.save(), { contentType: 'application/pdf', upsert: false });
+            if (uploadErr) throw new Error(`Không lưu được PDF in có ghi chú: ${uploadErr.message}`);
+            const { data: signed, error: signErr } = await supabaseAdmin.storage.from('print-jobs')
+              .createSignedUrl(path, 24 * 3600);
+            if (signErr || !signed?.signedUrl) throw new Error('Không tạo được liên kết PDF in có ghi chú.');
+            printUrls.push(signed.signedUrl);
+          }
+          printedIds.push(...chunk);
+          break;
+        }
+      }
+      return {
+        printUrls,
+        printUrl: printUrls[0] || null,
+        orderIds: printedIds,
+        failed,
+        expiresAt,
+        customerAlerts: summarizeAlertGroups(alertCtx.groups),
+        type: options.type,
+        paper: options.paper,
+        format,
+        overlayLocations,
+      };
+    };
+
+    if (action === 'printLabel') {
+      if (payload.overlayLocations === true && !hasPermission(user, 'orders.print_insert_location')) {
+        return json({ success: false, message: 'Bạn không có quyền in chèn vị trí (cần quyền orders.print_insert_location).' }, 403);
+      }
+      try {
+        const result = await createNhanhPrintLinks(orderIds, payload);
+        await logOrderActions([{
+          action: 'print_label',
+          target_type: 'order',
+          target_id: null,
+          details: {
+            total_count: orderIds.length,
+            ok_count: result.orderIds.length,
+            fail_count: result.failed.length,
+            type: result.type,
+            paper: result.paper,
+            format: result.format,
+          },
+          result: result.failed.length ? (result.orderIds.length ? 'partial' : 'failed') : 'ok',
+        }]);
+        return json({ success: result.printUrls.length > 0, ...result, message: result.printUrls.length ? undefined : 'Không tạo được link in cho đơn nào.' }, result.printUrls.length ? 200 : 400);
+      } catch (e: any) {
+        return json({ success: false, message: e?.message || 'Không tạo được link in qua Nhanh.' }, 400);
+      }
+    }
 
     if (action === 'history') {
       // Chỉ 1 đơn (popup chi tiết). Lấy cả 2 loại: thao tác trên Nhanh
@@ -2345,8 +2562,7 @@ serve(async (req) => {
       //   nhãn PDF, upload lên bucket 'print-jobs', ghi hàng đợi in.
       // - Đơn admin: nếu sendToCarrier=true thì gửi sang ĐVVC qua
       //   /order/sendcarrier (đã gửi rồi thì Nhanh trả lại mã cũ);
-      //   sau đó tạo yêu cầu in qua Nhanh.vn khổ K80 (link trang in
-      //   pickup của Nhanh, đúng nút "Khổ K80" mục "IN QUA NHANH.VN"
+      //   sau đó tạo yêu cầu in qua Nhanh.vn khổ K80 (link API printlabel của Nhanh khổ K80
       //   trên web — không phải bill tự vẽ /in-bill).
       const targetEmail = typeof payload.targetEmail === 'string' ? payload.targetEmail.trim() : '';
       if (!targetEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(targetEmail)) {
@@ -2514,15 +2730,20 @@ serve(async (req) => {
           });
         } catch { /* Bỏ qua lỗi ghi lịch sử */ }
       }
-      // Yêu cầu in qua Nhanh.vn khổ K80: link trang in pickup của
-      // Nhanh (đúng nút "Khổ K80" mục "IN QUA NHANH.VN" trên web —
-      // KHÔNG phải bill tự vẽ /in-bill). Trang Nhanh vẽ trực tiếp từ
-      // Nhanh nên không hết hạn — expires_at null. Lưu ý: máy in cần
-      // đăng nhập sẵn Nhanh POS trên trình duyệt thì trang mới mở được.
-      if (!bizId) {
-        return json({ success: false, message: 'Chưa cấu hình Business ID Nhanh.vn, không tạo được link in qua Nhanh.', count: 0, orderIds: [], failed: [] }, 400);
+      // Yêu cầu in qua Nhanh.vn khổ K80 bằng API order/printlabel.
+      // Link PDF han 24h, khong can dang nhap Nhanh POS tren may in.
+      // API khong doi trang thai/ghi nguoi dong goi; hang doi WMS van
+      // ghi nguoi tao yeu cau va trang thai printed khi may in bam In.
+      let nhanhPrint: any;
+      try {
+        nhanhPrint = await createNhanhPrintLinks([Number(orderIdRaw)], { printSize: 'K80', format: 'pdf' });
+      } catch (e: any) {
+        return json({ success: false, message: e?.message || 'Không tạo được link in K80 qua Nhanh.', count: 0, orderIds: [], failed: [{ orderId: Number(orderIdRaw), error: e?.message || null }] }, 400);
       }
-      const nhanhPrintUrl = `https://pos.nhanh.vn/order/manage/pickup?storeId=${bizId}&businessId=${bizId}&ids=${orderIdRaw}&emptyLayout=true&printDialogMode=manual&format=print&typePrint=k80`;
+      if (!nhanhPrint.printUrl) {
+        return json({ success: false, message: nhanhPrint.failed?.[0]?.error || 'Không tạo được link in K80 qua Nhanh.', count: 0, orderIds: [], failed: nhanhPrint.failed || [] }, 400);
+      }
+      const nhanhPrintUrl = nhanhPrint.printUrl;
       const reqRow = {
         id: requestId,
         target_email: targetEmail,
@@ -2535,8 +2756,9 @@ serve(async (req) => {
         channel: 'admin',
         created_by: createdBy,
         created_at: createdAt,
-        expires_at: null,
+        expires_at: nhanhPrint.expiresAt ? new Date(nhanhPrint.expiresAt * 1000).toISOString() : new Date(now.getTime() + 24 * 3600 * 1000).toISOString(),
         status: 'pending',
+        customer_alerts: [...singleAlertCtx.notes.entries()].map(([orderId, notes]) => ({ orderId, notes })),
       };
       const { error: insertErr } = await supabaseAdmin.from('print_requests').insert(reqRow);
       if (insertErr) {

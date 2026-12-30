@@ -1,6 +1,6 @@
 // Cài đặt in đơn dùng chung cho trang Đơn hàng và Admin > Vận hành đơn:
 // cảnh báo khách/SĐT khi in (rule CRUD) + vùng overlay ghi chú lên nhãn
-// sàn. Mẫu bill/người gửi vẫn ở PrintSettings; lọc & ưu tiên ở Admin.
+// sàn. Mẫu bill lấy từ Nhanh.vn; lọc & ưu tiên ở Admin.
 // Xem: tài khoản có quyền in/Đơn hàng (RLS chặn phía DB).
 // Sửa: canEdit = config.edit_sensitive (RLS cũng chặn phía DB).
 import { useEffect, useState } from 'react';
