@@ -1,7 +1,7 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { nhanhOrderListByIdBody, pickExactNhanhOrder } from "./orderMatch.ts";
-import { chunkPrintOrderIds, formatLocationOverlayLine, invalidPrintOrderIds, LOCATION_OVERLAY_CONFIG_KEY, normalizePrintOrderIds, resolveLocationOverlayLayout, resolveNhanhPrintOptions } from "./printLabel.ts";
+import { chunkPrintOrderIds, invalidPrintOrderIds, normalizePrintOrderIds, resolveNhanhPrintOptions } from "./printLabel.ts";
 import { PDFDocument, rgb } from 'https://esm.sh/pdf-lib@1.17.1';
 import fontkit from 'https://esm.sh/@pdf-lib/fontkit@1.1.1';
 
@@ -418,7 +418,7 @@ export const PERMISSIONS: PermissionEntry[] = [
   { id: 'orders.create', group: 'Tác vụ', label: 'Tạo đơn hàng' },
   { id: 'orders.print', group: 'Tác vụ', label: 'In đơn / nhãn' },
   { id: 'orders.print_sort_product', group: 'Tác vụ', label: 'Sắp xếp in theo sản phẩm (gom mẫu/màu/size)' },
-  { id: 'orders.print_insert_location', group: 'Tác vụ', label: 'In đơn chèn vị trí (nhãn sàn)' },
+  { id: 'orders.print_insert_location', group: 'Tác vụ', label: 'In bill/mã sàn chèn vị trí' },
   { id: 'orders.history', group: 'Tác vụ', label: 'Xem lịch sử thao tác đơn (chỉ đọc)' },
   { id: 'inventory.receipt.create', group: 'Tác vụ', label: 'Tạo phiếu Nhập / Xuất kho' },
   { id: 'inventory.sync', group: 'Tác vụ', label: 'Đồng bộ tồn kho (Nhanh)' },
@@ -1383,110 +1383,20 @@ serve(async (req) => {
     // Co canh bao khach thi tai PDF ve, overlay dung trang tung don
     // (docs: moi don 1 trang; lech so trang thi dung, khong in sai).
 
-    const loadOrderLocationLines = async (ids: number[]) => {
-      const linesByOrder = new Map<string, string[]>();
-      const products: any[] = [];
-      for (let i = 0; i < ids.length; i += 200) {
-        const { data, error } = await supabaseAdmin.from('order_products')
-          .select('order_id, product_id, product_code, product_name, quantity')
-          .in('order_id', ids.slice(i, i + 200));
-        if (error) throw new Error(`Không tải được sản phẩm để chèn vị trí: ${error.message}`);
-        products.push(...(data || []));
-      }
-      const locByProduct = new Map<string, string[]>();
-      const locByCode = new Map<string, string[]>();
-      const locByName = new Map<string, string[]>();
-      const addLoc = (map: Map<string, string[]>, key: string, loc: string) => {
-        if (!key || !loc) return;
-        const list = map.get(key) || [];
-        if (!list.includes(loc)) list.push(loc);
-        map.set(key, list);
-      };
-      const productIds = [...new Set(products.map((x) => String(x.product_id || '')).filter(Boolean))];
-      const codes = [...new Set(products.map((x) => String(x.product_code || '')).filter(Boolean))];
-      const names = [...new Set(products.map((x) => String(x.product_name || '')).filter(Boolean))];
-      for (let i = 0; i < productIds.length; i += 500) {
-        const { data, error } = await supabaseAdmin.from('product_inventories')
-          .select('product_id, location_code').in('product_id', productIds.slice(i, i + 500));
-        if (error) throw new Error(`Không tải được vị trí kệ: ${error.message}`);
-        (data || []).forEach((r: any) => addLoc(locByProduct, String(r.product_id), String(r.location_code || '').trim()));
-      }
-      for (let i = 0; i < codes.length; i += 500) {
-        const { data } = await supabaseAdmin.from('product_inventories')
-          .select('product_code, location_code').in('product_code', codes.slice(i, i + 500));
-        (data || []).forEach((r: any) => addLoc(locByCode, String(r.product_code), String(r.location_code || '').trim()));
-      }
-      for (let i = 0; i < names.length; i += 500) {
-        const { data } = await supabaseAdmin.from('product_inventories')
-          .select('product_name, location_code').in('product_name', names.slice(i, i + 500));
-        (data || []).forEach((r: any) => addLoc(locByName, String(r.product_name), String(r.location_code || '').trim()));
-      }
-      for (const product of products) {
-        const locations = locByProduct.get(String(product.product_id || ''))
-          || locByCode.get(String(product.product_code || ''))
-          || locByName.get(String(product.product_name || ''))
-          || [];
-        const qty = Number(product.quantity) || 1;
-        const line = formatLocationOverlayLine({ name: product.product_name || product.product_code, quantity: qty, location: locations.join(', ') });
-        const key = String(product.order_id);
-        linesByOrder.set(key, [...(linesByOrder.get(key) || []), line]);
-      }
-      return linesByOrder;
-    };
-
-    const loadLocationOverlayConfig = async () => {
-      try {
-        const { data } = await supabaseAdmin.from('system_configs')
-          .select('value').eq('key', LOCATION_OVERLAY_CONFIG_KEY).maybeSingle();
-        return data?.value ? JSON.parse(data.value) : null;
-      } catch { return null; }
-    };
-
-    const drawLocationOverlay = async (pdf: any, chunk: number[], linesByOrder: Map<string, string[]>, overlayConfig: any) => {
-      if (pdf.getPageCount() !== chunk.length) {
-        throw new Error('PDF bill Nhanh lệch số trang so với số đơn nên dừng chèn vị trí để tránh nhầm đơn.');
-      }
-      pdf.registerFontkit(fontkit);
-      const font = await pdf.embedFont(await loadOverlayFontBytes(supabaseAdmin));
-      chunk.forEach((orderId, pageIndex) => {
-        const lines = linesByOrder.get(String(orderId)) || [];
-        if (!lines.length) return;
-        const page = pdf.getPages()[pageIndex];
-        const pageW = page.getWidth();
-        const pageH = page.getHeight();
-        const layout = resolveLocationOverlayLayout({
-          config: overlayConfig,
-          surface: 'bill',
-          pageWidth: pageW,
-          pageHeight: pageH,
-          lines,
-          measure: (text, size) => font.widthOfTextAtSize(text, size),
-        });
-        page.drawRectangle({
-          x: layout.x, y: pageH - layout.yTop - layout.boxHeight,
-          width: layout.width, height: layout.boxHeight,
-          color: rgb(1, 1, 1), borderColor: rgb(0, 0, 0), borderWidth: 0.7,
-        });
-        let textY = pageH - layout.yTop - layout.padding - layout.fontSize;
-        for (const line of layout.lines) {
-          page.drawText(line, { x: layout.x + layout.padding, y: textY, size: layout.fontSize, font, color: rgb(0, 0, 0) });
-          textY -= layout.lineHeight;
-        }
-      });
-    };
-
     const createNhanhPrintLinks = async (rawIds: unknown[], optionsPayload: any) => {
       const ids = normalizePrintOrderIds(rawIds);
       if (!ids.length) throw new Error('Thiếu ID đơn hàng hợp lệ để in qua Nhanh.');
       const options = resolveNhanhPrintOptions(optionsPayload);
       if (options.error) throw new Error(options.error);
-      const overlayLocations = optionsPayload?.overlayLocations === true;
+      // Preview chèn vị trí: tải PDF bill thật (kèm overlay cảnh báo khách
+      // nếu có) nhưng CHƯA chèn vị trí; frontend hiện popup kéo khung rồi
+      // mới overlay/in. Dùng chung cho bill Nhanh, tránh hai logic chèn.
+      const locationPreview = optionsPayload?.locationPreview === true;
       const alertCtx = await loadAlertContext(supabaseAdmin, ids);
-      const locationLines = overlayLocations ? await loadOrderLocationLines(ids) : new Map();
-      const locationOverlayConfig = overlayLocations ? await loadLocationOverlayConfig() : null;
       const hasAlertNotes = [...alertCtx.notes.values()].some((notes) => notes.length > 0);
-      const format = hasAlertNotes || overlayLocations ? 'pdf' : options.format;
+      const format = hasAlertNotes || locationPreview ? 'pdf' : options.format;
       const printUrls: string[] = [];
+      const printChunks: Array<{ url: string; orderIds: number[] }> = [];
       const printedIds: number[] = [];
       const failed: Array<{ orderId: number; error: string }> = [];
       let expiresAt: number | null = null;
@@ -1520,20 +1430,20 @@ serve(async (req) => {
           const printLink = String(r.data.printLink);
           const chunkExpiresAt = Number(r.data.expiredAt) || null;
           if (chunkExpiresAt) expiresAt = expiresAt === null ? chunkExpiresAt : Math.min(expiresAt, chunkExpiresAt);
-          if (!hasAlertNotes && !overlayLocations) {
+          if (!hasAlertNotes && !locationPreview) {
             printUrls.push(printLink);
+            printChunks.push({ url: printLink, orderIds: [...chunk] });
           } else {
             const res = await fetchWithRetry(printLink, { method: 'GET' });
             const contentType = res.headers.get('content-type') || '';
             if (!res.ok || !contentType.toLowerCase().includes('application/pdf')) {
-              throw new Error('Nhanh không trả PDF in đơn để gắn ghi chú/vị trí. Chưa in để tránh sót thông tin.');
+              throw new Error('Nhanh không trả PDF in đơn để gắn ghi chú/xem trước vị trí. Chưa in để tránh sót thông tin.');
             }
             const pdf = await PDFDocument.load(await res.arrayBuffer());
             if (pdf.getPageCount() !== chunk.length) {
               throw new Error('PDF in qua Nhanh lệch số trang so với số đơn nên dừng overlay để tránh ghi chú sang đơn khác.');
             }
             const manifest = buildPageManifest(chunk.map((orderId) => ({ orderId, ok: true, pageCount: 1 })));
-            if (overlayLocations) await drawLocationOverlay(pdf, chunk, locationLines, locationOverlayConfig);
             await drawAlertOverlay(pdf, manifest, alertCtx, supabaseAdmin);
             const path = `printlabel/${crypto.randomUUID()}.pdf`;
             const { error: uploadErr } = await supabaseAdmin.storage.from('print-jobs')
@@ -1543,6 +1453,7 @@ serve(async (req) => {
               .createSignedUrl(path, 24 * 3600);
             if (signErr || !signed?.signedUrl) throw new Error('Không tạo được liên kết PDF in có ghi chú.');
             printUrls.push(signed.signedUrl);
+            printChunks.push({ url: signed.signedUrl, orderIds: [...chunk] });
           }
           printedIds.push(...chunk);
           break;
@@ -1550,6 +1461,7 @@ serve(async (req) => {
       }
       return {
         printUrls,
+        printChunks,
         printUrl: printUrls[0] || null,
         orderIds: printedIds,
         failed,
@@ -1558,12 +1470,12 @@ serve(async (req) => {
         type: options.type,
         paper: options.paper,
         format,
-        overlayLocations,
+        locationPreview,
       };
     };
 
     if (action === 'printLabel') {
-      if (payload.overlayLocations === true && !hasPermission(user, 'orders.print_insert_location')) {
+      if (payload.locationPreview === true && !hasPermission(user, 'orders.print_insert_location')) {
         return json({ success: false, message: 'Bạn không có quyền in chèn vị trí (cần quyền orders.print_insert_location).' }, 403);
       }
       try {

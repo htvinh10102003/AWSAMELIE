@@ -185,7 +185,7 @@ export const PERMISSIONS = [
   { id: 'orders.create', group: 'Tác vụ', label: 'Tạo đơn hàng' },
   { id: 'orders.print', group: 'Tác vụ', label: 'In đơn / nhãn' },
   { id: 'orders.print_sort_product', group: 'Tác vụ', label: 'Sắp xếp in theo sản phẩm (gom mẫu/màu/size)' },
-  { id: 'orders.print_insert_location', group: 'Tác vụ', label: 'In đơn chèn vị trí (nhãn sàn)' },
+  { id: 'orders.print_insert_location', group: 'Tác vụ', label: 'In bill/mã sàn chèn vị trí' },
   { id: 'orders.history', group: 'Tác vụ', label: 'Xem lịch sử thao tác đơn (chỉ đọc)' },
   { id: 'inventory.receipt.create', group: 'Tác vụ', label: 'Tạo phiếu Nhập / Xuất kho' },
   { id: 'inventory.sync', group: 'Tác vụ', label: 'Đồng bộ tồn kho (Nhanh)' },

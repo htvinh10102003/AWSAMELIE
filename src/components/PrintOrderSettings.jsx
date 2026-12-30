@@ -4,7 +4,7 @@
 // Xem: tài khoản có quyền in/Đơn hàng (RLS chặn phía DB).
 // Sửa: canEdit = config.edit_sensitive (RLS cũng chặn phía DB).
 import { useEffect, useState } from 'react';
-import { AlertTriangle, Loader2, MapPin, Plus, RotateCcw, Save, Trash2 } from 'lucide-react';
+import { AlertTriangle, Loader2, MapPin, Plus, Trash2 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import {
   ALERT_CHANNELS, validateAlertRuleInput, alertRulePayload, findDuplicateRule,
@@ -16,6 +16,7 @@ import {
   formatLocationOverlayLine,
   normalizeLocationOverlayConfig,
 } from '../lib/locationOverlay';
+import LocationOverlayControls from './LocationOverlayControls';
 
 const EMPTY_FORM = { customer_name: '', phone: '', note: '', channels: ['all'], enabled: true };
 const inputCls = 'w-full px-3 py-2 border border-slate-200 rounded-lg text-sm outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 font-medium';
@@ -246,43 +247,26 @@ export default function PrintOrderSettings({ canEdit = false, userEmail = '' }) 
             { name: 'BROWNY 810 - Xanh baby - L', quantity: 1, location: 'K-7' },
             { name: 'QUILA 834 - Tím - L', quantity: 1, location: '' },
           ];
-          const update = (key, value) => setLocationCfg((prev) => ({
-            ...prev,
-            [locationSurface]: { ...prev[locationSurface], [key]: value === '' ? '' : Number(value) },
-          }));
           return (
             <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_300px] gap-5 items-start">
               <div className="space-y-4">
-                <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-                  {[
-                    ['x', 'X (pt)', 0, 500, 1],
-                    ['yTop', 'Y từ trên (pt)', 0, 700, 1],
-                    ['width', 'Chiều rộng (pt)', 90, 340, 1],
-                    ['fontSize', 'Cỡ chữ', 7, 14, 0.5],
-                  ].map(([key, label, min, max, step]) => (
-                    <label key={key} className="block">
-                      <span className="text-xs font-bold text-slate-500 block mb-1">{label}</span>
-                      <input type="number" min={min} max={max} step={step} value={cfg[key]} disabled={!canEdit}
-                        onChange={(e) => update(key, e.target.value)}
-                        className={`${inputCls} disabled:opacity-50`} />
-                    </label>
-                  ))}
-                </div>
-                {canEdit ? (
-                  <div className="flex flex-wrap items-center gap-3">
-                    <button onClick={handleSaveLocationOverlay} disabled={saving} className="px-4 py-2 bg-slate-900 text-white text-sm font-bold rounded-lg hover:bg-slate-800 disabled:opacity-50 flex items-center gap-2">
-                      <Save size={15} /> Lưu khung vị trí
-                    </button>
-                    <button type="button" disabled={saving}
-                      onClick={() => setLocationCfg((prev) => ({ ...prev, [locationSurface]: { ...DEFAULT_LOCATION_OVERLAY_CONFIG[locationSurface] } }))}
-                      className="px-4 py-2 bg-white border border-slate-300 text-sm font-bold rounded-lg hover:bg-slate-50 disabled:opacity-50 flex items-center gap-2">
-                      <RotateCcw size={15} /> Mặc định gọn
-                    </button>
-                    {locationMsg && <span className="text-sm font-medium text-slate-700">{locationMsg}</span>}
-                  </div>
-                ) : (
-                  <p className="text-xs text-slate-500">Tài khoản chỉ xem trước; lưu cần quyền config.edit_sensitive.</p>
-                )}
+                <LocationOverlayControls
+                  cfg={cfg}
+                  disabled={!canEdit}
+                  onChange={(patch) => setLocationCfg((prev) => ({
+                    ...prev,
+                    [locationSurface]: { ...prev[locationSurface], ...patch },
+                  }))}
+                  onReset={() => setLocationCfg((prev) => ({ ...prev, [locationSurface]: { ...DEFAULT_LOCATION_OVERLAY_CONFIG[locationSurface] } }))}
+                  canSave={canEdit}
+                  onSave={handleSaveLocationOverlay}
+                  saving={saving}
+                  message={locationMsg}
+                  saveLabel="Lưu khung vị trí"
+                />
+                <p className="text-xs text-slate-500">
+                  Đây là vị trí mặc định. Khi in bill/mã sàn có vị trí, popup xem trước trên trang thật cho kéo khung lại trước khi in.
+                </p>
               </div>
               <div>
                 <p className="text-xs font-bold text-slate-500 mb-2">Xem trước {meta.label}</p>

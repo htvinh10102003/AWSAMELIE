@@ -592,7 +592,10 @@ export default function OrderReport({ initialSpecialMode = false }) {
     // Gộp nhiều nhãn PDF sàn thành 1 file.
     const [mergingLabels, setMergingLabels] = useState(false);
     const [mergeLabelsMsg, setMergeLabelsMsg] = useState('');
-    const [showInsertLocation, setShowInsertLocation] = useState(false);
+    // Một job preview chèn vị trí dùng chung bill Nhanh + mã sàn:
+    // { mode: 'bill'|'ecom', items?, results? }. Tải PDF xong mới hiện
+    // popup kéo khung, bấm In trong popup mới overlay thật.
+    const [insertLocationJob, setInsertLocationJob] = useState(null);
     const [showPrintOrderSettings, setShowPrintOrderSettings] = useState(false);
     // Sắp xếp in theo sản phẩm (quyền orders.print_sort_product, tick
     // riêng từng tài khoản): gom mẫu/màu/size, đơn nhiều SP xuống cuối.
@@ -2362,7 +2365,13 @@ export default function OrderReport({ initialSpecialMode = false }) {
             });
             setPrintLabelsRunning(false);
             setPrintLabelsProgress(prev => ({ ...prev, currentId: null }));
-            if (insertLocationAfterLabelsRef.current && okCount > 0) setShowInsertLocation(true);
+            if (insertLocationAfterLabelsRef.current && okCount > 0) {
+                const okResults = live.filter(r => r.ok && r.labelUrl)
+                    .map(r => ({ orderId: r.orderId, labelUrl: r.labelUrl }));
+                if (await confirmPrintCustomerAlerts(okResults.map(r => r.orderId))) {
+                    setInsertLocationJob({ mode: 'ecom', results: okResults });
+                }
+            }
             insertLocationAfterLabelsRef.current = false;
         }
     };
@@ -3117,7 +3126,7 @@ export default function OrderReport({ initialSpecialMode = false }) {
         if (printTab) printTab.location.href = result.printUrls[0];
         else window.open(result.printUrls[0], '_blank');
         result.printUrls.slice(1).forEach((url) => window.open(url, '_blank'));
-        logOrderPrint(result.orderIds, options.overlayLocations ? 'nhanh-location' : printSize);
+        logOrderPrint(result.orderIds, printSize);
         if (result.failed?.length) {
             appAlert(`Đã tạo link in ${result.orderIds.length} đơn. ${result.failed.length} đơn không in được: ${result.failed.map((f) => f.orderId).join(', ')}`);
         }
@@ -3144,15 +3153,38 @@ export default function OrderReport({ initialSpecialMode = false }) {
             appAlert(e?.message || 'Không lấy được mã đơn sàn.');
         }
     };
-    // Bill Nhanh qua API printlabel. Bill co vi tri dung kho A6 va
-    // overlay vi tri ke len dung trang tung don o Edge.
+    // Bill/mã sàn có vị trí: cùng một popup preview. Bill tải PDF A6
+    // thật trước, mã sàn tải nhãn trước; kéo khung xong mới in.
+    const openBillLocationPrint = async (items) => {
+        if (!items?.length) return;
+        const orderIds = items.map(item => typeof item === 'object' ? item.id : item);
+        if (!(await confirmPrintCustomerAlerts(orderIds))) return;
+        setInsertLocationJob({
+            mode: 'bill',
+            items: items.map(item => typeof item === 'object'
+                ? { id: item.id, carrier_code: item.carrier_code || '' }
+                : { id: item, carrier_code: '' }),
+        });
+    };
+    const openEcomLocationPrint = async (order) => {
+        if (!order?.id) return;
+        if (!(await confirmPrintCustomerAlerts([order.id]))) return;
+        try {
+            const labelUrl = await fetchEcomLabelWithRetry(order.id);
+            setInsertLocationJob({ mode: 'ecom', results: [{ orderId: order.id, labelUrl }] });
+        } catch (e) {
+            appAlert(e?.message || 'Không lấy được mã đơn sàn.');
+        }
+    };
+    // Bill Nhanh qua API printlabel. Bill có vị trí mở popup preview
+    // dùng chung ở trên, không chèn thẳng ở Edge nữa.
     const NhanhBillButtons = ({ items, small, onDone }) => (
         <div className="flex flex-wrap items-center gap-2 pt-1">
             <span className={`${small ? 'text-xs' : 'text-sm'} font-medium text-slate-500`}>Bill Nhanh:</span>
             <button onClick={() => { openNhanhPrint(items, 'A4'); onDone?.(); }} className={`${small ? 'px-3 py-1.5 text-xs' : 'px-4 py-2 text-sm'} bg-white border border-slate-300 font-bold rounded-lg hover:bg-slate-50 flex items-center gap-2`}><Printer size={small ? 13 : 15} /> Bill A4/A5</button>
             <button onClick={() => { openNhanhPrint(items, 'K80'); onDone?.(); }} className={`${small ? 'px-3 py-1.5 text-xs' : 'px-4 py-2 text-sm'} bg-white border border-slate-300 font-bold rounded-lg hover:bg-slate-50 flex items-center gap-2`}><Printer size={small ? 13 : 15} /> Bill K80</button>
             {canInsertLocation ? (
-                <button onClick={() => { openNhanhPrint(items, 'A6', { type: 'order', paper: 'a6', overlayLocations: true }); onDone?.(); }} className={`${small ? 'px-3 py-1.5 text-xs' : 'px-4 py-2 text-sm'} bg-white border border-slate-300 font-bold rounded-lg hover:bg-slate-50 flex items-center gap-2`}><Printer size={small ? 13 : 15} /> Bill có vị trí</button>
+                <button onClick={() => { openBillLocationPrint(items); onDone?.(); }} className={`${small ? 'px-3 py-1.5 text-xs' : 'px-4 py-2 text-sm'} bg-white border border-slate-300 font-bold rounded-lg hover:bg-slate-50 flex items-center gap-2`}><Printer size={small ? 13 : 15} /> Bill có vị trí</button>
             ) : (
                 <LockedButton notice="Bạn không có quyền in chèn vị trí (cần quyền orders.print_insert_location)." className={`${small ? 'px-3 py-1.5 text-xs' : 'px-4 py-2 text-sm'} bg-white border border-slate-300 font-bold rounded-lg text-slate-400 flex items-center gap-2`}>Bill có vị trí</LockedButton>
             )}
@@ -3166,7 +3198,8 @@ export default function OrderReport({ initialSpecialMode = false }) {
             const row = effectiveFiltered.find(o => String(o.id) === String(id));
             return { id, carrier_code: row?.carrier_code || '' };
         });
-        openNhanhPrint(items, printSize, options);
+        if (options.withLocation) openBillLocationPrint(items);
+        else openNhanhPrint(items, printSize, options);
         setShowActionMenu(false);
     };
     const handleCopyPrintList = async () => {
@@ -3566,7 +3599,7 @@ export default function OrderReport({ initialSpecialMode = false }) {
                                             {(canPrintOrder && canInsertLocation ? (<button onClick={() => handlePrintLabels(true)} disabled={selectedPrintableEcomIds.length === 0 || printLabelsRunning} className={`w-full text-left px-4 py-2 text-sm flex items-center gap-2 ${selectedPrintableEcomIds.length > 0 ? 'text-emerald-700 hover:bg-emerald-50' : 'text-slate-400 cursor-not-allowed'}`}><Printer size={15} /> In mã sàn + vị trí ({selectedPrintableEcomIds.length})</button>) : (<LockedButton notice="Cần quyền orders.print và orders.print_insert_location để in mã sàn chèn vị trí." className="w-full text-left px-4 py-2 text-sm text-slate-400">In mã sàn + vị trí ({selectedPrintableEcomIds.length})</LockedButton>))}
                                             <button onClick={() => executePrint('A4')} className="w-full text-left px-4 py-2 text-sm text-slate-700 hover:bg-blue-50 hover:text-blue-700 flex items-center gap-2"><Printer size={15} /> Bill Nhanh A4/A5 ({selectedOrders.length})</button>
                                             <button onClick={() => executePrint('K80')} className="w-full text-left px-4 py-2 text-sm text-slate-700 hover:bg-blue-50 hover:text-blue-700 flex items-center gap-2"><Printer size={15} /> Bill Nhanh K80 ({selectedOrders.length})</button>
-                                            {canInsertLocation ? (<button onClick={() => executePrint('A6', { type: 'order', paper: 'a6', overlayLocations: true })} className="w-full text-left px-4 py-2 text-sm text-emerald-700 hover:bg-emerald-50 flex items-center gap-2"><Printer size={15} /> Bill có vị trí ({selectedOrders.length})</button>) : (<LockedButton notice="Bạn không có quyền in chèn vị trí (cần quyền orders.print_insert_location)." className="w-full text-left px-4 py-2 text-sm text-slate-400">Bill có vị trí ({selectedOrders.length})</LockedButton>)}
+                                            {canInsertLocation ? (<button onClick={() => executePrint('A6', { withLocation: true })} className="w-full text-left px-4 py-2 text-sm text-emerald-700 hover:bg-emerald-50 flex items-center gap-2"><Printer size={15} /> Bill có vị trí ({selectedOrders.length})</button>) : (<LockedButton notice="Bạn không có quyền in chèn vị trí (cần quyền orders.print_insert_location)." className="w-full text-left px-4 py-2 text-sm text-slate-400">Bill có vị trí ({selectedOrders.length})</LockedButton>)}
                                             
                                             <div className="px-3 py-1.5 mt-1 text-xs font-semibold text-slate-400 uppercase bg-slate-50 border-t border-slate-100">Vận Chuyển</div>
                                             {canSendOrder ? (<button onClick={handleBulkSend} className="w-full text-left px-4 py-2 text-sm text-amber-700 hover:bg-amber-50 flex items-center gap-2"><Send size={15} /> Gửi đơn sang hãng</button>) : (<LockedButton notice="Bạn không có quyền gửi đơn (cần quyền orders.send)." className="w-full text-left px-4 py-2 text-sm text-slate-400">Gửi đơn sang hãng</LockedButton>)}
@@ -4089,6 +4122,17 @@ export default function OrderReport({ initialSpecialMode = false }) {
                                                                 ) : (
                                                                     <LockedButton notice="Bạn không có quyền in mã đơn sàn (cần quyền orders.print)." className="px-4 py-2 bg-slate-100 text-slate-400 text-sm font-bold rounded-lg">In mã đơn sàn</LockedButton>
                                                                 )}
+                                                                {canPrintOrder && canInsertLocation ? (
+                                                                    <button
+                                                                        onClick={() => { setShowDetailPrintChooser(false); openEcomLocationPrint(detailOrder); }}
+                                                                        disabled={!printableEcom}
+                                                                        className={`mt-2 px-4 py-2 text-sm font-bold rounded-lg flex items-center gap-2 ${printableEcom ? 'bg-emerald-600 text-white hover:bg-emerald-700' : 'bg-slate-100 text-slate-400 cursor-not-allowed'}`}
+                                                                    >
+                                                                        <Printer size={15} /> In mã sàn + vị trí
+                                                                    </button>
+                                                                ) : canPrintOrder ? (
+                                                                    <LockedButton notice="Cần quyền orders.print_insert_location để in mã sàn chèn vị trí." className="mt-2 px-4 py-2 bg-slate-100 text-slate-400 text-sm font-bold rounded-lg">In mã sàn + vị trí</LockedButton>
+                                                                ) : null}
                                                                 {!printableEcom && <p className="text-xs text-slate-500 mt-1">Chưa có mã vận đơn thật nên chưa in được mã đơn sàn.</p>}
                                                             </div>
                                                         )}
@@ -4576,18 +4620,11 @@ export default function OrderReport({ initialSpecialMode = false }) {
                                         </button>
                                     )}
                                     {canInsertLocation && (
-                                        <button onClick={async () => { if (await confirmPrintCustomerAlerts(printLabelsDisplayResults.filter(r => r.ok && r.labelUrl).map(r => r.orderId ?? r.id))) setShowInsertLocation(true); }} disabled={mergingLabels} className="px-4 py-2 bg-white border border-emerald-600 text-emerald-700 text-sm font-bold rounded-lg hover:bg-emerald-50 disabled:opacity-50 flex items-center gap-2">
+                                        <button onClick={async () => { const okResults = printLabelsDisplayResults.filter(r => r.ok && r.labelUrl).map(r => ({ orderId: r.orderId ?? r.id, labelUrl: r.labelUrl })); if (await confirmPrintCustomerAlerts(okResults.map(r => r.orderId))) setInsertLocationJob({ mode: 'ecom', results: okResults }); }} disabled={mergingLabels} className="px-4 py-2 bg-white border border-emerald-600 text-emerald-700 text-sm font-bold rounded-lg hover:bg-emerald-50 disabled:opacity-50 flex items-center gap-2">
                                             <Printer size={15} /> In đơn chèn vị trí
                                         </button>
                                     )}
                                 </div>
-                            )}
-                            {showInsertLocation && (
-                                <InsertLocationPrint
-                                    results={printLabelsDisplayResults.filter(r => r.ok && r.labelUrl).map(r => ({ orderId: r.orderId, labelUrl: r.labelUrl }))}
-                                    canEditConfig={hasPermission(currentUser, 'config.edit_sensitive')}
-                                    onClose={() => setShowInsertLocation(false)}
-                                />
                             )}
                             {mergeLabelsMsg && <p className="text-sm text-red-600">{mergeLabelsMsg}</p>}
                             <p className="text-xs text-slate-500">Nhãn PDF lấy qua API Nhanh (ecom/getprintlabel), không gửi lại đơn; gộp thành 1 file rồi mở trong tab mới để in.</p>
@@ -4712,6 +4749,26 @@ export default function OrderReport({ initialSpecialMode = false }) {
             )}
 
             {/* Cài đặt in đơn: dùng chung component với Admin > Vận hành đơn */}
+            {insertLocationJob && (
+                <InsertLocationPrint
+                    mode={insertLocationJob.mode}
+                    results={insertLocationJob.results || []}
+                    billOrderIds={(insertLocationJob.items || []).map(item => item.id)}
+                    canEditConfig={hasPermission(currentUser, 'config.edit_sensitive')}
+                    onClose={() => setInsertLocationJob(null)}
+                    onPrinted={(printedIds) => {
+                        logOrderPrint(printedIds, insertLocationJob.mode === 'bill' ? 'nhanh-location' : 'ecom-location');
+                        if (insertLocationJob.mode === 'bill') {
+                            const printedSet = new Set(printedIds.map(String));
+                            setPrintList({
+                                size: 'A6',
+                                items: (insertLocationJob.items || []).filter(item => printedSet.has(String(item.id))),
+                            });
+                            setPrintCopied(false);
+                        }
+                    }}
+                />
+            )}
             {showPrintOrderSettings && (
                 <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50" onClick={() => setShowPrintOrderSettings(false)}>
                     <div className="bg-white rounded-2xl shadow-xl w-full max-w-4xl overflow-hidden flex flex-col max-h-[90vh]" onClick={(e) => e.stopPropagation()}>
