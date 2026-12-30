@@ -419,14 +419,14 @@ test('Excel job tick hom nay: dong moi san pham, du ma/trang thai/nguoi tick', (
   assert.equal(rows[2]['Người tick'], 'kho2@example.com');
 });
 
-test('job tick hom nay: thu gon 5 moi nhat, loi/unknown van hien', () => {
+test('job tick hom nay: thu gon toi da 5 dong ke ca loi/unknown', () => {
   const jobs = Array.from({ length: 10 }, (_, i) => ({
     id: i + 1,
     status: i === 7 ? 'unknown' : i === 9 ? 'failed' : 'ticked',
   }));
   assert.deepEqual(
     selectVisibleTickJobs(jobs).map((job) => job.id),
-    [1, 2, 3, 4, 5, 8, 10],
+    [1, 2, 3, 4, 5],
   );
   assert.equal(selectVisibleTickJobs(jobs, true).length, 10);
 });

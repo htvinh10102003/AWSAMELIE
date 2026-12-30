@@ -128,16 +128,13 @@ const TICK_JOB_STATUS_LABELS = {
 
 export const TICK_JOB_ATTENTION_STATUSES = new Set(['failed', 'unknown', 'blocked']);
 
-// Danh sach job mac dinh thu gon: 5 job moi nhat (jobs da sap xep moi
-// nhat truoc) + moi job loi/unknown/blocked nam ngoai 5 job do, de loi
-// khong bi an sau cac job thanh cong moi hon. Mo rong thi hien tat ca.
+// Danh sach job mac dinh thu gon toi da 5 dong ke ca loi/unknown/blocked
+// (jobs da sap xep moi nhat truoc). Header van bao tong so loi/chua ro,
+// bam Xem them moi hien tat ca.
 export function selectVisibleTickJobs(jobs, expanded = false, limit = 5) {
   const rows = Array.isArray(jobs) ? jobs : [];
   if (expanded) return rows;
-  const visibleIds = new Set(rows.slice(0, limit).map((job) => job?.id));
-  return rows.filter((job, index) => (
-    index < limit || TICK_JOB_ATTENTION_STATUSES.has(job?.status) || visibleIds.has(job?.id)
-  ));
+  return rows.slice(0, Math.max(0, limit));
 }
 
 // Excel job tick hom nay: mot dong moi san pham, thong tin job lap lai de
