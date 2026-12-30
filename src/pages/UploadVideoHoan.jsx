@@ -1,6 +1,7 @@
 import { useState, useRef, useEffect } from 'react';
 import { supabase } from '../lib/supabase';
 import ComplaintDriveLinks from '../components/ComplaintDriveLinks';
+import { shareDriveAnyoneViewer } from '../lib/driveSharing';
 import { RETURN_SELECT, classifyReturnMatches, dedupeReturnRows, escapePostgrestLike, formatVnd, normalizeReturnCode as normalizeLinkedReturnCode, productsToComplaintSelection, returnCodeOf, returnProducts, returnStatusLabel, returnTypeLabel } from '../lib/complaintReturns';
 import { 
   UploadCloud, Settings, Loader2, X, Video, FileVideo, 
@@ -266,7 +267,7 @@ export default function UploadVideoHoan({ compact = false } = {}) {
 
   const friendlyDriveError = (status, bodyText) => {
     let reason = '';
-    let detail = '';
+    let detail;
     try {
       const parsed = JSON.parse(bodyText);
       reason = parsed?.error?.errors?.[0]?.reason || parsed?.error?.status || '';
@@ -293,6 +294,11 @@ export default function UploadVideoHoan({ compact = false } = {}) {
     }
     addLog(`Thư mục Drive: ${data.folderPath || returnCarrierCode}`, 'info');
     (data.warnings || []).forEach((warning) => addLog(warning, 'warning'));
+    await shareDriveAnyoneViewer({
+      accessToken: data.accessToken,
+      fileId: data.returnFolderId || data.folderId,
+    });
+    addLog('Đã mở quyền thư mục Drive: ai có link cũng xem được.', 'success');
     return data;
   };
 
@@ -318,8 +324,9 @@ export default function UploadVideoHoan({ compact = false } = {}) {
     const cacheKey = [returnCarrierCode, fileType, file.name, file.size, file.lastModified || 0].join('|');
     const cached = uploadedDriveFilesRef.current.get(cacheKey);
     if (cached) {
+      await shareDriveAnyoneViewer({ accessToken, fileId: cached.id });
       setUploadProgress(prev => ({ ...prev, [progressKey]: 100 }));
-      addLog(`Video ${fileType} đã có trên Drive, dùng lại để tránh upload trùng.`, 'info');
+      addLog(`Video ${fileType} đã có trên Drive, dùng lại và đã mở quyền ai có link cũng xem.`, 'info');
       return cached;
     }
     const rawExt = String(file.name || '').split('.').pop()?.toLowerCase();
@@ -355,11 +362,15 @@ export default function UploadVideoHoan({ compact = false } = {}) {
       throw new Error(friendlyDriveError(uploadResponse.status, uploadResponse.text));
     }
 
-    let driveFile = null;
+    let driveFile;
     try { driveFile = JSON.parse(uploadResponse.text); } catch { driveFile = null; }
     if (!driveFile?.id) throw new Error('Google Drive không trả về mã file video.');
     const uploaded = { id: driveFile.id, url: `https://drive.google.com/file/d/${driveFile.id}/view` };
+    // Lưu cache trước khi mở quyền: nếu Drive từ chối chia sẻ, bấm thử lại
+    // sẽ dùng lại đúng file này và chỉ thử cấp quyền, không upload trùng.
     uploadedDriveFilesRef.current.set(cacheKey, uploaded);
+    await shareDriveAnyoneViewer({ accessToken, fileId: uploaded.id });
+    addLog(`Đã mở quyền video ${fileType}: ai có link cũng xem được.`, 'success');
     setUploadProgress(prev => ({ ...prev, [progressKey]: 100 }));
     return uploaded;
   };
