@@ -621,3 +621,53 @@ test('yeu cau tra ten set Ame369 sku size S khop SYLVIE 369 Beige S, auto tick',
   ]);
   assert.equal(twoColors.ambiguous, true);
 });
+
+test('yeu cau tra Ellis Dress khong ma mau khop ELLIS 189 khi duy nhat 1 dong/1 yeu cau', () => {
+  const lines = [line({
+    productId: 1890,
+    productCode: '25AD1-EL189P-WH-S',
+    name: 'ELLIS 189 - Trắng - S',
+    quantity: 1,
+  })];
+  const request = (over = {}) => ({
+    return_id: 'R-ELLIS',
+    products: [{
+      sku: 'S',
+      name: 'Váy Amelie - Ellis Dress tơ ống tay dài bồng bềnh',
+      quantity: 1,
+      ...over,
+    }],
+  });
+
+  const result = aggregateReturnExpectations([request()], lines);
+  assert.equal(result.expectations[0].expectedReturn, 1);
+  assert.equal(result.expectations[0].match, 'single-line-name');
+  assert.equal(result.ambiguous, false);
+  assert.deepEqual(result.warnings, []);
+
+  // Mo ho/lech dieu kien thi van chan auto-tick.
+  const twoLines = aggregateReturnExpectations([request()], [
+    ...lines,
+    line({ productId: 1891, productCode: '25AD1-EL189P-BK-S', name: 'ELLIS 189 - Đen - S', quantity: 1 }),
+  ]);
+  assert.equal(twoLines.ambiguous, true);
+  assert.deepEqual(twoLines.expectations.map((e) => e.expectedReturn), [0, 0]);
+
+  const twoRequests = aggregateReturnExpectations([
+    request(),
+    { ...request(), return_id: 'R-ELLIS-2' },
+  ], lines);
+  assert.equal(twoRequests.ambiguous, true);
+
+  for (const bad of [
+    request({ sku: 'M' }),
+    request({ quantity: 2 }),
+    request({ name: 'Váy Amelie - Sylvie Dress tơ ống tay dài bồng bềnh' }),
+    request({ productId: 9999 }),
+    request({ sku: 'EL189P-WH-M' }),
+  ]) {
+    const blocked = aggregateReturnExpectations([bad], lines);
+    assert.equal(blocked.expectations[0].expectedReturn, 0);
+    assert.equal(blocked.ambiguous, true);
+  }
+});

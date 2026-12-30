@@ -824,6 +824,43 @@ function setNameMatchIndexes(product, lines) {
   });
 }
 
+// Ten san doi khi khong co ma mau (vd "Vay Amelie - Ellis Dress ...",
+// sku chi la size "S") trong khi dong Nhanh la "ELLIS 189 - Trang - S".
+// Chi khop chac khi don co duy nhat 1 dong, duy nhat 1 yeu cau tra active
+// voi 1 san pham, cung SL, cung size va cung ten rieng. Co productId/
+// barcode day du nhung khong khop, nhieu dong/yeu cau, lech SL/size/ten
+// rieng deu mo de khong auto-tick nham.
+function singleLineProperNameMatch(product, lines, activeRows, activeProducts) {
+  if (lines.length !== 1 || activeRows.length !== 1 || activeProducts.length !== 1) return false;
+  if (product.productId != null && String(product.productId) !== '') return false;
+  const productCodeTokens = plainTokens(product.productCode);
+  const sizes = new Set(['xs', 's', 'm', 'l', 'xl', 'xxl', 'xxxl', '2xl', '3xl']);
+  if (productCodeTokens.length && !(productCodeTokens.length === 1 && sizes.has(productCodeTokens[0]))) {
+    return false;
+  }
+  const line = lines[0];
+  if (Number(product.quantity || 0) <= 0
+    || Number(product.quantity || 0) !== Number(line.quantity || 0)) return false;
+  const returnSize = sizeToken(product.productCode, product.name);
+  const lineSize = sizeToken(line.productCode, line.name);
+  if (!returnSize || !lineSize || returnSize !== lineSize) return false;
+
+  const generic = new Set([
+    'amelie', 'lunara', 'set', 'ao', 'vay', 'dam', 'quan', 'chan', 'dress',
+    'top', 'skirt', 'pants', 'shirt', 'to', 'anh', 'sang', 'trong', 'thiet',
+    'ke', 'nu', 'mau', 'size', 'beige', 'white', 'black', 'trang', 'den',
+    'hong', 'xanh', 'do', 'nau', 'kem', 'xam', 'tim', 'vang', 'mint', 'baby',
+    'la', 'com', 'ren', 'dai', 'ngan', 'tay', 'ong', 'bong', 'benh',
+  ]);
+  const lineTokens = plainTokens(line.name);
+  const firstModelIndex = lineTokens.findIndex((token) => /\d/.test(token));
+  const properTokens = (firstModelIndex >= 0 ? lineTokens.slice(0, firstModelIndex) : lineTokens)
+    .filter((token) => /^[a-z]{3,}$/.test(token) && !generic.has(token));
+  if (!properTokens.length) return false;
+  const returnWords = new Set(plainTokens(product.name));
+  return properTokens.some((token) => returnWords.has(token));
+}
+
 function returnRequestProducts(row) {
   const products = Array.isArray(row?.products) ? row.products : [];
   return products.map((p) => ({
@@ -902,6 +939,10 @@ export function aggregateReturnExpectations(returnRows, orderLines) {
       const setIndexes = setNameMatchIndexes(product, lines);
       // Chi auto khi duy nhat; nhieu dong cung mau/size (khac mau) thi mo.
       if (setIndexes.length === 1) { indexes = setIndexes; matchKind = 'set-name'; }
+    }
+    if (!indexes.length && singleLineProperNameMatch(product, lines, activeRows, activeProducts)) {
+      indexes = [0];
+      matchKind = 'single-line-name';
     }
     if (!indexes.length && product.name) {
       const key = normalizedNameKey(product.name);
