@@ -72,6 +72,7 @@ import {
   selectHandover,
   deriveDailyHandoverMappings,
   vnDayWindow,
+  amendmentDayMode,
   returnOrderBlockReason,
   buildNhanhAjaxHeaders,
   mergeNhanhSetCookies,
@@ -632,7 +633,7 @@ async function actionDeviceJobResult(admin: any, body: any) {
       } else {
         const payload = {
           appId: Number(tickJob.app_id), orderId: Number(tickJob.original_order_id),
-          handoverId: null, lines: tickJob.manifest || [], businessId: BUSINESS_ID,
+          handoverId: tickJob.handover_id ? Number(tickJob.handover_id) : null, lines: tickJob.manifest || [], businessId: BUSINESS_ID,
           amendment: { allowRemovedBaseline: (tickJob.status === 'unknown' && job.context?.confirmUnknownRetry === true) || ((tickJob.baseline_manifest || []).reduce((sum: number, l: any) => sum + Number(l.received || 0) + Number(l.lost || 0), 0) === 0), removeWhenClean: (tickJob.baseline_manifest || []).reduce((sum: number, l: any) => sum + Number(l.received || 0) + Number(l.lost || 0), 0) === 0 && tickJob.status !== 'unknown', expectedBaseline: { returnQty: (tickJob.baseline_manifest || []).reduce((sum: number, l: any) => sum + Number(l.received || 0), 0), lostQty: (tickJob.baseline_manifest || []).reduce((sum: number, l: any) => sum + Number(l.lost || 0), 0) }, removeLines: (tickJob.manifest || []).map((l: any) => ({
             orderProductId: l.orderProductId, productId: l.productId, quantity: l.quantity,
             received: 0, lost: 0, receipt: l.quantity, price: l.price, status: 0,
@@ -1644,6 +1645,7 @@ function publicJob(job: any) {
     baselineManifest: job.baseline_manifest || [],
     deltaManifest: job.delta_manifest || [],
     amendmentPhase: job.amendment_phase || null,
+    amendmentSameDay: job.amendment_same_day ?? null,
     nhanhReturnOrderId: job.nhanh_return_order_id,
     attempts: job.attempts,
     lastErrorCode: job.last_error_code,
@@ -1715,6 +1717,7 @@ function amendmentBaselineFromJob(job: any, records: any[] | null = null) {
     handoverId: job.handover_id || null,
     tickedAt: job.verified_at || job.created_at || null,
     tickedBy: job.created_by_email || null,
+    ...amendmentDayMode(job.verified_at || job.created_at || null),
   };
 }
 
@@ -1884,7 +1887,7 @@ async function actionBulkLostPreview(admin: any, user: EdgeUser, body: any) {
 // Gui 1 job da co (tick moi hoac retry). Khong tu retry khi unknown:
 // ham nay chi duoc goi tu tick dau tien hoac jobRetry da qua cong xac nhan.
 
-const AMENDMENT_MIN_EXTENSION_VERSION = '0.4.9';
+const AMENDMENT_MIN_EXTENSION_VERSION = '0.5.2';
 async function actionTick(admin: any, user: EdgeUser, body: any) {
   if (!canProcess(user)) return fail('forbidden', 'Bạn không có quyền bắn/tick hàng hoàn.', 403);
   if (isBulkLostScanKind(body?.scanKind)) { const denied = bulkLostForbidden(user); if (denied) return denied; }
@@ -2132,7 +2135,8 @@ async function actionTick(admin: any, user: EdgeUser, body: any) {
   const lostOnly = totalReceived === 0 && totalLost > 0;
   let handoverId: number | null = null;
   let noHandoverAck = false;
-  if (amendment) {
+  if (amendment && !amendmentBaseline.sameDay) {
+    // Khac ngay: khong vao bien ban hom nay, frontend popup Sheet phan moi.
     handoverId = null;
     noHandoverAck = true;
   } else if (lostOnly) {
@@ -2159,7 +2163,7 @@ async function actionTick(admin: any, user: EdgeUser, body: any) {
     l.orderProductId, l.productId, l.quantity, l.received, l.lost, l.receipt, l.price, l.status,
   ])));
   const idempotencyKey = await sha256Hex(amendment
-    ? `amendment|${originalOrderId}|${amendmentParent.id}|${payloadHash}`
+    ? `amendment|${originalOrderId}|${amendmentParent.id}|${handoverId ?? ''}|${payloadHash}`
     : `${originalOrderId}|${handoverId ?? ''}|${payloadHash}`);
 
   const { data: existing } = await admin
@@ -2233,7 +2237,7 @@ async function actionTick(admin: any, user: EdgeUser, body: any) {
       ...(amendment ? {
         job_kind: 'amendment', parent_job_id: amendmentParent.id,
         baseline_manifest: amendmentBaseline.baselineManifest,
-        delta_manifest: deltaLines, amendment_phase: 'queued',
+        delta_manifest: deltaLines, amendment_phase: 'queued', amendment_same_day: Boolean(amendmentBaseline.sameDay),
       } : {}),
       payload_hash: payloadHash,
       scanned_code: String(body?.scannedCode || '').slice(0, 100) || null,

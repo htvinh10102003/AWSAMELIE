@@ -84,6 +84,17 @@ export function vnDateKey(now: Date = new Date()): string {
   return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`;
 }
 
+// Tick bo sung: phien truoc cung ngay VN thi tick lai vao bien ban hom
+// nay nhu don thuong, khong popup Sheet. Khac ngay moi khong bien ban +
+// popup Sheet phan moi. Ngay tick truoc khong doc duoc thi coi khac ngay
+// (khong tu gan bien ban khi chua chac).
+export function amendmentDayMode(tickedAt: unknown, now: Date = new Date()) {
+  const currentDateKey = vnDateKey(now);
+  const ms = tickedAt instanceof Date ? tickedAt.getTime() : Date.parse(String(tickedAt || ''));
+  const priorDateKey = Number.isFinite(ms) ? vnDateKey(new Date(ms)) : null;
+  return { sameDay: priorDateKey === currentDateKey, priorDateKey, currentDateKey };
+}
+
 export function vnDayWindow(now: Date = new Date()) {
   const dateKey = vnDateKey(now);
   const startUtcMs = Date.parse(`${dateKey}T00:00:00+07:00`);

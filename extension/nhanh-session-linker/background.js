@@ -1,4 +1,4 @@
-// WMS Nhanh Session Linker — background service worker (MV3, v0.5.1).
+// WMS Nhanh Session Linker — background service worker (MV3, v0.5.2).
 //
 // v0.4.2 TU TICK TRONG TRINH DUYET: extension KHONG con doc/gui cookie
 // hay CSRF len Edge/WMS nua (bo quyen "cookies"). Edge nhanh-return-web
@@ -1362,7 +1362,9 @@ function jobError(code, messages, extra) {
 
 // Tick bo sung hai pha (Vinh chot 30/12/2026): bo don cu
 // (receipt=SL san pham, lost=0, hoan=0) -> xac minh sach ban ghi
-// 16/17 -> them tong luy ke phien truoc + moi. Khong bien ban.
+// 16/17 -> them tong luy ke phien truoc + moi. Pha bo cu khong bien ban;
+// pha them moi giu handoverId Edge chon (cung ngay = bien ban hom nay,
+// khac ngay = null).
 // Journal ghi TRUOC moi pha; unknown chi doc lich su, khong gui mu.
 async function executeAmendmentTick(jobId, payload, journal) {
   const histories = async () => {
@@ -1460,7 +1462,7 @@ async function executeAmendmentTick(jobId, payload, journal) {
   }
 
   await patchJournal(jobId, { phase: 'amendment-add-sent', orderId: payload.orderId });
-  const add = await runNhanhAction('tick', { ...payload, handoverId: null, amendment: undefined });
+  const add = await runNhanhAction('tick', { ...payload, amendment: undefined });
   const afterAdd = await histories();
   const match = afterAdd.ok ? S.amendmentCumulativeMatch(afterAdd.records, payload.lines, payload.orderId) : null;
   if (match) {

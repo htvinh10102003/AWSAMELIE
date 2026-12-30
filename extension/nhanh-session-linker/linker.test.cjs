@@ -21,7 +21,7 @@ function loadShared() {
 
 test('shared: version + extract/sanitize capture', () => {
   const S = loadShared();
-  assert.equal(S.VERSION, '0.5.1');
+  assert.equal(S.VERSION, '0.5.2');
   assert.deepEqual(
     JSON.parse(
       JSON.stringify(
@@ -598,7 +598,7 @@ test('background: pair sinh deviceToken, khong gui cookie/CSRF, alarm 30s', asyn
   const pairCall = bg.edgeCalls.find((c) => c.body.action === 'devicePair');
   assert.equal(pairCall.body.deviceToken, token);
   assert.equal(pairCall.body.deviceName, 'Chrome kho test');
-  assert.equal(pairCall.body.extensionVersion, '0.5.1');
+  assert.equal(pairCall.body.extensionVersion, '0.5.2');
   assert.equal(pairCall.body.pairingCode, 'ABCDEFGHIJKLMNOP');
   const edgeJson = JSON.stringify(bg.edgeCalls);
   assert.doesNotMatch(edgeJson, /csrf-captured-secret|cookie/i);
@@ -736,9 +736,9 @@ test('background: webRequest 2 moc, tabId=-1 duoc nhan, extension bi loai', asyn
   assert.equal(status.hasCapturedCsrf, false);
 });
 
-test('manifest/popup: v0.5.1, bo quyen cookies, du 3 nut, wms-content', () => {
+test('manifest/popup: v0.5.2, bo quyen cookies, du 3 nut, wms-content', () => {
   const manifest = JSON.parse(read('manifest.json'));
-  assert.equal(manifest.version, '0.5.1');
+  assert.equal(manifest.version, '0.5.2');
   assert.ok(!manifest.permissions.includes('cookies'));
   const wmsScript = manifest.content_scripts.find((c) => c.js.includes('wms-content.js'));
   assert.deepEqual(wmsScript.matches, ['https://wms.vinhstudio.io.vn/*']);
@@ -789,7 +789,7 @@ test('background v0.4.8: tab cu khong ping duoc thi chua ready, heartbeat ngay k
   assert.equal(status.ready, true);
 });
 
-test('background v0.5.1: ghep xong prewarm song song 3 kenh va bat CSRF', async () => {
+test('background v0.5.2: ghep xong prewarm song song 3 kenh va bat CSRF', async () => {
   const bg = loadBackground({
     tabs: [{ id: 7, windowId: 1, active: true, status: 'complete',
       url: 'https://nhanh.vn/ecommerce/manage/order?businessId=176023&appId=8855' }],
@@ -1335,7 +1335,7 @@ test('shared v0.4.9: amendment removeLines + cumulative match', () => {
   assert.equal(S.validateJobPayload('tick', {
     appId: 8195, orderId: 123, handoverId: 6962, businessId: 176023,
     lines: payload.lines, amendment: payload.amendment,
-  }), null);
+  }).handoverId, 6962);
   assert.equal(S.amendmentRemoved([{ id: '1', typeId: 1 }]), true);
   assert.equal(S.amendmentRemoved([{ id: '2', typeId: 16, totalQuantity: 1 }]), false);
   const match = S.amendmentCumulativeMatch([
@@ -1360,7 +1360,7 @@ test('background v0.4.9: tick bo sung bo cu roi them tong luy ke', async () => {
   bg.script.claimJob = signJob(S, token, {
     id: 'job-amendment-1', action: 'tick',
     payload: {
-      appId: 8195, orderId: 123, handoverId: null, businessId: 176023,
+      appId: 8195, orderId: 123, handoverId: 7015, businessId: 176023,
       lines: [{ orderProductId: 2, productId: 3, quantity: 3, received: 2, lost: 1, receipt: 0, price: 100, status: 2 }],
       amendment: { expectedBaseline: { returnQty: 1, lostQty: 2 }, removeLines: [{ orderProductId: 2, productId: 3, quantity: 3, received: 0, lost: 0, receipt: 3, price: 100, status: 0 }] },
     },
@@ -1384,6 +1384,8 @@ test('background v0.4.9: tick bo sung bo cu roi them tong luy ke', async () => {
   assert.deepEqual(exec.map((m) => m.msg.action), ['histories', 'tick', 'histories', 'tick', 'histories']);
   assert.equal(exec[1].msg.payload.lines[0].receipt, 3);
   assert.equal(exec[1].msg.payload.lines[0].lost, 0);
+  assert.equal(exec[1].msg.payload.handoverId, null);
+  assert.equal(exec[3].msg.payload.handoverId, 7015);
   assert.equal(exec[3].msg.payload.lines[0].received, 2);
   assert.equal(exec[3].msg.payload.lines[0].lost, 1);
   const result = bg.edgeCalls.filter((c) => c.body.action === 'deviceJobResult').at(-1);

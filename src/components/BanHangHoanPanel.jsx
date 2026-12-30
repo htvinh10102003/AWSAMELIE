@@ -1575,10 +1575,10 @@ export default function BanHangHoanPanel({ compact = false }) {
     });
     if (!restricted && !clamped && shouldAutoTick(lines, {
       canProcess: can.process,
-      handoverStatus: amendment ? 'none' : (pick?.status || 'none'),
+      handoverStatus: amendment && !amendment.sameDay ? 'none' : (pick?.status || 'none'),
       restricted: false,
       returnRequestAmbiguous: verifiedBuilt.aggregate.ambiguous,
-      amendment: Boolean(amendment),
+      amendment: Boolean(amendment && !amendment.sameDay),
     })) {
       // Da ban du barcode trong luc cho lookup: doi chieu xong la tu tick
       // ngay, khong bat bam nut Tick.
@@ -1616,10 +1616,10 @@ export default function BanHangHoanPanel({ compact = false }) {
       allowed: Boolean(snapshot.lookupVerified) && !pipelineErrorLockRef.current
         && shouldAutoTick(lines, {
           canProcess: can.process,
-          handoverStatus: snapshot.amendment ? 'none' : (pick?.status || 'none'),
+          handoverStatus: snapshot.amendment && !snapshot.amendment.sameDay ? 'none' : (pick?.status || 'none'),
           restricted: Boolean(snapshot.restricted),
           returnRequestAmbiguous: Boolean(snapshot.returnRequestAmbiguous),
-          amendment: Boolean(snapshot.amendment),
+          amendment: Boolean(snapshot.amendment && !snapshot.amendment.sameDay),
         }),
     };
   };
@@ -2042,7 +2042,10 @@ export default function BanHangHoanPanel({ compact = false }) {
       clearTickErrorForOrder(snapshot.order.id);
       const progressToasted = progressTickedRef.current.delete(String(snapshot.order.id));
       if (!progressToasted) playScanSound('complete');
-      if (snapshot.amendment || res.code === 'amendment_ticked') {
+      const amendmentSheetRequired = (snapshot.amendment && !snapshot.amendment.sameDay)
+        || res.job?.amendmentSameDay === false
+        || (!snapshot.amendment && res.code === 'amendment_ticked' && res.job?.amendmentSameDay !== true);
+      if (amendmentSheetRequired) {
         const deltaLines = res.job?.deltaManifest?.length ? res.job.deltaManifest : snapshot.lines;
         setSheetPopup({
           orderId: snapshot.order.id,
@@ -2056,7 +2059,7 @@ export default function BanHangHoanPanel({ compact = false }) {
         setCurrent(null);
         setReceiveHistory([]);
         setScanMessage(null);
-        if (!snapshot.amendment && res.code !== 'amendment_ticked') setTimeout(() => scanRef.current?.focus(), 50);
+        if (!amendmentSheetRequired) setTimeout(() => scanRef.current?.focus(), 50);
       }
       return;
     }
@@ -2113,7 +2116,7 @@ export default function BanHangHoanPanel({ compact = false }) {
       : 'chưa map tay hôm nay';
     const ok = await appConfirm(
       current.amendment
-        ? `Nhận thêm ${summary.received}/${summary.expected} · còn thiếu ${Math.max(0, summary.expected - summary.received)} (${summary.lost} mất · ${summary.receipt} khách giữ).\nTick bổ sung không vào biên bản. Enter để Tick xác nhận.`
+        ? `Nhận thêm ${summary.received}/${summary.expected} · còn thiếu ${Math.max(0, summary.expected - summary.received)} (${summary.lost} mất · ${summary.receipt} khách giữ).\n${current.amendment.sameDay ? `Tick bổ sung cùng ngày vào biên bản hôm nay: ${handoverLabel}.` : 'Tick bổ sung khác ngày, không vào biên bản.'} Enter để Tick xác nhận.`
         : buildShortTickConfirm({
           summary,
           handoverLabel,
@@ -2124,7 +2127,7 @@ export default function BanHangHoanPanel({ compact = false }) {
     if (ok) {
       doTick(current, {
         ...(current.restricted ? { confirmRestricted: true } : {}),
-        ...(!current.amendment && handoverPick?.status === 'none' ? { noHandoverAck: true } : {}),
+        ...((!current.amendment || current.amendment.sameDay) && handoverPick?.status === 'none' ? { noHandoverAck: true } : {}),
       });
     }
   };
@@ -2150,7 +2153,8 @@ export default function BanHangHoanPanel({ compact = false }) {
     if (res.ok) {
       setDeviceError(null);
       clearTickErrorForOrder(job.originalOrderId);
-      if (job.jobKind === 'amendment' || res.code === 'amendment_ticked') {
+      if ((job.jobKind === 'amendment' || res.code === 'amendment_ticked')
+        && job.amendmentSameDay !== true && res.job?.amendmentSameDay !== true) {
         const deltaLines = res.job?.deltaManifest?.length ? res.job.deltaManifest : (job.deltaManifest || []);
         setSheetPopup({
           orderId: job.originalOrderId,
@@ -2597,7 +2601,7 @@ export default function BanHangHoanPanel({ compact = false }) {
             )}
             {current.amendment && (
               <span className="text-xs font-extrabold px-2 py-1 rounded-full bg-amber-100 text-amber-900">
-                Đã tick một phần — tick bổ sung, không biên bản
+                {current.amendment.sameDay ? 'Đã tick một phần hôm nay — tick bổ sung vào biên bản hôm nay' : 'Đã tick một phần khác ngày — tick bổ sung, không biên bản'}
               </span>
             )}
             {current.returnRequestAmbiguous && (
@@ -2629,11 +2633,18 @@ export default function BanHangHoanPanel({ compact = false }) {
               </span>
             </div>
           )}
-          {current.amendment ? (
+          {current.amendment ? (<>
             <div className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm font-bold text-amber-900">
-              Đã tick trước {current.amendment.priorReceived} sản phẩm. Bắn phần mới; hệ thống tự bỏ đơn cũ rồi thêm tổng mới, không vào biên bản.
+              Đã tick trước {current.amendment.priorReceived} sản phẩm. Bắn phần mới; hệ thống tự bỏ đơn cũ rồi thêm tổng mới{current.amendment.sameDay ? ' vào biên bản hôm nay.' : ', không vào biên bản.'}
             </div>
-          ) : (
+            {current.amendment.sameDay && (
+              <div className={`rounded-lg border px-3 py-2 text-sm font-bold flex items-center gap-2 ${handoverPick?.status === 'matched' ? 'border-emerald-200 bg-emerald-50 text-emerald-900' : 'border-amber-300 bg-amber-50 text-amber-900'}`}>
+                {handoverPick?.status === 'matched'
+                  ? <><CheckCircle2 size={16} className="shrink-0" /> Biên bản hôm nay (map tay): {handoverPick.handover.handover_label || handoverPick.handover.handover_id}{handoverPick.duplicate ? ` · trùng ${handoverPick.candidates.length}, chọn mới nhất` : ''}</>
+                  : <><AlertTriangle size={16} className="shrink-0" /> Chưa map tay biên bản hôm nay cho {RETURN_CHANNELS[current.channel].label} + {depotLabel(current.depotId)} + {CARRIER_LABELS[current.carrierKey]} — không tự tick.</>}
+              </div>
+            )}
+          </> ) : (
           <div className={`rounded-lg border px-3 py-2 text-sm font-bold flex items-center gap-2 ${handoverPick?.status === 'matched' ? 'border-emerald-200 bg-emerald-50 text-emerald-900' : 'border-amber-300 bg-amber-50 text-amber-900'}`}>
             {handoverPick?.status === 'matched'
               ? <><CheckCircle2 size={16} className="shrink-0" /> Biên bản hôm nay (map tay): {handoverPick.handover.handover_label || handoverPick.handover.handover_id}{handoverPick.duplicate ? ` · trùng ${handoverPick.candidates.length}, chọn mới nhất` : ''}</>
@@ -2790,7 +2801,7 @@ export default function BanHangHoanPanel({ compact = false }) {
               <div className="text-sm font-extrabold text-slate-800 min-w-0">
                 {current.amendment ? `Nhận thêm ${summary.received}/${summary.expected}` : `Nhận ${summary.received}/${summary.expected}`} · mất {summary.lost} · khách giữ {summary.receipt}
                 <span className="block text-xs font-bold text-slate-500">
-                  {current.amendment ? (summary.state === 'complete' ? 'Đủ phần còn thiếu — tự tick bổ sung' : 'Tick bổ sung không biên bản') : summary.state === 'complete' ? 'Đủ hàng' : summary.state === 'lost_all' ? 'Mất/khách giữ toàn bộ' : 'Hoàn một phần/thiếu'}
+                  {current.amendment ? (summary.state === 'complete' ? 'Đủ phần còn thiếu — tự tick bổ sung' : current.amendment.sameDay ? 'Tick bổ sung vào biên bản hôm nay' : 'Tick bổ sung không biên bản') : summary.state === 'complete' ? 'Đủ hàng' : summary.state === 'lost_all' ? 'Mất/khách giữ toàn bộ' : 'Hoàn một phần/thiếu'}
                   {pipelineTick && String(pipelineTick.orderId) !== String(current.order.id) ? ` · đang tick nền đơn ${pipelineTick.orderId}` : ''}
                 </span>
               </div>

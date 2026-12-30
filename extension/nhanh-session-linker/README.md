@@ -1,4 +1,4 @@
-# WMS Nhanh Session Linker (Chrome MV3) — v0.5.1 tự tick trong trình duyệt
+# WMS Nhanh Session Linker (Chrome MV3) — v0.5.2 tự tick trong trình duyệt
 
 Extension ghép **thiết bị Chrome của từng nhân viên** với WMS AWSAMELIE để
 **tự tick hoàn ngay trong tab Nhập hoàn kho (addreturn) trên Nhanh của
@@ -249,3 +249,5 @@ không tick trùng, manifest/popup.
   sẵn sàng; claim mỗi 30 giây tự nó cũng là dấu hiệu sống.
 - `deviceName` lấy từ message ghép nếu WMS gửi, không thì mặc định
   `Chrome Nhanh device` (nhân viên sửa được khi ghép tay trong popup).
+
+v0.5.2: tick bổ sung cùng ngày giữ biên bản hôm nay ở pha thêm mới; khác ngày không biên bản.

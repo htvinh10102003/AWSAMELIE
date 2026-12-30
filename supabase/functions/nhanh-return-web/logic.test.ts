@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  amendmentDayMode,
   compareExtensionVersion,
   historiesReusable,
   isNhanhPermissionMessage,
@@ -46,4 +47,14 @@ test("sanitize records truoc khi gui lai payload tick", () => {
     handoverId: 6962, createdBy: null,
   });
   assert.equal(sanitizeHistoryRecordsInput("nope"), null);
+});
+
+test("tick bo sung: cung ngay VN vao bien ban, khac ngay khong", () => {
+  const afternoon = new Date("2026-12-30T07:30:00.000Z"); // 14:30 VN
+  assert.deepEqual(amendmentDayMode("2026-12-30T01:00:00.000Z", afternoon), {
+    sameDay: true, priorDateKey: "2026-12-30", currentDateKey: "2026-12-30",
+  });
+  assert.equal(amendmentDayMode("2026-12-29T16:59:59.000Z", afternoon).sameDay, false);
+  assert.equal(amendmentDayMode("2026-12-29T17:00:00.000Z", afternoon).sameDay, true);
+  assert.equal(amendmentDayMode(null, afternoon).sameDay, false);
 });
