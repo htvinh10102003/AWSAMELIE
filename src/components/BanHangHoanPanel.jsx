@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   AlertTriangle, CheckCircle2, Download, Link2, Loader2, PackageSearch, RefreshCw,
-  Camera, ScanBarcode, ShieldAlert, Undo2, X,
+  Camera, ChevronLeft, ChevronRight, ScanBarcode, ShieldAlert, Undo2, X,
 } from 'lucide-react';
 import { SUPABASE_ANON_KEY, SUPABASE_URL, supabase } from '../lib/supabase';
 import {
@@ -270,6 +270,10 @@ export default function BanHangHoanPanel({ compact = false }) {
   // Pipeline: 1 tick dang chay nen (don truoc) trong luc mo don tiep theo.
   const [pipelineTick, setPipelineTick] = useState(null); // {orderId, startedAt}
   const [receiveHistory, setReceiveHistory] = useState([]); // stack nhan cuoi de hoan tac
+  const [activeLineIndex, setActiveLineIndex] = useState(0);
+  const [carouselOrderId, setCarouselOrderId] = useState(null);
+  const productCarouselRef = useRef(null);
+  const carouselScrollLockRef = useRef(false);
 
   const [restrictedForm, setRestrictedForm] = useState({ code: '', codeKind: 'auto', reason: '', expiresAt: '' });
   const [mappingForm, setMappingForm] = useState({
@@ -296,6 +300,30 @@ export default function BanHangHoanPanel({ compact = false }) {
     document.body.style.overflow = 'hidden';
     return () => { document.body.style.overflow = previousOverflow; };
   }, [currentOrderId]);
+  const focusIncompleteLine = useCallback((lines, preferredIndex = 0) => {
+    if (!lines?.length) { setActiveLineIndex(0); return; }
+    const incomplete = (line) => Number(line.expectedReturn || 0) > Number(line.received || 0);
+    if (incomplete(lines[preferredIndex])) { setActiveLineIndex(preferredIndex); return; }
+    for (let offset = 1; offset <= lines.length; offset += 1) {
+      const index = (preferredIndex + offset) % lines.length;
+      if (incomplete(lines[index])) { setActiveLineIndex(index); return; }
+    }
+    setActiveLineIndex(Math.min(preferredIndex, lines.length - 1));
+  }, []);
+  if (currentOrderId && String(carouselOrderId) !== String(currentOrderId)) {
+    setCarouselOrderId(currentOrderId);
+    focusIncompleteLine(current.lines, 0);
+  }
+  useEffect(() => {
+    const carousel = productCarouselRef.current;
+    if (!carousel || !current?.lines?.length) return;
+    const slide = carousel.children[activeLineIndex];
+    if (!slide) return;
+    carouselScrollLockRef.current = true;
+    carousel.scrollTo({ left: slide.offsetLeft - carousel.offsetLeft, behavior: 'smooth' });
+    const timer = setTimeout(() => { carouselScrollLockRef.current = false; }, 450);
+    return () => clearTimeout(timer);
+  }, [activeLineIndex, currentOrderId, current?.lines?.length]);
   // Popup Don han che / Bien ban map tay: Esc dong, khong xo day giao dien.
   useEffect(() => {
     if (!showRestricted && !showHandovers && !sheetPopup) return undefined;
@@ -1605,6 +1633,7 @@ export default function BanHangHoanPanel({ compact = false }) {
     const commitCounted = (result, kind = 'barcode') => {
       const nextCurrent = { ...current, lines: result.lines };
       setCurrent(nextCurrent);
+      focusIncompleteLine(result.lines, result.lineIndex);
       setReceiveHistory((prev) => [...prev, { lineIndex: result.lineIndex, kind }]);
       const gate = autoTickGate(current, result.lines);
       if (gate.allowed) {
@@ -1709,6 +1738,7 @@ export default function BanHangHoanPanel({ compact = false }) {
     if (result.result !== 'counted') return;
     const nextCurrent = { ...current, lines: result.lines };
     setCurrent(nextCurrent);
+    focusIncompleteLine(result.lines, result.lineIndex);
     setReceiveHistory((prev) => [...prev, { lineIndex: result.lineIndex, kind: 'manual' }]);
     const gate = autoTickGate(current, result.lines);
     if (gate.allowed) {
@@ -1732,6 +1762,7 @@ export default function BanHangHoanPanel({ compact = false }) {
     const result = undoLastReceive(current.lines, receiveHistory);
     if (result.result !== 'undone') return;
     setCurrent({ ...current, lines: result.lines });
+    setActiveLineIndex(result.lineIndex);
     setReceiveHistory(result.history);
     const line = result.lines[result.lineIndex];
     playScanSound('ok');
@@ -2558,23 +2589,37 @@ export default function BanHangHoanPanel({ compact = false }) {
             </div>
           )}
 
-          <div className={`grid gap-3 ${current.lines.length > 1 ? 'xl:grid-cols-2' : ''}`}>
+          {current.lines.length > 1 && (
+            <div className="flex items-center justify-center gap-3" aria-label="Chuyển sản phẩm">
+              <button type="button" aria-label="Sản phẩm trước" disabled={activeLineIndex <= 0} onClick={() => setActiveLineIndex((index) => Math.max(0, index - 1))} className="p-2 rounded-full border border-slate-300 bg-white disabled:opacity-35"><ChevronLeft size={20} /></button>
+              <div className="flex items-center gap-2">
+                {current.lines.map((line, i) => {
+                  const complete = Number(line.expectedReturn || 0) <= Number(line.received || 0);
+                  return <button key={line.orderProductId || line.productId || line.productCode || i} type="button" aria-label={`Sản phẩm ${i + 1}${complete ? ' đã đủ' : ' còn thiếu'}`} onClick={() => setActiveLineIndex(i)} className={`h-2.5 rounded-full transition-all ${i === activeLineIndex ? 'w-8 bg-slate-900' : complete ? 'w-2.5 bg-emerald-500' : 'w-2.5 bg-slate-300'}`} />;
+                })}
+              </div>
+              <span className="text-sm font-extrabold text-slate-600 tabular-nums">{activeLineIndex + 1}/{current.lines.length}</span>
+              <button type="button" aria-label="Sản phẩm tiếp theo" disabled={activeLineIndex >= current.lines.length - 1} onClick={() => setActiveLineIndex((index) => Math.min(current.lines.length - 1, index + 1))} className="p-2 rounded-full border border-slate-300 bg-white disabled:opacity-35"><ChevronRight size={20} /></button>
+            </div>
+          )}
+          <div
+            ref={productCarouselRef}
+            className="flex gap-3 overflow-x-auto snap-x snap-mandatory scroll-smooth pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+            onScroll={(event) => {
+              if (carouselScrollLockRef.current || current.lines.length < 2) return;
+              const carousel = event.currentTarget;
+              const index = Math.round(carousel.scrollLeft / Math.max(1, carousel.clientWidth));
+              setActiveLineIndex(Math.max(0, Math.min(current.lines.length - 1, index)));
+            }}
+          >
             {current.lines.map((line, i) => {
               const missing = current.amendment ? Math.max(0, line.expectedReturn - line.received) : line.quantity - line.received;
               const expectedMissing = Math.max(0, line.expectedReturn - line.received);
               const done = line.expectedReturn > 0 && line.received >= line.expectedReturn;
-              const imageSizeClass = current.lines.length === 1
-                ? 'w-32 h-44 sm:w-[min(28vw,var(--wms-return-image-w,280px))] sm:h-[min(46dvh,var(--wms-return-image-h,360px))]'
-                : current.lines.length === 2
-                  ? 'w-28 h-40 sm:w-[min(22vw,220px)] sm:h-[min(40dvh,300px)]'
-                  : 'w-24 h-32 sm:w-[min(18vw,180px)] sm:h-[min(34dvh,240px)]';
-              const actionOffsetClass = current.lines.length === 1
-                ? 'sm:pl-[calc(min(28vw,var(--wms-return-image-w,280px))+1.25rem)]'
-                : current.lines.length === 2
-                  ? 'sm:pl-[calc(min(22vw,220px)+1.25rem)]'
-                  : 'sm:pl-[calc(min(18vw,180px)+1.25rem)]';
+              const imageSizeClass = 'w-32 h-44 sm:w-[min(28vw,var(--wms-return-image-w,280px))] sm:h-[min(46dvh,var(--wms-return-image-h,360px))]';
+              const actionOffsetClass = 'sm:pl-[calc(min(28vw,var(--wms-return-image-w,280px))+1.25rem)]';
               return (
-                <div key={line.orderProductId || line.productId || line.productCode || i} className={`rounded-2xl border px-3 py-3 sm:px-4 sm:py-4 ${done ? 'border-emerald-200 bg-emerald-50/50' : 'border-slate-200 bg-white'}`}>
+                <div key={line.orderProductId || line.productId || line.productCode || i} className={`min-w-full snap-center rounded-2xl border px-3 py-3 sm:px-4 sm:py-4 ${done ? 'border-emerald-200 bg-emerald-50/50' : 'border-slate-200 bg-white'}`}>
                   <div className="flex items-center gap-3 sm:gap-5">
                     {line.image ? (
                       <img src={line.image} alt="" className={`${imageSizeClass} rounded-2xl object-cover shrink-0 border border-slate-200 shadow-sm`} />
@@ -2584,7 +2629,7 @@ export default function BanHangHoanPanel({ compact = false }) {
                       </div>
                     )}
                     <div className="min-w-0 flex-1">
-                      <div className={`font-extrabold text-slate-900 leading-tight line-clamp-3 ${current.lines.length === 1 ? 'text-2xl sm:text-3xl' : 'text-xl sm:text-2xl'}`}>{line.name}</div>
+                      <div className={`font-extrabold text-slate-900 leading-tight line-clamp-3 text-2xl sm:text-3xl`}>{line.name}</div>
                       <div className="text-sm sm:text-base text-slate-600 mt-2 flex flex-wrap items-center gap-x-4 gap-y-2">
                         <span className="font-mono text-sm sm:text-base font-semibold text-slate-500">{line.productCode || 'Chưa có barcode'}</span>
                         <span className="font-bold">SL Xuất {line.quantity}</span>
