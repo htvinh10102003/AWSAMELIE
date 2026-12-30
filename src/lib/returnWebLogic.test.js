@@ -38,6 +38,7 @@ import {
   undoLastReceive,
   upsertTickErrorTray,
   parseBulkLostIds, buildBulkLostTickLines, bulkLostChannelCandidates, bulkLostResultState,
+  stableReturnLineImage, stableReturnLineKey,
 } from './returnWebLogic.js';
 
 test('carrier key chuan hoa tu HVC don goc', () => {
@@ -670,4 +671,25 @@ test('yeu cau tra Ellis Dress khong ma mau khop ELLIS 189 khi duy nhat 1 dong/1 
     assert.equal(blocked.expectations[0].expectedReturn, 0);
     assert.equal(blocked.ambiguous, true);
   }
+});
+
+test('inspect xong giu key DOM va anh provisional, khong remount gay nhay', () => {
+  const provisional = [
+    { orderProductId: null, productId: 1736, productCode: 'SY369-BE-S', image: 'https://cdn.example/local.jpg' },
+    { orderProductId: null, productId: 1736, productCode: 'SY369-BE-S', image: 'https://cdn.example/local.jpg' },
+  ];
+  const verified = [
+    { orderProductId: 991001, productId: 1736, productCode: 'SY369-BE-S', image: 'https://nhanh.example/verified.jpg' },
+    { orderProductId: 991002, productId: 1736, productCode: 'SY369-BE-S', image: 'https://nhanh.example/verified.jpg' },
+  ];
+
+  assert.deepEqual(
+    provisional.map((line, i) => stableReturnLineKey(provisional, line, i)),
+    verified.map((line, i) => stableReturnLineKey(verified, line, i)),
+  );
+  assert.equal(
+    stableReturnLineImage(verified[0].image, provisional[0].image),
+    provisional[0].image,
+  );
+  assert.equal(stableReturnLineImage(verified[0].image, ''), verified[0].image);
 });

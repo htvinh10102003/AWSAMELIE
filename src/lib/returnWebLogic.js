@@ -342,6 +342,34 @@ export function canonicalBarcode(code) {
   return normalizeBarcode(code).replace(/[^A-Z0-9]/g, '');
 }
 
+// Key DOM on dinh giua dong provisional local va dong da doi chieu Nhanh.
+// orderProductId local thuong trong/sai khac ID that tu inspect; dung no lam
+// key se remount the + anh sau ~0.5s gay nhay popup. productId/barcode co o
+// ca hai buoc, them thu tu xuat hien de don trung cung SP khong trung key.
+export function stableReturnLineKey(lines, line, index) {
+  const identity = line?.productId != null && String(line.productId) !== ''
+    ? `product:${line.productId}`
+    : canonicalBarcode(line?.productCode)
+      ? `code:${canonicalBarcode(line.productCode)}`
+      : `line:${index}`;
+  const occurrence = (lines || []).slice(0, index).filter((candidate, candidateIndex) => {
+    const candidateIdentity = candidate?.productId != null && String(candidate.productId) !== ''
+      ? `product:${candidate.productId}`
+      : canonicalBarcode(candidate?.productCode)
+        ? `code:${canonicalBarcode(candidate.productCode)}`
+        : `line:${candidateIndex}`;
+    return candidateIdentity === identity;
+  }).length;
+  return `${identity}#${occurrence}`;
+}
+
+// Anh provisional da hien thi thi giu nguyen URL do khi inspect ve; doi sang
+// URL Nhanh (du cung anh) bat trinh duyet tai lai va nhay khung. Chi dung
+// anh verified khi buoc provisional chua co anh.
+export function stableReturnLineImage(verifiedImage, provisionalImage) {
+  return provisionalImage || verifiedImage || '';
+}
+
 // Ban 1 barcode vao danh sach dong. Tra { lines, result, lineIndex } voi
 // result: 'counted' | 'over' (thua, khong cong vuot ky vong) |
 // 'wrong_item' (barcode thuoc SP khac trong danh muc) | 'unknown'.

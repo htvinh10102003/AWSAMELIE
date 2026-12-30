@@ -30,7 +30,8 @@ import {
   planUnknownLookupFallback, removeTickErrorTrayEntry,
   selectVisibleTickJobs, TICK_JOB_ATTENTION_STATUSES, undoLastReceive,
   upsertTickErrorTray,
-  ownerSessionStatusLabel, returnOrderBlockReason, selectHandover, shouldAutoTick, summarizeCount, vnDateKey,
+  ownerSessionStatusLabel, returnOrderBlockReason, selectHandover, shouldAutoTick, stableReturnLineImage,
+  stableReturnLineKey, summarizeCount, vnDateKey,
 } from '../lib/returnWebLogic';
 
 // ============================================================================
@@ -163,8 +164,8 @@ function summaryComplete(lines) {
 
 // Anh san pham tu nhieu nguon khac nhau (order_products local, yeu cau tra
 // san, danh muc ton kho, lookup Nhanh): lay truong anh dau tien co gia tri.
-// Provisional local hien anh neu co; lookup ve uu tien anh Nhanh, thieu thi
-// giu anh local da hien, khong bo anh de lay toc do.
+// Provisional local hien anh neu co; lookup ve giu nguyen anh da hien de
+// khong nhay, chi bo sung anh Nhanh khi provisional chua co anh.
 function pickProductImage(row) {
   if (!row || typeof row !== 'object') return '';
   const direct = [row.image, row.image_url, row.imageUrl, row.thumbnail,
@@ -185,7 +186,8 @@ function pickProductImage(row) {
 
 // Gop kiem dem da ban trong luc cho lookup (provisional) vao dong da doi
 // chieu Nhanh, theo productId: giu received/manualReceived + phan loai
-// thieu nguoi ban da chon, anh Nhanh thang, thieu anh thi giu anh local.
+// thieu nguoi ban da chon. Anh provisional da hien thi giu nguyen URL de
+// inspect ve khong tai lai anh/remount gay nhay; chua co moi lay anh Nhanh.
 // SL da dem vuot ky vong Nhanh thi gioi han ve ky vong (clamped=true de
 // panel bao ro, hang thua tach rieng khong tick vao don nay).
 function mergeCountedLines(verifiedLines, countedLines) {
@@ -215,7 +217,7 @@ function mergeCountedLines(verifiedLines, countedLines) {
       manualReceived: Math.min(Math.max(0, Number(counted.manualReceived || 0)), received),
       missingDisposition: counted.missingDisposition || line.missingDisposition,
       userChangedDisposition: Boolean(counted.userChangedDisposition),
-      image: line.image || counted.image || '',
+      image: stableReturnLineImage(line.image, counted.image),
     };
   });
   return { lines, clamped };
@@ -254,6 +256,10 @@ export default function BanHangHoanPanel({ compact = false }) {
   const [jobsCanRetry, setJobsCanRetry] = useState(false);
   const [exportingJobs, setExportingJobs] = useState(false);
   const [busy, setBusy] = useState(false);
+  // Loading rieng cho tra don/tick don dang mo: nen blur + spinner tron,
+  // xong tick bao toast goc (appToast), khong dung log/banner vang.
+  const [scanLoading, setScanLoading] = useState(false);
+  const [tickLoadingOrderId, setTickLoadingOrderId] = useState(null);
 
   const [scanCode, setScanCode] = useState('');
   const [candidates, setCandidates] = useState([]);
@@ -274,6 +280,7 @@ export default function BanHangHoanPanel({ compact = false }) {
   const [carouselOrderId, setCarouselOrderId] = useState(null);
   const productCarouselRef = useRef(null);
   const carouselScrollLockRef = useRef(false);
+  const scanLoadingCountRef = useRef(0);
 
   const [restrictedForm, setRestrictedForm] = useState({ code: '', codeKind: 'auto', reason: '', expiresAt: '' });
   const [mappingForm, setMappingForm] = useState({
@@ -344,6 +351,7 @@ export default function BanHangHoanPanel({ compact = false }) {
   const productImageCacheRef = useRef(new Map());
   const pipelineErrorLockRef = useRef(false);
   const pipelineTickRef = useRef(null);
+  const progressTickedRef = useRef(new Set());
   const tickErrorTrayRef = useRef([]);
   const [pipelineErrorLocked, setPipelineErrorLocked] = useState(false);
   const productBarcodeCacheRef = useRef(new Map()); // code -> inventory row|null (tra tung ma)
@@ -362,6 +370,15 @@ export default function BanHangHoanPanel({ compact = false }) {
       pairPollTimerRef.current = null;
     };
   }, []);
+
+  const beginScanLoading = () => {
+    scanLoadingCountRef.current += 1;
+    setScanLoading(true);
+  };
+  const endScanLoading = () => {
+    scanLoadingCountRef.current = Math.max(0, scanLoadingCountRef.current - 1);
+    if (!scanLoadingCountRef.current) setScanLoading(false);
+  };
 
   // Device cua chinh actor tu status.device {paired, ready, lastSeenAt,
   // extensionVersion, deviceName}; normalize co fallback session cu.
@@ -504,7 +521,7 @@ export default function BanHangHoanPanel({ compact = false }) {
   // (tren mobile wake khong toi PC, job van cho PC chinh chu) roi poll
   // extensionJobStatus toi succeeded/failed/unknown; result tra ve dung
   // nhu response cu cua action. Khong pending thi tra nguyen response.
-  const edgeCallWithExtensionJob = useCallback(async (action, body = {}) => {
+  const edgeCallWithExtensionJob = useCallback(async (action, body = {}, options = {}) => {
     // Wake dung 1 lan, sau khi Edge tra pending kem extensionJobId/jobId
     // o duoi; khong wake truoc khi chua co job (tranh danh thuc thua).
     const initial = await edgeCall(action, body);
@@ -530,8 +547,9 @@ export default function BanHangHoanPanel({ compact = false }) {
       return await pollExtensionJob(initial, {
         fetchStatus: (extensionJobId) => edgeCall('extensionJobStatus', { extensionJobId }),
         shouldContinue: () => mountedRef.current,
-        onPending: ({ message }) => {
+        onPending: ({ message, progress }) => {
           if (!mountedRef.current) return;
+          if (progress) options.onProgress?.(progress);
           setExtensionJobWait((prev) => (prev
             && String(prev.extensionJobId) === String(pendingJob.extensionJobId)
             ? { ...prev, message: message || prev.message }
@@ -1054,6 +1072,7 @@ export default function BanHangHoanPanel({ compact = false }) {
       }
     }
     setBusy(true);
+    beginScanLoading();
     setCandidates([]);
     setScanMessage(null);
     try {
@@ -1150,6 +1169,7 @@ export default function BanHangHoanPanel({ compact = false }) {
       }
       await openCandidate(list[0], code);
     } finally {
+      endScanLoading();
       // Tick pipeline cua don truoc khong giu busy cua luong mo don moi.
       if (!tickingRef.current
         || String(pipelineTickRef.current?.orderId) !== String(currentRef.current?.order?.id)) {
@@ -1870,7 +1890,10 @@ export default function BanHangHoanPanel({ compact = false }) {
       setPipelineTick(pipelineTickRef.current);
     }
     setAutoTicking(auto);
-    if (!isPipeline) setBusy(true);
+    if (!isPipeline) {
+      setBusy(true);
+      setTickLoadingOrderId(snapshot.order.id);
+    }
     const res = await edgeCallWithExtensionJob('tick', {
       originalOrderId: snapshot.order.id,
       returnId: snapshot.returnRow?.return_id || undefined,
@@ -1891,15 +1914,47 @@ export default function BanHangHoanPanel({ compact = false }) {
       })),
       ...(snapshot.amendment ? { amendment: true, parentJobId: snapshot.amendment.parentJobId } : {}),
       ...extra,
+    }, {
+      onProgress: (progress) => {
+        if (progress?.code !== 'ticked_unverified' || snapshot.amendment) return;
+        if (progressTickedRef.current.has(String(snapshot.order.id))) return;
+        progressTickedRef.current.add(String(snapshot.order.id));
+        // Nhanh da tra ma hoan: dong popup ngay, verify histories chay
+        // nen. Ket qua cuoi loi/unknown van vao khay loi + khoa pipeline.
+        pipelineTickRef.current = { orderId: snapshot.order.id, startedAt: Date.now() };
+        setPipelineTick(pipelineTickRef.current);
+        setTickLoadingOrderId((prev) => (
+          String(prev) === String(snapshot.order.id) ? null : prev
+        ));
+        if (currentRef.current && String(currentRef.current.order.id) === String(snapshot.order.id)) {
+          setCurrent(null);
+          setReceiveHistory([]);
+          setScanMessage(null);
+          setTimeout(() => scanRef.current?.focus(), 50);
+        }
+        playScanSound('complete');
+        appToast(`Đã tick đơn ${snapshot.order.id} trên Nhanh, đang xác minh nền.`, 'success');
+      },
     });
     setBusy(false);
+    setTickLoadingOrderId((prev) => (
+      String(prev) === String(snapshot.order.id) ? null : prev
+    ));
     tickingRef.current = false;
-    if (isPipeline && String(pipelineTickRef.current?.orderId) === String(snapshot.order.id)) {
+    setTimeout(() => {
+      const queued = currentRef.current;
+      if (!queued || String(queued.order.id) === String(snapshot.order.id)) return;
+      if (autoTickGate(queued, queued.lines).allowed) {
+        void doTick(queued, {}, true, { pipeline: true });
+      }
+    }, 60);
+    if (String(pipelineTickRef.current?.orderId) === String(snapshot.order.id)) {
       pipelineTickRef.current = null;
       setPipelineTick(null);
     }
     setAutoTicking(false);
     refreshJobs();
+    if (!(res.ok || res.code === 'already_ticked')) progressTickedRef.current.delete(String(snapshot.order.id));
     const sameCurrent = currentRef.current
       && String(currentRef.current.order.id) === String(snapshot.order.id);
     const backgroundTick = isPipeline || !sameCurrent;
@@ -1975,7 +2030,8 @@ export default function BanHangHoanPanel({ compact = false }) {
     if (res.ok || res.code === 'already_ticked') {
       setDeviceError(null);
       clearTickErrorForOrder(snapshot.order.id);
-      playScanSound('complete');
+      const progressToasted = progressTickedRef.current.delete(String(snapshot.order.id));
+      if (!progressToasted) playScanSound('complete');
       if (snapshot.amendment || res.code === 'amendment_ticked') {
         const deltaLines = res.job?.deltaManifest?.length ? res.job.deltaManifest : snapshot.lines;
         setSheetPopup({
@@ -1984,7 +2040,7 @@ export default function BanHangHoanPanel({ compact = false }) {
           text: buildAmendmentSheetText(snapshot.order.id, deltaLines),
         });
       }
-      appToast(res.code === 'amendment_ticked' ? 'Đã tick bổ sung trên Nhanh.' : res.code === 'lost_ticked' || res.note === 'Đơn tick mất hàng' ? 'Đơn tick mất hàng — Nhanh đã ghi mất hàng (Đang khiếu nại).' : res.code === 'already_ticked' ? 'Đơn đã tick từ trước, không gửi lại.' : auto ? 'Đủ hàng, đã tự tick hoàn trên Nhanh.' : 'Đã tick hoàn trên Nhanh và xác minh lịch sử.', 'success');
+      if (!progressToasted) appToast(res.code === 'amendment_ticked' ? 'Đã tick bổ sung trên Nhanh.' : res.code === 'lost_ticked' || res.note === 'Đơn tick mất hàng' ? 'Đơn tick mất hàng — Nhanh đã ghi mất hàng (Đang khiếu nại).' : res.code === 'already_ticked' ? 'Đơn đã tick từ trước, không gửi lại.' : auto ? 'Đủ hàng, đã tự tick hoàn trên Nhanh.' : 'Đã tick hoàn trên Nhanh và xác minh lịch sử.', 'success');
       if (sameCurrent) {
         setTickUnknownBlocked(false);
         setCurrent(null);
@@ -2467,7 +2523,14 @@ export default function BanHangHoanPanel({ compact = false }) {
                   key={i}
                   type="button"
                   disabled={busy || !cand.order}
-                  onClick={() => openCandidate(cand, candidateScanCode || scanCode.trim())}
+                  onClick={async () => {
+                    beginScanLoading();
+                    try {
+                      await openCandidate(cand, candidateScanCode || scanCode.trim());
+                    } finally {
+                      endScanLoading();
+                    }
+                  }}
                   className="w-full text-left px-3 py-2.5 rounded-xl border border-amber-300 bg-amber-50 text-sm font-semibold disabled:opacity-50"
                 >
                   {cand.order
@@ -2479,11 +2542,35 @@ export default function BanHangHoanPanel({ compact = false }) {
           )}
 
 
+      {scanLoading && !current && createPortal((
+        <div className="fixed inset-0 z-[990] flex items-center justify-center bg-slate-950/45 backdrop-blur-md" role="status" aria-live="polite" aria-label="Đang tra đơn">
+          <div className="flex flex-col items-center gap-3 rounded-3xl bg-white/95 px-8 py-7 shadow-2xl">
+            <Loader2 size={44} className="animate-spin text-slate-900" />
+            <span className="text-sm font-extrabold text-slate-800">Đang tra đơn...</span>
+          </div>
+        </div>
+      ), document.body)}
+
       {/* Kiem dem san pham: popup lon tap trung, tick xong current=null
           nen tu dong va focus lai o ban don tiep theo. */}
       {current && createPortal((
         <div className="fixed bottom-0 z-[1000] flex items-center justify-center bg-slate-950/55 backdrop-blur-md p-2 sm:p-4 overflow-hidden" style={{ left: 'var(--wms-content-left, 0px)', right: 'var(--wms-content-right, 0px)', top: 'var(--wms-content-top, 0px)' }} role="dialog" aria-modal="true" aria-label={`Xử lý đơn hoàn ${current.order.id}`}>
-        <div className="w-full max-w-[var(--wms-return-popup-max,1100px)] max-h-full overflow-y-auto overscroll-contain bg-white rounded-2xl border-2 border-slate-300 shadow-2xl p-3 sm:p-5 lg:p-6 space-y-3">
+        {String(tickLoadingOrderId) === String(current.order.id) && (
+          <div className="fixed bottom-0 z-[1010] flex items-center justify-center bg-slate-950/45 backdrop-blur-md" style={{ left: 'var(--wms-content-left, 0px)', right: 'var(--wms-content-right, 0px)', top: 'var(--wms-content-top, 0px)' }} role="status" aria-live="polite" aria-label="Đang tick trên Nhanh">
+            <div className="flex flex-col items-center gap-3 rounded-3xl bg-white/95 px-8 py-7 shadow-2xl">
+              <Loader2 size={44} className="animate-spin text-slate-900" />
+              <span className="text-sm font-extrabold text-slate-800">Đang tick trên Nhanh...</span>
+            </div>
+          </div>
+        )}
+        <div className="relative w-full max-w-[var(--wms-return-popup-max,1100px)] max-h-full overflow-y-auto overscroll-contain bg-white rounded-2xl border-2 border-slate-300 shadow-2xl p-3 sm:p-5 lg:p-6 space-y-3">
+          {!current.lookupVerified && (
+            <div className="pointer-events-none absolute left-1/2 top-3 z-40 flex -translate-x-1/2 items-center gap-2 rounded-full bg-slate-900/90 px-3.5 py-1.5 text-xs font-extrabold text-white shadow-lg" role="status" aria-live="polite">
+              <Loader2 size={16} className="animate-spin" />
+              Đang đối chiếu Nhanh
+            </div>
+          )}
+
           <div className="flex flex-wrap items-center gap-2">
             <Undo2 size={18} className="text-slate-500" />
             <span className="font-extrabold text-lg text-slate-900">Đơn gốc {current.order.id}</span>
@@ -2595,7 +2682,7 @@ export default function BanHangHoanPanel({ compact = false }) {
               <div className="flex items-center gap-2">
                 {current.lines.map((line, i) => {
                   const complete = Number(line.expectedReturn || 0) <= Number(line.received || 0);
-                  return <button key={line.orderProductId || line.productId || line.productCode || i} type="button" aria-label={`Sản phẩm ${i + 1}${complete ? ' đã đủ' : ' còn thiếu'}`} onClick={() => setActiveLineIndex(i)} className={`h-2.5 rounded-full transition-all ${i === activeLineIndex ? 'w-8 bg-slate-900' : complete ? 'w-2.5 bg-emerald-500' : 'w-2.5 bg-slate-300'}`} />;
+                  return <button key={stableReturnLineKey(current.lines, line, i)} type="button" aria-label={`Sản phẩm ${i + 1}${complete ? ' đã đủ' : ' còn thiếu'}`} onClick={() => setActiveLineIndex(i)} className={`h-2.5 rounded-full transition-all ${i === activeLineIndex ? 'w-8 bg-slate-900' : complete ? 'w-2.5 bg-emerald-500' : 'w-2.5 bg-slate-300'}`} />;
                 })}
               </div>
               <span className="text-sm font-extrabold text-slate-600 tabular-nums">{activeLineIndex + 1}/{current.lines.length}</span>
@@ -2619,7 +2706,7 @@ export default function BanHangHoanPanel({ compact = false }) {
               const imageSizeClass = 'w-32 h-44 sm:w-[min(28vw,var(--wms-return-image-w,280px))] sm:h-[min(46dvh,var(--wms-return-image-h,360px))]';
               const actionOffsetClass = 'sm:pl-[calc(min(28vw,var(--wms-return-image-w,280px))+1.25rem)]';
               return (
-                <div key={line.orderProductId || line.productId || line.productCode || i} className={`min-w-full snap-center rounded-2xl border px-3 py-3 sm:px-4 sm:py-4 ${done ? 'border-emerald-200 bg-emerald-50/50' : 'border-slate-200 bg-white'}`}>
+                <div key={stableReturnLineKey(current.lines, line, i)} className={`min-w-full snap-center rounded-2xl border px-3 py-3 sm:px-4 sm:py-4 ${done ? 'border-emerald-200 bg-emerald-50/50' : 'border-slate-200 bg-white'}`}>
                   <div className="flex items-center gap-3 sm:gap-5">
                     {line.image ? (
                       <img src={line.image} alt="" className={`${imageSizeClass} rounded-2xl object-cover shrink-0 border border-slate-200 shadow-sm`} />
