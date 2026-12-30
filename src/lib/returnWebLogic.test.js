@@ -37,6 +37,7 @@ import {
   removeTickErrorTrayEntry,
   undoLastReceive,
   upsertTickErrorTray,
+  parseBulkLostIds, buildBulkLostTickLines, bulkLostResultState,
 } from './returnWebLogic.js';
 
 test('carrier key chuan hoa tu HVC don goc', () => {
@@ -579,4 +580,22 @@ test('tick bo sung: baseline, delta, tong luy ke, Sheet chi phan moi', () => {
   assert.equal(canPipelineNextOrder({
     current: { lookupVerified: true, amendment: {}, lines: complete }, deviceReady: true,
   }).reason, 'amendment_no_pipeline');
+});
+
+test('tick mat hang loat: parse ID, dong mat toan bo, phan loai ket qua', () => {
+  const parsed = parseBulkLostIds('ABC123\n5880001\nABC123\n');
+  assert.equal(parsed.rows.length, 3);
+  assert.equal(parsed.rows[2].duplicate, true);
+  const built = buildBulkLostTickLines([
+    { orderProductId: 11, productId: 101, quantity: 2, price: 100 },
+    { orderProductId: 12, productId: 102, quantity: 1, price: 200 },
+  ]);
+  assert.equal(built.ok, true);
+  assert.equal(built.totalQuantity, 3);
+  assert.deepEqual(built.lines.map((l) => [l.received, l.missingDisposition]), [[0, 'lost'], [0, 'lost']]);
+  assert.equal(buildBulkLostTickLines([{ productId: 1, quantity: 1 }]).ok, false);
+  assert.equal(bulkLostResultState({ ok: true, code: 'lost_ticked' }), 'ticked');
+  assert.equal(bulkLostResultState({ code: 'tick_unknown' }), 'unknown');
+  assert.equal(bulkLostResultState({ code: 'restricted_order' }), 'blocked');
+  assert.equal(bulkLostResultState({ code: 'extension_job_failed' }), 'failed');
 });

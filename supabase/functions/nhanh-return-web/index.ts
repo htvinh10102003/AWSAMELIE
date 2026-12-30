@@ -1807,6 +1807,156 @@ async function actionCheckAlreadyTicked(admin: any, user: EdgeUser, body: any) {
   return pendingExtensionResponse(created, 'Đang chờ PC chính chủ kiểm tra lịch sử hoàn trên Nhanh.');
 }
 
+
+// Tick mat hang loat: preview resolve ID don goc tren san trong WMS va
+// chan som trung/khong thay/nhieu don/han che/da hoan/huy/job cu. Tick
+// that van di qua actionTick + extension inspect/histories tung don.
+async function actionBulkLostPreview(admin: any, user: EdgeUser, body: any) {
+  if (!canProcess(user)) return fail('forbidden', 'Bạn không có quyền vào trang Xử lý đơn hoàn.', 403);
+  const input = Array.isArray(body?.ecomOrderIds) ? body.ecomOrderIds : [];
+  const ids = input.map((v: any) => String(v || '').trim()).filter(Boolean).slice(0, 200);
+  if (!ids.length) return fail('invalid_bulk_ids', 'Dán ít nhất một ID đơn gốc trên sàn.');
+  if (input.length > 200) return fail('bulk_too_large', 'Mỗi lần tối đa 200 ID đơn sàn.');
+  const uniqueIds = [...new Set(ids)];
+  const [ordersRes, returnsRes, restrictedRows] = await Promise.all([
+    admin.from('orders').select('id,status,sale_channel,depot_id,carrier_name,carrier_code,ecom_order_id')
+      .in('ecom_order_id', uniqueIds).limit(1000),
+    admin.from('ecom_return_orders').select('return_id,original_ecom_order_id,platform_name,return_tracking_number,marketplace_status,nhanh_status')
+      .in('original_ecom_order_id', uniqueIds).limit(1000),
+    listRestrictedOrders(admin).catch(() => null),
+  ]);
+  if (ordersRes.error) return fail('bulk_preview_failed', 'Không đối chiếu được đơn trong WMS. Chưa tick gì.', 503);
+  if (!restrictedRows) return fail('restricted_check_failed', 'Không kiểm tra được Đơn hạn chế. Đã dừng an toàn, chưa tick.', 503);
+  const orders = ordersRes.data || [];
+  const orderIds = [...new Set(orders.map((o: any) => Number(o.id)).filter((id: number) => id > 0))];
+  const [productsRes, jobsRes, scansRes] = orderIds.length ? await Promise.all([
+    admin.from('order_products').select('order_id,product_id,product_code,product_name,quantity,price')
+      .in('order_id', orderIds.map(String)).limit(5000),
+    admin.from('nhanh_return_tick_jobs').select('*').in('original_order_id', orderIds)
+      .order('created_at', { ascending: false }).limit(1000),
+    admin.from('nhanh_return_scan_history').select('*').in('original_order_id', orderIds)
+      .eq('result', 'ticked').order('created_at', { ascending: false }).limit(1000),
+  ]) : [{ data: [] }, { data: [] }, { data: [] }];
+  if (productsRes.error || jobsRes.error || scansRes.error) {
+    return fail('bulk_preview_failed', 'Không đối chiếu đủ sản phẩm/job cũ. Đã dừng an toàn, chưa tick.', 503);
+  }
+  const byEcom = new Map<string, any[]>();
+  for (const o of orders) {
+    const key = String(o.ecom_order_id || '');
+    byEcom.set(key, [...(byEcom.get(key) || []), o]);
+  }
+  const productsByOrder = new Map<string, any[]>();
+  for (const prod of productsRes.data || []) {
+    const key = String(prod.order_id);
+    productsByOrder.set(key, [...(productsByOrder.get(key) || []), prod]);
+  }
+  const jobsByOrder = new Map<string, any[]>();
+  for (const job of jobsRes.data || []) {
+    const key = String(job.original_order_id);
+    jobsByOrder.set(key, [...(jobsByOrder.get(key) || []), job]);
+  }
+  const scansByOrder = new Map<string, any[]>();
+  for (const scan of scansRes.data || []) {
+    const key = String(scan.original_order_id);
+    scansByOrder.set(key, [...(scansByOrder.get(key) || []), scan]);
+  }
+  const returnsByEcom = new Map<string, any[]>();
+  for (const ret of returnsRes.data || []) {
+    const key = String(ret.original_ecom_order_id || '');
+    returnsByEcom.set(key, [...(returnsByEcom.get(key) || []), ret]);
+  }
+  const carrierCodes = [...new Set(orders.map((o: any) => String(o.carrier_code || '').trim()).filter(Boolean))];
+  const siblingsRes = carrierCodes.length
+    ? await admin.from('orders').select('id,ecom_order_id,carrier_code').in('carrier_code', carrierCodes).limit(1000)
+    : { data: [], error: null };
+  if (siblingsRes.error) return fail('bulk_preview_failed', 'Không kiểm tra được đơn gộp kiện. Đã dừng an toàn, chưa tick.', 503);
+  const siblingsByCarrier = new Map<string, any[]>();
+  for (const sib of siblingsRes.data || []) {
+    const key = String(sib.carrier_code || '');
+    siblingsByCarrier.set(key, [...(siblingsByCarrier.get(key) || []), sib]);
+  }
+  const seen = new Set<string>();
+  const rows = ids.map((ecomOrderId: string, index: number) => {
+    const reasons: string[] = [];
+    if (seen.has(ecomOrderId)) reasons.push('ID trùng trong danh sách dán');
+    seen.add(ecomOrderId);
+    const matches = byEcom.get(ecomOrderId) || [];
+    if (!matches.length) reasons.push('Không thấy đơn gốc trong WMS');
+    if (matches.length > 1) reasons.push(`ID khớp ${matches.length} đơn gốc trong WMS`);
+    const order = matches.length === 1 ? matches[0] : null;
+    const returns = returnsByEcom.get(ecomOrderId) || [];
+    let channel = order ? channelFromSaleChannel(order.sale_channel) : null;
+    if (!channel) {
+      for (const ret of returns) {
+        channel = channelFromPlatformName(ret.platform_name);
+        if (channel) break;
+      }
+    }
+    const products = order ? (productsByOrder.get(String(order.id)) || []) : [];
+    const totalQuantity = products.reduce((sum: number, prod: any) => sum + Number(prod.quantity || 0), 0);
+    if (order) {
+      const block = returnOrderBlockReason(order.status);
+      if (block?.code === 'order_cancelled') reasons.push(`Đơn đã hủy (trạng thái ${block.status})`);
+      if (block?.code === 'order_already_returned') reasons.push('Đơn đã hoàn xong (72), không tick chồng');
+      if (!channel) reasons.push('Không xác định được kênh Shopee/TikTok/Lazada');
+      if (!Number(order.depot_id)) reasons.push('Thiếu kho AMELIE/LUNARA');
+      if (!String(order.carrier_code || '').trim()) reasons.push('Thiếu mã vận đơn gốc để đối chiếu Nhanh');
+      if (!products.length || totalQuantity <= 0 || products.some((prod: any) => !prod.product_id || Number(prod.quantity) <= 0)) {
+        reasons.push('Thiếu sản phẩm/SL Xuất trong WMS');
+      }
+      const restricted = matchRestrictedOrder(restrictedRows.map((r: any) => ({
+        ...r, original_order_id: r.originalOrderId, return_id: r.returnId,
+        ecom_order_id: r.ecomOrderId, expires_at: r.expiresAt, input_code: r.inputCode,
+      })), {
+        scannedCode: ecomOrderId, originalOrderId: Number(order.id),
+        ecomOrderId, trackingNumber: order.carrier_code,
+        returnId: returns[0]?.return_id || null,
+        returnTrackingNumber: returns[0]?.return_tracking_number || null,
+      });
+      if (restricted) reasons.push(`Đơn hạn chế: ${restricted.reason}`);
+      const priorJob = (jobsByOrder.get(String(order.id)) || []).find((job: any) =>
+        job.status !== 'cancelled');
+      if (priorJob) {
+        reasons.push(['unknown'].includes(priorJob.status)
+          ? 'Có job tick chưa rõ kết quả, kiểm tra lịch sử Nhanh trước'
+          : ['queued','sending','verifying'].includes(priorJob.status)
+            ? 'Đang có job tick xử lý, không tick chồng'
+            : ['ticked','already_ticked'].includes(priorJob.status) || priorJob.nhanh_return_order_id
+              ? 'Đã có job tick hoàn trước đó, không tick chồng'
+              : 'Có job tick cũ lỗi/bị chặn, xử lý ở Job tick hôm nay trước');
+      }
+      if ((scansByOrder.get(String(order.id)) || []).length) reasons.push('Lịch sử quét WMS đã ghi tick đơn này');
+      const missingSiblings = (siblingsByCarrier.get(String(order.carrier_code || '')) || [])
+        .filter((sib: any) => String(sib.id) !== String(order.id)
+          && sib.ecom_order_id && !uniqueIds.includes(String(sib.ecom_order_id)));
+      if (missingSiblings.length) {
+        reasons.push(`Đơn gộp kiện với ${missingSiblings.map((sib: any) => sib.ecom_order_id).join(', ')} chưa có trong danh sách`);
+      }
+    }
+    return {
+      index, ecomOrderId, eligible: reasons.length === 0, reasons,
+      originalOrderId: order ? Number(order.id) : null,
+      channel, appId: channel ? RETURN_CHANNELS[channel].appId : null,
+      depotId: order ? Number(order.depot_id) || null : null,
+      carrierName: order?.carrier_name || '', carrierCode: order?.carrier_code || '',
+      carrierKey: order ? carrierKeyFromName(order.carrier_name || '') : null,
+      status: order?.status ?? null,
+      returnId: returns[0]?.return_id ? String(returns[0].return_id) : null,
+      products: products.map((prod: any) => ({
+        productId: Number(prod.product_id), productCode: prod.product_code || '',
+        name: prod.product_name || '', quantity: Number(prod.quantity || 0), price: Number(prod.price || 0),
+      })),
+      totalQuantity,
+    };
+  });
+  return json({
+    ok: true, rows,
+    eligibleCount: rows.filter((r: any) => r.eligible).length,
+    blockedCount: rows.filter((r: any) => !r.eligible).length,
+    totalQuantity: rows.filter((r: any) => r.eligible).reduce((s: number, r: any) => s + r.totalQuantity, 0),
+  });
+}
+
 // Gui 1 job da co (tick moi hoac retry). Khong tu retry khi unknown:
 // ham nay chi duoc goi tu tick dau tien hoac jobRetry da qua cong xac nhan.
 
@@ -2269,6 +2419,7 @@ serve(async (req: Request) => {
     case 'inspectOrder': return actionInspectOrder(admin, user, body);
     case 'checkAlreadyTicked': return actionCheckAlreadyTicked(admin, user, body);
     case 'tick': return actionTick(admin, user, body);
+    case 'bulkLostPreview': return actionBulkLostPreview(admin, user, body);
     case 'listJobs': return actionListJobs(admin, user, body);
     case 'jobRetry': return actionJobRetry(admin, user, body);
     case 'extensionJobStatus': return actionExtensionJobStatus(admin, user, body);

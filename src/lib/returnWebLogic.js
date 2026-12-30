@@ -1045,3 +1045,48 @@ export function buildAmendmentSheetRows(orderId, lines) {
 export function buildAmendmentSheetText(orderId, lines) {
   return buildAmendmentSheetRows(orderId, lines).map((row) => row.text).join('\n');
 }
+
+// Tick mat hang loat: dan ID don goc tren san, moi dong mot ID. Giu nguyen
+// thu tu + danh dau trung de preview bao ro, khong am tham bo dong.
+export const BULK_LOST_MAX = 200;
+export function parseBulkLostIds(text, max = BULK_LOST_MAX) {
+  const raw = String(text || '').split(/[\r\n,;\t]+/).map((v) => v.trim()).filter(Boolean);
+  const seen = new Set();
+  const rows = raw.slice(0, max).map((ecomOrderId, index) => {
+    const duplicate = seen.has(ecomOrderId);
+    seen.add(ecomOrderId);
+    return { index, ecomOrderId, duplicate };
+  });
+  return { rows, total: raw.length, truncated: raw.length > max, max };
+}
+
+export function buildBulkLostTickLines(products) {
+  const lines = (products || []).map((prod) => ({
+    orderProductId: Number(prod.orderProductId),
+    productId: Number(prod.productId),
+    productCode: String(prod.productCode || prod.code || ''),
+    name: String(prod.name || ''),
+    quantity: Number(prod.quantity),
+    received: 0,
+    expectedReturn: Number(prod.quantity),
+    price: Number(prod.price || 0),
+    missingDisposition: 'lost',
+  }));
+  const valid = lines.length > 0 && lines.every((l) =>
+    Number.isInteger(l.orderProductId) && l.orderProductId > 0
+    && Number.isInteger(l.productId) && l.productId > 0
+    && Number.isInteger(l.quantity) && l.quantity > 0);
+  return { ok: valid, lines: valid ? lines : [], totalQuantity: lines.reduce((s, l) => s + (Number(l.quantity) || 0), 0) };
+}
+
+export function bulkLostResultState(res) {
+  if (res?.ok && ['lost_ticked', 'ticked'].includes(res.code)) return 'ticked';
+  if (res?.code === 'already_ticked' || res?.code === 'already_ticked_on_nhanh') return 'blocked';
+  if (res?.pending || res?.job?.status === 'unknown'
+    || ['tick_unknown', 'extension_job_unknown', 'extension_job_poll_timeout',
+      'extension_job_missing_id', 'extension_job_status_unavailable',
+      'extension_job_poll_cancelled', 'unknown_retry_needs_confirm'].includes(String(res?.code || ''))) return 'unknown';
+  if (['restricted_order', 'order_already_returned', 'order_cancelled',
+    'duplicate_job', 'duplicate_live_job', 'tick_job_live', 'tick_job_unknown'].includes(String(res?.code || ''))) return 'blocked';
+  return 'failed';
+}

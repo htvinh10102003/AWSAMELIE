@@ -16,6 +16,7 @@ import {
   pollExtensionJob, sendExtensionMessage, wakeNhanhExtension,
 } from '../lib/nhanhExtension';
 import CameraScanner from './CameraScanner';
+import BulkLostTick from './BulkLostTick';
 import { appAlert, appConfirm, appToast } from './AppDialog';
 import {
   CARRIER_LABELS, RETURN_CHANNELS, SUGGEST_TYPES, applyBarcodeScan, applyManualReceive,
@@ -2740,6 +2741,15 @@ export default function BanHangHoanPanel({ compact = false }) {
           </div>
         </div>
       )}
+
+      <BulkLostTick
+        edgeCall={edgeCall}
+        edgeCallWithExtensionJob={edgeCallWithExtensionJob}
+        canProcess={can.process}
+        deviceReady={deviceReady}
+        compact={compact}
+        refreshJobs={refreshJobs}
+      />
 
       {/* Phu gon mot hang: han che | bien ban; job full width ben duoi */}
       <div className="space-y-3">
