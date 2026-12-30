@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlertTriangle, CheckCircle2, Download, Link2, Loader2, PackageSearch, RefreshCw,
   Camera, ScanBarcode, ShieldAlert, Undo2, X,
@@ -2449,9 +2450,9 @@ export default function BanHangHoanPanel({ compact = false }) {
 
       {/* Kiem dem san pham: popup lon tap trung, tick xong current=null
           nen tu dong va focus lai o ban don tiep theo. */}
-      {current && (
-        <div className="fixed inset-0 z-40 bg-slate-950/55 backdrop-blur-md p-1 sm:p-2 lg:p-3 overflow-y-auto" role="dialog" aria-modal="true" aria-label={`Xử lý đơn hoàn ${current.order.id}`}>
-        <div className="mx-auto w-full max-w-[1800px] min-h-[calc(100dvh-0.5rem)] sm:min-h-[calc(100dvh-1rem)] lg:min-h-[calc(100dvh-1.5rem)] bg-white rounded-2xl border-2 border-slate-300 shadow-2xl p-3 sm:p-5 lg:p-6 space-y-3">
+      {current && createPortal((
+        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-950/55 backdrop-blur-md p-2 sm:p-4 lg:p-5 overflow-hidden" role="dialog" aria-modal="true" aria-label={`Xử lý đơn hoàn ${current.order.id}`}>
+        <div className="w-full max-w-[1440px] max-h-full overflow-y-auto overscroll-contain bg-white rounded-2xl border-2 border-slate-300 shadow-2xl p-3 sm:p-5 lg:p-6 space-y-3">
           <div className="flex flex-wrap items-center gap-2">
             <Undo2 size={18} className="text-slate-500" />
             <span className="font-extrabold text-lg text-slate-900">Đơn gốc {current.order.id}</span>
@@ -2563,15 +2564,15 @@ export default function BanHangHoanPanel({ compact = false }) {
               const expectedMissing = Math.max(0, line.expectedReturn - line.received);
               const done = line.expectedReturn > 0 && line.received >= line.expectedReturn;
               const imageSizeClass = current.lines.length === 1
-                ? 'w-36 h-48 sm:w-64 sm:h-80 lg:w-[340px] lg:h-[440px] xl:w-[400px] xl:h-[520px]'
+                ? 'w-32 h-44 sm:w-[min(30vw,320px)] sm:h-[min(50dvh,430px)] xl:w-[360px] xl:h-[min(54dvh,480px)]'
                 : current.lines.length === 2
-                  ? 'w-32 h-44 sm:w-52 sm:h-72 lg:w-[280px] lg:h-[370px]'
-                  : 'w-28 h-36 sm:w-44 sm:h-60 lg:w-56 lg:h-72';
+                  ? 'w-28 h-40 sm:w-[min(24vw,250px)] sm:h-[min(42dvh,340px)] lg:w-[270px] lg:h-[min(44dvh,360px)]'
+                  : 'w-24 h-32 sm:w-[min(20vw,200px)] sm:h-[min(34dvh,270px)] lg:w-52 lg:h-[min(36dvh,290px)]';
               const actionOffsetClass = current.lines.length === 1
-                ? 'sm:pl-[272px] lg:pl-[356px] xl:pl-[416px]'
+                ? 'sm:pl-[calc(min(30vw,320px)+1.25rem)] xl:pl-[380px]'
                 : current.lines.length === 2
-                  ? 'sm:pl-[224px] lg:pl-[296px]'
-                  : 'sm:pl-[192px] lg:pl-[240px]';
+                  ? 'sm:pl-[calc(min(24vw,250px)+1.25rem)] lg:pl-[290px]'
+                  : 'sm:pl-[calc(min(20vw,200px)+1.25rem)] lg:pl-[228px]';
               return (
                 <div key={line.orderProductId || line.productId || line.productCode || i} className={`rounded-2xl border px-3 py-3 sm:px-4 sm:py-4 ${done ? 'border-emerald-200 bg-emerald-50/50' : 'border-slate-200 bg-white'}`}>
                   <div className="flex items-center gap-3 sm:gap-5">
@@ -2672,7 +2673,7 @@ export default function BanHangHoanPanel({ compact = false }) {
           )}
         </div>
         </div>
-      )}
+      ), document.body)}
 
 
       {sheetPopup && (
