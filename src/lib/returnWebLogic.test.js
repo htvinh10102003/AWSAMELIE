@@ -602,3 +602,22 @@ test('tick mat hang loat: parse ID, dong mat toan bo, phan loai ket qua', () => 
   assert.deepEqual(bulkLostChannelCandidates('588076336059614352'), ['tiktok']);
   assert.deepEqual(bulkLostChannelCandidates('ABC123'), ['shopee', 'tiktok']);
 });
+
+test('yeu cau tra ten set Ame369 sku size S khop SYLVIE 369 Beige S, auto tick', () => {
+  const lines = [line({ productId: 1736, productCode: '25ATS9-SY369P-BE-S', name: 'SYLVIE 369 - Beige - S', quantity: 1 })];
+  const result = aggregateReturnExpectations([
+    { return_id: '4043670599369459061', products: [{ sku: 'S', name: 'AMELIE - Set áo + váy tơ ánh sang trọng - Sylvie set Ame369', quantity: 1 }] },
+  ], lines);
+  assert.equal(result.expectations[0].expectedReturn, 1);
+  assert.equal(result.expectations[0].match, 'set-name');
+  assert.equal(result.ambiguous, false);
+  assert.deepEqual(result.warnings, []);
+  // Hai mau cung size S: khong doan mau, van mo.
+  const twoColors = aggregateReturnExpectations([
+    { return_id: 'R9', products: [{ sku: 'S', name: 'Sylvie set Ame369', quantity: 1 }] },
+  ], [
+    line({ productId: 1736, productCode: '25ATS9-SY369P-BE-S', name: 'SYLVIE 369 - Beige - S', quantity: 1 }),
+    line({ productId: 1737, productCode: '25ATS9-SY369P-WH-S', name: 'SYLVIE 369 - White - S', quantity: 1 }),
+  ]);
+  assert.equal(twoColors.ambiguous, true);
+});

@@ -782,6 +782,48 @@ export function isCancelledReturnRequest(row) {
     || text.includes('da huy yeu cau');
 }
 
+function plainTokens(value) {
+  return String(value || '').toLowerCase().normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd')
+    .split(/[^a-z0-9]+/).filter(Boolean);
+}
+function modelNumbers(value) {
+  const out = new Set();
+  for (const token of plainTokens(value)) {
+    for (const m of token.matchAll(/\d{2,4}/g)) out.add(String(Number(m[0])));
+  }
+  return out;
+}
+function sizeToken(productCode, name) {
+  const sizes = new Set(['xs','s','m','l','xl','xxl','xxxl','2xl','3xl']);
+  const codeTokens = plainTokens(productCode);
+  const nameTokens = plainTokens(name);
+  for (const token of [...codeTokens].reverse()) if (sizes.has(token)) return token;
+  for (const token of [...nameTokens].reverse()) if (sizes.has(token)) return token;
+  return '';
+}
+// Ten set tren san (vd "AMELIE - Set ao + vay ... Sylvie set Ame369",
+// sku chi la size "S") khong trung ten dong Nhanh "SYLVIE 369 - Beige - S"
+// va khong co productId/barcode day du. Khop chac khi cung ma mau 369,
+// cung tu ten rieng (sylvie) va cung size; chi auto khi duy nhat mot dong.
+function setNameMatchIndexes(product, lines) {
+  const returnModels = modelNumbers(`${product.name} ${product.productCode}`);
+  if (!returnModels.size) return [];
+  const stop = new Set(['amelie','lunara','set','ao','vay','dam','quan','chan','to','anh','sang','trong','thiet','ke','nu','mau','size']);
+  const returnWords = new Set(plainTokens(product.name).filter((t) => /^[a-z]{3,}$/.test(t) && !stop.has(t)));
+  const returnSize = sizeToken(product.productCode, product.name);
+  return lines.map((line, i) => i).filter((i) => {
+    const line = lines[i];
+    const lineModels = modelNumbers(`${line.name} ${line.productCode}`);
+    if (![...returnModels].some((m) => lineModels.has(m))) return false;
+    const lineWords = new Set(plainTokens(line.name).filter((t) => /^[a-z]{3,}$/.test(t) && !stop.has(t)));
+    if (returnWords.size && ![...returnWords].some((w) => lineWords.has(w))) return false;
+    const lineSize = sizeToken(line.productCode, line.name);
+    if (returnSize && lineSize && returnSize !== lineSize) return false;
+    return true;
+  });
+}
+
 function returnRequestProducts(row) {
   const products = Array.isArray(row?.products) ? row.products : [];
   return products.map((p) => ({
@@ -855,6 +897,11 @@ export function aggregateReturnExpectations(returnRows, orderLines) {
       indexes = lines.map((l, i) => i)
         .filter((i) => canon && canonicalBarcode(lines[i].productCode) === canon);
       if (indexes.length) matchKind = 'barcode';
+    }
+    if (!indexes.length) {
+      const setIndexes = setNameMatchIndexes(product, lines);
+      // Chi auto khi duy nhat; nhieu dong cung mau/size (khac mau) thi mo.
+      if (setIndexes.length === 1) { indexes = setIndexes; matchKind = 'set-name'; }
     }
     if (!indexes.length && product.name) {
       const key = normalizedNameKey(product.name);
