@@ -21,7 +21,7 @@ function loadShared() {
 
 test('shared: version + extract/sanitize capture', () => {
   const S = loadShared();
-  assert.equal(S.VERSION, '0.5.2');
+  assert.equal(S.VERSION, '0.5.3');
   assert.deepEqual(
     JSON.parse(
       JSON.stringify(
@@ -598,7 +598,7 @@ test('background: pair sinh deviceToken, khong gui cookie/CSRF, alarm 30s', asyn
   const pairCall = bg.edgeCalls.find((c) => c.body.action === 'devicePair');
   assert.equal(pairCall.body.deviceToken, token);
   assert.equal(pairCall.body.deviceName, 'Chrome kho test');
-  assert.equal(pairCall.body.extensionVersion, '0.5.2');
+  assert.equal(pairCall.body.extensionVersion, '0.5.3');
   assert.equal(pairCall.body.pairingCode, 'ABCDEFGHIJKLMNOP');
   const edgeJson = JSON.stringify(bg.edgeCalls);
   assert.doesNotMatch(edgeJson, /csrf-captured-secret|cookie/i);
@@ -736,9 +736,11 @@ test('background: webRequest 2 moc, tabId=-1 duoc nhan, extension bi loai', asyn
   assert.equal(status.hasCapturedCsrf, false);
 });
 
-test('manifest/popup: v0.5.2, bo quyen cookies, du 3 nut, wms-content', () => {
+test('manifest/popup: WMS - Nhanh link v0.5.3, popup toi gian, bo ghep ma thu cong', () => {
   const manifest = JSON.parse(read('manifest.json'));
-  assert.equal(manifest.version, '0.5.2');
+  assert.equal(manifest.version, '0.5.3');
+  assert.equal(manifest.name, 'WMS - Nhanh link');
+  assert.equal(manifest.action.default_title, 'WMS - Nhanh link');
   assert.ok(!manifest.permissions.includes('cookies'));
   const wmsScript = manifest.content_scripts.find((c) => c.js.includes('wms-content.js'));
   assert.deepEqual(wmsScript.matches, ['https://wms.vinhstudio.io.vn/*']);
@@ -752,6 +754,10 @@ test('manifest/popup: v0.5.2, bo quyen cookies, du 3 nut, wms-content', () => {
   assert.match(js, /POPUP_RETRY/);
   assert.match(js, /POPUP_RELOAD_NHANH/);
   assert.match(js, /chrome\.runtime\.reload\(\)/);
+  assert.match(html, /<h1>WMS - Nhanh link<\/h1>/);
+  assert.doesNotMatch(html, /pairingCode|pairBtn|deviceName|Mã ghép thủ công/);
+  assert.doesNotMatch(js, /POPUP_PAIR|pairingCode|pairBtn/);
+  assert.doesNotMatch(read('background.js'), /POPUP_PAIR/);
   // Khong con duong doc/gui cookie o bat ky file chay nao
   for (const f of ['background.js', 'shared.js', 'content.js', 'page-hook.js', 'popup.js']) {
     assert.doesNotMatch(read(f), /chrome\.cookies|collectCookies|sendLinkToEdge/, f);
@@ -789,7 +795,7 @@ test('background v0.4.8: tab cu khong ping duoc thi chua ready, heartbeat ngay k
   assert.equal(status.ready, true);
 });
 
-test('background v0.5.2: ghep xong prewarm song song 3 kenh va bat CSRF', async () => {
+test('background v0.5.3: ghep xong prewarm song song 3 kenh va bat CSRF', async () => {
   const bg = loadBackground({
     tabs: [{ id: 7, windowId: 1, active: true, status: 'complete',
       url: 'https://nhanh.vn/ecommerce/manage/order?businessId=176023&appId=8855' }],

@@ -1,4 +1,4 @@
-// WMS Nhanh Session Linker — background service worker (MV3, v0.5.2).
+// WMS - Nhanh link — background service worker (MV3, v0.5.3).
 //
 // v0.4.2 TU TICK TRONG TRINH DUYET: extension KHONG con doc/gui cookie
 // hay CSRF len Edge/WMS nua (bo quyen "cookies"). Edge nhanh-return-web
@@ -2139,20 +2139,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       const cycle = reconnect && reconnect.cycle;
       sendResponse(await buildStateResponse({ cycle }));
     })().catch(() => sendResponse({ ok: false, code: 'internal_error', message: 'Extension gặp lỗi nội bộ khi thử lại.' }));
-    return true;
-  }
-
-  if (type === 'POPUP_PAIR') {
-    (async () => {
-      const cfg = await getEdgeConfig();
-      const outcome = await startPair({
-        pairingCode: message.pairingCode,
-        edgeUrl: cfg.edgeUrl,
-        anonKey: cfg.anonKey,
-        deviceName: message.deviceName,
-      });
-      sendResponse(outcome);
-    })().catch(() => sendResponse({ ok: false, state: 'failed', code: 'internal_error', message: 'Extension gặp lỗi nội bộ khi ghép thiết bị.' }));
     return true;
   }
 

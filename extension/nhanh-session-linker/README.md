@@ -1,4 +1,4 @@
-# WMS Nhanh Session Linker (Chrome MV3) — v0.5.2 tự tick trong trình duyệt
+# WMS - Nhanh link (Chrome MV3) — v0.5.3
 
 Extension ghép **thiết bị Chrome của từng nhân viên** với WMS AWSAMELIE để
 **tự tick hoàn ngay trong tab Nhập hoàn kho (addreturn) trên Nhanh của
@@ -82,7 +82,7 @@ FE khỏi poll.
    là fallback nếu không có event nào.
    Popup có nút **Thử lại** (poll ngay), **Tải lại trang Nhanh**,
    **Tải lại extension**, trạng thái ghép/sẵn sàng và hộp chẩn đoán
-   metadata. Dán mã ghép tay trong popup là đường dự phòng.
+   metadata. Ghép PC chỉ thực hiện từ WMS; popup không nhận mã thủ công.
 
 ## Contract Edge `nhanh-return-web`
 
@@ -250,4 +250,4 @@ không tick trùng, manifest/popup.
 - `deviceName` lấy từ message ghép nếu WMS gửi, không thì mặc định
   `Chrome Nhanh device` (nhân viên sửa được khi ghép tay trong popup).
 
-v0.5.2: tick bổ sung cùng ngày giữ biên bản hôm nay ở pha thêm mới; khác ngày không biên bản.
+v0.5.3: tick bổ sung cùng ngày giữ biên bản hôm nay ở pha thêm mới; khác ngày không biên bản.

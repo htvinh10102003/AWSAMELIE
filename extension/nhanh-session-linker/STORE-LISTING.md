@@ -1,11 +1,11 @@
-# Chrome Web Store listing draft — WMS Nhanh Session Linker
+# Chrome Web Store listing draft — WMS - Nhanh link
 
 Visibility đề xuất: **Private** (trusted testers/Google Group nội bộ)
 hoặc **Unlisted** nếu muốn gửi link cài cho nhân viên kho.
 
 ## Name
 
-WMS Nhanh Session Linker
+WMS - Nhanh link
 
 ## Summary
 

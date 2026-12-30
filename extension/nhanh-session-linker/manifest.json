@@ -7,7 +7,7 @@
       "48": "icons/icon48.png"
     },
     "default_popup": "popup.html",
-    "default_title": "WMS Nhanh — ghép thiết bị / tự tick hoàn"
+    "default_title": "WMS - Nhanh link"
   },
   "background": {
     "service_worker": "background.js"
@@ -44,7 +44,7 @@
       "run_at": "document_start"
     }
   ],
-  "description": "Ghép thiết bị Chrome này với WMS AWSAMELIE để tự tick hoàn ngay trong tab Nhanh addreturn của chính bạn. Cookie/CSRF không rời khỏi trình duyệt; extension chỉ nhận job đã ký HMAC từ WMS (loadhandovers/lookup/histories/tick/inspect).",
+  "description": "Kết nối WMS với Nhanh trên Chrome của bạn để thực thi các tác vụ đã được WMS ký xác thực. Cookie/CSRF không rời khỏi trình duyệt.",
   "externally_connectable": {
     "matches": [
       "https://wms.vinhstudio.io.vn/*"
@@ -64,12 +64,12 @@
   },
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAlrC+csn1Nwveo/pmOfv05feNgsx5/axk6yfJ8kEeYIN7qdxoh4kTId/SthqUEPW4xeX0KnMZ3D61Pw+qtP06vf8klBuyzGSCFU2odj038I7QRT7hEKZAs4nxfVSQ181SOUasQeDccw6TDfoIrzi/vBWesjv/aTFD1PgUHmFswkRL/C10uHZTsoKR8uwKRoxUDU/o42xC2uFwlDqW6Wo7pu2Dgru5izVrgd68zLLC4KJql5FJyX/WJBPe5eI7p0d0IdofNQWxNpAJyWxWj9CMbPXIITOimI1wkrFUZU7tk9OeqaIU1DdfNrwDmk+0C4AqXRMPky63RDe0u7l+1tCrrwIDAQAB",
   "manifest_version": 3,
-  "name": "WMS Nhanh Session Linker",
+  "name": "WMS - Nhanh link",
   "permissions": [
     "storage",
     "webRequest",
     "alarms",
     "idle"
   ],
-  "version": "0.5.2"
+  "version": "0.5.3"
 }

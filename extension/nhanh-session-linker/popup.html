@@ -2,34 +2,30 @@
 <html lang="vi">
 <head>
   <meta charset="utf-8" />
-  <title>WMS Nhanh — ghép thiết bị / tự tick hoàn</title>
+  <title>WMS - Nhanh link</title>
   <style>
-    body { font-family: system-ui, sans-serif; width: 340px; margin: 0; padding: 16px; color: #0f172a; }
-    h1 { font-size: 15px; margin: 0 0 4px; }
-    .version { font-size: 11px; color: #94a3b8; margin: 0 0 8px; }
-    p { font-size: 12px; color: #64748b; margin: 0 0 12px; line-height: 1.5; }
-    label { display: block; font-size: 12px; font-weight: 700; margin: 10px 0 4px; }
-    input { width: 100%; box-sizing: border-box; padding: 9px 10px; border: 1px solid #cbd5e1;
-            border-radius: 8px; font-size: 14px; outline: none; }
-    input:focus { border-color: #0f172a; }
-    button { width: 100%; margin-top: 14px; padding: 11px; border: 0; border-radius: 8px;
-             background: #0f172a; color: #fff; font-weight: 700; font-size: 14px; cursor: pointer; }
+    body { font-family: system-ui, sans-serif; width: 300px; margin: 0; padding: 14px; color: #0f172a; }
+    h1 { font-size: 15px; margin: 0; }
+    .version { font-size: 11px; color: #94a3b8; margin: 2px 0 12px; }
+    button { width: 100%; padding: 10px; border: 0; border-radius: 8px;
+             background: #0f172a; color: #fff; font-weight: 700; font-size: 13px; cursor: pointer; }
     button:disabled { opacity: .5; cursor: wait; }
-    .actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 0 0 12px; }
-    .actions button { margin-top: 0; padding: 9px 8px; font-size: 12px; background: #fff; color: #0f172a; border: 1px solid #cbd5e1; }
+    .actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .actions button { padding: 9px 8px; font-size: 12px; background: #fff; color: #0f172a; border: 1px solid #cbd5e1; }
     .actions button.primary { grid-column: 1 / -1; background: #0f172a; color: #fff; border-color: #0f172a; }
-    #stateBox { margin: 0 0 12px; padding: 10px 12px; border: 1px solid #e2e8f0;
+    #stateBox { margin: 0 0 10px; padding: 10px 12px; border: 1px solid #e2e8f0;
                 border-radius: 8px; font-size: 12px; line-height: 1.5; white-space: pre-wrap; }
     #stateBox:empty { display: none; }
-    #status { margin-top: 12px; font-size: 12px; line-height: 1.5; white-space: pre-wrap; }
+    #status { margin-top: 10px; font-size: 12px; line-height: 1.5; white-space: pre-wrap; }
+    #status:empty { display: none; }
     .ok { color: #047857; } .err { color: #b91c1c; } .warn { color: #b45309; }
-    .hint { font-size: 11px; color: #94a3b8; margin-top: 4px; line-height: 1.5; }
   </style>
 </head>
 <body>
-  <h1>WMS Nhanh — tự tick hoàn</h1>
-  <p class="version">WMS Nhanh Session Linker v0.5.2</p>
-  <p>Giữ Chrome mở và đăng nhập Nhanh. Extension tự tick hoàn bằng tài khoản của bạn.</p>
+  <h1>WMS - Nhanh link</h1>
+  <p class="version">v0.5.3</p>
+
+  <div id="stateBox" role="status"></div>
 
   <div class="actions">
     <button id="retryBtn" class="primary" type="button">Thử lại</button>
@@ -37,22 +33,7 @@
     <button id="reloadExtensionBtn" type="button">Tải lại extension</button>
   </div>
 
-  <div id="stateBox" role="status"></div>
-
-  <label for="pairingCode">Mã ghép thủ công (tạo trong WMS, hạn 5 phút)</label>
-  <input id="pairingCode" autocomplete="off" spellcheck="false" placeholder="XXXX-XXXX-XXXX-XXXX" />
-
-  <label for="deviceName">Tên thiết bị (tùy chọn)</label>
-  <input id="deviceName" autocomplete="off" spellcheck="false" placeholder="vd: Chrome kho hoàn 01" />
-  <div class="hint">Chỉ dùng khi ghép tay bằng mã ở trên và extension đã
-    nhận cấu hình từ WMS trong các lần bấm nút trước. Cách chính vẫn là
-    nút ghép trên WMS.</div>
-
-  <button id="pairBtn" type="button">Ghép thiết bị bằng mã</button>
   <div id="status" role="status"></div>
-
-  <script src="config.js"></script>
-  <script src="shared.js"></script>
   <script src="popup.js"></script>
 </body>
 </html>
