@@ -1,4 +1,4 @@
-// WMS Nhanh Session Linker — background service worker (MV3, v0.5.0).
+// WMS Nhanh Session Linker — background service worker (MV3, v0.5.1).
 //
 // v0.4.2 TU TICK TRONG TRINH DUYET: extension KHONG con doc/gui cookie
 // hay CSRF len Edge/WMS nua (bo quyen "cookies"). Edge nhanh-return-web
@@ -76,6 +76,7 @@ const KEY_TAB_REPAIR = 'tabRepairAttempts'; // session: {tabId: at} chong reload
 const KEY_MANAGED_TABS = 'managedNhanhTabs'; // session: {appId: [{tabId,createdAt}]} tab extension tu tao
 const KEY_READY_KICK = 'readyKickAttempts'; // session: {appId|'any': at} chong mo/reload tab lap khi chua dang nhap
 const KEY_READY_BOOTSTRAP_TAB = 'readyBootstrapTab';
+const KEY_PREWARM_ATTEMPTS = 'prewarmAttempts'; // session: {appId: at}
 const KEY_HANDOVERS_BREAKER = 'handoversPermissionBreaker'; // session: {appId|'any': {at}} // session: tab addreturn khong ro appId do extension mo
 const ALARM_POLL = 'nhanh-device-poll';
 const EDGE_TIMEOUT_MS = 15000;
@@ -507,34 +508,38 @@ async function managedTabIdSet() {
   const managed = await getManagedTabs();
   return new Set(Object.values(managed).flat().map((r) => r.tabId));
 }
+let managedTabsChain = Promise.resolve();
+function mutateManagedTabs(mutator) {
+  const run = managedTabsChain.then(async () => {
+    const managed = await getManagedTabs();
+    const result = await mutator(managed);
+    await sessionSet(KEY_MANAGED_TABS, managed);
+    return result;
+  });
+  managedTabsChain = run.catch(() => {});
+  return run;
+}
 async function registerManagedTab(appId, tabId) {
   if (!appId || typeof tabId !== 'number') return;
-  const managed = await getManagedTabs();
-  const key = String(appId);
-  managed[key] = [...(managed[key] || []).filter((r) => r.tabId !== tabId),
-    { tabId, createdAt: Date.now() }];
-  await sessionSet(KEY_MANAGED_TABS, managed);
+  await mutateManagedTabs((managed) => {
+    const key = String(appId);
+    managed[key] = [...(managed[key] || []).filter((r) => r.tabId !== tabId),
+      { tabId, createdAt: Date.now() }];
+  });
 }
 async function forgetManagedTab(tabId) {
-  const managed = await getManagedTabs();
-  let changed = false;
-  for (const key of Object.keys(managed)) {
-    const next = managed[key].filter((r) => r.tabId !== tabId);
-    if (next.length !== managed[key].length) changed = true;
-    managed[key] = next;
-  }
-  if (changed) await sessionSet(KEY_MANAGED_TABS, managed);
+  await mutateManagedTabs((managed) => {
+    for (const key of Object.keys(managed)) {
+      managed[key] = managed[key].filter((r) => r.tabId !== tabId);
+    }
+  });
 }
 // Moi kenh chi giu mot tab extension tao. keepByAppId: {appId: tabId} tab
 // dang dung; khong co thi giu tab active/moi nhat, dong cac tab thua.
-let pruneManagedTabsChain = Promise.resolve();
 function pruneManagedTabs(tabs, keepByAppId = {}) {
-  const run = pruneManagedTabsChain.then(() => pruneManagedTabsInner(tabs, keepByAppId));
-  pruneManagedTabsChain = run.catch(() => {});
-  return run;
+  return mutateManagedTabs((managed) => pruneManagedTabsInner(tabs, keepByAppId, managed));
 }
-async function pruneManagedTabsInner(tabs, keepByAppId = {}) {
-  const managed = await getManagedTabs();
+async function pruneManagedTabsInner(tabs, keepByAppId = {}, managed) {
   const byId = new Map((tabs || []).map((t) => [t.id, t]));
   let changed = false;
   for (const [appId, rows] of Object.entries(managed)) {
@@ -550,7 +555,7 @@ async function pruneManagedTabsInner(tabs, keepByAppId = {}) {
     if (excess.length) changed = true;
     managed[appId] = alive.filter((r) => r.tabId === keepId);
   }
-  if (changed) await sessionSet(KEY_MANAGED_TABS, managed);
+  void changed;
   return managed;
 }
 
@@ -727,6 +732,7 @@ function triggerCaptureNonBlocking(tab, appId) {
 // toan ca voi tick). Response timeout/no_response la mo ho (co the da
 // gui) -> khong gui lai.
 async function execInNhanhTab(action, payload) {
+  const startedAt = Date.now();
   const clean = S.validateJobPayload(action, payload);
   if (!clean) {
     return {
@@ -742,6 +748,8 @@ async function execInNhanhTab(action, payload) {
     // bucket unknown, khong muon CSRF kenh khac.
     const capture = await getCapture(captureAppId, { allowLatest: false });
     if (!capture.csrfToken) triggerCaptureNonBlocking(tab, captureAppId);
+    const tabWaitMs = Date.now() - startedAt;
+    const nhanhStartedAt = Date.now();
     const resp = await chrome.tabs.sendMessage(tab.id, {
       type: 'EXECUTE_NHANH_JOB',
       requestId: S.generateDeviceToken().slice(0, 32),
@@ -755,7 +763,10 @@ async function execInNhanhTab(action, payload) {
     if (!resp || typeof resp !== 'object') {
       return {
         transportOk: false, errorCode: 'no_response', httpStatus: null, parsed: null,
-        meta: S.sanitizeJobMeta({ appId: clean.appId, tabAppId, csrfPresent: Boolean(capture.csrfToken) }),
+        meta: S.sanitizeJobMeta({
+          appId: clean.appId, tabAppId, csrfPresent: Boolean(capture.csrfToken),
+          durationMs: Date.now() - startedAt, tabWaitMs, nhanhMs: Date.now() - nhanhStartedAt,
+        }),
       };
     }
     const respMeta = resp.meta && typeof resp.meta === 'object' ? resp.meta : {};
@@ -770,6 +781,7 @@ async function execInNhanhTab(action, payload) {
         appId: respMeta.appId != null ? respMeta.appId : clean.appId,
         tabAppId: respMeta.tabAppId != null ? respMeta.tabAppId : tabAppId,
         csrfPresent: respMeta.csrfPresent != null ? respMeta.csrfPresent : Boolean(capture.csrfToken),
+        durationMs: Date.now() - startedAt, tabWaitMs, nhanhMs: Date.now() - nhanhStartedAt,
       }),
     };
   }
@@ -809,7 +821,10 @@ async function execInNhanhTab(action, payload) {
     errorCode: (await queryNhanhTabs()).length ? 'no_content_script' : 'no_nhanh_tab',
     httpStatus: null,
     parsed: null,
-    meta: S.sanitizeJobMeta({ appId: clean.appId, csrfPresent: false }),
+    meta: S.sanitizeJobMeta({
+      appId: clean.appId, csrfPresent: false,
+      durationMs: Date.now() - startedAt, tabWaitMs: Date.now() - startedAt, nhanhMs: 0,
+    }),
   };
 }
 
@@ -1126,94 +1141,99 @@ async function sendHeartbeat(force) {
   return { ...result, ready, durationMs };
 }
 
-// Tu chuan bi san sang, khong bat nhan vien mo/tai lai/ban ma tren Nhanh:
-// tai dung tab addreturn phan hoi duoc; chua co thi suy appId tu tab Nhanh
-// dang mo/ban bat gan nhat roi mo dung mot tab nen cua kenh do (khong cuop
-// focus, khong mo trung). Tab chua co CSRF thi nho trang goi loadhandovers
-// chi doc bang jQuery/axios de phat sinh request that, cho bat CSRF toi da
-// 6 giay roi heartbeat ngay. Chua dang nhap thi chi thu mo/reload lai sau
-// 60 giay (pair/cap nhat/retry thu cong duoc force).
+// Tu chuan bi san sang song song ca 3 kenh Shopee/TikTok/Lazada, khong
+// bat nhan vien mo san tab: moi kenh giu mot tab addreturn nen + CSRF
+// dung appId. Kenh da san thi bo qua; kenh thieu tab/CSRF moi mo/reload
+// va kich hoat tra cuu chi doc, ca 3 chay Promise.allSettled. Chua dang
+// nhap thi throttle 5 phut/kenh (pair/retry thu cong force) de khong
+// reload lien tuc. Prewarm chay nen, khong chan claim job hien tai.
 let readyKickInFlight = null;
+let prewarmAttemptsChain = Promise.resolve();
+function claimPrewarmAttempt(appId, force) {
+  const run = prewarmAttemptsChain.then(async () => {
+    const attempts = (await sessionGet(KEY_PREWARM_ATTEMPTS)) || {};
+    const last = Number(attempts[String(appId)] || 0);
+    if (!force && Date.now() - last < S.PREWARM_MIN_INTERVAL_MS) return false;
+    attempts[String(appId)] = Date.now();
+    await sessionSet(KEY_PREWARM_ATTEMPTS, attempts);
+    return true;
+  });
+  prewarmAttemptsChain = run.catch(() => {});
+  return run;
+}
+
+async function prewarmChannel(appId, force, snapshot) {
+  const candidates = snapshot.tabs.filter((t) =>
+    isAddReturnTab(t) && S.refererAppIdFromUrl(t.url) === appId);
+  const cached = cachedResponsiveTab(candidates, appId);
+  const checked = cached ? [cached]
+    : await pingNhanhTabsFast(candidates, appId, snapshot.managedIds);
+  let responsive = checked.find((x) => x.ping && x.ping.hookReady) || null;
+  let capture = captureFromRecord(snapshot.captureRecord, appId);
+  if (responsive && capture.csrfToken) {
+    if ((snapshot.managed[String(appId)] || []).length > 1) {
+      await pruneManagedTabs(snapshot.tabs, { [appId]: responsive.tab.id });
+    }
+    return { appId, ready: true, skipped: true };
+  }
+  if (!(await claimPrewarmAttempt(appId, force))) {
+    return { appId, ready: false, skipped: true, code: 'prewarm_throttled' };
+  }
+  if (!responsive) responsive = await findResponsiveNhanhTab(appId);
+  const tab = responsive && responsive.tab;
+  if (!tab || typeof tab.id !== 'number') {
+    return { appId, ready: false, code: 'no_responsive_addreturn_tab' };
+  }
+  rememberResponsiveTab(tab);
+  capture = await getCapture(appId);
+  if (!capture.csrfToken) {
+    triggerCaptureNonBlocking(tab, appId);
+    const deadline = Date.now() + 6000;
+    while (Date.now() < deadline) {
+      await sleep(100);
+      capture = await getCapture(appId);
+      if (capture.csrfToken) break;
+    }
+  }
+  if (capture.csrfToken && (snapshot.managed[String(appId)] || []).length > 1) {
+    await pruneManagedTabs(await queryNhanhTabs(), { [appId]: tab.id });
+  }
+  return { appId, ready: Boolean(capture.csrfToken), csrfPresent: Boolean(capture.csrfToken) };
+}
+
+async function prewarmAllChannels(force) {
+  const [tabs, captureRecord, managed] = await Promise.all([
+    queryNhanhTabs(), loadCaptureRecord(), getManagedTabs(),
+  ]);
+  const snapshot = {
+    tabs,
+    captureRecord,
+    managed,
+    managedIds: new Set(Object.values(managed).flat().map((r) => r.tabId)),
+  };
+  const settled = await Promise.allSettled(
+    S.CHANNEL_APP_IDS.map((appId) => prewarmChannel(appId, force, snapshot))
+  );
+  return settled.map((x, i) => x.status === 'fulfilled'
+    ? x.value
+    : { appId: S.CHANNEL_APP_IDS[i], ready: false, code: 'prewarm_failed' });
+}
+
 async function ensureReadyFast(reason, force) {
   if (readyKickInFlight) return readyKickInFlight;
   const run = (async () => {
     const device = await getDevice();
     if (!device.pairedAt || !device.deviceToken) return { ok: false, code: 'not_paired' };
-    const before = await readiness();
-    if (before.ready) return { ok: true, ready: true, skipped: true };
-
-    const [tabs, capture, managed] = await Promise.all([
-      queryNhanhTabs(), getCapture(), getManagedTabs(),
-    ]);
-    const inferredAppId = before.refererAppId || capture.refererAppId ||
-      S.refererAppIdFromUrl((tabs.find((t) => t.active) || {}).url) ||
-      tabs.map((t) => S.refererAppIdFromUrl(t.url)).find(Boolean) ||
-      Object.keys(managed).map((x) => S.validRefererAppId(Number(x))).find(Boolean) || null;
-    const kickKey = inferredAppId ? String(inferredAppId) : 'any';
-    const attempts = (await sessionGet(KEY_READY_KICK)) || {};
-    const lastAttempt = Number(attempts[kickKey] || 0);
-    const hasResponsiveTab = Boolean(before.responsiveTabId);
-    if (!force && !hasResponsiveTab && Date.now() - lastAttempt < 60000) {
-      return { ok: true, ready: false, skipped: true, code: 'ready_kick_throttled' };
-    }
-    attempts[kickKey] = Date.now();
-    await sessionSet(KEY_READY_KICK, attempts);
-
-    let found = hasResponsiveTab
-      ? { tab: tabs.find((t) => t.id === before.responsiveTabId) }
-      : null;
-    if (!found && !inferredAppId) {
-      // Khong suy duoc kenh: chi dung mot tab bootstrap do extension mo.
-      // Tab do bi chuyen sang dang nhap/trang khac thi dua chinh tab do ve
-      // addreturn o nen, tuyet doi khong mo them tab moi moi vong poll.
-      const bootstrap = await sessionGet(KEY_READY_BOOTSTRAP_TAB);
-      const bootstrapTab = bootstrap && tabs.find((t) => t.id === bootstrap.tabId);
-      if (bootstrapTab && !isAddReturnTab(bootstrapTab)) {
-        try {
-          await chrome.tabs.update(bootstrapTab.id, {
-            url: S.addReturnUrlForAppId(null), active: false,
-          });
-          found = await waitForResponsiveTab(bootstrapTab.id, null);
-        } catch (e) { found = null; }
-      }
-    }
-    if (!found) {
-      const beforeTabIds = new Set(tabs.map((t) => t.id));
-      found = await findResponsiveNhanhTab(inferredAppId);
-      if (!inferredAppId) {
-        const created = (await queryNhanhTabs())
-          .filter((t) => !beforeTabIds.has(t.id))
-          .sort((a, b) => b.id - a.id)[0];
-        const bootstrapTabId = (found && found.tab && found.tab.id) || (created && created.id);
-        if (typeof bootstrapTabId === 'number') {
-          await sessionSet(KEY_READY_BOOTSTRAP_TAB, { tabId: bootstrapTabId, at: Date.now() });
-        }
-      }
-    }
-    const tab = found && found.tab;
-    if (!tab || typeof tab.id !== 'number') {
-      await sendHeartbeat(true).catch(() => {});
-      return { ok: false, ready: false, code: 'no_responsive_addreturn_tab' };
-    }
-    rememberResponsiveTab(tab);
-    const tabAppId = S.refererAppIdFromUrl(tab.url) || inferredAppId;
-    let tabCapture = tabAppId
-      ? await getCapture(tabAppId)
-      : await getCapture(null, { allowLatest: false });
-    if (!tabCapture.csrfToken) {
-      triggerCaptureNonBlocking(tab, tabAppId);
-      const deadline = Date.now() + 6000;
-      while (Date.now() < deadline) {
-        await sleep(100);
-        tabCapture = tabAppId
-          ? await getCapture(tabAppId)
-          : await getCapture(null, { allowLatest: false });
-        if (tabCapture.csrfToken) break;
-      }
-    }
+    const channels = await prewarmAllChannels(Boolean(force));
     const heartbeat = await sendHeartbeat(true).catch(() => null);
     const after = (heartbeat && heartbeat.ready) || await readiness();
-    return { ok: after.ready, ready: after.ready, reason: reason || null };
+    return {
+      ok: after.ready,
+      ready: after.ready,
+      reason: reason || null,
+      channels,
+      channelsReady: channels.filter((x) => x.ready).length,
+    };
   })();
   readyKickInFlight = run.finally(() => { readyKickInFlight = null; });
   return readyKickInFlight;
@@ -1593,6 +1613,7 @@ async function executeJob(job) {
   // tren ban ghi tai dung; verify sau tick khong doi.
   const historiesReused = Boolean(payload.beforeRecords
     && S.historiesReusable(payload.historiesAt));
+  const tickTimings = { beforeMs: historiesReused ? 0 : null, tickMs: null, verifyMs: null, historiesReused };
   let before = null;
   let beforeRecords;
   if (historiesReused) {
@@ -1608,6 +1629,7 @@ async function executeJob(job) {
       };
     }
     beforeRecords = before.data.records;
+    tickTimings.beforeMs = before.meta?.durationMs ?? null;
   }
   const beforeMeta = before ? before.meta : { appId: payload.appId, tabAppId: payload.appId, csrfPresent: null };
   const type16 = S.findType16Record(beforeRecords);
@@ -1624,9 +1646,11 @@ async function executeJob(job) {
   // Ghi journal TRUOC khi gui tick: tu day job nay khong bao gio tick lai.
   await patchJournal(verified.id, { phase: 'tick-sent', orderId: payload.orderId });
   const tick = await runNhanhAction('tick', payload);
+  tickTimings.tickMs = tick.meta?.durationMs ?? null;
 
   async function verifyAfter(returnOrderId) {
     const after = await runNhanhAction('histories', { orderId: payload.orderId, appId: payload.appId, businessId: payload.businessId });
+    tickTimings.verifyMs = after.meta?.durationMs ?? null;
     if (after.kind !== 'ok') return { match: null, records: [] };
     return { match: S.verifyTickHistories(beforeRecords, after.data.records, returnOrderId, payload.orderId), records: after.data.records };
   }
@@ -1645,8 +1669,8 @@ async function executeJob(job) {
     const { match, records } = await verifyAfter(returnOrderId);
     if (progressPromise) await progressPromise;
     outcome = match
-      ? { status: 'succeeded', result: { returnOrderId: returnOrderId || match.id, records, verifiedRecordId: match.id, meta: tick.meta, historiesReused }, error: null }
-      : { status: 'unknown', result: { returnOrderId, records, meta: tick.meta, historiesReused }, error: jobError('verify_not_found', [], { meta: tick.meta }) };
+      ? { status: 'succeeded', result: { returnOrderId: returnOrderId || match.id, records, verifiedRecordId: match.id, meta: tick.meta, historiesReused, timings: tickTimings }, error: null }
+      : { status: 'unknown', result: { returnOrderId, records, meta: tick.meta, historiesReused, timings: tickTimings }, error: jobError('verify_not_found', [], { meta: tick.meta }) };
   } else if (tick.kind === 'business_error' || tick.kind === 'session_expired') {
     // Tick mat kem bien ban: Nhanh co the da ghi don mat type 17 roi moi
     // bao "Don hang hoan 1 phan da duoc them vao bien ban khac"
@@ -1660,7 +1684,7 @@ async function executeJob(job) {
       outcome = {
         status: 'succeeded',
         result: {
-          returnOrderId: match.id, records, verifiedRecordId: match.id, meta: tick.meta,
+          returnOrderId: match.id, records, verifiedRecordId: match.id, meta: tick.meta, timings: tickTimings,
           code: lostTick ? 'lost_ticked' : 'ticked',
           note: lostTick ? 'Đơn tick mất hàng' : undefined,
           nhanhMessages: tick.messages,
@@ -1670,7 +1694,7 @@ async function executeJob(job) {
     } else {
       outcome = {
         status: 'failed',
-        result: records.length ? { records, meta: tick.meta } : null,
+        result: records.length ? { records, meta: tick.meta, timings: tickTimings } : { timings: tickTimings },
         error: jobError(tick.kind === 'session_expired' ? 'nhanh_session_expired' : 'nhanh_rejected', tick.messages, { httpStatus: tick.httpStatus, meta: tick.meta }),
       };
     }
@@ -1680,8 +1704,8 @@ async function executeJob(job) {
     // unknown (khong tu gui lai).
     const { match, records } = await verifyAfter(null);
     outcome = match
-      ? { status: 'succeeded', result: { returnOrderId: match.id, records, verifiedRecordId: match.id, meta: tick.meta }, error: null }
-      : { status: 'unknown', result: { records, meta: tick.meta }, error: jobError('tick_result_unknown', tick.messages, { cause: tick.kind === 'transport' ? tick.errorCode : tick.kind, httpStatus: tick.httpStatus, meta: tick.meta }) };
+      ? { status: 'succeeded', result: { returnOrderId: match.id, records, verifiedRecordId: match.id, meta: tick.meta, timings: tickTimings }, error: null }
+      : { status: 'unknown', result: { records, meta: tick.meta, timings: tickTimings }, error: jobError('tick_result_unknown', tick.messages, { cause: tick.kind === 'transport' ? tick.errorCode : tick.kind, httpStatus: tick.httpStatus, meta: tick.meta }) };
   }
   await patchJournal(verified.id, { phase: 'done', ...outcome });
   return outcome;

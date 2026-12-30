@@ -21,7 +21,7 @@ function loadShared() {
 
 test('shared: version + extract/sanitize capture', () => {
   const S = loadShared();
-  assert.equal(S.VERSION, '0.5.0');
+  assert.equal(S.VERSION, '0.5.1');
   assert.deepEqual(
     JSON.parse(
       JSON.stringify(
@@ -325,7 +325,7 @@ test('shared: validate payload + form body tung action', () => {
       mechanism: 'jquery', httpStatus: 200, nhanhCode: 0, appId: 8855, tabAppId: 8855,
       csrfPresent: true, csrfToken: 'SECRET', cookie: 'SECRET2',
     }))),
-    { mechanism: 'jquery', httpStatus: 200, nhanhCode: 0, appId: 8855, tabAppId: 8855, csrfPresent: true }
+    { mechanism: 'jquery', httpStatus: 200, nhanhCode: 0, appId: 8855, tabAppId: 8855, csrfPresent: true, durationMs: null, tabWaitMs: null, nhanhMs: null }
   );
   assert.equal(S.sanitizeJobMeta({ mechanism: 'evil', httpStatus: 9999, appId: 1 }).mechanism, null);
   assert.equal(S.buildNhanhRequest('evil', {}), null);
@@ -598,7 +598,7 @@ test('background: pair sinh deviceToken, khong gui cookie/CSRF, alarm 30s', asyn
   const pairCall = bg.edgeCalls.find((c) => c.body.action === 'devicePair');
   assert.equal(pairCall.body.deviceToken, token);
   assert.equal(pairCall.body.deviceName, 'Chrome kho test');
-  assert.equal(pairCall.body.extensionVersion, '0.5.0');
+  assert.equal(pairCall.body.extensionVersion, '0.5.1');
   assert.equal(pairCall.body.pairingCode, 'ABCDEFGHIJKLMNOP');
   const edgeJson = JSON.stringify(bg.edgeCalls);
   assert.doesNotMatch(edgeJson, /csrf-captured-secret|cookie/i);
@@ -736,9 +736,9 @@ test('background: webRequest 2 moc, tabId=-1 duoc nhan, extension bi loai', asyn
   assert.equal(status.hasCapturedCsrf, false);
 });
 
-test('manifest/popup: v0.5.0, bo quyen cookies, du 3 nut, wms-content', () => {
+test('manifest/popup: v0.5.1, bo quyen cookies, du 3 nut, wms-content', () => {
   const manifest = JSON.parse(read('manifest.json'));
-  assert.equal(manifest.version, '0.5.0');
+  assert.equal(manifest.version, '0.5.1');
   assert.ok(!manifest.permissions.includes('cookies'));
   const wmsScript = manifest.content_scripts.find((c) => c.js.includes('wms-content.js'));
   assert.deepEqual(wmsScript.matches, ['https://wms.vinhstudio.io.vn/*']);
@@ -769,7 +769,7 @@ test('background v0.4.8: tab cu khong ping duoc thi chua ready, heartbeat ngay k
   await sleep(50);
   let status = await bg.callExternal({ type: 'STATUS' });
   assert.equal(status.hasAddReturnTab, true);
-  assert.equal(status.hasContentScript, false);
+  assert.equal(status.hasContentScript, true); // TikTok/Lazada da prewarm
   assert.equal(status.ready, false);
   const heartbeatsBefore = bg.edgeCalls.filter((c) => c.body.action === 'deviceHeartbeat').length;
   bg.script.responsiveTabIds.add(7);
@@ -789,7 +789,7 @@ test('background v0.4.8: tab cu khong ping duoc thi chua ready, heartbeat ngay k
   assert.equal(status.ready, true);
 });
 
-test('background v0.4.8: ghep xong tu mo mot tab addreturn nen va bat CSRF', async () => {
+test('background v0.5.1: ghep xong prewarm song song 3 kenh va bat CSRF', async () => {
   const bg = loadBackground({
     tabs: [{ id: 7, windowId: 1, active: true, status: 'complete',
       url: 'https://nhanh.vn/ecommerce/manage/order?businessId=176023&appId=8855' }],
@@ -801,14 +801,14 @@ test('background v0.4.8: ghep xong tu mo mot tab addreturn nen va bat CSRF', asy
   });
   assert.equal(pair.state, 'paired');
   await sleep(80);
-  assert.equal(bg.script.createCalls.length, 1);
-  assert.equal(bg.script.createCalls[0].active, false);
-  assert.match(bg.script.createCalls[0].url, /addreturn.*appId=8855/);
-  assert.ok(bg.tabMessages.some((m) => m.tabId === 99 && m.msg.type === 'TRIGGER_READONLY_LOOKUP'));
+  assert.equal(bg.script.createCalls.length, 3);
+  assert.ok(bg.script.createCalls.every((c) => c.active === false));
+  assert.deepEqual(bg.script.createCalls.map((c) => new URL(c.url).searchParams.get('appId')).sort(), ['8142', '8195', '8855']);
+  assert.equal(bg.tabMessages.filter((m) => m.msg.type === 'TRIGGER_READONLY_LOOKUP').length, 3);
   bg.listeners.internal(
     { type: 'PAGE_CAPTURE', via: 'xhr', path: '/ecommerce/manage/loadorderdata',
       csrfToken: 'csrf-auto-secret', appVersion: '3.1', counters: { xhrSeen: 1, xhrWithCsrf: 1 } },
-    { id: 'test-extension-id', tab: { id: 99, url: 'https://nhanh.vn/ecommerce/manage/addreturn?businessId=176023&appId=8855' },
+    { id: 'test-extension-id', tab: { id: bg.script.tabs.find((t) => t.url.includes('appId=8855')).id, url: 'https://nhanh.vn/ecommerce/manage/addreturn?businessId=176023&appId=8855' },
       url: 'https://nhanh.vn/ecommerce/manage/addreturn?businessId=176023&appId=8855' },
     () => {}
   );
@@ -818,7 +818,7 @@ test('background v0.4.8: ghep xong tu mo mot tab addreturn nen va bat CSRF', asy
   assert.equal(status.refererAppId, 8855);
   assert.equal(bg.edgeCalls.filter((c) => c.body.action === 'deviceHeartbeat').at(-1).body.ready, true);
   await bg.callExternal({ type: 'WMS_NHANH_WAKE', edgeUrl: EDGE_URL, anonKey: 'anon-test-key' });
-  assert.equal(bg.script.createCalls.length, 1);
+  assert.equal(bg.script.createCalls.length, 3);
 });
 
 test('background v0.4.8: mot tab/kenh, tab cu reload tai dung khong mo trung', async () => {
@@ -858,8 +858,8 @@ test('background v0.4.8: mot tab/kenh, tab cu reload tai dung khong mo trung', a
   bg3.script.nhanhQueue = [{ transportOk: true, httpStatus: 200, parsed: { code: 1, data: [] } }];
   await bg3.callExternal({ type: 'WMS_NHANH_WAKE', edgeUrl: EDGE_URL, anonKey: 'anon-test-key' });
   assert.deepEqual(bg3.script.reloadCalls, [7]);
-  assert.equal(bg3.script.createCalls.length, 0);
-  assert.deepEqual(bg3.tabMessages.filter((m) => m.msg.type === 'EXECUTE_NHANH_JOB'), []);
+  assert.equal(bg3.script.createCalls.length, 2); // TikTok + Lazada prewarm
+  assert.equal(bg3.tabMessages.filter((m) => m.msg.type === 'EXECUTE_NHANH_JOB').length, 1); // job khong appId dung tab prewarm
 });
 
 test('background v0.4.8: khong tab nao phan hoi thi loi cu the no_content_script', async () => {
@@ -875,8 +875,8 @@ test('background v0.4.8: khong tab nao phan hoi thi loi cu the no_content_script
   assert.equal(result.body.status, 'failed');
   assert.equal(result.body.error.code, 'no_content_script');
   assert.match(result.body.error.messages[0], /chưa nhận extension/);
-  assert.equal(bg.script.createCalls.length, 1);
-  assert.equal(bg.script.createCalls[0].active, false);
+  assert.equal(bg.script.createCalls.length, 3);
+  assert.ok(bg.script.createCalls.every((c) => c.active === false));
 });
 
 
@@ -962,14 +962,13 @@ test('background v0.4.8: khoa kenh appId, capture dung kenh, khong cho CSRF', as
   const started = Date.now();
   await bg.callExternal({ type: 'WMS_NHANH_WAKE', edgeUrl: EDGE_URL, anonKey: 'anon-test-key' });
   assert.ok(Date.now() - started < 4000, 'khong cho CSRF 8s');
-  assert.equal(bg.script.createCalls.length, 1);
-  assert.match(bg.script.createCalls[0].url, /appId=8855/);
+  assert.equal(bg.script.createCalls.length, 2); // TikTok + Lazada da prewarm luc ghep
+  const tiktokTabId = bg.script.tabs.find((t) => t.url.includes('appId=8855')).id;
   const execs = bg.tabMessages.filter((m) => m.msg.type === 'EXECUTE_NHANH_JOB');
-  assert.deepEqual(execs.map((m) => m.tabId), [99]);
+  assert.deepEqual(execs.map((m) => m.tabId), [tiktokTabId]);
   assert.equal(execs[0].msg.csrfToken, null); // khong muon CSRF kenh 8195
   assert.equal(execs[0].msg.payload.appId, 8855);
-  // Trigger bat CSRF bo sung khong chan: gui vao tab dung kenh.
-  assert.ok(bg.tabMessages.some((m) => m.tabId === 99 && m.msg.type === 'TRIGGER_READONLY_LOOKUP'));
+  assert.ok(bg.tabMessages.some((m) => m.tabId === tiktokTabId && m.msg.type === 'TRIGGER_READONLY_LOOKUP'));
   const result = bg.edgeCalls.filter((c) => c.body.action === 'deviceJobResult').at(-1);
   assert.equal(result.body.status, 'succeeded');
   assert.equal(result.body.result.meta.appId, 8855);
@@ -1055,6 +1054,7 @@ test('background v0.4.8: jobError kem meta an toan, khong lo CSRF', async () => 
   assert.deepEqual(result.body.error.meta, {
     mechanism: 'jquery', httpStatus: 200, nhanhCode: 0,
     appId: 8195, tabAppId: 8195, csrfPresent: true,
+    durationMs: 0, tabWaitMs: 0, nhanhMs: 0,
   });
   assert.doesNotMatch(JSON.stringify(bg.edgeCalls), /SECRET-CSRF|SECRET-COOKIE|csrf-captured-secret/);
 });
@@ -1105,8 +1105,8 @@ test('background v0.4.8: dong tab extension tao thua, giu tab nguoi dung', async
   await pairAndCapture(bg);
   await sleep(80);
   assert.deepEqual(bg.script.removeCalls.sort(), [8, 9]);
-  assert.deepEqual(bg.script.tabs.map((t) => t.id), [7]);
-  assert.equal(bg.script.createCalls.length, 0);
+  assert.equal(bg.script.tabs.filter((t) => t.url.includes('appId=8195')).length, 1);
+  assert.equal(bg.script.createCalls.length, 2); // TikTok + Lazada prewarm
 });
 
 

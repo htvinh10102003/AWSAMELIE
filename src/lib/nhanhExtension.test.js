@@ -32,16 +32,16 @@ import {
   wakeNhanhExtension,
 } from './nhanhExtension.js';
 
-test('constants: fixed id, version 0.5.0, installer zip name, SHA zip, download url', () => {
+test('constants: fixed id, version 0.5.1, installer zip name, SHA zip, download url', () => {
   assert.equal(NHANH_EXTENSION_ID, 'bjajfiipokleiipgklnaomkocmmlfkee');
-  assert.equal(NHANH_EXTENSION_VERSION, '0.5.0');
-  assert.equal(NHANH_EXTENSION_FILE_NAME, 'Cai-WMS-Nhanh-Extension-v0.5.0.zip');
-  // ZIP v0.5.0 chua dong goi/upload: SHA la placeholder, khong dung
+  assert.equal(NHANH_EXTENSION_VERSION, '0.5.1');
+  assert.equal(NHANH_EXTENSION_FILE_NAME, 'Cai-WMS-Nhanh-Extension-v0.5.1.zip');
+  // ZIP v0.5.1 chua dong goi/upload: SHA la placeholder, khong dung
   // lai SHA cua ZIP v0.4.9.
   assert.equal(NHANH_EXTENSION_SHA256_IS_PLACEHOLDER, false);
   assert.equal(
     NHANH_EXTENSION_DOWNLOAD_URL,
-    'https://infljrayvhidhfimksfp.supabase.co/storage/v1/object/public/app-downloads/wms/Cai-WMS-Nhanh-Extension-v0.5.0.zip?download=Cai-WMS-Nhanh-Extension-v0.5.0.zip',
+    'https://infljrayvhidhfimksfp.supabase.co/storage/v1/object/public/app-downloads/wms/Cai-WMS-Nhanh-Extension-v0.5.1.zip?download=Cai-WMS-Nhanh-Extension-v0.5.1.zip',
   );
 });
 
@@ -457,7 +457,7 @@ test('pollExtensionJob job-done den khi status con pending thi fetch lai ngay; k
 test('compareExtensionVersions + bao cap nhat extension', () => {
   assert.equal(compareExtensionVersions('0.4.6', '0.4.9'), -1);
   assert.equal(compareExtensionVersions('0.4.9', '0.4.9'), 0);
-  assert.equal(compareExtensionVersions('0.5.0', '0.4.9'), 1);
+  assert.equal(compareExtensionVersions('0.5.1', '0.4.9'), 1);
   assert.equal(isExtensionUpdateAvailable('0.4.6', '0.4.9'), true);
   assert.equal(isExtensionUpdateAvailable('0.4.9', '0.4.9'), false);
   assert.equal(isExtensionUpdateAvailable(null, '0.4.9'), false);

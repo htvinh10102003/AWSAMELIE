@@ -1,4 +1,4 @@
-// Logic dung chung background + popup (v0.5.0 tu tick Nhanh).
+// Logic dung chung background + popup (v0.5.1 tu tick Nhanh).
 // Nap bang importScripts() trong service worker va <script> trong popup.
 // KHONG log/gui cookie/CSRF/ma ghep/deviceToken/anonKey ra ngoai Edge
 // allowlist; cookie + CSRF khong bao gio roi khoi trinh duyet/trang Nhanh.
@@ -15,7 +15,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.5.0';
+  var VERSION = '0.5.1';
   var WMS_ORIGIN = 'https://wms.vinhstudio.io.vn';
   // Allowlist cung: chi dung mot Edge Function nay, ke ca khi WMS gui
   // edgeUrl khac trong message LINK.
@@ -95,6 +95,7 @@
   // Chuan hoa ban bat tu page-hook relay ({csrfToken, appVersion} tho).
   // Tra null khi khong co phan nao hop le.
   var REFERER_APP_IDS = { 8195: true, 8855: true, 8142: true };
+  var CHANNEL_APP_IDS = [8195, 8855, 8142]; // Shopee, TikTok, Lazada
   function validRefererAppId(value) {
     var n = Number(value);
     return REFERER_APP_IDS[n] ? n : null;
@@ -617,6 +618,7 @@
   var CAPTURE_RECORD_CACHE_MS = 30000;
   var UPDATE_CHECK_MIN_INTERVAL_MS = 6 * 60 * 60 * 1000;
   var MAX_JOBS_PER_CYCLE = 5;
+  var PREWARM_MIN_INTERVAL_MS = 5 * 60 * 1000;
 
   function isJobAction(action) { return JOB_ACTIONS[String(action || '')] === true; }
 
@@ -908,6 +910,10 @@
       typeof m.nhanhCode === 'number' && Number.isFinite(m.nhanhCode)
         ? m.nhanhCode
         : null;
+    var duration = function (v) {
+      return Number.isFinite(Number(v)) && Number(v) >= 0 && Number(v) <= 120000
+        ? Math.round(Number(v)) : null;
+    };
     return {
       mechanism: mechanism,
       httpStatus: httpStatus,
@@ -915,6 +921,9 @@
       appId: validRefererAppId(m.appId),
       tabAppId: validRefererAppId(m.tabAppId),
       csrfPresent: m.csrfPresent === true ? true : m.csrfPresent === false ? false : null,
+      durationMs: duration(m.durationMs),
+      tabWaitMs: duration(m.tabWaitMs),
+      nhanhMs: duration(m.nhanhMs),
     };
   }
 
@@ -1145,6 +1154,8 @@
     CAPTURE_RECORD_CACHE_MS: CAPTURE_RECORD_CACHE_MS,
     UPDATE_CHECK_MIN_INTERVAL_MS: UPDATE_CHECK_MIN_INTERVAL_MS,
     MAX_JOBS_PER_CYCLE: MAX_JOBS_PER_CYCLE,
+    CHANNEL_APP_IDS: CHANNEL_APP_IDS,
+    PREWARM_MIN_INTERVAL_MS: PREWARM_MIN_INTERVAL_MS,
     isJobAction: isJobAction,
     sanitizeDeviceName: sanitizeDeviceName,
     validDeviceToken: validDeviceToken,

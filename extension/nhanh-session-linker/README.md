@@ -1,4 +1,4 @@
-# WMS Nhanh Session Linker (Chrome MV3) — v0.5.0 tự tick trong trình duyệt
+# WMS Nhanh Session Linker (Chrome MV3) — v0.5.1 tự tick trong trình duyệt
 
 Extension ghép **thiết bị Chrome của từng nhân viên** với WMS AWSAMELIE để
 **tự tick hoàn ngay trong tab Nhập hoàn kho (addreturn) trên Nhanh của
@@ -28,6 +28,8 @@ bị circuit-breaker: tối đa 1 lần gọi Nhanh/phiên Chrome/appId, job sau
 fail nhanh `handovers_permission_circuit_open` (đóng mở Chrome/cập nhật
 extension để thử lại).
 
+v0.5.1: prewarm song song tab addreturn + CSRF cho cả Shopee/TikTok/Lazada ở nền (mỗi kênh một tab, throttle 5 phút khi chưa sẵn), meta job kèm durationMs/tabWaitMs/nhanhMs và tick kèm timings before/tick/verify để đo đoạn chậm.
+
 v0.5.0: lookup/inspect nhận thêm `suggestType: 'ecomOrderId'` — sentinel
 nội bộ, không phải enum Nhanh. Page-hook trong tab addreturn tự đọc
 option thật của select loại mã (select chứa 1 trong 2 enum đã biết hoặc
@@ -42,8 +44,8 @@ khởi động/cập nhật extension hoặc service worker thức dậy sau sle
 Heartbeat + claim chạy song song; alarm 30 giây chỉ còn là fallback.
 Tab addreturn phản hồi được cache 15 giây và bản bắt CSRF cache trong
 service worker để job sau không ping/đọc storage thừa. Sau ghép/cập
-nhật/khởi động/wake, extension tự tái dùng hoặc mở đúng một tab
-addreturn ở nền, kích hoạt request chỉ đọc để bắt CSRF đúng kênh rồi
+nhật/khởi động/wake, extension tự tái dùng hoặc mở một tab
+addreturn nền cho mỗi kênh, kích hoạt request chỉ đọc để bắt CSRF đúng kênh rồi
 heartbeat ngay; không chờ nhân viên mở/tải lại trang hay bắn mã trên
 Nhanh, không mở tab trùng/cướp focus.
 
