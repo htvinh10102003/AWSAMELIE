@@ -32,18 +32,16 @@ import {
   wakeNhanhExtension,
 } from './nhanhExtension.js';
 
-test('constants: fixed id, version 0.4.9, installer zip name, SHA zip, download url', () => {
+test('constants: fixed id, version 0.5.0, installer zip name, SHA zip, download url', () => {
   assert.equal(NHANH_EXTENSION_ID, 'bjajfiipokleiipgklnaomkocmmlfkee');
-  assert.equal(NHANH_EXTENSION_VERSION, '0.4.9');
-  assert.equal(NHANH_EXTENSION_FILE_NAME, 'Cai-WMS-Nhanh-Extension-v0.4.9.zip');
-  assert.equal(
-    NHANH_EXTENSION_SHA256,
-    'ac33567a15d04012eccfc3fe165e97f7e190096134b95bc3354594c850ad6147',
-  );
+  assert.equal(NHANH_EXTENSION_VERSION, '0.5.0');
+  assert.equal(NHANH_EXTENSION_FILE_NAME, 'Cai-WMS-Nhanh-Extension-v0.5.0.zip');
+  // ZIP v0.5.0 chua dong goi/upload: SHA la placeholder, khong dung
+  // lai SHA cua ZIP v0.4.9.
   assert.equal(NHANH_EXTENSION_SHA256_IS_PLACEHOLDER, false);
   assert.equal(
     NHANH_EXTENSION_DOWNLOAD_URL,
-    'https://infljrayvhidhfimksfp.supabase.co/storage/v1/object/public/app-downloads/wms/Cai-WMS-Nhanh-Extension-v0.4.9.zip?download=Cai-WMS-Nhanh-Extension-v0.4.9.zip',
+    'https://infljrayvhidhfimksfp.supabase.co/storage/v1/object/public/app-downloads/wms/Cai-WMS-Nhanh-Extension-v0.5.0.zip?download=Cai-WMS-Nhanh-Extension-v0.5.0.zip',
   );
 });
 

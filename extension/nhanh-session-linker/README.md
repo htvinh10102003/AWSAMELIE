@@ -1,4 +1,4 @@
-# WMS Nhanh Session Linker (Chrome MV3) — v0.4.8 tự tick trong trình duyệt
+# WMS Nhanh Session Linker (Chrome MV3) — v0.5.0 tự tick trong trình duyệt
 
 Extension ghép **thiết bị Chrome của từng nhân viên** với WMS AWSAMELIE để
 **tự tick hoàn ngay trong tab Nhập hoàn kho (addreturn) trên Nhanh của
@@ -27,6 +27,14 @@ riêng cho endpoint `loadorderdata` qua jQuery/axios. Lỗi quyền còn lại
 bị circuit-breaker: tối đa 1 lần gọi Nhanh/phiên Chrome/appId, job sau
 fail nhanh `handovers_permission_circuit_open` (đóng mở Chrome/cập nhật
 extension để thử lại).
+
+v0.5.0: lookup/inspect nhận thêm `suggestType: 'ecomOrderId'` — sentinel
+nội bộ, không phải enum Nhanh. Page-hook trong tab addreturn tự đọc
+option thật của select loại mã (select chứa 1 trong 2 enum đã biết hoặc
+name/id chứa `suggest`; label chứa sàn/TMĐT/ecom, loại trừ "sản phẩm")
+để lấy value thật thay sentinel trước khi gửi Nhanh, không đoán enum.
+Không thấy option → fail `ecom_suggest_type_not_found`; nhiều value khác
+nhau cùng khớp mạnh nhất → `ecom_suggest_type_ambiguous`.
 
 v0.4.7: reconnect ngay khi máy wake/mở khóa (`chrome.idle` active,
 ngưỡng 15 giây), Chrome được focus, chuyển tab (chỉ khi claim đã cũ),
@@ -106,9 +114,11 @@ Payload từng action (extension validate lại, thừa trường bị bỏ):
 - `loadhandovers`: `{businessId?}` → result `{handovers:[{id,type,
   description,depotName,carrierName,createdDate,label}]}`.
 - `lookup`: `{appId (8195/8855/8142), suggestType
-  ('returnIdOrReturnTrackingNumber'|'trackingNumber'), keyword,
+  ('returnIdOrReturnTrackingNumber'|'trackingNumber'|'ecomOrderId'
+  sentinel mã đơn sàn, xem v0.5.0 ở trên), keyword,
   businessId?}` → result `{order:{id,businessId,status,carrier,
   products,totalMoney,createdAt}}` (đã bỏ thông tin khách).
+  `inspect` nhận cùng các `suggestType` này.
 - `histories`: `{orderId|originalOrderId, handoverId?, appId?,
   businessId?}` → result `{records:[{id,typeId,typeName,statusId,
   statusName,totalQuantity,totalProductValue,createdAt,handoverId,
@@ -123,7 +133,8 @@ Mã đáng chú ý: `already_ticked_on_nhanh` (result kèm
 đọc được lịch sử trước tick → chưa tick), `nhanh_rejected`,
 `nhanh_session_expired`, `verify_not_found` / `tick_result_unknown`
 (status `unknown`), `csrf_missing`, `no_nhanh_tab`, `no_content_script`,
-`payload_invalid`, `timeout`, `network_error`.
+`payload_invalid`, `timeout`, `network_error`,
+`ecom_suggest_type_not_found`, `ecom_suggest_type_ambiguous`.
 
 Message WMS ↔ extension: `WMS_PAIR_NHANH_DEVICE`, `WMS_NHANH_WAKE`,
 `PING`/`WMS_NHANH_PING`, `STATUS`/`WMS_NHANH_STATUS` (trả

@@ -2,8 +2,8 @@ import { useMemo, useRef, useState } from 'react';
 import { AlertTriangle, CheckCircle2, Loader2, PackageX, X } from 'lucide-react';
 import { appConfirm, appToast } from './AppDialog';
 import {
-  RETURN_CHANNELS, SUGGEST_TYPES, buildBulkLostTickLines, bulkLostResultState,
-  depotLabel, parseBulkLostIds, returnOrderBlockReason,
+  RETURN_CHANNELS, SUGGEST_TYPES, buildBulkLostTickLines, bulkLostChannelCandidates,
+  bulkLostResultState, parseBulkLostIds, returnOrderBlockReason,
 } from '../lib/returnWebLogic';
 
 const STATE_LABEL = {
@@ -37,21 +37,110 @@ export default function BulkLostTick({
       appToast(`Mỗi lần tối đa ${parsed.max} ID. Danh sách đang có ${parsed.total} ID.`, 'error');
       return;
     }
+    if (!deviceReady) {
+      appToast('PC chính chủ chưa sẵn sàng. Đối chiếu trực tiếp trên Nhanh cần Chrome + extension + đăng nhập Nhanh.', 'error');
+      return;
+    }
     setPreviewing(true);
     setRows([]);
     const res = await edgeCall('bulkLostPreview', {
       ecomOrderIds: parsed.rows.map((row) => row.ecomOrderId),
     });
-    setPreviewing(false);
     if (!res.ok) {
+      setPreviewing(false);
       appToast(res.error || 'Không đối chiếu được danh sách.', 'error');
       return;
     }
-    setRows((res.rows || []).map((row) => ({
+    const initialRows = (res.rows || []).map((row) => ({
       ...row,
-      state: row.eligible ? 'ready' : 'blocked',
-      message: row.reasons?.join(' · ') || '',
-    })));
+      state: row.eligible ? 'inspecting' : 'blocked',
+      message: row.eligible ? 'Đang tra trực tiếp trên Nhanh...' : (row.reasons?.join(' · ') || ''),
+    }));
+    setRows(initialRows);
+    // Tra tung ID tren Nhanh bang ID san (Shopee/TikTok lan lon tu nhan
+    // kenh theo dinh dang; khong chac thi thu Shopee roi TikTok). Khong
+    // doc/bo sung don vao WMS.
+    for (const row of initialRows) {
+      if (!row.eligible) continue;
+      let found = null;
+      let lastError = '';
+      for (const channel of bulkLostChannelCandidates(row.ecomOrderId)) {
+        const lookup = await edgeCallWithExtensionJob('lookup', {
+          appId: RETURN_CHANNELS[channel].appId,
+          suggestType: SUGGEST_TYPES.ecom,
+          keyword: row.ecomOrderId,
+          scannedCode: row.ecomOrderId,
+          scanKind: 'bulk_lost_ecom',
+        });
+        if (lookup.ok && Number(lookup.order?.id) > 0 && lookup.order?.products?.length) {
+          found = { channel, lookup };
+          break;
+        }
+        lastError = lookup.error || lastError;
+        if (bulkLostResultState(lookup) === 'unknown') {
+          found = { channel, lookup, unknown: true };
+          break;
+        }
+      }
+      if (!found || found.unknown) {
+        patchRow(row.index, {
+          eligible: false,
+          state: found?.unknown ? 'unknown' : 'blocked',
+          message: found?.unknown
+            ? 'Chưa rõ kết quả tra Nhanh. Kiểm tra lại trước khi chạy.'
+            : `Không thấy đơn gốc trên Nhanh${lastError ? `: ${lastError}` : ''}`,
+        });
+        continue;
+      }
+      const { channel, lookup } = found;
+      const order = lookup.order;
+      const statusBlock = returnOrderBlockReason(order.status?.id ?? order.status);
+      const built = buildBulkLostTickLines(order.products || []);
+      if (statusBlock || !built.ok) {
+        patchRow(row.index, {
+          eligible: false, state: 'blocked', channel,
+          appId: RETURN_CHANNELS[channel].appId, originalOrderId: Number(order.id),
+          carrierName: order.carrier?.name || '', carrierCode: order.carrier?.trackingNumber || '',
+          products: order.products || [], totalQuantity: built.totalQuantity,
+          message: statusBlock
+            ? (statusBlock.code === 'order_cancelled' ? 'Đơn đã hủy trên Nhanh, đã chặn.' : 'Đơn đã hoàn trên Nhanh, không tick chồng.')
+            : 'Nhanh không trả đủ sản phẩm/SL Xuất, đã chặn.',
+        });
+        continue;
+      }
+      const history = await edgeCallWithExtensionJob('checkAlreadyTicked', {
+        originalOrderId: Number(order.id),
+        appId: RETURN_CHANNELS[channel].appId,
+        scannedCode: row.ecomOrderId,
+        scanKind: 'bulk_lost_ecom',
+      });
+      if (!history.ok || history.amendment || history.alreadyTicked) {
+        patchRow(row.index, {
+          eligible: false,
+          state: history.amendment || history.alreadyTicked ? 'blocked' : bulkLostResultState(history),
+          channel, appId: RETURN_CHANNELS[channel].appId, originalOrderId: Number(order.id),
+          carrierName: order.carrier?.name || '', carrierCode: order.carrier?.trackingNumber || '',
+          products: order.products || [], totalQuantity: built.totalQuantity,
+          message: history.amendment
+            ? 'Đơn đã tick một phần trước đó. Không tick mất chồng; xử lý bằng luồng tick bổ sung.'
+            : history.error || 'Không kiểm tra được lịch sử hoàn trên Nhanh, đã chặn.',
+        });
+        continue;
+      }
+      patchRow(row.index, {
+        eligible: true, state: 'ready', channel,
+        appId: RETURN_CHANNELS[channel].appId,
+        originalOrderId: Number(order.id),
+        lookupJobId: lookup.extensionJobId,
+        carrierName: order.carrier?.name || '',
+        carrierCode: order.carrier?.trackingNumber || '',
+        status: order.status?.id ?? order.status ?? null,
+        products: order.products || [],
+        totalQuantity: built.totalQuantity,
+        message: '',
+      });
+    }
+    setPreviewing(false);
   };
 
   const run = async () => {
@@ -77,56 +166,21 @@ export default function BulkLostTick({
         patchRow(row.index, { state: 'stopped', message: 'Đã dừng trước đơn này, chưa tick.' });
         continue;
       }
-      patchRow(row.index, { state: 'inspecting', message: 'Đang tra cứu + kiểm tra lịch sử hoàn trên Nhanh...' });
-      const inspect = await edgeCallWithExtensionJob('inspectOrder', {
-        appId: row.appId,
-        suggestType: SUGGEST_TYPES.tracking,
-        keyword: row.carrierCode,
-        originalOrderId: row.originalOrderId,
-        scannedCode: row.ecomOrderId,
-        scanKind: 'bulk_lost_ecom',
-        returnId: row.returnId || undefined,
-      });
-      if (!inspect.ok || inspect.amendment || inspect.alreadyTicked) {
-        const state = inspect.amendment || inspect.alreadyTicked ? 'blocked' : bulkLostResultState(inspect);
-        patchRow(row.index, {
-          state,
-          message: inspect.amendment
-            ? 'Đơn đã tick một phần trước đó. Không tick mất chồng; xử lý bằng luồng tick bổ sung.'
-            : inspect.error || 'Không đối chiếu được trên Nhanh, chưa tick.',
-        });
-        if (state === 'unknown') { unknown = true; break; }
-        if (state === 'blocked') blocked += 1; else failed += 1;
-        continue;
-      }
-      const statusBlock = returnOrderBlockReason(inspect.order?.status);
-      if (Number(inspect.order?.id) !== Number(row.originalOrderId) || statusBlock) {
-        patchRow(row.index, {
-          state: 'blocked',
-          message: statusBlock
-            ? (statusBlock.code === 'order_cancelled' ? 'Đơn đã hủy trên Nhanh, đã chặn.' : 'Đơn đã hoàn trên Nhanh, không tick chồng.')
-            : 'Lookup Nhanh trả đơn khác ID đã đối chiếu, đã chặn.',
-        });
-        blocked += 1;
-        continue;
-      }
-      const built = buildBulkLostTickLines(inspect.order?.products || []);
-      const lookupQuantity = built.totalQuantity;
-      if (!built.ok || lookupQuantity !== Number(row.totalQuantity)) {
-        patchRow(row.index, {
-          state: 'blocked',
-          message: `SL Xuất Nhanh (${lookupQuantity}) không khớp preview WMS (${row.totalQuantity}). Đối chiếu lại trước khi tick.`,
-        });
+      const built = buildBulkLostTickLines(row.products || []);
+      if (!built.ok) {
+        patchRow(row.index, { state: 'blocked', message: 'Thiếu sản phẩm/SL Xuất từ đối chiếu Nhanh, đã chặn.' });
         blocked += 1;
         continue;
       }
       patchRow(row.index, { state: 'ticking', message: 'Đang tick mất toàn bộ trên Nhanh...' });
       const res = await edgeCallWithExtensionJob('tick', {
         originalOrderId: row.originalOrderId,
-        returnId: row.returnId || undefined,
         channel: row.channel,
         scannedCode: row.ecomOrderId,
+        ecomOrderId: row.ecomOrderId,
         scanKind: 'bulk_lost_ecom',
+        directNhanh: true,
+        lookupJobId: row.lookupJobId,
         lines: built.lines,
         noHandoverAck: true,
       });
@@ -185,7 +239,7 @@ export default function BulkLostTick({
             </div>
             {!deviceReady && (
               <div className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-sm font-semibold text-amber-800">
-                PC chính chủ chưa sẵn sàng{compact ? ' (mobile chờ PC của chính bạn)' : ''}. Vẫn đối chiếu được; chạy tick cần Chrome + extension + đăng nhập Nhanh.
+                PC chính chủ chưa sẵn sàng{compact ? ' (mobile chờ PC của chính bạn)' : ''}. Đối chiếu trực tiếp trên Nhanh và tick đều cần Chrome + extension + đăng nhập Nhanh.
               </div>
             )}
             <textarea
@@ -220,7 +274,7 @@ export default function BulkLostTick({
                       {row.state === 'ticked' ? <CheckCircle2 size={16} className="text-emerald-600" /> : ['blocked', 'failed', 'unknown'].includes(row.state) ? <AlertTriangle size={16} className="text-red-600" /> : ['inspecting', 'ticking'].includes(row.state) ? <Loader2 size={16} className="animate-spin" /> : null}
                       <span className="font-extrabold break-all">{row.ecomOrderId}</span>
                       {row.originalOrderId && <span className="text-slate-600">Nhanh {row.originalOrderId}</span>}
-                      {row.channel && <span className="text-slate-600">{RETURN_CHANNELS[row.channel]?.label} · {depotLabel(row.depotId)} · {row.carrierName || row.carrierCode}</span>}
+                      {row.channel && <span className="text-slate-600">{RETURN_CHANNELS[row.channel]?.label}{row.carrierName || row.carrierCode ? ` · ${row.carrierName || row.carrierCode}` : ''}</span>}
                       <span className="ml-auto text-xs font-extrabold px-2 py-0.5 rounded-full bg-white border border-slate-200">{STATE_LABEL[row.state] || row.state}</span>
                     </div>
                     {row.products?.length > 0 && (

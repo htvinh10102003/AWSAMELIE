@@ -1,4 +1,4 @@
-// WMS Nhanh Session Linker — background service worker (MV3, v0.4.8).
+// WMS Nhanh Session Linker — background service worker (MV3, v0.5.0).
 //
 // v0.4.2 TU TICK TRONG TRINH DUYET: extension KHONG con doc/gui cookie
 // hay CSRF len Edge/WMS nua (bo quyen "cookies"). Edge nhanh-return-web
@@ -25,6 +25,11 @@
 //   verify HMAC-SHA256(deviceToken, "id|action|payloadHash|expiresAt") hex
 //   + payloadHash = sha256 JSON chuan hoa cua payload + con han +
 //   allowlist loadhandovers/lookup/histories/tick/inspect (verifyJob).
+//   Lookup/inspect suggestType nhan 2 enum that + sentinel noi bo
+//   'ecomOrderId' (v0.5.0): background chi cho sentinel di qua
+//   validateJobPayload vao tab, page-hook doc option that cua select
+//   loai ma tren trang addreturn de thay enum that truoc khi gui
+//   Nhanh; khong thay option thi fail ecom_suggest_type_not_found.
 //   inspect = lookup+histories song song trong 1 job/1 submit. Tick tai
 //   dung beforeRecords khi histories tuoi <=10s; verify sau tick giu.
 //   Tick ok co ma hoan ro: bao progress ticked_unverified len Edge + tab
@@ -1312,6 +1317,8 @@ const JOB_ERROR_MESSAGES = {
   nhanh_session_expired: 'Phiên Nhanh trên PC chính chủ đã hết hạn. Đăng nhập lại Nhanh trong Chrome rồi thử lại.',
   nhanh_rejected: 'Nhanh từ chối thao tác này.',
   return_history_check_failed: 'Không đọc được lịch sử hoàn trên Nhanh nên WMS dừng an toàn, chưa tick.',
+  ecom_suggest_type_not_found: 'Không tìm thấy loại mã đơn sàn/TMĐT trong ô chọn loại mã trên trang Nhập hoàn kho của Nhanh nên chưa tra cứu được theo mã đơn sàn. Mở/tải lại trang Nhập hoàn kho trên PC chính chủ rồi thử lại; nếu vẫn lỗi, báo quản trị kèm ảnh ô chọn loại mã.',
+  ecom_suggest_type_ambiguous: 'Ô chọn loại mã trên trang Nhập hoàn kho của Nhanh có nhiều loại mã đơn sàn/TMĐT khác nhau nên extension không tự chọn để tránh tra sai. Báo quản trị kèm ảnh ô chọn loại mã.',
   handovers_permission_circuit_open: 'Nhanh đã từ chối quyền xem danh sách biên bản trong phiên Chrome này nên WMS tạm dừng hỏi lại để tránh spam lỗi. Đăng nhập lại Nhanh/kiểm tra quyền tài khoản, đóng mở lại Chrome rồi thử lấy biên bản; tick vẫn dùng mapping biên bản hôm nay đã có (nếu có).',
 };
 // Loi job gui Edge: code + thong diep da lam sach + meta an toan

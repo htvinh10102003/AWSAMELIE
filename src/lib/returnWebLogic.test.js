@@ -37,7 +37,7 @@ import {
   removeTickErrorTrayEntry,
   undoLastReceive,
   upsertTickErrorTray,
-  parseBulkLostIds, buildBulkLostTickLines, bulkLostResultState,
+  parseBulkLostIds, buildBulkLostTickLines, bulkLostChannelCandidates, bulkLostResultState,
 } from './returnWebLogic.js';
 
 test('carrier key chuan hoa tu HVC don goc', () => {
@@ -598,4 +598,7 @@ test('tick mat hang loat: parse ID, dong mat toan bo, phan loai ket qua', () => 
   assert.equal(bulkLostResultState({ code: 'tick_unknown' }), 'unknown');
   assert.equal(bulkLostResultState({ code: 'restricted_order' }), 'blocked');
   assert.equal(bulkLostResultState({ code: 'extension_job_failed' }), 'failed');
+  assert.deepEqual(bulkLostChannelCandidates('260815CCTVPJH3'), ['shopee']);
+  assert.deepEqual(bulkLostChannelCandidates('588076336059614352'), ['tiktok']);
+  assert.deepEqual(bulkLostChannelCandidates('ABC123'), ['shopee', 'tiktok']);
 });

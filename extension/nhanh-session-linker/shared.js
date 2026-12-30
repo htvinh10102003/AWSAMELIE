@@ -1,4 +1,4 @@
-// Logic dung chung background + popup (v0.4.8 tu tick Nhanh).
+// Logic dung chung background + popup (v0.5.0 tu tick Nhanh).
 // Nap bang importScripts() trong service worker va <script> trong popup.
 // KHONG log/gui cookie/CSRF/ma ghep/deviceToken/anonKey ra ngoai Edge
 // allowlist; cookie + CSRF khong bao gio roi khoi trinh duyet/trang Nhanh.
@@ -15,7 +15,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.4.9';
+  var VERSION = '0.5.0';
   var WMS_ORIGIN = 'https://wms.vinhstudio.io.vn';
   // Allowlist cung: chi dung mot Edge Function nay, ke ca khi WMS gui
   // edgeUrl khac trong message LINK.
@@ -544,10 +544,70 @@
   // Edge chi gui job da ky HMAC; extension thuc thi same-origin trong tab
   // Nhanh addreturn (cookie trinh duyet tu gan, CSRF chi dung trong trang).
   var JOB_ACTIONS = { loadhandovers: true, lookup: true, histories: true, tick: true, inspect: true };
+  // suggestType lookup/inspect: 2 enum that da bat payload + sentinel
+  // noi bo 'ecomOrderId' (v0.5.0). Sentinel KHONG phai enum Nhanh va
+  // tuyet doi khong gui thang len Nhanh: page-hook trong tab addreturn
+  // doc option that cua select loai ma (label chua san/TMDT/ecom) de
+  // lay value that thay the truoc khi dung form. Khong thay option thi
+  // job fail ro ecom_suggest_type_not_found, khong doan enum.
+  var ECOM_SUGGEST_SENTINEL = 'ecomOrderId';
   var SUGGEST_TYPES = {
     returnIdOrReturnTrackingNumber: true,
     trackingNumber: true,
+    ecomOrderId: true,
   };
+
+  // Chuan hoa label option de so khop khong dau: "ID don san TMDT",
+  // "Ma don TMĐT", "E-commerce order id" deu ve dang ascii thuong.
+  function normalizeSuggestLabel(label) {
+    return String(label == null ? '' : label)
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/đ/g, 'd')
+      .replace(/[^a-z0-9]+/g, ' ')
+      .trim();
+  }
+
+  // Diem khop label loai ma don san: TMDT/ecom/thuong mai dien tu la
+  // manh nhat (3); "san" dung rieng (2) nhung loai tru "san pham"
+  // (label san pham khong phai ma don san). 0 = khong khop.
+  function ecomSuggestLabelScore(label) {
+    var text = (' ' + normalizeSuggestLabel(label) + ' ').replace(/ san pham /g, ' ');
+    if (text.indexOf(' tmdt ') >= 0 || text.indexOf(' ecom') >= 0 ||
+        text.indexOf(' e commerce ') >= 0 ||
+        text.indexOf(' thuong mai dien tu ') >= 0) return 3;
+    if (text.indexOf(' san ') >= 0) return 2;
+    return 0;
+  }
+
+  // Giai sentinel tu danh sach option that [{value,label,disabled}]
+  // cua select loai ma tren trang addreturn. Chi nhan value dang enum
+  // (khong khoang trang), khac sentinel + 2 enum da biet, option
+  // khong disabled. Nhieu value khac nhau cung diem cao nhat thi
+  // ambiguous (khong chon bua); khong co option khop thi not_found.
+  // Tra {ok:true,value,label} hoac {ok:false,code}.
+  function resolveEcomSuggestType(options) {
+    var matches = [];
+    (Array.isArray(options) ? options : []).forEach(function (opt) {
+      var o = opt && typeof opt === 'object' ? opt : {};
+      if (o.disabled) return;
+      var value = String(o.value == null ? '' : o.value).trim();
+      if (!value || value.length > 64 || value === ECOM_SUGGEST_SENTINEL ||
+          value === 'returnIdOrReturnTrackingNumber' || value === 'trackingNumber' ||
+          !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(value)) return;
+      var label = String(o.label == null ? (o.text == null ? '' : o.text) : o.label).trim();
+      var score = ecomSuggestLabelScore(label);
+      if (score > 0) matches.push({ value: value, label: label.slice(0, 200), score: score });
+    });
+    if (!matches.length) return { ok: false, code: 'ecom_suggest_type_not_found' };
+    var best = Math.max.apply(null, matches.map(function (m) { return m.score; }));
+    var top = matches.filter(function (m) { return m.score === best; });
+    var values = {};
+    top.forEach(function (m) { values[m.value] = true; });
+    if (Object.keys(values).length > 1) return { ok: false, code: 'ecom_suggest_type_ambiguous' };
+    return { ok: true, value: top[0].value, label: top[0].label };
+  }
   var POLL_PERIOD_MINUTES = 0.5; // alarm 30s (fallback)
   var HEARTBEAT_MIN_INTERVAL_MS = 60 * 1000;
   var IDLE_DETECTION_SECONDS = 15; // nho nhat Chrome cho phep
@@ -782,6 +842,10 @@
       form.set('act', 'loadhandovers'); form.set('businessId', String(p.businessId));
       url = '/ecommerce/manage/loadorderdata?act=loadhandovers&businessId=' + p.businessId;
     } else if (action === 'lookup') {
+      // Sentinel ecomOrderId chi page-hook (co DOM trang addreturn)
+      // moi giai duoc thanh enum that; o day khong DOM thi khong dung
+      // form, tuyet doi khong gui sentinel len Nhanh.
+      if (p.suggestType === ECOM_SUGGEST_SENTINEL) return null;
       form.set('appId', String(p.appId)); form.set('suggestType', p.suggestType);
       form.set('keyword', p.keyword); form.set('tab', 'suggestorder');
       form.set('businessId', String(p.businessId));
@@ -1092,6 +1156,11 @@
     verifyJob: verifyJob,
     validateJobPayload: validateJobPayload,
     buildNhanhRequest: buildNhanhRequest,
+    SUGGEST_TYPES: SUGGEST_TYPES,
+    ECOM_SUGGEST_SENTINEL: ECOM_SUGGEST_SENTINEL,
+    normalizeSuggestLabel: normalizeSuggestLabel,
+    ecomSuggestLabelScore: ecomSuggestLabelScore,
+    resolveEcomSuggestType: resolveEcomSuggestType,
     sanitizeJobMeta: sanitizeJobMeta,
     classifyNhanhResponse: classifyNhanhResponse,
     sanitizeHistoryRecords: sanitizeHistoryRecords,

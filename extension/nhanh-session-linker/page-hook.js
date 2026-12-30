@@ -7,7 +7,11 @@
 // thay ngay ca khi webRequest hut (tabId=-1, service worker cua trang,
 // request bi huy som...). KHONG doc cookie/storage/DOM, KHONG sua
 // request/response, khong chan gi: moi loi trong hook deu nuot, request
-// goc van chay nguyen ven voi dung this/args/ket qua.
+// goc van chay nguyen ven voi dung this/args/ket qua. Ngoai le duy
+// nhat ve DOM (v0.5.0): job lookup suggestType sentinel 'ecomOrderId'
+// thi doc option that cua select loai ma tren trang addreturn (label
+// chua san/TMDT/ecom) de lay enum that; khong doc noi dung khac cua
+// trang, khong thay option thi bao loi ro, khong doan enum.
 //
 // Chi relay khi URL dich thuoc nhanh.vn/*.nhanh.vn va co it nhat mot
 // trong hai header tren. Relay bang window.postMessage cung origin;
@@ -368,7 +372,96 @@
   // script kem requestId + meta an toan; background loc du lieu truoc
   // khi gui Edge.
   var JOB_TIMEOUT_MS = 20000;
-  var SUGGEST_TYPES = { returnIdOrReturnTrackingNumber: true, trackingNumber: true };
+  // 2 enum that da bat payload + sentinel noi bo 'ecomOrderId'
+  // (v0.5.0): sentinel khong gui thang len Nhanh, phai giai thanh
+  // value that doc tu select loai ma tren trang (xem duoi). Logic
+  // khop label trung shared.js resolveEcomSuggestType — sua thi sua
+  // ca hai noi.
+  var ECOM_SUGGEST_SENTINEL = 'ecomOrderId';
+  var SUGGEST_TYPES = {
+    returnIdOrReturnTrackingNumber: true,
+    trackingNumber: true,
+    ecomOrderId: true,
+  };
+
+  function normalizeSuggestLabel(label) {
+    return String(label == null ? '' : label)
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/đ/g, 'd')
+      .replace(/[^a-z0-9]+/g, ' ')
+      .trim();
+  }
+
+  function ecomSuggestLabelScore(label) {
+    var text = (' ' + normalizeSuggestLabel(label) + ' ').replace(/ san pham /g, ' ');
+    if (text.indexOf(' tmdt ') >= 0 || text.indexOf(' ecom') >= 0 ||
+        text.indexOf(' e commerce ') >= 0 ||
+        text.indexOf(' thuong mai dien tu ') >= 0) return 3;
+    if (text.indexOf(' san ') >= 0) return 2;
+    return 0;
+  }
+
+  function resolveEcomSuggestType(options) {
+    var matches = [];
+    (Array.isArray(options) ? options : []).forEach(function (opt) {
+      var o = opt && typeof opt === 'object' ? opt : {};
+      if (o.disabled) return;
+      var value = String(o.value == null ? '' : o.value).trim();
+      if (!value || value.length > 64 || value === ECOM_SUGGEST_SENTINEL ||
+          value === 'returnIdOrReturnTrackingNumber' || value === 'trackingNumber' ||
+          !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(value)) return;
+      var label = String(o.label == null ? (o.text == null ? '' : o.text) : o.label).trim();
+      var score = ecomSuggestLabelScore(label);
+      if (score > 0) matches.push({ value: value, label: label.slice(0, 200), score: score });
+    });
+    if (!matches.length) return { ok: false, code: 'ecom_suggest_type_not_found' };
+    var best = Math.max.apply(null, matches.map(function (m) { return m.score; }));
+    var top = matches.filter(function (m) { return m.score === best; });
+    var values = {};
+    top.forEach(function (m) { values[m.value] = true; });
+    if (Object.keys(values).length > 1) return { ok: false, code: 'ecom_suggest_type_ambiguous' };
+    return { ok: true, value: top[0].value, label: top[0].label };
+  }
+
+  // Doc option that tu select loai ma tren trang addreturn. Chi xet
+  // select neo duoc la select loai ma: chua it nhat 1 trong 2 enum
+  // da biet, hoac name/id chua 'suggest'. Select khac tren trang
+  // (loc kenh/trang thai...) khong bao gio duoc lay value, tranh
+  // nham enum. Khong co select neo/option khop -> not_found ro rang.
+  function readEcomSuggestTypeFromDom() {
+    try {
+      var doc = W.document;
+      if (!doc || typeof doc.querySelectorAll !== 'function') {
+        return { ok: false, code: 'ecom_suggest_type_not_found' };
+      }
+      var selects = doc.querySelectorAll('select');
+      var options = [];
+      for (var i = 0; i < selects.length; i++) {
+        var sel = selects[i];
+        var opts = sel && sel.options ? sel.options : [];
+        var list = [];
+        var anchored = /suggest/i.test(String((sel && (sel.name || sel.id)) || ''));
+        for (var j = 0; j < opts.length; j++) {
+          var o = opts[j] || {};
+          var value = String(o.value == null ? '' : o.value).trim();
+          if (value === 'returnIdOrReturnTrackingNumber' || value === 'trackingNumber') {
+            anchored = true;
+          }
+          list.push({
+            value: value,
+            label: String(o.label || o.text || o.textContent || ''),
+            disabled: Boolean(o.disabled),
+          });
+        }
+        if (anchored) options = options.concat(list);
+      }
+      return resolveEcomSuggestType(options);
+    } catch (e) {
+      return { ok: false, code: 'ecom_suggest_type_not_found' };
+    }
+  }
 
   function posInt(v) {
     var n = Number(v);
@@ -394,7 +487,15 @@
       var appId = [8195, 8855, 8142].indexOf(Number(p.appId)) >= 0 ? Number(p.appId) : null;
       var keyword = String(p.keyword || '').trim().slice(0, 100);
       if (!appId || !SUGGEST_TYPES[String(p.suggestType || '')] || !keyword) return null;
-      form.set('appId', String(appId)); form.set('suggestType', String(p.suggestType));
+      var suggestType = String(p.suggestType);
+      if (suggestType === ECOM_SUGGEST_SENTINEL) {
+        // Giai sentinel bang option that tren trang; khong thay/mo ho
+        // thi tra errorCode ro, khong gui sentinel/doan enum len Nhanh.
+        var resolved = readEcomSuggestTypeFromDom();
+        if (!resolved.ok) return { errorCode: resolved.code };
+        suggestType = resolved.value;
+      }
+      form.set('appId', String(appId)); form.set('suggestType', suggestType);
       form.set('keyword', keyword); form.set('tab', 'suggestorder');
       form.set('businessId', String(businessId));
       url = '/ecommerce/manage/addreturn?businessId=' + businessId;
@@ -470,9 +571,10 @@
       };
     }
     var req = buildJobRequest(String(data.action || ''), payload);
-    if (!req) {
+    if (!req || req.errorCode) {
       postJobResult(requestId, {
-        transportOk: false, mechanism: null, errorCode: 'payload_invalid',
+        transportOk: false, mechanism: null,
+        errorCode: (req && req.errorCode) || 'payload_invalid',
         httpStatus: null, parsed: null, meta: meta(null, null, null),
       });
       return;

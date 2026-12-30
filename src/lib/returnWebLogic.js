@@ -542,6 +542,9 @@ export function buildHistoriesForm({ orderId, handoverId, businessId = 176023 })
 export const SUGGEST_TYPES = {
   return: 'returnIdOrReturnTrackingNumber',
   tracking: 'trackingNumber',
+  // Sentinel noi bo: extension doc option that tren trang addreturn
+  // (label ID don san/TMDT), khong gui thang chuoi nay len Nhanh.
+  ecom: 'ecomOrderId',
 };
 
 // Auto-tick khi ban du barcode: chi khi moi dong nhan dung ky vong va
@@ -1058,6 +1061,13 @@ export function parseBulkLostIds(text, max = BULK_LOST_MAX) {
     return { index, ecomOrderId, duplicate };
   });
   return { rows, total: raw.length, truncated: raw.length > max, max };
+}
+
+export function bulkLostChannelCandidates(ecomOrderId) {
+  const code = String(ecomOrderId || '').trim().toUpperCase();
+  if (/^\d{15,22}R?$/.test(code)) return ['tiktok'];
+  if (/^\d{6}[A-Z0-9]{6,10}$/.test(code) && /[A-Z]/.test(code)) return ['shopee'];
+  return ['shopee', 'tiktok'];
 }
 
 export function buildBulkLostTickLines(products) {

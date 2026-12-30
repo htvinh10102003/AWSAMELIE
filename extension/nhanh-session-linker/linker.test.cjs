@@ -1,4 +1,4 @@
-// Test logic extension v0.4.8 bang node:test (khong can Chrome that):
+// Test logic extension v0.5.0 bang node:test (khong can Chrome that):
 //   node --test extension/nhanh-session-linker/linker.test.cjs
 // File nay chi de test trong repo, KHONG dong goi vao ZIP phat hanh.
 'use strict';
@@ -21,7 +21,7 @@ function loadShared() {
 
 test('shared: version + extract/sanitize capture', () => {
   const S = loadShared();
-  assert.equal(S.VERSION, '0.4.9');
+  assert.equal(S.VERSION, '0.5.0');
   assert.deepEqual(
     JSON.parse(
       JSON.stringify(
@@ -598,7 +598,7 @@ test('background: pair sinh deviceToken, khong gui cookie/CSRF, alarm 30s', asyn
   const pairCall = bg.edgeCalls.find((c) => c.body.action === 'devicePair');
   assert.equal(pairCall.body.deviceToken, token);
   assert.equal(pairCall.body.deviceName, 'Chrome kho test');
-  assert.equal(pairCall.body.extensionVersion, '0.4.9');
+  assert.equal(pairCall.body.extensionVersion, '0.5.0');
   assert.equal(pairCall.body.pairingCode, 'ABCDEFGHIJKLMNOP');
   const edgeJson = JSON.stringify(bg.edgeCalls);
   assert.doesNotMatch(edgeJson, /csrf-captured-secret|cookie/i);
@@ -736,9 +736,9 @@ test('background: webRequest 2 moc, tabId=-1 duoc nhan, extension bi loai', asyn
   assert.equal(status.hasCapturedCsrf, false);
 });
 
-test('manifest/popup: v0.4.9, bo quyen cookies, du 3 nut, wms-content', () => {
+test('manifest/popup: v0.5.0, bo quyen cookies, du 3 nut, wms-content', () => {
   const manifest = JSON.parse(read('manifest.json'));
-  assert.equal(manifest.version, '0.4.9');
+  assert.equal(manifest.version, '0.5.0');
   assert.ok(!manifest.permissions.includes('cookies'));
   const wmsScript = manifest.content_scripts.find((c) => c.js.includes('wms-content.js'));
   assert.deepEqual(wmsScript.matches, ['https://wms.vinhstudio.io.vn/*']);
@@ -1389,4 +1389,182 @@ test('background v0.4.9: tick bo sung bo cu roi them tong luy ke', async () => {
   const result = bg.edgeCalls.filter((c) => c.body.action === 'deviceJobResult').at(-1);
   assert.equal(result.body.status, 'succeeded');
   assert.equal(result.body.result.amendmentPhase, 'done');
+});
+
+// ---------- v0.5.0: sentinel ecomOrderId doc option that tren trang ----------
+test('shared v0.5.0: sentinel ecomOrderId qua validate, khong dung form, resolve option', () => {
+  const S = loadShared();
+  assert.equal(S.ECOM_SUGGEST_SENTINEL, 'ecomOrderId');
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(S.validateJobPayload('lookup', {
+      appId: 8195, suggestType: 'ecomOrderId', keyword: '250101ABC', businessId: 176023,
+    }))),
+    { appId: 8195, suggestType: 'ecomOrderId', keyword: '250101ABC', businessId: 176023 }
+  );
+  assert.equal(S.validateJobPayload('inspect', {
+    appId: 8195, suggestType: 'ecomOrderId', keyword: '250101ABC', orderId: 123,
+  }).suggestType, 'ecomOrderId');
+  assert.equal(S.validateJobPayload('lookup', { appId: 8195, suggestType: 'ecom', keyword: 'x' }), null);
+  // Khong DOM thi khong dung form: sentinel tuyet doi khong len Nhanh.
+  assert.equal(S.buildNhanhRequest('lookup', {
+    appId: 8195, suggestType: 'ecomOrderId', keyword: '250101ABC',
+  }), null);
+
+  const known = [
+    { value: 'returnIdOrReturnTrackingNumber', label: 'ID đơn trả / mã vận đơn trả' },
+    { value: 'trackingNumber', label: 'Mã vận đơn gốc' },
+  ];
+  // Label TMĐT / sàn / ecom deu giai duoc value that.
+  assert.equal(S.resolveEcomSuggestType([
+    ...known, { value: 'ecommerceOrderId', label: 'ID đơn hàng sàn TMĐT' },
+  ]).value, 'ecommerceOrderId');
+  assert.equal(S.resolveEcomSuggestType([
+    ...known, { value: 'platformOrderId', label: 'Mã đơn trên sàn' },
+  ]).value, 'platformOrderId');
+  assert.equal(S.resolveEcomSuggestType([
+    ...known, { value: 'ecomId', label: 'E-commerce order ID' },
+  ]).value, 'ecomId');
+  // "Sản phẩm" khong phai ma don san; 2 enum da biet khong bao gio bi lay
+  // ke ca khi label chua "sàn"; option disabled/value co khoang trang bi bo.
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(S.resolveEcomSuggestType([
+      { value: 'productCode', label: 'Mã sản phẩm' },
+      { value: 'trackingNumber', label: 'Mã vận đơn sàn giao' },
+      { value: 'ecommerceOrderId', label: 'ID đơn sàn', disabled: true },
+      { value: 'co khoang trang', label: 'ID đơn TMĐT' },
+      { value: 'ecomOrderId', label: 'ID đơn sàn' },
+    ]))),
+    { ok: false, code: 'ecom_suggest_type_not_found' }
+  );
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(S.resolveEcomSuggestType(known))),
+    { ok: false, code: 'ecom_suggest_type_not_found' }
+  );
+  // Nhieu value khac nhau cung khop manh nhat: ambiguous, khong chon bua.
+  // TMĐT (diem 3) thang "sàn" don thuan (diem 2) thi chon TMĐT.
+  assert.equal(S.resolveEcomSuggestType([
+    { value: 'aId', label: 'ID đơn TMĐT' },
+    { value: 'bId', label: 'Mã đơn ecom' },
+  ]).code, 'ecom_suggest_type_ambiguous');
+  assert.equal(S.resolveEcomSuggestType([
+    { value: 'aId', label: 'ID đơn trên sàn' },
+    { value: 'bId', label: 'ID đơn TMĐT' },
+  ]).value, 'bId');
+});
+
+test('page-hook v0.5.0: sentinel doc option that select loai ma, khong gui sentinel', async () => {
+  const { sandbox, posts, dispatch } = loadPageHook();
+  dispatch({ __wmsNhanhHook: 1, kind: 'content-ready' });
+  const ajaxCalls = [];
+  sandbox.jQuery = {
+    ajax: (opts) => {
+      ajaxCalls.push(opts);
+      return {
+        done: (fn) => fn(JSON.stringify({ code: 1, data: { id: 123 } }), 'success', { status: 200 }),
+        fail: () => {},
+      };
+    },
+  };
+  // Select loai ma neo bang 2 enum da biet (khong can name suggest);
+  // select loc kenh chua label "sàn" phai bi bo qua.
+  sandbox.document = {
+    querySelectorAll: () => [
+      { name: 'channel', options: [{ value: 'shopee', label: 'Đơn sàn Shopee' }] },
+      {
+        name: '',
+        options: [
+          { value: 'returnIdOrReturnTrackingNumber', label: 'ID đơn trả' },
+          { value: 'trackingNumber', label: 'Mã vận đơn gốc' },
+          { value: 'ecommerceOrderId', label: 'ID đơn hàng sàn TMĐT' },
+        ],
+      },
+    ],
+  };
+  dispatch({
+    __wmsNhanhHook: 1, kind: 'execute-job', requestId: 'req-ecom', action: 'lookup',
+    payload: { appId: 8195, suggestType: 'ecomOrderId', keyword: '250101ABC', businessId: 176023 },
+    csrfToken: 'csrf-captured-secret',
+  });
+  await sleep(20);
+  assert.equal(ajaxCalls.length, 1);
+  const form = new URLSearchParams(ajaxCalls[0].data);
+  assert.equal(form.get('suggestType'), 'ecommerceOrderId');
+  assert.equal(form.get('keyword'), '250101ABC');
+  assert.doesNotMatch(ajaxCalls[0].data, /suggestType=ecomOrderId/);
+  assert.equal(posts.filter((p) => p.kind === 'job-result').at(-1).transportOk, true);
+
+  // Khong co option don san: loi ro, khong goi Nhanh, khong doan enum.
+  sandbox.document = {
+    querySelectorAll: () => [{
+      name: 'suggestType',
+      options: [
+        { value: 'returnIdOrReturnTrackingNumber', label: 'ID đơn trả' },
+        { value: 'trackingNumber', label: 'Mã vận đơn gốc' },
+        { value: 'productCode', label: 'Mã sản phẩm' },
+      ],
+    }],
+  };
+  dispatch({
+    __wmsNhanhHook: 1, kind: 'execute-job', requestId: 'req-ecom-none', action: 'lookup',
+    payload: { appId: 8195, suggestType: 'ecomOrderId', keyword: '250101ABC', businessId: 176023 },
+    csrfToken: 'csrf-captured-secret',
+  });
+  await sleep(20);
+  assert.equal(ajaxCalls.length, 1);
+  let result = posts.filter((p) => p.kind === 'job-result').at(-1);
+  assert.equal(result.transportOk, false);
+  assert.equal(result.errorCode, 'ecom_suggest_type_not_found');
+
+  // Chi co select khong neo chua label san: van not_found (khong lay nham).
+  sandbox.document = {
+    querySelectorAll: () => [
+      { name: 'channel', options: [{ value: 'shopee', label: 'Đơn sàn Shopee' }] },
+    ],
+  };
+  dispatch({
+    __wmsNhanhHook: 1, kind: 'execute-job', requestId: 'req-ecom-unanchored', action: 'lookup',
+    payload: { appId: 8195, suggestType: 'ecomOrderId', keyword: '250101ABC', businessId: 176023 },
+    csrfToken: 'csrf-captured-secret',
+  });
+  await sleep(20);
+  assert.equal(ajaxCalls.length, 1);
+  result = posts.filter((p) => p.kind === 'job-result').at(-1);
+  assert.equal(result.errorCode, 'ecom_suggest_type_not_found');
+});
+
+test('background v0.5.0: lookup sentinel qua allowlist, loi not_found ro rang', async () => {
+  const bg = loadBackground();
+  const S = loadShared();
+  const token = await pairAndCapture(bg);
+  bg.script.claimJob = signJob(S, token, {
+    id: 'job-lookup-ecom', action: 'lookup',
+    payload: { appId: 8195, suggestType: 'ecomOrderId', keyword: '250101ABC', businessId: 176023 },
+    expiresAt: new Date(Date.now() + 120000).toISOString(),
+  });
+  bg.script.nhanhQueue = [{
+    transportOk: true, httpStatus: 200,
+    parsed: { code: 1, data: { id: 123, productInfor: [] } },
+  }];
+  await bg.callExternal({ type: 'WMS_NHANH_WAKE', edgeUrl: EDGE_URL, anonKey: 'anon-test-key' });
+  const execs = bg.tabMessages.filter((m) => m.msg.type === 'EXECUTE_NHANH_JOB');
+  assert.equal(execs.at(-1).msg.action, 'lookup');
+  assert.equal(execs.at(-1).msg.payload.suggestType, 'ecomOrderId');
+  let result = bg.edgeCalls.filter((c) => c.body.action === 'deviceJobResult').at(-1);
+  assert.equal(result.body.status, 'succeeded');
+  assert.equal(result.body.result.order.id, 123);
+
+  // Page-hook bao khong thay option: job failed kem code + thong diep ro.
+  const bg2 = loadBackground();
+  const token2 = await pairAndCapture(bg2);
+  bg2.script.claimJob = signJob(S, token2, {
+    id: 'job-lookup-ecom-none', action: 'lookup',
+    payload: { appId: 8195, suggestType: 'ecomOrderId', keyword: '250101ABC', businessId: 176023 },
+    expiresAt: new Date(Date.now() + 120000).toISOString(),
+  });
+  bg2.script.nhanhQueue = [{ transportOk: false, errorCode: 'ecom_suggest_type_not_found', httpStatus: null, parsed: null }];
+  await bg2.callExternal({ type: 'WMS_NHANH_WAKE', edgeUrl: EDGE_URL, anonKey: 'anon-test-key' });
+  result = bg2.edgeCalls.filter((c) => c.body.action === 'deviceJobResult').at(-1);
+  assert.equal(result.body.status, 'failed');
+  assert.equal(result.body.error.code, 'ecom_suggest_type_not_found');
+  assert.match(result.body.error.messages[0], /loại mã đơn sàn\/TMĐT/);
 });

@@ -173,7 +173,7 @@
         ok: true,
         hasPasswordField: hasPasswordField,
         hookReady: hookReady,
-        contentVersion: '0.4.3',
+        contentVersion: '0.5.0',
         refererAppId: pageRefererAppId(),
         refererAppIdSource: pageRefererAppId() ? 'content-script' : null,
       });

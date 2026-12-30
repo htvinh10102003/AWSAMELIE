@@ -306,6 +306,9 @@ export function buildHistoriesForm(opts: {
 export const SUGGEST_TYPES = {
   return: 'returnIdOrReturnTrackingNumber',
   tracking: 'trackingNumber',
+  // Sentinel noi bo: extension doc option that tren trang addreturn
+  // (label ID don san/TMDT), khong gui thang chuoi nay len Nhanh.
+  ecom: 'ecomOrderId',
 };
 
 export function normalizeRestrictedCode(code: unknown): string {
