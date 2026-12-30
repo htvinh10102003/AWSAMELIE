@@ -1,27 +1,22 @@
 import { useEffect, useRef, useState } from 'react';
 import { supabase } from '../lib/supabase';
-import { XCircle, RefreshCw, Printer, MapPin } from 'lucide-react';
+import { XCircle, RefreshCw, Printer, MapPin, RotateCcw, Save } from 'lucide-react';
+import {
+  DEFAULT_LOCATION_OVERLAY_CONFIG,
+  LOCATION_OVERLAY_CONFIG_KEY,
+  formatLocationOverlayLine,
+  locationOverlaySurfaceForChannel,
+  normalizeLocationOverlayConfig,
+  resolveLocationOverlayLayout,
+} from '../lib/locationOverlay';
 
 // In đơn chèn vị trí (quyền orders.print_insert_location): sau khi lấy
 // nhãn sàn xong, chèn khung "Tên sản phẩm -- Vị trí" lên từng nhãn.
-// Cấu hình vị trí khung nhớ riêng theo từng sàn (Shopee/TikTok/Lazada)
-// trong localStorage. PDF nhãn gộp qua edge ecomMergeLabels (giữ thứ
+// Cấu hình vị trí khung lưu chung trong system_configs theo từng sàn.
+// PDF nhãn gộp qua edge ecomMergeLabels (giữ thứ
 // tự), chèn chữ bằng pdf-lib ngay trên trình duyệt.
 
 const CHANNEL_NAMES = { '41': 'Lazada', '42': 'Shopee', '48': 'TikTok' };
-const DEFAULT_CFG = { x: 20, y: 150, boxWidth: 220, fontSize: 11 };
-
-function loadCfg(channel) {
-  try {
-    const raw = localStorage.getItem(`wms_insert_location_cfg_${channel}`);
-    if (raw) return { ...DEFAULT_CFG, ...JSON.parse(raw) };
-  } catch (e) { /* dùng mặc định */ }
-  return { ...DEFAULT_CFG };
-}
-
-function saveCfg(channel, cfg) {
-  try { localStorage.setItem(`wms_insert_location_cfg_${channel}`, JSON.stringify(cfg)); } catch (e) { /* bỏ qua */ }
-}
 
 async function fetchMergedPdf(labelUrls, orderIds) {
   const { data: { session } } = await supabase.auth.getSession();
@@ -32,20 +27,22 @@ async function fetchMergedPdf(labelUrls, orderIds) {
   });
   if (!res.ok) {
     let msg = 'Không gộp được nhãn PDF.';
-    try { const j = await res.json(); if (j?.message) msg = j.message; } catch (e) { /* giữ mặc định */ }
+    try { const j = await res.json(); if (j?.message) msg = j.message; } catch { /* giữ mặc định */ }
     throw new Error(msg);
   }
   return res.arrayBuffer();
 }
 
-export default function InsertLocationPrint({ results, onClose }) {
+export default function InsertLocationPrint({ results, onClose, canEditConfig = false }) {
   // results: [{ orderId, labelUrl }] theo đúng thứ tự in.
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [ordersById, setOrdersById] = useState({});
   const [channels, setChannels] = useState([]);
   const [activeChannel, setActiveChannel] = useState('');
-  const [cfgs, setCfgs] = useState({});
+  const [overlayConfig, setOverlayConfig] = useState(() => normalizeLocationOverlayConfig(null));
+  const [configMsg, setConfigMsg] = useState('');
+  const [savingConfig, setSavingConfig] = useState(false);
   const [preview, setPreview] = useState(null); // { img, width, height }
   const [previewLoading, setPreviewLoading] = useState(false);
   const [printing, setPrinting] = useState(false);
@@ -65,23 +62,45 @@ export default function InsertLocationPrint({ results, onClose }) {
           if (qErr) throw qErr;
           rows.push(...(data || []));
         }
-        const productIds = [...new Set(rows.flatMap((o) => (o.order_products || []).map((p) => String(p.product_id)).filter(Boolean)))];
+        const products = rows.flatMap((o) => o.order_products || []);
+        const productIds = [...new Set(products.map((p) => String(p.product_id || '')).filter(Boolean))];
+        const productCodes = [...new Set(products.map((p) => String(p.product_code || '')).filter(Boolean))];
+        const productNames = [...new Set(products.map((p) => String(p.product_name || '')).filter(Boolean))];
         const locByProduct = {};
-        for (let i = 0; i < productIds.length; i += 500) {
-          const { data, error: qErr } = await supabase.from('product_inventories')
-            .select('product_id, location_code')
-            .in('product_id', productIds.slice(i, i + 500));
-          if (qErr) throw qErr;
-          (data || []).forEach((r) => { if (r.location_code) locByProduct[String(r.product_id)] = r.location_code; });
-        }
+        const locByCode = {};
+        const locByName = {};
+        const addLoc = (map, key, loc) => {
+          const clean = String(loc || '').trim();
+          if (!key || !clean) return;
+          map[key] = [...new Set([...(map[key] || []), clean])];
+        };
+        const loadLocations = async (column, values, map) => {
+          for (let i = 0; i < values.length; i += 500) {
+            const { data, error: qErr } = await supabase.from('product_inventories')
+              .select(`${column}, location_code`)
+              .in(column, values.slice(i, i + 500));
+            if (qErr) throw qErr;
+            (data || []).forEach((r) => addLoc(map, String(r[column]), r.location_code));
+          }
+        };
+        await loadLocations('product_id', productIds, locByProduct);
+        await loadLocations('product_code', productCodes, locByCode);
+        await loadLocations('product_name', productNames, locByName);
+        const { data: cfgRow } = await supabase.from('system_configs')
+          .select('value').eq('key', LOCATION_OVERLAY_CONFIG_KEY).maybeSingle();
+        if (!cancelled) setOverlayConfig(normalizeLocationOverlayConfig(cfgRow?.value));
         if (cancelled) return;
         const byId = {};
         rows.forEach((o) => {
           byId[String(o.id)] = {
             channel: String(o.sale_channel || ''),
             lines: (o.order_products || []).map((p) => ({
-              name: p.product_name || '',
-              location: locByProduct[String(p.product_id)] || '',
+              name: p.product_name || p.product_code || '',
+              quantity: p.quantity || 1,
+              location: (locByProduct[String(p.product_id)]
+                || locByCode[String(p.product_code)]
+                || locByName[String(p.product_name)]
+                || []).join(', '),
             })),
           };
         });
@@ -89,9 +108,8 @@ export default function InsertLocationPrint({ results, onClose }) {
         const chans = [...new Set(results.map((r) => byId[String(r.orderId)]?.channel).filter(Boolean))];
         setChannels(chans);
         setActiveChannel(chans[0] || '');
-        const loaded = {};
-        chans.forEach((c) => { loaded[c] = loadCfg(c); });
-        setCfgs(loaded);
+        // Cấu hình đã tải ở trên; không dùng localStorage cũ vì tọa độ
+        // cũ có thể đặt hộp đè barcode.
       } catch (e) {
         if (!cancelled) setError(e.message || 'Không tải được dữ liệu sản phẩm.');
       } finally {
@@ -143,13 +161,25 @@ export default function InsertLocationPrint({ results, onClose }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeChannel, ordersById]);
 
-  const cfg = cfgs[activeChannel] || DEFAULT_CFG;
+  const activeSurface = locationOverlaySurfaceForChannel(activeChannel);
+  const cfg = overlayConfig[activeSurface] || DEFAULT_LOCATION_OVERLAY_CONFIG[activeSurface];
   const updateCfg = (patch) => {
-    setCfgs((prev) => {
-      const next = { ...prev, [activeChannel]: { ...(prev[activeChannel] || DEFAULT_CFG), ...patch } };
-      saveCfg(activeChannel, next[activeChannel]);
-      return next;
-    });
+    setConfigMsg('');
+    setOverlayConfig((prev) => ({
+      ...prev,
+      [activeSurface]: { ...prev[activeSurface], ...patch },
+    }));
+  };
+  const handleSaveConfig = async () => {
+    if (!canEditConfig || savingConfig) return;
+    const normalized = normalizeLocationOverlayConfig(overlayConfig);
+    setSavingConfig(true);
+    setConfigMsg('');
+    const { error } = await supabase.from('system_configs')
+      .upsert({ key: LOCATION_OVERLAY_CONFIG_KEY, value: JSON.stringify(normalized) }, { onConflict: 'key' });
+    if (!error) setOverlayConfig(normalized);
+    setConfigMsg(error ? `Lỗi lưu cấu hình: ${error.message}` : 'Đã lưu khung vị trí cho các lần in sau.');
+    setSavingConfig(false);
   };
 
   const handlePreviewClick = (e) => {
@@ -157,13 +187,13 @@ export default function InsertLocationPrint({ results, onClose }) {
     const rect = e.currentTarget.getBoundingClientRect();
     const x = Math.round(((e.clientX - rect.left) / rect.width) * preview.width);
     const y = Math.round(((e.clientY - rect.top) / rect.height) * preview.height);
-    updateCfg({ x, y });
+    updateCfg({ x, yTop: y });
   };
 
   const sampleLines = (() => {
     const first = results.find((r) => ordersById[String(r.orderId)]?.channel === activeChannel);
     const lines = first ? (ordersById[String(first.orderId)]?.lines || []) : [];
-    return lines.length > 0 ? lines : [{ name: 'Tên sản phẩm mẫu', location: 'KỆ A1' }];
+    return lines.length > 0 ? lines : [{ name: 'Tên sản phẩm mẫu', quantity: 1, location: 'K-4' }];
   })();
 
   const handlePrint = async () => {
@@ -186,39 +216,24 @@ export default function InsertLocationPrint({ results, onClose }) {
       pages.forEach((page, i) => {
         const info = ordersById[String(results[i].orderId)];
         if (!info || info.lines.length === 0) return;
-        const c = cfgs[info.channel] || loadCfg(info.channel);
-        const pageW = page.getWidth();
-        const pageH = page.getHeight();
-        const pv = previewCacheRef.current[info.channel];
-        const scaleX = pv ? pageW / pv.width : 1;
-        const scaleY = pv ? pageH / pv.height : 1;
-        const x = c.x * scaleX;
-        const boxWidth = Math.min(c.boxWidth * scaleX, pageW - x - 4);
-        const fontSize = c.fontSize * scaleY;
-        const lineHeight = fontSize * 1.35;
-        const padding = 5 * scaleY;
-        const usable = boxWidth - padding * 2;
-        const allLines = [];
-        info.lines.forEach((l) => {
-          const text = `${l.name} -- ${l.location || '—'}`;
-          const words = text.split(' ');
-          let cur = words[0] || '';
-          for (let w = 1; w < words.length; w += 1) {
-            if (font.widthOfTextAtSize(`${cur} ${words[w]}`, fontSize) < usable) cur += ` ${words[w]}`;
-            else { allLines.push(cur); cur = words[w]; }
-          }
-          if (cur) allLines.push(cur);
+        const surface = locationOverlaySurfaceForChannel(info.channel);
+        const layout = resolveLocationOverlayLayout({
+          config: overlayConfig,
+          surface,
+          pageWidth: page.getWidth(),
+          pageHeight: page.getHeight(),
+          lines: info.lines,
+          measure: (text, size) => font.widthOfTextAtSize(text, size),
         });
-        const boxHeight = allLines.length * lineHeight + padding * 2;
-        const topY = c.y * scaleY;
         page.drawRectangle({
-          x, y: pageH - topY - boxHeight, width: boxWidth, height: boxHeight,
+          x: layout.x, y: page.getHeight() - layout.yTop - layout.boxHeight,
+          width: layout.width, height: layout.boxHeight,
           color: rgb(1, 1, 1), borderColor: rgb(0, 0, 0), borderWidth: 0.7,
         });
-        let textY = pageH - topY - padding - fontSize;
-        allLines.forEach((line) => {
-          page.drawText(line, { x: x + padding, y: textY, size: fontSize, font, color: rgb(0, 0, 0) });
-          textY -= lineHeight;
+        let textY = page.getHeight() - layout.yTop - layout.padding - layout.fontSize;
+        layout.lines.forEach((line) => {
+          page.drawText(line, { x: layout.x + layout.padding, y: textY, size: layout.fontSize, font, color: rgb(0, 0, 0) });
+          textY -= layout.lineHeight;
         });
       });
       const bytes = await doc.save();
@@ -236,7 +251,7 @@ export default function InsertLocationPrint({ results, onClose }) {
       }
       onClose();
     } catch (e) {
-      if (printTab) { try { printTab.close(); } catch (err) { /* bỏ qua */ } }
+      if (printTab) { try { printTab.close(); } catch { /* bỏ qua */ } }
       setError(e.message || 'In chèn vị trí thất bại.');
     } finally {
       setPrinting(false);
@@ -244,8 +259,8 @@ export default function InsertLocationPrint({ results, onClose }) {
   };
 
   const boxLeftPct = preview ? (cfg.x / preview.width) * 100 : 0;
-  const boxTopPct = preview ? (cfg.y / preview.height) * 100 : 0;
-  const boxWidthPct = preview ? (cfg.boxWidth / preview.width) * 100 : 0;
+  const boxTopPct = preview ? (cfg.yTop / preview.height) * 100 : 0;
+  const boxWidthPct = preview ? (cfg.width / preview.width) * 100 : 0;
 
   return (
     <div className="fixed inset-0 z-[70] flex items-center justify-center p-4 bg-slate-900/60" onClick={onClose}>
@@ -265,9 +280,9 @@ export default function InsertLocationPrint({ results, onClose }) {
                     {CHANNEL_NAMES[c] || `Kênh ${c}`}
                   </button>
                 ))}
-                <span className="text-xs text-slate-500 self-center">Vị trí khung nhớ riêng từng sàn. Bấm vào nhãn để đặt khung.</span>
+                <span className="text-xs text-slate-500 self-center">Cấu hình chung từng sàn. Bấm vào nhãn hoặc nhập X/Y để đặt khung.</span>
               </div>
-              <div className="relative border border-slate-300 rounded-xl overflow-hidden bg-slate-100 min-h-[240px] cursor-crosshair" onClick={handlePreviewClick}>
+              <div className="relative border border-slate-300 rounded-xl overflow-hidden bg-slate-100 min-h-[240px] cursor-crosshair" style={{ containerType: 'inline-size' }} onClick={handlePreviewClick}>
                 {previewLoading && <p className="absolute inset-0 flex items-center justify-center text-sm text-slate-600 gap-2"><RefreshCw size={15} className="animate-spin" /> Đang tải nhãn xem trước...</p>}
                 {preview && (
                   <>
@@ -277,25 +292,45 @@ export default function InsertLocationPrint({ results, onClose }) {
                       style={{ left: `${boxLeftPct}%`, top: `${boxTopPct}%`, width: `${boxWidthPct}%` }}
                     >
                       {sampleLines.map((l, i) => (
-                        <p key={i} className="font-bold text-slate-900 leading-tight" style={{ fontSize: `${Math.max(9, cfg.fontSize)}px` }}>
-                          {l.name} -- {l.location || '—'}
+                        <p key={i} className="font-bold text-slate-900 leading-[1.22]" style={{ fontSize: preview ? `${(cfg.fontSize / preview.width) * 100}cqw` : `${cfg.fontSize}px` }}>
+                          {formatLocationOverlayLine(l)}
                         </p>
                       ))}
                     </div>
                   </>
                 )}
               </div>
-              <div className="grid grid-cols-2 gap-3">
-                <label className="text-sm font-medium text-slate-700">
-                  Bề rộng khung
-                  <input type="range" min="120" max="420" value={cfg.boxWidth} onChange={(e) => updateCfg({ boxWidth: Number(e.target.value) })} className="w-full" />
-                </label>
-                <label className="text-sm font-medium text-slate-700">
-                  Cỡ chữ ({cfg.fontSize})
-                  <input type="range" min="8" max="20" value={cfg.fontSize} onChange={(e) => updateCfg({ fontSize: Number(e.target.value) })} className="w-full" />
-                </label>
+              <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+                {[
+                  ['x', 'X (pt)', 0, 500, 1],
+                  ['yTop', 'Y từ trên (pt)', 0, 700, 1],
+                  ['width', 'Chiều rộng (pt)', 90, 340, 1],
+                  ['fontSize', 'Cỡ chữ', 7, 14, 0.5],
+                ].map(([key, label, min, max, step]) => (
+                  <label key={key} className="text-sm font-medium text-slate-700">
+                    {label}
+                    <input type="number" min={min} max={max} step={step} value={cfg[key]}
+                      onChange={(e) => updateCfg({ [key]: e.target.value === '' ? '' : Number(e.target.value) })}
+                      className="mt-1 w-full px-3 py-2 border border-slate-300 rounded-lg text-sm outline-none focus:border-emerald-600" />
+                  </label>
+                ))}
               </div>
-              <p className="text-xs text-slate-500">Khung trắng sẽ đè lên nội dung nhãn tại vị trí đã chọn. Sản phẩm chưa có vị trí kệ sẽ hiện dấu gạch.</p>
+              <div className="flex flex-wrap items-center gap-3">
+                <button type="button" onClick={() => updateCfg({ ...DEFAULT_LOCATION_OVERLAY_CONFIG[activeSurface] })}
+                  className="px-3 py-2 bg-white border border-slate-300 text-sm font-bold rounded-lg hover:bg-slate-50 flex items-center gap-2">
+                  <RotateCcw size={15} /> Mặc định gọn
+                </button>
+                {canEditConfig ? (
+                  <button type="button" onClick={handleSaveConfig} disabled={savingConfig}
+                    className="px-3 py-2 bg-slate-900 text-white text-sm font-bold rounded-lg hover:bg-slate-800 disabled:opacity-50 flex items-center gap-2">
+                    {savingConfig ? <RefreshCw size={15} className="animate-spin" /> : <Save size={15} />} Lưu cấu hình
+                  </button>
+                ) : (
+                  <span className="text-xs text-slate-500">Chỉnh tại đây chỉ áp dụng lần in này; lưu chung cần quyền config.edit_sensitive.</span>
+                )}
+                {configMsg && <span className="text-sm font-medium text-slate-700">{configMsg}</span>}
+              </div>
+              <p className="text-xs text-slate-500">Mặc định hộp nằm ở vùng nội dung hàng, tránh barcode/địa chỉ/QR. Sản phẩm chưa gán kệ hiện “Chưa có vị trí”.</p>
             </>
           )}
         </div>

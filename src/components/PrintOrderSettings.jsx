@@ -4,11 +4,18 @@
 // Xem: tài khoản có quyền in/Đơn hàng (RLS chặn phía DB).
 // Sửa: canEdit = config.edit_sensitive (RLS cũng chặn phía DB).
 import { useEffect, useState } from 'react';
-import { AlertTriangle, Loader2, Plus, Trash2 } from 'lucide-react';
+import { AlertTriangle, Loader2, MapPin, Plus, RotateCcw, Save, Trash2 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import {
   ALERT_CHANNELS, validateAlertRuleInput, alertRulePayload, findDuplicateRule,
 } from '../lib/printCustomerAlerts';
+import {
+  DEFAULT_LOCATION_OVERLAY_CONFIG,
+  LOCATION_OVERLAY_CONFIG_KEY,
+  LOCATION_OVERLAY_SURFACES,
+  formatLocationOverlayLine,
+  normalizeLocationOverlayConfig,
+} from '../lib/locationOverlay';
 
 const EMPTY_FORM = { customer_name: '', phone: '', note: '', channels: ['all'], enabled: true };
 const inputCls = 'w-full px-3 py-2 border border-slate-200 rounded-lg text-sm outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 font-medium';
@@ -22,6 +29,9 @@ export default function PrintOrderSettings({ canEdit = false, userEmail = '' }) 
   const [saving, setSaving] = useState(false);
   const [overlayCfg, setOverlayCfg] = useState(null);
   const [overlayMsg, setOverlayMsg] = useState('');
+  const [locationSurface, setLocationSurface] = useState('shopee');
+  const [locationCfg, setLocationCfg] = useState(() => normalizeLocationOverlayConfig(null));
+  const [locationMsg, setLocationMsg] = useState('');
 
   const load = async () => {
     const { data, error } = await supabase.from('print_customer_alerts')
@@ -42,6 +52,10 @@ export default function PrintOrderSettings({ canEdit = false, userEmail = '' }) 
         setOverlayCfg({ x: 10, yTop: '', width: '', fontSize: 14, maxLines: 3, ...(parsed.default || {}) });
       })
       .catch(() => setOverlayCfg({ x: 10, yTop: '', width: '', fontSize: 14, maxLines: 3 }));
+    supabase.from('system_configs').select('value')
+      .eq('key', LOCATION_OVERLAY_CONFIG_KEY).maybeSingle()
+      .then(({ data }) => setLocationCfg(normalizeLocationOverlayConfig(data?.value)))
+      .catch(() => setLocationCfg(normalizeLocationOverlayConfig(null)));
   }, []);
 
   const toggleChannel = (id) => {
@@ -108,6 +122,16 @@ export default function PrintOrderSettings({ canEdit = false, userEmail = '' }) 
     const { error } = await supabase.from('system_configs')
       .upsert({ key: 'print_alert_overlay_config', value: JSON.stringify(cfg) }, { onConflict: 'key' });
     setOverlayMsg(error ? 'Lỗi: ' + error.message : 'Đã lưu vùng ghi chú trên nhãn.');
+    setSaving(false);
+  };
+
+  const handleSaveLocationOverlay = async () => {
+    const cfg = normalizeLocationOverlayConfig(locationCfg);
+    setSaving(true); setLocationMsg('');
+    const { error } = await supabase.from('system_configs')
+      .upsert({ key: LOCATION_OVERLAY_CONFIG_KEY, value: JSON.stringify(cfg) }, { onConflict: 'key' });
+    if (!error) setLocationCfg(cfg);
+    setLocationMsg(error ? 'Lỗi: ' + error.message : 'Đã lưu vị trí khung sản phẩm + kệ.');
     setSaving(false);
   };
 
@@ -194,6 +218,97 @@ export default function PrintOrderSettings({ canEdit = false, userEmail = '' }) 
           </div>
         )}
         {!canEdit && msg && <p className="text-sm font-medium text-slate-700">{msg}</p>}
+      </div>
+
+      <div className="border-t border-slate-200 pt-6">
+        <h3 className="text-sm font-bold text-slate-800 mb-1 flex items-center gap-2">
+          <MapPin size={16} className="text-emerald-600" /> Khung sản phẩm + vị trí kệ
+        </h3>
+        <p className="text-xs text-slate-500 mb-4">
+          Áp dụng cho Bill có vị trí và In mã sàn chèn vị trí. X/Y tính từ góc trên-trái (pt).
+          Mặc định hộp nhỏ nằm ở vùng nội dung phụ, tránh barcode, địa chỉ, QR và COD.
+          Sản phẩm chưa gán kệ sẽ in rõ “Chưa có vị trí”.
+        </p>
+        <div className="flex flex-wrap gap-2 mb-4">
+          {LOCATION_OVERLAY_SURFACES.map((surface) => (
+            <button key={surface.id} type="button" onClick={() => setLocationSurface(surface.id)}
+              className={`px-3 py-1.5 rounded-lg text-xs font-bold border ${locationSurface === surface.id ? 'bg-emerald-600 border-emerald-600 text-white' : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'}`}>
+              {surface.label}
+            </button>
+          ))}
+        </div>
+        {(() => {
+          const meta = LOCATION_OVERLAY_SURFACES.find((surface) => surface.id === locationSurface);
+          const cfg = locationCfg[locationSurface];
+          const sample = [
+            { name: 'LAHEA 710 - Xanh cốm - L', quantity: 1, location: 'K-4' },
+            { name: 'THORA 719 - Tím ren trắng - M', quantity: 1, location: 'K-4' },
+            { name: 'BROWNY 810 - Xanh baby - L', quantity: 1, location: 'K-7' },
+            { name: 'QUILA 834 - Tím - L', quantity: 1, location: '' },
+          ];
+          const update = (key, value) => setLocationCfg((prev) => ({
+            ...prev,
+            [locationSurface]: { ...prev[locationSurface], [key]: value === '' ? '' : Number(value) },
+          }));
+          return (
+            <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_300px] gap-5 items-start">
+              <div className="space-y-4">
+                <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+                  {[
+                    ['x', 'X (pt)', 0, 500, 1],
+                    ['yTop', 'Y từ trên (pt)', 0, 700, 1],
+                    ['width', 'Chiều rộng (pt)', 90, 340, 1],
+                    ['fontSize', 'Cỡ chữ', 7, 14, 0.5],
+                  ].map(([key, label, min, max, step]) => (
+                    <label key={key} className="block">
+                      <span className="text-xs font-bold text-slate-500 block mb-1">{label}</span>
+                      <input type="number" min={min} max={max} step={step} value={cfg[key]} disabled={!canEdit}
+                        onChange={(e) => update(key, e.target.value)}
+                        className={`${inputCls} disabled:opacity-50`} />
+                    </label>
+                  ))}
+                </div>
+                {canEdit ? (
+                  <div className="flex flex-wrap items-center gap-3">
+                    <button onClick={handleSaveLocationOverlay} disabled={saving} className="px-4 py-2 bg-slate-900 text-white text-sm font-bold rounded-lg hover:bg-slate-800 disabled:opacity-50 flex items-center gap-2">
+                      <Save size={15} /> Lưu khung vị trí
+                    </button>
+                    <button type="button" disabled={saving}
+                      onClick={() => setLocationCfg((prev) => ({ ...prev, [locationSurface]: { ...DEFAULT_LOCATION_OVERLAY_CONFIG[locationSurface] } }))}
+                      className="px-4 py-2 bg-white border border-slate-300 text-sm font-bold rounded-lg hover:bg-slate-50 disabled:opacity-50 flex items-center gap-2">
+                      <RotateCcw size={15} /> Mặc định gọn
+                    </button>
+                    {locationMsg && <span className="text-sm font-medium text-slate-700">{locationMsg}</span>}
+                  </div>
+                ) : (
+                  <p className="text-xs text-slate-500">Tài khoản chỉ xem trước; lưu cần quyền config.edit_sensitive.</p>
+                )}
+              </div>
+              <div>
+                <p className="text-xs font-bold text-slate-500 mb-2">Xem trước {meta.label}</p>
+                <div className="relative mx-auto w-full max-w-[300px] overflow-hidden rounded-lg border border-slate-300 bg-white shadow-sm"
+                  style={{ aspectRatio: `${meta.pageWidth} / ${meta.pageHeight}`, containerType: 'inline-size' }}>
+                  <div className="absolute left-[8%] right-[8%] top-[4%] h-[9%] bg-[repeating-linear-gradient(90deg,#111_0_2px,transparent_2px_5px)]" />
+                  <div className="absolute left-[8%] right-[8%] top-[15%] border-t border-slate-300 pt-2 text-[10px] font-bold text-slate-500">
+                    {locationSurface === 'bill' ? 'BILL NHANH · THÔNG TIN ĐƠN' : 'MÃ VẬN ĐƠN · ĐỊA CHỈ · QR'}
+                  </div>
+                  <div className="absolute left-[8%] right-[8%] bottom-[5%] border-t border-slate-300 pt-2 text-[10px] text-slate-400">
+                    Chỉ dẫn giao hàng / COD
+                  </div>
+                  <div className="absolute border border-black bg-white px-1 py-0.5 font-bold leading-[1.22] text-slate-950 shadow-sm"
+                    style={{
+                      left: `${(cfg.x / meta.pageWidth) * 100}%`,
+                      top: `${(cfg.yTop / meta.pageHeight) * 100}%`,
+                      width: `${(cfg.width / meta.pageWidth) * 100}%`,
+                      fontSize: `${(cfg.fontSize / meta.pageWidth) * 100}cqw`,
+                    }}>
+                    {sample.map((line) => <div key={line.name}>{formatLocationOverlayLine(line)}</div>)}
+                  </div>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
       </div>
 
       <div className="border-t border-slate-200 pt-6">

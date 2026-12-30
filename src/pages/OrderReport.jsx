@@ -615,6 +615,7 @@ export default function OrderReport({ initialSpecialMode = false }) {
     const [printLabelsProgress, setPrintLabelsProgress] = useState({ done: 0, total: 0, currentId: null });
     const [printLabelsLiveResults, setPrintLabelsLiveResults] = useState([]);
     const printLabelsStopRef = useRef(false);
+    const insertLocationAfterLabelsRef = useRef(false);
     // Đơn nào đang kéo lại nhãn (key = orderId) để disable đúng nút đó.
     const [relabelLoadingIds, setRelabelLoadingIds] = useState({});
     // Đồng bộ đơn đã xóa từ Nhanh (owner, trong khu vực báo cáo đặc biệt).
@@ -2306,8 +2307,9 @@ export default function OrderReport({ initialSpecialMode = false }) {
     // dừng nhận đơn mới, đơn đang lấy vẫn chạy xong, giữ lại kết quả đã
     // xong và hiện tổng kết như bình thường.
     // Xong thì bấm "In tất cả phiếu (1 file PDF)" để gộp + mở tab in.
-    const handlePrintLabels = async () => {
+    const handlePrintLabels = async (insertLocationAfter = false) => {
         if (printLabelsRunning) return;
+        insertLocationAfterLabelsRef.current = insertLocationAfter === true;
         const printableIds = await resolveSelectedIds(isPrintableEcomOrder);
         if (printableIds.length === 0) return;
         const ids = await maybeSortIdsByProduct([...printableIds]);
@@ -2360,6 +2362,8 @@ export default function OrderReport({ initialSpecialMode = false }) {
             });
             setPrintLabelsRunning(false);
             setPrintLabelsProgress(prev => ({ ...prev, currentId: null }));
+            if (insertLocationAfterLabelsRef.current && okCount > 0) setShowInsertLocation(true);
+            insertLocationAfterLabelsRef.current = false;
         }
     };
     // Hủy hàng loạt: tick bao nhiêu hủy bấy nhiêu, 1 lý do chung.
@@ -3061,6 +3065,7 @@ export default function OrderReport({ initialSpecialMode = false }) {
         const row = effectiveFiltered.find(o => String(o.id) === String(id));
         return row && isPrintableEcomOrder(row);
     });
+    const selectedBillSuggestedCount = Math.max(0, selectedOrders.length - selectedPrintableEcomIds.length);
     // Kết quả hiển thị trong modal kết quả gửi sàn: lúc đang chạy thì
     // lấy từ bulkEcomLiveResults (append từng đơn khi xong), lúc xong
     // thì lấy từ bulkEcomResult (đã gồm toàn bộ kết quả đã xong).
@@ -3153,7 +3158,7 @@ export default function OrderReport({ initialSpecialMode = false }) {
             )}
         </div>
     );
-    const executePrint = async (printSize) => {
+    const executePrint = async (printSize, options = {}) => {
         // Lấy mã vận đơn từ dòng đơn đang hiển thị (trang hiện tại ở
         // báo cáo đặc biệt, toàn bộ list đã lọc ở báo cáo cũ).
         const sortedIds = await maybeSortIdsByProduct([...selectedOrders]);
@@ -3161,7 +3166,7 @@ export default function OrderReport({ initialSpecialMode = false }) {
             const row = effectiveFiltered.find(o => String(o.id) === String(id));
             return { id, carrier_code: row?.carrier_code || '' };
         });
-        openNhanhPrint(items, printSize);
+        openNhanhPrint(items, printSize, options);
         setShowActionMenu(false);
     };
     const handleCopyPrintList = async () => {
@@ -3545,22 +3550,27 @@ export default function OrderReport({ initialSpecialMode = false }) {
                                     {sendingOrder || updatingSelected ? <RefreshCw size={16} className="animate-spin" /> : "Thao tác"} ({selectedOrders.length}) <ChevronDown size={14} />
                                 </button>
                                 {showActionMenu && selectedOrders.length > 0 && (
-                                    <div className="absolute right-0 top-full pt-2 w-56 z-50">
+                                    <div className="absolute right-0 top-full pt-2 w-72 z-50">
                                         <div className="bg-white border border-slate-200 rounded-lg shadow-xl overflow-hidden py-1">
-                                            <div className="px-3 py-1.5 text-xs font-semibold text-slate-400 uppercase bg-slate-50">In Ấn</div>
+                                            <div className="px-3 py-1.5 text-xs font-semibold text-slate-400 uppercase bg-slate-50">In thông minh</div>
+                                            <div className="px-4 py-2 text-xs text-emerald-800 bg-emerald-50 border-b border-emerald-100">
+                                                Gợi ý: <b>{selectedPrintableEcomIds.length} mã đơn sàn</b> · <b>{selectedBillSuggestedCount} bill Nhanh</b>
+                                            </div>
                                             {canSortPrint ? (
                                                 <button onClick={togglePrintSortProduct} className="w-full text-left px-4 py-2 text-sm text-slate-700 hover:bg-blue-50 flex items-center gap-2">
                                                     <span className={`w-4 h-4 rounded border flex items-center justify-center text-[10px] font-bold ${printSortProduct ? 'bg-emerald-600 border-emerald-600 text-white' : 'border-slate-300 text-transparent'}`}>✓</span>
                                                     Sắp xếp theo sản phẩm
                                                 </button>
                                             ) : null}
-                                            <button onClick={() => executePrint('A4')} className="w-full text-left px-4 py-2 text-sm text-slate-700 hover:bg-blue-50 hover:text-blue-700 flex items-center gap-2"><Printer size={15} /> In khổ A4/A5</button>
-                                            <button onClick={() => executePrint('K80')} className="w-full text-left px-4 py-2 text-sm text-slate-700 hover:bg-blue-50 hover:text-blue-700 flex items-center gap-2"><Printer size={15} /> In khổ K80</button>
+                                            {(canPrintOrder ? (<button onClick={() => handlePrintLabels(false)} disabled={selectedPrintableEcomIds.length === 0 || printLabelsRunning} className={`w-full text-left px-4 py-2 text-sm flex items-center gap-2 ${selectedPrintableEcomIds.length > 0 ? 'text-amber-700 hover:bg-amber-50 font-bold' : 'text-slate-400 cursor-not-allowed'}`}><Printer size={15} /> In mã đơn sàn ({selectedPrintableEcomIds.length}){selectedPrintableEcomIds.length > 0 ? ' · Gợi ý' : ''}</button>) : (<LockedButton notice="Bạn không có quyền in mã đơn sàn (cần quyền orders.print)." className="w-full text-left px-4 py-2 text-sm text-slate-400">In mã đơn sàn ({selectedPrintableEcomIds.length})</LockedButton>))}
+                                            {(canPrintOrder && canInsertLocation ? (<button onClick={() => handlePrintLabels(true)} disabled={selectedPrintableEcomIds.length === 0 || printLabelsRunning} className={`w-full text-left px-4 py-2 text-sm flex items-center gap-2 ${selectedPrintableEcomIds.length > 0 ? 'text-emerald-700 hover:bg-emerald-50' : 'text-slate-400 cursor-not-allowed'}`}><Printer size={15} /> In mã sàn + vị trí ({selectedPrintableEcomIds.length})</button>) : (<LockedButton notice="Cần quyền orders.print và orders.print_insert_location để in mã sàn chèn vị trí." className="w-full text-left px-4 py-2 text-sm text-slate-400">In mã sàn + vị trí ({selectedPrintableEcomIds.length})</LockedButton>))}
+                                            <button onClick={() => executePrint('A4')} className="w-full text-left px-4 py-2 text-sm text-slate-700 hover:bg-blue-50 hover:text-blue-700 flex items-center gap-2"><Printer size={15} /> Bill Nhanh A4/A5 ({selectedOrders.length})</button>
+                                            <button onClick={() => executePrint('K80')} className="w-full text-left px-4 py-2 text-sm text-slate-700 hover:bg-blue-50 hover:text-blue-700 flex items-center gap-2"><Printer size={15} /> Bill Nhanh K80 ({selectedOrders.length})</button>
+                                            {canInsertLocation ? (<button onClick={() => executePrint('A6', { type: 'order', paper: 'a6', overlayLocations: true })} className="w-full text-left px-4 py-2 text-sm text-emerald-700 hover:bg-emerald-50 flex items-center gap-2"><Printer size={15} /> Bill có vị trí ({selectedOrders.length})</button>) : (<LockedButton notice="Bạn không có quyền in chèn vị trí (cần quyền orders.print_insert_location)." className="w-full text-left px-4 py-2 text-sm text-slate-400">Bill có vị trí ({selectedOrders.length})</LockedButton>)}
                                             
                                             <div className="px-3 py-1.5 mt-1 text-xs font-semibold text-slate-400 uppercase bg-slate-50 border-t border-slate-100">Vận Chuyển</div>
                                             {canSendOrder ? (<button onClick={handleBulkSend} className="w-full text-left px-4 py-2 text-sm text-amber-700 hover:bg-amber-50 flex items-center gap-2"><Send size={15} /> Gửi đơn sang hãng</button>) : (<LockedButton notice="Bạn không có quyền gửi đơn (cần quyền orders.send)." className="w-full text-left px-4 py-2 text-sm text-slate-400">Gửi đơn sang hãng</LockedButton>)}
                                             {(canPrintOrder ? (<button onClick={openBulkEcom} disabled={selectedMarketplaceIds.length === 0} className={`w-full text-left px-4 py-2 text-sm flex items-center gap-2 ${selectedMarketplaceIds.length > 0 ? 'text-amber-700 hover:bg-amber-50' : 'text-slate-400 cursor-not-allowed'}`}><Send size={15} /> Gửi đơn sàn{selectedMarketplaceIds.length > 0 ? ` (${selectedMarketplaceIds.length})` : ''}</button>) : (<LockedButton notice="Bạn không có quyền gửi đơn sàn (cần quyền orders.print)." className="w-full text-left px-4 py-2 text-sm text-slate-400">Gửi đơn sàn{selectedMarketplaceIds.length > 0 ? ` (${selectedMarketplaceIds.length})` : ''}</LockedButton>))}
-                                            {(canPrintOrder ? (<button onClick={handlePrintLabels} disabled={selectedPrintableEcomIds.length === 0 || printLabelsRunning} className={`w-full text-left px-4 py-2 text-sm flex items-center gap-2 ${selectedPrintableEcomIds.length > 0 ? 'text-amber-700 hover:bg-amber-50' : 'text-slate-400 cursor-not-allowed'}`}><Printer size={15} /> In mã đơn sàn{selectedPrintableEcomIds.length > 0 ? ` (${selectedPrintableEcomIds.length})` : ''}</button>) : (<LockedButton notice="Bạn không có quyền in mã đơn sàn (cần quyền orders.print)." className="w-full text-left px-4 py-2 text-sm text-slate-400">In mã đơn sàn{selectedPrintableEcomIds.length > 0 ? ` (${selectedPrintableEcomIds.length})` : ''}</LockedButton>))}
                                             {canCancelOrder ? (<button onClick={() => { setShowActionMenu(false); setBulkCancelResult(null); setCancelReasonBulk(''); setShowBulkCancelModal(true); }} className="w-full text-left px-4 py-2 text-sm text-red-600 hover:bg-red-50 flex items-center gap-2"><XCircle size={15} /> Hủy đơn</button>) : (<LockedButton notice="Bạn không có quyền hủy đơn (cần quyền orders.cancel)." className="w-full text-left px-4 py-2 text-sm text-slate-400">Hủy đơn</LockedButton>)}
 
                                             <div className="px-3 py-1.5 mt-1 text-xs font-semibold text-slate-400 uppercase bg-slate-50 border-t border-slate-100">Hệ Thống</div>
@@ -4085,13 +4095,6 @@ export default function OrderReport({ initialSpecialMode = false }) {
                                                     </>
                                                 );
                                             })()}
-                                            <div>
-                                                <p className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-2">Bill Nhanh.vn</p>
-                                                <div className="flex flex-wrap gap-2">
-                                                    <button onClick={() => { setShowDetailPrintChooser(false); openNhanhPrint([{ id: detailOrder.id, carrier_code: detailOrder.carrier_code || '' }], 'A4'); }} className="px-4 py-2 bg-emerald-600 text-white text-sm font-bold rounded-lg hover:bg-emerald-700 flex items-center gap-2"><Printer size={15} /> Khổ A4/A5</button>
-                                                    <button onClick={() => { setShowDetailPrintChooser(false); openNhanhPrint([{ id: detailOrder.id, carrier_code: detailOrder.carrier_code || '' }], 'K80'); }} className="px-4 py-2 bg-white border border-slate-300 text-sm font-bold rounded-lg hover:bg-slate-50 flex items-center gap-2"><Printer size={15} /> Khổ K80</button>
-                                                </div>
-                                            </div>
                                             <NhanhBillButtons items={[{ id: detailOrder.id, carrier_code: detailOrder.carrier_code || '' }]} onDone={() => setShowDetailPrintChooser(false)} />
                                         </div>
                                     </div>
@@ -4582,6 +4585,7 @@ export default function OrderReport({ initialSpecialMode = false }) {
                             {showInsertLocation && (
                                 <InsertLocationPrint
                                     results={printLabelsDisplayResults.filter(r => r.ok && r.labelUrl).map(r => ({ orderId: r.orderId, labelUrl: r.labelUrl }))}
+                                    canEditConfig={hasPermission(currentUser, 'config.edit_sensitive')}
                                     onClose={() => setShowInsertLocation(false)}
                                 />
                             )}

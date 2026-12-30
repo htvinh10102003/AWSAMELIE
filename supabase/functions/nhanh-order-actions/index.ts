@@ -1,7 +1,7 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { nhanhOrderListByIdBody, pickExactNhanhOrder } from "./orderMatch.ts";
-import { chunkPrintOrderIds, invalidPrintOrderIds, normalizePrintOrderIds, resolveNhanhPrintOptions } from "./printLabel.ts";
+import { chunkPrintOrderIds, formatLocationOverlayLine, invalidPrintOrderIds, LOCATION_OVERLAY_CONFIG_KEY, normalizePrintOrderIds, resolveLocationOverlayLayout, resolveNhanhPrintOptions } from "./printLabel.ts";
 import { PDFDocument, rgb } from 'https://esm.sh/pdf-lib@1.17.1';
 import fontkit from 'https://esm.sh/@pdf-lib/fontkit@1.1.1';
 
@@ -1427,14 +1427,22 @@ serve(async (req) => {
           || locByName.get(String(product.product_name || ''))
           || [];
         const qty = Number(product.quantity) || 1;
-        const line = `${product.product_name || product.product_code || 'Sản phẩm'} x${qty} -- ${locations.join(', ') || '—'}`;
+        const line = formatLocationOverlayLine({ name: product.product_name || product.product_code, quantity: qty, location: locations.join(', ') });
         const key = String(product.order_id);
         linesByOrder.set(key, [...(linesByOrder.get(key) || []), line]);
       }
       return linesByOrder;
     };
 
-    const drawLocationOverlay = async (pdf: any, chunk: number[], linesByOrder: Map<string, string[]>) => {
+    const loadLocationOverlayConfig = async () => {
+      try {
+        const { data } = await supabaseAdmin.from('system_configs')
+          .select('value').eq('key', LOCATION_OVERLAY_CONFIG_KEY).maybeSingle();
+        return data?.value ? JSON.parse(data.value) : null;
+      } catch { return null; }
+    };
+
+    const drawLocationOverlay = async (pdf: any, chunk: number[], linesByOrder: Map<string, string[]>, overlayConfig: any) => {
       if (pdf.getPageCount() !== chunk.length) {
         throw new Error('PDF bill Nhanh lệch số trang so với số đơn nên dừng chèn vị trí để tránh nhầm đơn.');
       }
@@ -1446,35 +1454,23 @@ serve(async (req) => {
         const page = pdf.getPages()[pageIndex];
         const pageW = page.getWidth();
         const pageH = page.getHeight();
-        const fontSize = pageW < 260 ? 8 : 10;
-        const padding = 5;
-        const boxWidth = Math.min(pageW - 16, Math.max(180, pageW * 0.72));
-        const usable = boxWidth - padding * 2;
-        const wrapped: string[] = [];
-        for (const line of lines) {
-          let cur = '';
-          for (const word of line.split(/\s+/)) {
-            const next = cur ? `${cur} ${word}` : word;
-            if (!cur || font.widthOfTextAtSize(next, fontSize) <= usable) cur = next;
-            else { wrapped.push(cur); cur = word; }
-          }
-          if (cur) wrapped.push(cur);
-        }
-        const maxLines = Math.max(3, Math.floor((pageH * 0.34) / (fontSize * 1.3)));
-        const shown = wrapped.slice(0, maxLines);
-        if (wrapped.length > shown.length) shown[shown.length - 1] = `${shown[shown.length - 1]} … (+${wrapped.length - shown.length} dòng)`;
-        const lineHeight = fontSize * 1.3;
-        const boxHeight = shown.length * lineHeight + padding * 2;
-        const x = 8;
-        const yTop = 8;
-        page.drawRectangle({
-          x, y: pageH - yTop - boxHeight, width: boxWidth, height: boxHeight,
-          color: rgb(1, 1, 1), borderColor: rgb(0, 0, 0), borderWidth: 1,
+        const layout = resolveLocationOverlayLayout({
+          config: overlayConfig,
+          surface: 'bill',
+          pageWidth: pageW,
+          pageHeight: pageH,
+          lines,
+          measure: (text, size) => font.widthOfTextAtSize(text, size),
         });
-        let textY = pageH - yTop - padding - fontSize;
-        for (const line of shown) {
-          page.drawText(line, { x: x + padding, y: textY, size: fontSize, font, color: rgb(0, 0, 0) });
-          textY -= lineHeight;
+        page.drawRectangle({
+          x: layout.x, y: pageH - layout.yTop - layout.boxHeight,
+          width: layout.width, height: layout.boxHeight,
+          color: rgb(1, 1, 1), borderColor: rgb(0, 0, 0), borderWidth: 0.7,
+        });
+        let textY = pageH - layout.yTop - layout.padding - layout.fontSize;
+        for (const line of layout.lines) {
+          page.drawText(line, { x: layout.x + layout.padding, y: textY, size: layout.fontSize, font, color: rgb(0, 0, 0) });
+          textY -= layout.lineHeight;
         }
       });
     };
@@ -1487,6 +1483,7 @@ serve(async (req) => {
       const overlayLocations = optionsPayload?.overlayLocations === true;
       const alertCtx = await loadAlertContext(supabaseAdmin, ids);
       const locationLines = overlayLocations ? await loadOrderLocationLines(ids) : new Map();
+      const locationOverlayConfig = overlayLocations ? await loadLocationOverlayConfig() : null;
       const hasAlertNotes = [...alertCtx.notes.values()].some((notes) => notes.length > 0);
       const format = hasAlertNotes || overlayLocations ? 'pdf' : options.format;
       const printUrls: string[] = [];
@@ -1536,7 +1533,7 @@ serve(async (req) => {
               throw new Error('PDF in qua Nhanh lệch số trang so với số đơn nên dừng overlay để tránh ghi chú sang đơn khác.');
             }
             const manifest = buildPageManifest(chunk.map((orderId) => ({ orderId, ok: true, pageCount: 1 })));
-            if (overlayLocations) await drawLocationOverlay(pdf, chunk, locationLines);
+            if (overlayLocations) await drawLocationOverlay(pdf, chunk, locationLines, locationOverlayConfig);
             await drawAlertOverlay(pdf, manifest, alertCtx, supabaseAdmin);
             const path = `printlabel/${crypto.randomUUID()}.pdf`;
             const { error: uploadErr } = await supabaseAdmin.storage.from('print-jobs')

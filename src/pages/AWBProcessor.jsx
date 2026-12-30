@@ -44,12 +44,12 @@ export default function AWBProcessor() {
 
   // Cấu hình linh hoạt
   const [config, setConfig] = useState({
-    x: 20,
-    y: 150,
-    boxWidth: 200,         
-    fontSize: 12,
-    lineHeight: 16,
-    textFormat: '{product} -- {location}',
+    x: 8,
+    y: 218,
+    boxWidth: 156,
+    fontSize: 8,
+    lineHeight: 10,
+    textFormat: '{product} x{qty} · {location}',
     autoFillEmptyRows: true, 
     optimizeName: false,
     autoPrint: false,
@@ -498,7 +498,7 @@ export default function AWBProcessor() {
               const finalProductName = formatProductName(p.product_name || '');
               const rawString = config.textFormat
                 .replace('{product}', finalProductName)
-                .replace('{location}', p.location_code || '')
+                .replace('{location}', p.location_code || 'Chưa có vị trí')
                 .replace('{qty}', p.qty || '1');
               
               const words = rawString.split(' ');
@@ -849,7 +849,15 @@ export default function AWBProcessor() {
                 />
               </div>
 
-              <div className="grid grid-cols-3 gap-4">
+              <div className="grid grid-cols-2 md:grid-cols-5 gap-4">
+                <div>
+                  <label className="block text-xs font-bold text-slate-500 mb-1">X (pt)</label>
+                  <input type="number" value={config.x} onChange={e => setConfig({...config, x: e.target.value})} className="w-full px-3 py-2 border rounded-lg text-sm outline-none focus:border-blue-500" />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-500 mb-1">Y từ trên (pt)</label>
+                  <input type="number" value={config.y} onChange={e => setConfig({...config, y: e.target.value})} className="w-full px-3 py-2 border rounded-lg text-sm outline-none focus:border-blue-500" />
+                </div>
                 <div>
                   <label className="block text-xs font-bold text-slate-500 mb-1">Chiều rộng khung</label>
                   <input type="number" value={config.boxWidth} onChange={e => setConfig({...config, boxWidth: e.target.value})} className="w-full px-3 py-2 border rounded-lg text-sm outline-none focus:border-blue-500" />

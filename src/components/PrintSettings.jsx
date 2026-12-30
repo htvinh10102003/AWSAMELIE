@@ -13,7 +13,7 @@ export default function PrintSettings() {
         WMS không còn dùng mẫu bill tự chế. Bill A4/A5, K80 và bill có vị trí đều lấy mẫu doanh nghiệp đã cài trên Nhanh.vn qua API printlabel.
       </p>
       <p className="text-sm text-slate-600">
-        Muốn đổi nội dung/bố cục bill, sửa mẫu in trong Nhanh.vn. Bill có vị trí dùng khổ A6, WMS chèn vị trí kệ lên đúng trang của từng đơn sau khi lấy PDF từ Nhanh.
+        Muốn đổi nội dung/bố cục bill, sửa mẫu in trong Nhanh.vn. Bill có vị trí dùng khổ A6, WMS chèn vị trí kệ lên đúng trang của từng đơn sau khi lấy PDF từ Nhanh. Chỉnh X/Y, chiều rộng, cỡ chữ và xem trước ở mục Khung sản phẩm + vị trí kệ phía trên.
       </p>
     </div>
   );
