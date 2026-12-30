@@ -19,7 +19,7 @@ import CameraScanner from './CameraScanner';
 import { appAlert, appConfirm, appToast } from './AppDialog';
 import {
   CARRIER_LABELS, RETURN_CHANNELS, SUGGEST_TYPES, applyBarcodeScan, applyManualReceive,
-  aggregateReturnExpectations, applyMissingDisposition, buildShortTickConfirm,
+  aggregateReturnExpectations, applyAmendmentBaseline, applyMissingDisposition, buildAmendmentSheetRows, buildAmendmentSheetText, buildShortTickConfirm,
   buildTickLines, canPipelineNextOrder, canonicalBarcode, carrierKeyFromName, channelFromPlatformName,
   channelFromSaleChannel, depotLabel, formatAlreadyTickedMessage,
   buildTickJobExcelRows,
@@ -219,6 +219,7 @@ function mergeCountedLines(verifiedLines, countedLines) {
       received,
       manualReceived: Math.min(Math.max(0, Number(counted.manualReceived || 0)), received),
       missingDisposition: counted.missingDisposition || line.missingDisposition,
+      userChangedDisposition: Boolean(counted.userChangedDisposition),
       image: line.image || counted.image || '',
     };
   });
@@ -253,6 +254,7 @@ export default function BanHangHoanPanel({ compact = false }) {
   const [jobs, setJobs] = useState([]);
   const [jobsExpanded, setJobsExpanded] = useState(false);
   const [showHandovers, setShowHandovers] = useState(false);
+  const [sheetPopup, setSheetPopup] = useState(null);
   const [showRestricted, setShowRestricted] = useState(false);
   const [jobsCanRetry, setJobsCanRetry] = useState(false);
   const [exportingJobs, setExportingJobs] = useState(false);
@@ -280,6 +282,7 @@ export default function BanHangHoanPanel({ compact = false }) {
   });
 
   const scanRef = useRef(null);
+  const sheetCopyRef = useRef(null);
   const barcodeRef = useRef(null);
   const tickingRef = useRef(false);
   const tickUnknownBlockedRef = useRef(false);
@@ -293,13 +296,16 @@ export default function BanHangHoanPanel({ compact = false }) {
   useEffect(() => { currentRef.current = current; }, [current]);
   // Popup Don han che / Bien ban map tay: Esc dong, khong xo day giao dien.
   useEffect(() => {
-    if (!showRestricted && !showHandovers) return undefined;
+    if (!showRestricted && !showHandovers && !sheetPopup) return undefined;
     const onKey = (e) => {
-      if (e.key === 'Escape') { setShowRestricted(false); setShowHandovers(false); }
+      if (e.key === 'Escape') { setShowRestricted(false); setShowHandovers(false); setSheetPopup(null); }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [showRestricted, showHandovers]);
+  }, [showRestricted, showHandovers, sheetPopup]);
+  useEffect(() => {
+    if (sheetPopup) setTimeout(() => sheetCopyRef.current?.focus(), 50);
+  }, [sheetPopup]);
   // The he mo don: huy don / mo don khac thi ket qua lookup den muon cua
   // don cu bi bo, khong ghi de don dang ban.
   const openGenRef = useRef(0);
@@ -450,7 +456,7 @@ export default function BanHangHoanPanel({ compact = false }) {
         { wch: 20 }, { wch: 12 }, { wch: 12 }, { wch: 16 }, { wch: 16 },
         { wch: 16 }, { wch: 34 }, { wch: 24 }, { wch: 10 }, { wch: 10 },
         { wch: 10 }, { wch: 13 }, { wch: 14 }, { wch: 20 }, { wch: 28 },
-        { wch: 36 },
+        { wch: 36 }, { wch: 14 }, { wch: 14 },
       ];
       worksheet['!autofilter'] = { ref: worksheet['!ref'] };
       const workbook = XLSX.utils.book_new();
@@ -960,9 +966,9 @@ export default function BanHangHoanPanel({ compact = false }) {
   // khoa thi khong pipeline/mo don moi toi khi xu ly khay loi.
   const resolveCode = async (rawCode) => {
     const code = String(rawCode || '').trim();
-    if (!code) return;
+    if (!code || sheetPopup) return;
     if (statusData && !can.process) {
-      setScanMessage({ tone: 'error', text: 'Tài khoản thiếu quyền returns.process nên không tra cứu/tick được.' });
+      setScanMessage({ tone: 'error', text: 'Tài khoản không có quyền vào trang Xử lý đơn hoàn nên không tra cứu/tick được.' });
       return;
     }
     const openCurrent = currentRef.current;
@@ -979,13 +985,11 @@ export default function BanHangHoanPanel({ compact = false }) {
       return;
     }
     if (openCurrent && tickingRef.current) {
-      const pipelineRunning = pipelineTickRef.current?.orderId != null
-        && String(pipelineTickRef.current.orderId) === String(openCurrent.order.id);
       const eligible = canPipelineNextOrder({
         current: openCurrent, deviceReady, compact,
         tickInFlight: false, errorLocked: pipelineErrorLockRef.current,
       }).allowed;
-      if (!pipelineRunning && !eligible) {
+      if (!eligible) {
         setScanMessage({ tone: 'warn', text: 'Đơn đang mở đang tick, chưa rõ kết quả. Chờ tick xong rồi bắn đơn tiếp theo.' });
         return;
       }
@@ -1322,7 +1326,7 @@ export default function BanHangHoanPanel({ compact = false }) {
         return { alreadyCheck: inspect, lookup: inspect };
       }
       if (!inspect.ok) return { alreadyCheck: { ok: true }, lookup: inspect };
-      return { alreadyCheck: { ok: true, records: inspect.records, historiesAt: inspect.historiesAt }, lookup: inspect };
+      return { alreadyCheck: { ok: true, records: inspect.records, historiesAt: inspect.historiesAt, amendment: inspect.amendment || null, priorTick: inspect.priorTick || null }, lookup: inspect };
     });
     const alreadyPromise = inspectPromise.then((r) => r.alreadyCheck);
     const lookupPromise = inspectPromise.then((r) => r.lookup);
@@ -1392,6 +1396,7 @@ export default function BanHangHoanPanel({ compact = false }) {
       return;
     }
 
+    const amendment = alreadyCheck.amendment || null;
     const lookup = await lookupPromise;
     if (isStale()) return;
     if (!lookup.ok) {
@@ -1476,7 +1481,22 @@ export default function BanHangHoanPanel({ compact = false }) {
       && !currentRef.current.lookupVerified
       ? currentRef.current.lines
       : localLines;
-    const { lines, clamped } = mergeCountedLines(verifiedLines, countedLines);
+    const merged = mergeCountedLines(verifiedLines, countedLines);
+    let lines = merged.lines;
+    let clamped = merged.clamped;
+    let amendmentRemaining = null;
+    if (amendment) {
+      const applied = applyAmendmentBaseline(lines, amendment.baselineManifest);
+      lines = applied.lines;
+      clamped = clamped || applied.clamped;
+      amendmentRemaining = applied.remaining;
+      if (amendmentRemaining <= 0) {
+        clearProvisional();
+        setBusy(false);
+        await notifyAlreadyTicked({ priorTick: alreadyCheck.priorTick || amendment, records: alreadyCheck.records || [] }, order.id);
+        return;
+      }
+    }
 
     setDeviceError(null);
     setTickUnknownBlocked(false);
@@ -1497,6 +1517,8 @@ export default function BanHangHoanPanel({ compact = false }) {
       lookupVerified: true,
       restricted,
       canOverrideRestricted,
+      amendment,
+      priorTick: alreadyCheck.priorTick || null,
     };
     setCurrent(nextCurrent);
     setCandidates([]);
@@ -1506,11 +1528,12 @@ export default function BanHangHoanPanel({ compact = false }) {
     const pick = selectHandover(statusDataRef.current?.mappings || mappings, {
       channel, depotId, carrierKey,
     });
-    if (!restricted && shouldAutoTick(lines, {
+    if (!restricted && !clamped && shouldAutoTick(lines, {
       canProcess: can.process,
-      handoverStatus: pick?.status || 'none',
+      handoverStatus: amendment ? 'none' : (pick?.status || 'none'),
       restricted: false,
       returnRequestAmbiguous: verifiedBuilt.aggregate.ambiguous,
+      amendment: Boolean(amendment),
     })) {
       // Da ban du barcode trong luc cho lookup: doi chieu xong la tu tick
       // ngay, khong bat bam nut Tick.
@@ -1520,7 +1543,10 @@ export default function BanHangHoanPanel({ compact = false }) {
       return;
     }
     const summary = summarizeCount(lines);
-    setScanMessage(restricted ? {
+    setScanMessage(amendment ? {
+      tone: 'warn',
+      text: `Đã tick một phần · còn thiếu ${amendmentRemaining}. Bắn tiếp phần mới; đủ sẽ tự tick bổ sung, chưa đủ bấm Tick xác nhận. Không vào biên bản.`,
+    } : restricted ? {
       tone: 'error',
       text: `ĐƠN HẠN CHẾ: ${restricted.reason}. Đã chặn tự tick. ${canOverrideRestricted ? 'Kiểm đếm xong, xác nhận ngoại lệ bằng nút Tick.' : 'Bạn thiếu quyền returns.restricted_override; báo người có quyền xử lý, không tự tick.'}`,
     } : clamped ? {
@@ -1557,9 +1583,10 @@ export default function BanHangHoanPanel({ compact = false }) {
       allowed: Boolean(snapshot.lookupVerified) && !pipelineErrorLockRef.current
         && shouldAutoTick(lines, {
           canProcess: can.process,
-          handoverStatus: pick?.status || 'none',
+          handoverStatus: snapshot.amendment ? 'none' : (pick?.status || 'none'),
           restricted: Boolean(snapshot.restricted),
           returnRequestAmbiguous: Boolean(snapshot.returnRequestAmbiguous),
+          amendment: Boolean(snapshot.amendment),
         }),
     };
   };
@@ -1732,7 +1759,7 @@ export default function BanHangHoanPanel({ compact = false }) {
   const adjustLine = (index, patch) => {
     setCurrent((prev) => (prev ? {
       ...prev,
-      lines: prev.lines.map((l, i) => (i === index ? { ...l, ...patch } : l)),
+      lines: prev.lines.map((l, i) => (i === index ? { ...l, ...patch, ...(patch.missingDisposition ? { userChangedDisposition: true } : {}) } : l)),
     } : prev));
   };
   // Pill Mat hang|Khach giu ap dung toan bo phan thieu.
@@ -1823,9 +1850,11 @@ export default function BanHangHoanPanel({ compact = false }) {
     }
     const isPipeline = Boolean(options.pipeline);
     tickingRef.current = true;
-    // eslint-disable-next-line react-hooks/purity -- event handler
-    pipelineTickRef.current = { orderId: snapshot.order.id, startedAt: Date.now() };
-    setPipelineTick(pipelineTickRef.current);
+    if (isPipeline) {
+      // eslint-disable-next-line react-hooks/purity -- event handler
+      pipelineTickRef.current = { orderId: snapshot.order.id, startedAt: Date.now() };
+      setPipelineTick(pipelineTickRef.current);
+    }
     setAutoTicking(auto);
     if (!isPipeline) setBusy(true);
     const res = await edgeCallWithExtensionJob('tick', {
@@ -1841,14 +1870,17 @@ export default function BanHangHoanPanel({ compact = false }) {
         name: l.name,
         quantity: l.quantity,
         received: l.received,
+        expectedReturn: l.expectedReturn,
+        priorReceived: l.priorReceived || 0,
         price: l.price,
         missingDisposition: l.missingDisposition,
       })),
+      ...(snapshot.amendment ? { amendment: true, parentJobId: snapshot.amendment.parentJobId } : {}),
       ...extra,
     });
     setBusy(false);
     tickingRef.current = false;
-    if (String(pipelineTickRef.current?.orderId) === String(snapshot.order.id)) {
+    if (isPipeline && String(pipelineTickRef.current?.orderId) === String(snapshot.order.id)) {
       pipelineTickRef.current = null;
       setPipelineTick(null);
     }
@@ -1930,14 +1962,26 @@ export default function BanHangHoanPanel({ compact = false }) {
       setDeviceError(null);
       clearTickErrorForOrder(snapshot.order.id);
       playScanSound('complete');
-      appToast(res.code === 'lost_ticked' || res.note === 'Đơn tick mất hàng' ? 'Đơn tick mất hàng — Nhanh đã ghi mất hàng (Đang khiếu nại).' : res.code === 'already_ticked' ? 'Đơn đã tick từ trước, không gửi lại.' : auto ? 'Đủ hàng, đã tự tick hoàn trên Nhanh.' : 'Đã tick hoàn trên Nhanh và xác minh lịch sử.', 'success');
+      if (snapshot.amendment || res.code === 'amendment_ticked') {
+        const deltaLines = res.job?.deltaManifest?.length ? res.job.deltaManifest : snapshot.lines;
+        setSheetPopup({
+          orderId: snapshot.order.id,
+          rows: buildAmendmentSheetRows(snapshot.order.id, deltaLines),
+          text: buildAmendmentSheetText(snapshot.order.id, deltaLines),
+        });
+      }
+      appToast(res.code === 'amendment_ticked' ? 'Đã tick bổ sung trên Nhanh.' : res.code === 'lost_ticked' || res.note === 'Đơn tick mất hàng' ? 'Đơn tick mất hàng — Nhanh đã ghi mất hàng (Đang khiếu nại).' : res.code === 'already_ticked' ? 'Đơn đã tick từ trước, không gửi lại.' : auto ? 'Đủ hàng, đã tự tick hoàn trên Nhanh.' : 'Đã tick hoàn trên Nhanh và xác minh lịch sử.', 'success');
       if (sameCurrent) {
         setTickUnknownBlocked(false);
         setCurrent(null);
         setReceiveHistory([]);
         setScanMessage(null);
-        setTimeout(() => scanRef.current?.focus(), 50);
+        if (!snapshot.amendment && res.code !== 'amendment_ticked') setTimeout(() => scanRef.current?.focus(), 50);
       }
+      return;
+    }
+    if (res.code === 'duplicate_job' && res.job && ['failed','blocked'].includes(res.job.status)) {
+      await handleRetryJob(res.job);
       return;
     }
     if (isExtensionJobUnknownResult(res)) {
@@ -1967,6 +2011,7 @@ export default function BanHangHoanPanel({ compact = false }) {
 
   const handleTick = async () => {
     if (!current || !summary) return;
+    if (current.amendment && summary.received <= 0) { appAlert('Chưa bắn thêm sản phẩm nào để tick bổ sung.'); return; }
     if (pipelineErrorLocked) {
       appAlert('Đang có lỗi/chưa rõ kết quả tick ở khay lỗi. Xử lý khay lỗi trước khi tick tiếp.');
       return;
@@ -1987,17 +2032,19 @@ export default function BanHangHoanPanel({ compact = false }) {
       ? `${handoverPick.handover.handover_label || handoverPick.handover.handover_id}${handoverPick.duplicate ? ' (trùng, chọn mới nhất)' : ''}`
       : 'chưa map tay hôm nay';
     const ok = await appConfirm(
-      buildShortTickConfirm({
-        summary,
-        handoverLabel,
-        restrictedReason: current.restricted?.reason || '',
-      }),
-      { title: `Tick đơn ${current.order.id}?`, confirmLabel: 'Tick (Enter)', cancelLabel: 'Hủy' },
+      current.amendment
+        ? `Nhận thêm ${summary.received}/${summary.expected} · còn thiếu ${Math.max(0, summary.expected - summary.received)} (${summary.lost} mất · ${summary.receipt} khách giữ).\nTick bổ sung không vào biên bản. Enter để Tick xác nhận.`
+        : buildShortTickConfirm({
+          summary,
+          handoverLabel,
+          restrictedReason: current.restricted?.reason || '',
+        }),
+      { title: current.amendment ? `Tick bổ sung đơn ${current.order.id}?` : `Tick đơn ${current.order.id}?`, confirmLabel: current.amendment ? 'Tick xác nhận (Enter)' : 'Tick (Enter)', cancelLabel: 'Hủy' },
     );
     if (ok) {
       doTick(current, {
         ...(current.restricted ? { confirmRestricted: true } : {}),
-        ...(handoverPick?.status === 'none' ? { noHandoverAck: true } : {}),
+        ...(!current.amendment && handoverPick?.status === 'none' ? { noHandoverAck: true } : {}),
       });
     }
   };
@@ -2023,6 +2070,14 @@ export default function BanHangHoanPanel({ compact = false }) {
     if (res.ok) {
       setDeviceError(null);
       clearTickErrorForOrder(job.originalOrderId);
+      if (job.jobKind === 'amendment' || res.code === 'amendment_ticked') {
+        const deltaLines = res.job?.deltaManifest?.length ? res.job.deltaManifest : (job.deltaManifest || []);
+        setSheetPopup({
+          orderId: job.originalOrderId,
+          rows: buildAmendmentSheetRows(job.originalOrderId, deltaLines),
+          text: buildAmendmentSheetText(job.originalOrderId, deltaLines),
+        });
+      }
       appToast('Job đã tick/xác minh xong.', 'success');
     } else if (res.code === 'already_ticked_on_nhanh') {
       clearTickErrorForOrder(job.originalOrderId);
@@ -2393,7 +2448,7 @@ export default function BanHangHoanPanel({ compact = false }) {
                 <Camera size={20} /> Quét
               </button>
             )}
-            <button type="submit" disabled={busy || (statusData && !can.process)} title={statusData && !can.process ? 'Thiếu quyền returns.process' : ''} className="h-14 sm:h-16 px-5 rounded-xl bg-slate-900 text-white font-extrabold disabled:opacity-50">
+            <button type="submit" disabled={busy || (statusData && !can.process)} title={statusData && !can.process ? 'Không có quyền vào trang hoàn' : ''} className="h-14 sm:h-16 px-5 rounded-xl bg-slate-900 text-white font-extrabold disabled:opacity-50">
               {busy ? <Loader2 size={20} className="animate-spin" /> : 'Mở đơn'}
             </button>
           </form>
@@ -2451,6 +2506,11 @@ export default function BanHangHoanPanel({ compact = false }) {
                 {current.returnRequestCount} yêu cầu trả
               </span>
             )}
+            {current.amendment && (
+              <span className="text-xs font-extrabold px-2 py-1 rounded-full bg-amber-100 text-amber-900">
+                Đã tick một phần — tick bổ sung, không biên bản
+              </span>
+            )}
             {current.returnRequestAmbiguous && (
               <span className="text-xs font-extrabold px-2 py-1 rounded-full bg-amber-100 text-amber-900">
                 Khớp yêu cầu chưa rõ — không tự tick
@@ -2479,11 +2539,17 @@ export default function BanHangHoanPanel({ compact = false }) {
               </span>
             </div>
           )}
+          {current.amendment ? (
+            <div className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm font-bold text-amber-900">
+              Đã tick trước {current.amendment.priorReceived} sản phẩm. Bắn phần mới; hệ thống tự bỏ đơn cũ rồi thêm tổng mới, không vào biên bản.
+            </div>
+          ) : (
           <div className={`rounded-lg border px-3 py-2 text-sm font-bold flex items-center gap-2 ${handoverPick?.status === 'matched' ? 'border-emerald-200 bg-emerald-50 text-emerald-900' : 'border-amber-300 bg-amber-50 text-amber-900'}`}>
             {handoverPick?.status === 'matched'
               ? <><CheckCircle2 size={16} className="shrink-0" /> Biên bản hôm nay (map tay): {handoverPick.handover.handover_label || handoverPick.handover.handover_id}{handoverPick.duplicate ? ` · trùng ${handoverPick.candidates.length}, chọn mới nhất` : ''}</>
               : <><AlertTriangle size={16} className="shrink-0" /> Chưa map tay biên bản hôm nay cho {RETURN_CHANNELS[current.channel].label} + {depotLabel(current.depotId)} + {CARRIER_LABELS[current.carrierKey]} — không tự tick.</>}
           </div>
+          )}
           {current.returnRequestWarnings?.length > 0 && (
             <div className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm font-bold text-amber-900">
               {current.returnRequestWarnings.join(' ')}
@@ -2515,7 +2581,7 @@ export default function BanHangHoanPanel({ compact = false }) {
             <button type="submit" disabled={tickUnknownBlocked} className="h-14 sm:h-16 px-5 rounded-xl bg-slate-900 text-white font-extrabold disabled:opacity-50">Nhận</button>
           </form>
 
-          {current.lines.some((line) => line.quantity > line.received) && (
+          {current.lines.some((line) => (current.amendment ? line.expectedReturn : line.quantity) > line.received) && (
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-xs font-extrabold text-slate-500">Phần thiếu toàn bộ:</span>
               <div className="inline-flex rounded-full border border-slate-300 p-0.5 bg-slate-50" role="group" aria-label="Áp dụng phân loại phần thiếu cho toàn bộ">
@@ -2535,7 +2601,7 @@ export default function BanHangHoanPanel({ compact = false }) {
 
           <div className="space-y-2">
             {current.lines.map((line, i) => {
-              const missing = line.quantity - line.received;
+              const missing = current.amendment ? Math.max(0, line.expectedReturn - line.received) : line.quantity - line.received;
               const expectedMissing = Math.max(0, line.expectedReturn - line.received);
               const done = line.expectedReturn > 0 && line.received >= line.expectedReturn;
               return (
@@ -2553,7 +2619,8 @@ export default function BanHangHoanPanel({ compact = false }) {
                       <div className="text-xs text-slate-500 mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
                         <span className="font-mono text-[11px] font-semibold text-slate-600">{line.productCode || 'Chưa có barcode'}</span>
                         <span className="font-bold">SL Xuất {line.quantity}</span>
-                        <span className="font-bold">SL Hoàn {line.expectedReturn}</span>
+                        <span className="font-bold">SL Hoàn {current.amendment ? line.originalExpectedReturn : line.expectedReturn}</span>
+                        {current.amendment && <span className="font-bold text-amber-800">Đã tick trước {line.priorReceived} · Nhận thêm {line.received}/{line.expectedReturn} · Tổng sau tick {line.priorReceived + line.received}/{line.originalExpectedReturn}</span>}
                       </div>
                     </div>
                     <div className="shrink-0 text-right">
@@ -2561,7 +2628,7 @@ export default function BanHangHoanPanel({ compact = false }) {
                         {line.received}<span className="text-slate-400 font-bold">/{line.expectedReturn}</span>
                       </div>
                       <div className={`mt-1 text-[11px] font-bold px-1.5 py-0.5 rounded-full ${done && missing === 0 ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-800'}`}>
-                        {done && missing === 0 ? 'Đã đủ' : `Còn thiếu ${missing}`}
+                        {done && missing === 0 ? 'Đã đủ phần còn thiếu' : `Còn thiếu ${missing}`}
                       </div>
                     </div>
                   </div>
@@ -2607,9 +2674,9 @@ export default function BanHangHoanPanel({ compact = false }) {
           <div className={`sticky ${compact ? 'bottom-20' : 'bottom-3'} z-20 rounded-2xl border border-slate-300 bg-white/95 backdrop-blur shadow-lg p-2.5 flex flex-wrap items-center gap-2`}>
             {summary && (
               <div className="text-sm font-extrabold text-slate-800 min-w-0">
-                Nhận {summary.received}/{summary.expected} · mất {summary.lost} · khách giữ {summary.receipt}
+                {current.amendment ? `Nhận thêm ${summary.received}/${summary.expected}` : `Nhận ${summary.received}/${summary.expected}`} · mất {summary.lost} · khách giữ {summary.receipt}
                 <span className="block text-xs font-bold text-slate-500">
-                  {summary.state === 'complete' ? 'Đủ hàng' : summary.state === 'lost_all' ? 'Mất/khách giữ toàn bộ' : 'Hoàn một phần/thiếu'}
+                  {current.amendment ? (summary.state === 'complete' ? 'Đủ phần còn thiếu — tự tick bổ sung' : 'Tick bổ sung không biên bản') : summary.state === 'complete' ? 'Đủ hàng' : summary.state === 'lost_all' ? 'Mất/khách giữ toàn bộ' : 'Hoàn một phần/thiếu'}
                   {pipelineTick && String(pipelineTick.orderId) !== String(current.order.id) ? ` · đang tick nền đơn ${pipelineTick.orderId}` : ''}
                 </span>
               </div>
@@ -2624,17 +2691,53 @@ export default function BanHangHoanPanel({ compact = false }) {
             </button>
             <button
               type="button"
-              disabled={autoTicking || tickUnknownBlocked || pipelineErrorLocked || !current.lookupVerified || !can.process || (current.restricted && !current.canOverrideRestricted)}
-              title={pipelineErrorLocked ? 'Xử lý khay lỗi trước' : tickUnknownBlocked ? 'Job tick chưa rõ kết quả — không tick lại' : !current.lookupVerified ? 'Đang đối chiếu Nhanh' : !can.process ? 'Thiếu quyền returns.process' : current.restricted && !current.canOverrideRestricted ? 'Thiếu quyền returns.restricted_override' : ''}
+              disabled={autoTicking || tickUnknownBlocked || pipelineErrorLocked || !current.lookupVerified || !can.process || (current.amendment && summary?.received <= 0) || (current.restricted && !current.canOverrideRestricted)}
+              title={pipelineErrorLocked ? 'Xử lý khay lỗi trước' : tickUnknownBlocked ? 'Job tick chưa rõ kết quả — không tick lại' : !current.lookupVerified ? 'Đang đối chiếu Nhanh' : !can.process ? 'Không có quyền vào trang hoàn' : current.restricted && !current.canOverrideRestricted ? 'Thiếu quyền returns.restricted_override' : ''}
               onClick={handleTick}
               className="flex-1 min-w-[160px] py-3.5 rounded-xl bg-slate-900 text-white font-extrabold text-base disabled:opacity-50"
             >
-              {pipelineErrorLocked ? 'Khóa — xử lý khay lỗi' : tickUnknownBlocked ? 'Chưa rõ kết quả — không tick lại' : autoTicking && !pipelineTick ? 'Đang tự tick...' : !current.lookupVerified ? 'Đang đối chiếu Nhanh...' : current.restricted ? (current.canOverrideRestricted ? 'Tick ngoại lệ hạn chế' : 'Đơn hạn chế — thiếu quyền') : 'Tick'}
+              {pipelineErrorLocked ? 'Khóa — xử lý khay lỗi' : tickUnknownBlocked ? 'Chưa rõ kết quả — không tick lại' : autoTicking && !pipelineTick ? 'Đang tự tick...' : !current.lookupVerified ? 'Đang đối chiếu Nhanh...' : current.restricted ? (current.canOverrideRestricted ? 'Tick ngoại lệ hạn chế' : 'Đơn hạn chế — thiếu quyền') : current.amendment ? 'Tick xác nhận' : 'Tick'}
             </button>
           </div>
           {!can.process && (
-            <p className="text-xs text-red-600 font-semibold">Thiếu quyền returns.process.</p>
+            <p className="text-xs text-red-600 font-semibold">Không có quyền vào trang Xử lý đơn hoàn.</p>
           )}
+        </div>
+      )}
+
+
+      {sheetPopup && (
+        <div className="fixed inset-0 z-50 flex items-start sm:items-center justify-center bg-slate-900/50 p-3 overflow-y-auto" role="dialog" aria-modal="true" aria-label="Đơn cần thêm vào Google Sheet">
+          <div className="bg-white rounded-2xl shadow-xl w-full max-w-lg p-4 space-y-3" onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-center gap-2">
+              <span className="font-extrabold text-lg text-slate-900">Đơn cần thêm vào Google Sheet</span>
+              <button type="button" onClick={() => setSheetPopup(null)} className="ml-auto p-2 rounded-lg hover:bg-slate-100" aria-label="Đóng"><X size={18} /></button>
+            </div>
+            <div className="rounded-xl border border-slate-200 divide-y divide-slate-100">
+              {sheetPopup.rows.map((row, i) => (
+                <div key={i} className="px-3 py-2 text-sm font-semibold text-slate-800">{row.text}</div>
+              ))}
+            </div>
+            <textarea readOnly value={sheetPopup.text} rows={Math.max(2, sheetPopup.rows.length)} className="w-full rounded-xl border border-slate-300 p-3 text-sm font-mono" aria-label="Nội dung copy sang Google Sheet" />
+            <div className="flex gap-2">
+              <button
+                ref={sheetCopyRef}
+                type="button"
+                className="flex-1 py-3 rounded-xl bg-slate-900 text-white font-extrabold"
+                onClick={async () => {
+                  try {
+                    await navigator.clipboard.writeText(sheetPopup.text);
+                    appToast('Đã copy sang clipboard.', 'success');
+                  } catch {
+                    appToast('Không copy tự động được — bôi đen ô nội dung rồi Ctrl+C.', 'error');
+                  }
+                }}
+              >
+                Copy
+              </button>
+              <button type="button" className="px-5 py-3 rounded-xl border border-slate-300 font-extrabold" onClick={() => setSheetPopup(null)}>Đóng</button>
+            </div>
+          </div>
         </div>
       )}
 
@@ -2836,18 +2939,21 @@ export default function BanHangHoanPanel({ compact = false }) {
                       : job.status === 'failed' ? 'bg-red-100 text-red-700'
                         : 'bg-slate-100 text-slate-600'
                 }`}>
-                  {JOB_STATUS_LABEL[job.status] || job.status}
+                  {job.jobKind === 'amendment' && job.status === 'ticked' ? 'Tick bổ sung' : (JOB_STATUS_LABEL[job.status] || job.status)}
                 </span>
                 {job.lastErrorMessage && <span className="text-xs text-red-600 w-full">{job.lastErrorMessage}</span>}
-                {!compact && ['failed', 'unknown', 'blocked'].includes(job.status) && (
+                {job.jobKind === 'amendment' && job.status === 'ticked' && job.deltaManifest?.length > 0 && (
+                  <button type="button" className="ml-auto px-2.5 py-1 rounded-lg border border-slate-300 text-xs font-bold" onClick={() => setSheetPopup({ orderId: job.originalOrderId, rows: buildAmendmentSheetRows(job.originalOrderId, job.deltaManifest), text: buildAmendmentSheetText(job.originalOrderId, job.deltaManifest) })}>Copy Sheet</button>
+                )}
+                {['failed', 'unknown', 'blocked'].includes(job.status) && (
                   <span className="ml-auto flex items-center gap-2">
                     {!can.jobRetry && (
-                      <span className="text-xs text-red-600 font-semibold">Thiếu quyền returns.job_retry</span>
+                      <span className="text-xs text-red-600 font-semibold">Không có quyền vào trang hoàn</span>
                     )}
                     <button
                       type="button"
                       disabled={busy || !can.jobRetry}
-                      title={can.jobRetry ? '' : 'Thiếu quyền returns.job_retry'}
+                      title={can.jobRetry ? '' : 'Không có quyền vào trang hoàn'}
                       onClick={() => handleRetryJob(job)}
                       className="px-2.5 py-1 rounded-lg border border-slate-300 text-xs font-bold disabled:opacity-50"
                     >

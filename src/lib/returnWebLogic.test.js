@@ -26,7 +26,7 @@ import {
   formatAlreadyTickedMessage,
   buildTickJobExcelRows,
   selectVisibleTickJobs,
-  aggregateReturnExpectations,
+  aggregateReturnExpectations, applyAmendmentBaseline, buildAmendmentSheetText, shouldAutoTick,
   applyMissingDisposition,
   buildShortTickConfirm,
   canPipelineNextOrder,
@@ -555,4 +555,28 @@ test('khay loi ghim dedupe + xac nhan tick ngan Enter + nhan SL', () => {
   }]);
   assert.equal(rows[0]['SL Xuất'], 2);
   assert.equal('SL xuất' in rows[0], false);
+});
+
+
+test('tick bo sung: baseline, delta, tong luy ke, Sheet chi phan moi', () => {
+  const applied = applyAmendmentBaseline([
+    line({ quantity: 3, expectedReturn: 3, received: 0 }),
+  ], [{ orderProductId: 270654, productId: 3090, received: 1, lost: 2, receipt: 0 }]);
+  assert.equal(applied.remaining, 2);
+  assert.equal(applied.lines[0].priorReceived, 1);
+  assert.equal(applied.lines[0].expectedReturn, 2);
+  const counted = [{ ...applied.lines[0], received: 1, missingDisposition: 'lost' }];
+  assert.deepEqual(summarizeCount(counted), { state: 'partial', expected: 2, received: 1, lost: 1, receipt: 0 });
+  const built = buildTickLines(counted);
+  assert.equal(built.ok, true);
+  assert.equal(built.lines[0].received, 2);
+  assert.equal(built.lines[0].lost, 1);
+  assert.equal(built.lines[0].receipt, 0);
+  assert.equal(buildAmendmentSheetText(910237519, counted), '910237519 - SOMIN 613 - Xanh lá - L - 1');
+  const complete = [{ ...applied.lines[0], received: 2 }];
+  assert.equal(shouldAutoTick(complete, { handoverStatus: 'none', amendment: true }), true);
+  assert.equal(shouldAutoTick(complete, { handoverStatus: 'none' }), false);
+  assert.equal(canPipelineNextOrder({
+    current: { lookupVerified: true, amendment: {}, lines: complete }, deviceReady: true,
+  }).reason, 'amendment_no_pipeline');
 });

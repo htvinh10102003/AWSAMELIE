@@ -332,17 +332,19 @@ function canViewPage(user: EdgeUser): boolean {
 }
 // Quyen xu ly hoan co ban (chua tinh phien rieng) — dung cho checkRestricted.
 function canProcessReturns(user: EdgeUser): boolean {
-  return hasPermission(user, PAGE_PERM) && hasPermission(user, 'returns.process');
+  // Vinh chot 30/12: ai vao duoc trang Xử lý đơn hoàn deu ban/tick duoc
+  // (ke ca tick bo sung), khong can returns.process rieng.
+  return hasPermission(user, PAGE_PERM);
 }
 // Chi quan ly phien CUA CHINH MINH; quan ly phien nguoi khac chi Owner
 // qua revokeUserSession/status.sessions, khong co quyen catalog nao mo.
 function canManageSession(user: EdgeUser): boolean {
-  return hasPermission(user, 'returns.nhanh_session_manage');
+  return hasPermission(user, PAGE_PERM) || hasPermission(user, 'returns.nhanh_session_manage');
 }
 // Du dieu kien quyen de tick/lookup bang phien cua minh (phien da lien
 // ket hay chua la viec cua loadSessionPackage, tra code rieng).
 function canProcess(user: EdgeUser): boolean {
-  return canProcessReturns(user) && canManageSession(user);
+  return canProcessReturns(user);
 }
 function canManageMapping(user: EdgeUser): boolean {
   return hasPermission(user, 'returns.handover_mapping_manage');
@@ -354,7 +356,7 @@ function canOverrideRestricted(user: EdgeUser): boolean {
   return hasPermission(user, 'returns.restricted_override');
 }
 function canRetryJob(user: EdgeUser): boolean {
-  return canProcess(user) && hasPermission(user, 'returns.job_retry');
+  return canProcess(user);
 }
 
 
@@ -521,7 +523,7 @@ async function actionDeviceClaim(admin: any, body: any) {
   for (const job of stale || []) {
     if (job.action === 'tick') {
       await admin.from('nhanh_extension_jobs').update({ status: 'unknown', finished_at: now.toISOString(), updated_at: now.toISOString(), error: { code: 'claim_lease_expired' } }).eq('id', job.id);
-      if (job.tick_job_id) await updateJob(admin, job.tick_job_id, { status: 'unknown', last_error_code: 'extension_lease_expired', last_error_message: 'Extension mất kết nối sau khi nhận job tick; chưa rõ Nhanh đã ghi hay chưa. Không tự gửi lại.' });
+      if (job.tick_job_id) await updateJob(admin, job.tick_job_id, { status: 'unknown', amendment_phase: 'unknown', last_error_code: 'extension_lease_expired', last_error_message: 'Extension mất kết nối sau khi nhận job tick; chưa rõ Nhanh đã ghi hay chưa. Không tự gửi lại.' });
     } else {
       await admin.from('nhanh_extension_jobs').update({ status: 'queued', lease_expires_at: null, updated_at: now.toISOString() }).eq('id', job.id);
     }
@@ -560,7 +562,8 @@ async function actionDeviceJobResult(admin: any, body: any) {
   const jobId = String(body?.jobId || '');
   const { data: job } = await admin.from('nhanh_extension_jobs').select('*').eq('id', jobId).maybeSingle();
   if (!job || job.user_id !== auth.device.user_id || job.device_id !== auth.device.id) return fail('extension_job_not_found', 'Không tìm thấy job của thiết bị này.', 404);
-  if (['succeeded','failed','unknown','expired','cancelled'].includes(job.status)) return json({ ok: true, duplicate: true, status: job.status });
+  if (['succeeded','failed','expired','cancelled'].includes(job.status)) return json({ ok: true, duplicate: true, status: job.status });
+  if (job.status === 'unknown' && job.error?.code !== 'claim_lease_expired') return json({ ok: true, duplicate: true, status: job.status });
   const status = ['succeeded','failed','unknown'].includes(body?.status) ? body.status : 'failed';
   const result = sanitizeExtensionValue(body?.result || null);
   const error = sanitizeExtensionValue(body?.error || null);
@@ -579,13 +582,13 @@ async function actionDeviceJobResult(admin: any, body: any) {
     if (tickJob) {
       const returnOrderId = result?.returnOrderId ? String(result.returnOrderId) : null;
       if (status === 'succeeded') {
-        await updateJob(admin, tickJob.id, { status: 'ticked', nhanh_return_order_id: returnOrderId, verified_at: now, last_error_code: null, last_error_message: null });
-      } else if (status === 'unknown' && error?.code === 'verify_not_found'
-        && originalCompletedRecord(result?.records || [], tickJob.original_order_id)) {
-        await updateJob(admin, tickJob.id, { status: 'ticked', nhanh_return_order_id: returnOrderId || tickJob.nhanh_return_order_id, verified_at: now, last_error_code: null, last_error_message: null });
+        await updateJob(admin, tickJob.id, { status: 'ticked', nhanh_return_order_id: returnOrderId, verified_at: now, last_error_code: null, last_error_message: null, ...(tickJob.job_kind === 'amendment' ? { amendment_phase: 'done' } : {}) });
+      } else if (status === 'unknown' && ['verify_not_found','amendment_unknown','amendment_add_failed_after_remove'].includes(error?.code)
+        && amendmentFullReturnComplete(tickJob, result?.records || [])) {
+        await updateJob(admin, tickJob.id, { status: 'ticked', nhanh_return_order_id: returnOrderId || tickJob.nhanh_return_order_id, verified_at: now, last_error_code: null, last_error_message: null, ...(tickJob.job_kind === 'amendment' ? { amendment_phase: 'done' } : {}) });
       } else if (status === 'unknown') {
-        await updateJob(admin, tickJob.id, { status: 'unknown', nhanh_return_order_id: returnOrderId || tickJob.nhanh_return_order_id, last_error_code: error?.code || 'tick_unknown', last_error_message: 'Chưa rõ kết quả tick trên Nhanh. Không tự gửi lại.' });
-      } else if (error?.code === 'already_ticked_on_nhanh') {
+        await updateJob(admin, tickJob.id, { status: 'unknown', nhanh_return_order_id: returnOrderId || tickJob.nhanh_return_order_id, last_error_code: error?.code || 'tick_unknown', last_error_message: tickJob.job_kind === 'amendment' ? 'Tick bổ sung chưa rõ kết quả; đơn có thể đã bỏ cũ trên Nhanh. Kiểm tra lịch sử trước khi thử lại.' : 'Chưa rõ kết quả tick trên Nhanh. Không tự gửi lại.', ...(tickJob.job_kind === 'amendment' ? { amendment_phase: sanitizeAmendmentPhase(result?.amendmentPhase) } : {}) });
+      } else if (error?.code === 'already_ticked_on_nhanh' && tickJob.job_kind !== 'amendment') {
         await updateJob(admin, tickJob.id, { status: 'already_ticked', last_error_code: error.code, last_error_message: 'Đã tick hoàn trước đó. Lên Nhanh xóa cũ rồi thêm mới.' });
       } else {
         await updateJob(admin, tickJob.id, { status: 'failed', last_error_code: error?.code || 'extension_tick_failed', last_error_message: (error?.messages || []).join('; ').slice(0, 500) || 'Extension/Nhanh từ chối tick hoàn.' });
@@ -605,6 +608,34 @@ async function actionDeviceJobResult(admin: any, body: any) {
   if (job.action === 'histories' && job.purpose === 'retry_precheck' && status === 'succeeded' && job.tick_job_id) {
     const records = Array.isArray(result?.records) ? result.records : [];
     const { data: tickJob } = await admin.from('nhanh_return_tick_jobs').select('*').eq('id', job.tick_job_id).maybeSingle();
+    if (tickJob?.job_kind === 'amendment') {
+      const rows = records.filter((r: any) => [16,17].includes(Number(r.typeId)));
+      const expectedReturn = (tickJob.manifest || []).reduce((sum: number, l: any) => sum + Number(l.received || 0), 0);
+      const expectedLost = (tickJob.manifest || []).reduce((sum: number, l: any) => sum + Number(l.lost || 0), 0);
+      const returnQty = rows.filter((r: any) => Number(r.typeId) === 16).reduce((sum: number, r: any) => sum + Number(r.totalQuantity || 0), 0);
+      const lostQty = rows.filter((r: any) => Number(r.typeId) === 17).reduce((sum: number, r: any) => sum + Number(r.totalQuantity || 0), 0);
+      const cumulativeMatch = ((returnQty === expectedReturn && lostQty === expectedLost && rows.length > 0) || amendmentFullReturnComplete(tickJob, records));
+      if (cumulativeMatch) {
+        await updateJob(admin, tickJob.id, { status: 'ticked', verified_at: now, amendment_phase: 'done', last_error_code: null, last_error_message: null });
+      } else if (job.context?.confirmUnknownRetry !== true && tickJob.status === 'unknown') {
+        await updateJob(admin, tickJob.id, { status: 'unknown', last_error_code: 'unknown_retry_needs_confirm' });
+      } else {
+        const payload = {
+          appId: Number(tickJob.app_id), orderId: Number(tickJob.original_order_id),
+          handoverId: null, lines: tickJob.manifest || [], businessId: BUSINESS_ID,
+          amendment: { allowRemovedBaseline: (tickJob.status === 'unknown' && job.context?.confirmUnknownRetry === true) || ((tickJob.baseline_manifest || []).reduce((sum: number, l: any) => sum + Number(l.received || 0) + Number(l.lost || 0), 0) === 0), removeWhenClean: (tickJob.baseline_manifest || []).reduce((sum: number, l: any) => sum + Number(l.received || 0) + Number(l.lost || 0), 0) === 0 && tickJob.status !== 'unknown', expectedBaseline: { returnQty: (tickJob.baseline_manifest || []).reduce((sum: number, l: any) => sum + Number(l.received || 0), 0), lostQty: (tickJob.baseline_manifest || []).reduce((sum: number, l: any) => sum + Number(l.lost || 0), 0) }, removeLines: (tickJob.manifest || []).map((l: any) => ({
+            orderProductId: l.orderProductId, productId: l.productId, quantity: l.quantity,
+            received: 0, lost: 0, receipt: l.quantity, price: l.price, status: 0,
+          })) },
+        };
+        const created = await createExtensionJob(admin, actor, 'tick', payload, {
+          tickJobId: tickJob.id, parentJobId: job.id, purpose: 'tick_retry',
+        });
+        if (!('error' in created)) {
+          await updateJob(admin, tickJob.id, { status: 'sending', attempts: Number(tickJob.attempts || 0) + 1, sent_at: now, extension_device_id: auth.device.id, session_user_id: actor.id, amendment_phase: 'queued' });
+        }
+      }
+    } else {
     const found = tickJob && (records.some((r: any) =>
       (tickJob.nhanh_return_order_id && String(r.id) === String(tickJob.nhanh_return_order_id)) ||
       (tickJob.status === 'unknown' && [16,17].includes(Number(r.typeId))))
@@ -632,6 +663,7 @@ async function actionDeviceJobResult(admin: any, body: any) {
       if (!('error' in created)) {
         await updateJob(admin, tickJob.id, { status: 'sending', attempts: Number(tickJob.attempts || 0) + 1, sent_at: now, extension_device_id: auth.device.id, session_user_id: actor.id });
       }
+    }
     }
   }
   return json({ ok: true, status });
@@ -806,7 +838,10 @@ async function actionExtensionJobStatus(admin: any, user: EdgeUser, body: any) {
       };
     } else if (receipt) {
       const prior = { source: 'nhanh_history', jobId: null, status: Number(receipt.typeId) === 17 ? 'Đơn tick mất hàng' : (receipt.statusName || 'Đã tick hoàn'), returnOrderId: receipt.id || null, handoverId: receipt.handoverId || null, tickedAt: receipt.createdAt || null, tickedBy: receipt.createdBy || null, records };
-      result = { ok: false, code: 'already_ticked_on_nhanh', error: 'Đã tick hoàn trước đó. Lên Nhanh xóa cũ rồi thêm mới.', priorTick: prior, order, records, historiesAt };
+      const amendment = order?.id ? await latestAmendmentBaseline(admin, Number(order.id), records) : null;
+      result = amendment && order
+        ? { ok: true, order, alreadyTicked: true, amendment, priorTick: prior, records, historiesAt }
+        : { ok: false, code: 'already_ticked_on_nhanh', error: 'Đã tick hoàn trước đó. Baseline tick trước không khớp Nhanh nên chưa tick bổ sung tự động.', priorTick: prior, order, records, historiesAt };
     } else if (result.lookupError || !order) {
       result = {
         ok: false, code: 'nhanh_lookup_failed',
@@ -815,7 +850,10 @@ async function actionExtensionJobStatus(admin: any, user: EdgeUser, body: any) {
         lookupError: result.lookupError || null,
       };
     } else {
-      result = { ok: true, order, alreadyTicked: false, records, historiesAt };
+      const amendment = order?.id ? await latestAmendmentBaseline(admin, Number(order.id), records) : null;
+      result = amendment
+        ? { ok: true, order, alreadyTicked: true, amendment, records, historiesAt }
+        : { ok: true, order, alreadyTicked: false, records, historiesAt };
     }
   } else if (job.action === 'lookup' && job.status === 'succeeded') {
     const order = result.order || {};
@@ -830,15 +868,23 @@ async function actionExtensionJobStatus(admin: any, user: EdgeUser, body: any) {
       || records.find((r: any) => Number(r.typeId) === 17 && Number(r.handoverId || 0) > 0);
     if (receipt) {
       const prior = { source: 'nhanh_history', jobId: null, status: Number(receipt.typeId) === 17 ? 'Đơn tick mất hàng' : (receipt.statusName || 'Đã tick hoàn'), returnOrderId: receipt.id || null, handoverId: receipt.handoverId || null, tickedAt: receipt.createdAt || null, tickedBy: receipt.createdBy || null, records };
-      result = { ok: false, code: 'already_ticked_on_nhanh', error: 'Đã tick hoàn trước đó. Lên Nhanh xóa cũ rồi thêm mới.', priorTick: prior, records };
-    } else result = { ok: true, alreadyTicked: false, records };
+      const amendment = job.payload?.orderId ? await latestAmendmentBaseline(admin, Number(job.payload.orderId), records) : null;
+      result = amendment
+        ? { ok: true, alreadyTicked: true, amendment, priorTick: prior, records }
+        : { ok: false, code: 'already_ticked_on_nhanh', error: 'Đã tick hoàn trước đó. Baseline tick trước không khớp Nhanh nên chưa tick bổ sung tự động.', priorTick: prior, records };
+    } else {
+      const amendment = job.payload?.orderId ? await latestAmendmentBaseline(admin, Number(job.payload.orderId), records) : null;
+      result = amendment
+        ? { ok: true, alreadyTicked: true, amendment, records }
+        : { ok: true, alreadyTicked: false, records };
+    }
   } else if (job.tick_job_id) {
     let { data: tickJob } = await admin.from('nhanh_return_tick_jobs').select('*').eq('id', job.tick_job_id).maybeSingle();
     const records = result.records || [];
-    if (tickJob?.status === 'unknown' && job.error?.code === 'verify_not_found'
-      && originalCompletedRecord(records, tickJob.original_order_id)) {
+    if (tickJob?.status === 'unknown' && ['verify_not_found','amendment_unknown','amendment_add_failed_after_remove'].includes(job.error?.code)
+      && amendmentFullReturnComplete(tickJob, records)) {
       const now = new Date().toISOString();
-      await updateJob(admin, tickJob.id, { status: 'ticked', verified_at: now, last_error_code: null, last_error_message: null });
+      await updateJob(admin, tickJob.id, { status: 'ticked', verified_at: now, last_error_code: null, last_error_message: null, ...(tickJob.job_kind === 'amendment' ? { amendment_phase: 'done' } : {}) });
       tickJob = { ...tickJob, status: 'ticked', verified_at: now, last_error_code: null, last_error_message: null };
     }
     if (job.status === 'succeeded' || tickJob?.status === 'ticked') {
@@ -848,7 +894,7 @@ async function actionExtensionJobStatus(admin: any, user: EdgeUser, body: any) {
         && manifest.some((l: any) => Number(l.lost || 0) > 0);
       result = {
         ok: true,
-        code: lostOnly ? 'lost_ticked' : 'ticked',
+        code: tickJob?.job_kind === 'amendment' ? 'amendment_ticked' : lostOnly ? 'lost_ticked' : 'ticked',
         note: lostOnly ? 'Đơn tick mất hàng' : undefined,
         job: publicJob(tickJob), histories: records,
       };
@@ -1480,7 +1526,7 @@ async function actionInspectOrder(admin: any, user: EdgeUser, body: any) {
   }
   const checked = await findPriorTick(admin, user, { originalOrderId, appId });
   if (!checked.ok) return checked.error;
-  if (checked.prior) {
+  if (checked.prior && !checked.prior.amendmentCandidate) {
     await scanHistory(admin, user, {
       scanned_code: String(body?.scannedCode || '').slice(0, 100) || null,
       normalized_code: normalizeRestrictedCode(body?.scannedCode) || null,
@@ -1497,7 +1543,7 @@ async function actionInspectOrder(admin: any, user: EdgeUser, body: any) {
     appId, suggestType, keyword, orderId: originalOrderId, businessId: BUSINESS_ID,
   }, {
     purpose: 'inspect_order',
-    context: { scannedCode: body?.scannedCode || null, returnId: body?.returnId || null },
+    context: { scannedCode: body?.scannedCode || null, returnId: body?.returnId || null, amendmentParentJobId: checked.prior?.jobId || null },
   });
   if ('error' in created) {
     // Thuong do migration inspect chua chay (check constraint action).
@@ -1536,10 +1582,17 @@ async function freshHistoriesForTick(admin: any, user: EdgeUser, originalOrderId
 // ---------------------------------------------------------------------------
 
 
+function sanitizeAmendmentPhase(value: unknown): string {
+  return ['queued','remove_sent','removed','add_sent','done','unknown'].includes(String(value))
+    ? String(value) : 'unknown';
+}
 async function updateJob(admin: any, jobId: string, patch: Record<string, unknown>) {
-  await admin.from('nhanh_return_tick_jobs')
-    .update({ ...patch, updated_at: new Date().toISOString() })
+  const clean = { ...patch };
+  if ('amendment_phase' in clean) clean.amendment_phase = sanitizeAmendmentPhase(clean.amendment_phase);
+  const { error } = await admin.from('nhanh_return_tick_jobs')
+    .update({ ...clean, updated_at: new Date().toISOString() })
     .eq('id', jobId);
+  if (error) console.error('updateJob failed', jobId, error.message);
 }
 
 // Mot so don goc (ma goc/Shopee xac nhan hoan) tick xong Nhanh khong tao
@@ -1552,6 +1605,15 @@ function originalCompletedRecord(records: any[], originalOrderId: unknown) {
     && Number(r?.statusId) === 72) || null;
 }
 
+function amendmentFullReturnComplete(tickJob: any, records: any[]) {
+  if (!originalCompletedRecord(records, tickJob?.original_order_id)) return false;
+  if (tickJob?.job_kind !== 'amendment') return true;
+  const manifest = Array.isArray(tickJob.manifest) ? tickJob.manifest : [];
+  const rows = (records || []).filter((r: any) => [16,17].includes(Number(r.typeId)));
+  return rows.length === 0 && manifest.length > 0 && manifest.every((l: any) =>
+    Number(l.received || 0) === Number(l.quantity || 0)
+    && Number(l.lost || 0) === 0 && Number(l.receipt || 0) === 0);
+}
 function publicJob(job: any) {
   if (!job) return null;
   return {
@@ -1566,6 +1628,11 @@ function publicJob(job: any) {
     handoverId: job.handover_id,
     noHandoverAck: job.no_handover_ack,
     manifest: job.manifest,
+    jobKind: job.job_kind || 'normal',
+    parentJobId: job.parent_job_id || null,
+    baselineManifest: job.baseline_manifest || [],
+    deltaManifest: job.delta_manifest || [],
+    amendmentPhase: job.amendment_phase || null,
     nhanhReturnOrderId: job.nhanh_return_order_id,
     attempts: job.attempts,
     lastErrorCode: job.last_error_code,
@@ -1604,8 +1671,51 @@ function priorTickFromJob(job: any, records: any[] = []) {
     handoverId: job.handover_id || record?.handoverId || null,
     tickedAt: job.verified_at || job.sent_at || job.created_at || record?.createdAt || null,
     tickedBy: job.created_by_email || record?.createdBy || null,
+    manifest: Array.isArray(job.manifest) ? job.manifest : [],
+    jobKind: job.job_kind || 'normal',
+    amendmentCandidate: job.status === 'ticked' && Array.isArray(job.manifest) && job.manifest.some((l: any) => Number(l.received || 0) < Number(l.quantity || 0)),
     records,
   };
+}
+
+function amendmentBaselineFromJob(job: any, records: any[] | null = null) {
+  if (!job || job.status !== 'ticked' || !Array.isArray(job.manifest) || !job.manifest.length) return null;
+  const baseline = job.manifest;
+  const priorReceived = baseline.reduce((sum: number, l: any) => sum + Number(l.received || 0), 0);
+  const priorLost = baseline.reduce((sum: number, l: any) => sum + Number(l.lost || 0), 0);
+  const priorReceipt = baseline.reduce((sum: number, l: any) => sum + Number(l.receipt || 0), 0);
+  const rows = (records || []).filter((r: any) => [16, 17].includes(Number(r.typeId)));
+  if (records !== null) {
+    if (originalCompletedRecord(records, job.original_order_id)) return null;
+    const returnQty = rows.filter((r: any) => Number(r.typeId) === 16)
+      .reduce((sum: number, r: any) => sum + Number(r.totalQuantity || 0), 0);
+    const lostQty = rows.filter((r: any) => Number(r.typeId) === 17)
+      .reduce((sum: number, r: any) => sum + Number(r.totalQuantity || 0), 0);
+    // Baseline WMS phai khop tong live Nhanh; lech thi khong tu tick bo sung.
+    if (returnQty !== priorReceived || lostQty !== priorLost) return null;
+  }
+  return {
+    parentJobId: job.id,
+    baselineManifest: baseline,
+    priorReceived,
+    priorLost,
+    priorReceipt,
+    returnOrderId: job.nhanh_return_order_id || null,
+    handoverId: job.handover_id || null,
+    tickedAt: job.verified_at || job.created_at || null,
+    tickedBy: job.created_by_email || null,
+  };
+}
+
+async function latestAmendmentBaseline(admin: any, originalOrderId: number, records: any[] | null = null) {
+  const { data: live } = await admin.from('nhanh_return_tick_jobs').select('id')
+    .eq('original_order_id', originalOrderId)
+    .in('status', ['queued','sending','verifying','unknown']).limit(1);
+  if (live?.length) return null;
+  const { data: latestTicked } = await admin.from('nhanh_return_tick_jobs').select('*')
+    .eq('original_order_id', originalOrderId).eq('status', 'ticked')
+    .order('created_at', { ascending: false }).limit(1).maybeSingle();
+  return amendmentBaselineFromJob(latestTicked, records);
 }
 
 async function findPriorTick(
@@ -1655,9 +1765,13 @@ async function findPriorTick(
 }
 
 function alreadyTickedResponse(prior: any, records: any[] = []) {
+  const live = ['queued','sending','verifying'].includes(prior?.status);
+  const unknown = prior?.status === 'unknown';
   return fail(
-    'already_ticked_on_nhanh',
-    'Đã tick hoàn trước đó. Lên Nhanh xóa cũ rồi thêm mới.',
+    live ? 'tick_job_live' : unknown ? 'tick_job_unknown' : 'already_ticked_on_nhanh',
+    live ? 'Đơn đang có job tick xử lý. Chờ kết quả, không tick chồng.'
+      : unknown ? 'Đơn có job tick chưa rõ kết quả. Kiểm tra lịch sử Nhanh và xử lý job cũ trước.'
+      : 'Đã tick hoàn trước đó. Baseline không khớp nên chưa tick bổ sung tự động.',
     409,
     { priorTick: prior, records: records.length ? records : (prior?.records || []) },
   );
@@ -1673,7 +1787,7 @@ async function actionCheckAlreadyTicked(admin: any, user: EdgeUser, body: any) {
   if (!APP_ID_TO_CHANNEL[appId]) return fail('invalid_app_id', 'appId kênh không hợp lệ.');
   const checked = await findPriorTick(admin, user, { originalOrderId, appId });
   if (!checked.ok) return checked.error;
-  if (checked.prior) {
+  if (checked.prior && !checked.prior.amendmentCandidate) {
     await scanHistory(admin, user, {
       scanned_code: String(body?.scannedCode || '').slice(0, 100) || null,
       normalized_code: normalizeRestrictedCode(body?.scannedCode) || null,
@@ -1696,8 +1810,10 @@ async function actionCheckAlreadyTicked(admin: any, user: EdgeUser, body: any) {
 // Gui 1 job da co (tick moi hoac retry). Khong tu retry khi unknown:
 // ham nay chi duoc goi tu tick dau tien hoac jobRetry da qua cong xac nhan.
 
+const AMENDMENT_MIN_EXTENSION_VERSION = '0.4.9';
 async function actionTick(admin: any, user: EdgeUser, body: any) {
   if (!canProcess(user)) return fail('forbidden', 'Bạn không có quyền bắn/tick hàng hoàn.', 403);
+  const amendment = body?.amendment === true;
   const originalOrderId = Number(body?.originalOrderId);
   if (!Number.isInteger(originalOrderId) || originalOrderId <= 0) {
     return fail('invalid_order', 'Thiếu ID đơn gốc Nhanh.');
@@ -1779,7 +1895,32 @@ async function actionTick(admin: any, user: EdgeUser, body: any) {
   for (const p of dbProducts || []) {
     if (p.product_id != null) dbByProduct.set(String(p.product_id), p);
   }
+  let amendmentBaseline: any = null;
+  let amendmentParent: any = null;
+  if (amendment) {
+    const device = await getActiveDevice(admin, user.id);
+    if (!device) return fail('extension_not_paired', 'Bạn chưa ghép PC/extension của chính mình.', 409);
+    if (compareExtensionVersion(device.extension_version, AMENDMENT_MIN_EXTENSION_VERSION) < 0) {
+      return fail('extension_update_required', `Tick bổ sung cần extension v${AMENDMENT_MIN_EXTENSION_VERSION}. Cập nhật extension rồi bắn lại.`, 409, { minExtensionVersion: AMENDMENT_MIN_EXTENSION_VERSION, extensionVersion: device.extension_version || null });
+    }
+    const { data: liveJobs } = await admin.from('nhanh_return_tick_jobs').select('*')
+      .eq('original_order_id', originalOrderId)
+      .in('status', ['queued','sending','verifying','unknown'])
+      .order('created_at', { ascending: false }).limit(1);
+    const live = liveJobs?.[0] || null;
+    if (live) return fail('amendment_job_live', 'Đơn đang có job tick/chưa rõ kết quả. Kiểm tra lịch sử và xử lý job cũ trước khi tick bổ sung.', 409, { job: publicJob(live) });
+    const { data: parentRow } = await admin.from('nhanh_return_tick_jobs').select('*')
+      .eq('original_order_id', originalOrderId).eq('status', 'ticked')
+      .order('created_at', { ascending: false }).limit(1).maybeSingle();
+    amendmentParent = parentRow || null;
+    amendmentBaseline = amendmentBaselineFromJob(amendmentParent);
+    if (!amendmentBaseline) return fail('amendment_baseline_missing', 'Không có baseline tick trước đã xác minh trong WMS nên chưa tick bổ sung tự động.', 409);
+    if (!body?.parentJobId || String(body.parentJobId) !== String(amendmentParent.id)) {
+      return fail('amendment_baseline_changed', 'Baseline tick trước đã thay đổi. Mở lại đơn để đối chiếu.', 409);
+    }
+  }
   const lines: TickLine[] = [];
+  const deltaLines: any[] = [];
   const qtyByProduct = new Map<string, number>();
   for (const [i, raw] of inputLines.entries()) {
     const orderProductId = Number(raw?.orderProductId);
@@ -1796,8 +1937,12 @@ async function actionTick(admin: any, user: EdgeUser, body: any) {
     if (!Number.isInteger(quantity) || quantity <= 0 || quantity > Number(db.quantity || 0)) {
       return fail('invalid_line_quantity', `Dòng ${i + 1}: SL xuất không khớp đơn gốc.`, 409);
     }
+    const expectedReturn = Number(raw?.expectedReturn ?? quantity);
     if (!Number.isInteger(received) || received < 0 || received > quantity) {
       return fail('invalid_received', `Dòng ${i + 1}: SL nhận thực tế không hợp lệ.`);
+    }
+    if (amendment && (!Number.isInteger(expectedReturn) || expectedReturn < 0 || received > expectedReturn)) {
+      return fail('invalid_amendment_delta', `Dòng ${i + 1}: SL nhận thêm vượt phần còn thiếu.`);
     }
     // Cung productId tach nhieu dong lookup: tong SL khong vuot don goc.
     const summed = (qtyByProduct.get(String(productId)) || 0) + quantity;
@@ -1805,17 +1950,35 @@ async function actionTick(admin: any, user: EdgeUser, body: any) {
       return fail('invalid_line_quantity', `Dòng ${i + 1}: tổng SL sản phẩm vượt SL xuất của đơn gốc.`, 409);
     }
     qtyByProduct.set(String(productId), summed);
-    const missing = quantity - received;
+    const baseLine = amendment
+      ? (amendmentBaseline.baselineManifest.find((l: any) => Number(l.orderProductId) === orderProductId)
+        || amendmentBaseline.baselineManifest.find((l: any) => Number(l.productId) === productId))
+      : null;
+    if (amendment && !baseLine) return fail('amendment_baseline_line_missing', `Dòng ${i + 1}: baseline tick trước thiếu sản phẩm này.`, 409);
+    const priorReceived = amendment ? Number(baseLine.received || 0) : 0;
+    if (amendment && priorReceived + expectedReturn > quantity) {
+      return fail('amendment_baseline_mismatch', `Dòng ${i + 1}: đã tick trước + còn thiếu vượt SL Xuất.`, 409);
+    }
+    const cumulativeReceived = priorReceived + received;
+    const missing = amendment ? expectedReturn - received : quantity - received;
     const disposition = raw?.missingDisposition === 'receipt' ? 'receipt' : 'lost';
     const lost = disposition === 'receipt' ? 0 : missing;
-    const receipt = disposition === 'receipt' ? missing : 0;
+    const receipt = amendment ? quantity - cumulativeReceived - lost : (disposition === 'receipt' ? missing : 0);
+    if (receipt < 0) return fail('invalid_amendment_receipt', `Dòng ${i + 1}: SL khách nhận tính ra âm.`, 409);
+    const lineName = String(db.product_name || raw?.name || '');
+    if (amendment) deltaLines.push({
+      orderProductId, productId, productCode: String(db.product_code || raw?.productCode || ''),
+      name: lineName, quantity, priorReceived, received, expectedReturn,
+      cumulativeReceived, missingDisposition: disposition, lost, receipt,
+      price: Number(db.price || 0) > 0 ? Number(db.price) : Number(raw?.price || 0),
+    });
     lines.push({
       orderProductId,
       productId,
       productCode: String(db.product_code || raw?.productCode || ''),
-      name: String(db.product_name || raw?.name || ''),
+      name: lineName,
       quantity,
-      received,
+      received: cumulativeReceived,
       lost,
       receipt,
       // Gia tu DB; DB gia 0 thi dung gia lookup client gui (da doi chieu
@@ -1825,6 +1988,9 @@ async function actionTick(admin: any, user: EdgeUser, body: any) {
     });
   }
 
+  if (amendment && deltaLines.reduce((sum, l) => sum + Number(l.received || 0), 0) <= 0) {
+    return fail('amendment_delta_empty', 'Chưa bắn thêm sản phẩm nào để tick bổ sung.');
+  }
   // Tu chon bien ban theo mapping kenh + kho + HVC don goc.
   const { data: mappings } = await admin
     .from('nhanh_return_handover_mappings')
@@ -1840,7 +2006,10 @@ async function actionTick(admin: any, user: EdgeUser, body: any) {
   const lostOnly = totalReceived === 0 && totalLost > 0;
   let handoverId: number | null = null;
   let noHandoverAck = false;
-  if (lostOnly) {
+  if (amendment) {
+    handoverId = null;
+    noHandoverAck = true;
+  } else if (lostOnly) {
     noHandoverAck = true;
   } else if (picked.status === 'matched') {
     handoverId = Number(picked.handover!.handover_id);
@@ -1863,14 +2032,22 @@ async function actionTick(admin: any, user: EdgeUser, body: any) {
   const payloadHash = await sha256Hex(JSON.stringify(lines.map((l) => [
     l.orderProductId, l.productId, l.quantity, l.received, l.lost, l.receipt, l.price, l.status,
   ])));
-  const idempotencyKey = await sha256Hex(`${originalOrderId}|${handoverId ?? ''}|${payloadHash}`);
+  const idempotencyKey = await sha256Hex(amendment
+    ? `amendment|${originalOrderId}|${amendmentParent.id}|${payloadHash}`
+    : `${originalOrderId}|${handoverId ?? ''}|${payloadHash}`);
 
   const { data: existing } = await admin
     .from('nhanh_return_tick_jobs')
     .select('*')
     .eq('idempotency_key', idempotencyKey)
     .maybeSingle();
-  if (existing && (
+  if (amendment && existing?.status === 'ticked') {
+    return json({ ok: true, code: 'amendment_ticked', job: publicJob(existing) });
+  }
+  if (amendment && existing && ['unknown','queued','sending','verifying'].includes(existing.status)) {
+    return fail('amendment_job_live', 'Job tick bổ sung đang xử lý/chưa rõ kết quả. Không gửi lại.', 409, { job: publicJob(existing) });
+  }
+  if (!amendment && existing && (
     ['ticked', 'already_ticked', 'unknown', 'queued', 'sending', 'verifying'].includes(existing.status) ||
     existing.nhanh_return_order_id
   )) {
@@ -1894,7 +2071,7 @@ async function actionTick(admin: any, user: EdgeUser, body: any) {
   // Chong tick chong tuyet doi: kiem tra job/scan WMS + lich su Nhanh
   // ngay truoc khi tao job (bat ca truong hop nguoi khac vua tick trong
   // luc dang kiem dem). Khong co confirmRetick tren WMS.
-  const checked = await findPriorTick(admin, user, {
+  const checked = amendment ? { ok: true as const, prior: null, records: [] } : await findPriorTick(admin, user, {
     originalOrderId,
     appId: channelInfo.appId,
   });
@@ -1927,6 +2104,11 @@ async function actionTick(admin: any, user: EdgeUser, body: any) {
       no_handover_ack: noHandoverAck,
       status: 'queued',
       manifest: lines,
+      ...(amendment ? {
+        job_kind: 'amendment', parent_job_id: amendmentParent.id,
+        baseline_manifest: amendmentBaseline.baselineManifest,
+        delta_manifest: deltaLines, amendment_phase: 'queued',
+      } : {}),
       payload_hash: payloadHash,
       scanned_code: String(body?.scannedCode || '').slice(0, 100) || null,
       scan_kind: String(body?.scanKind || '').slice(0, 50) || null,
@@ -1941,9 +2123,13 @@ async function actionTick(admin: any, user: EdgeUser, body: any) {
     // Unique index chong trung (cung don + bien ban dang song/da tick).
     return fail('duplicate_live_job', 'Đơn này đã có job tick đang xử lý hoặc đã tick vào biên bản này. Không tạo job trùng.', 409);
   }
-  const freshHistories = await freshHistoriesForTick(admin, user, originalOrderId).catch(() => null);
+  const freshHistories = amendment ? null : await freshHistoriesForTick(admin, user, originalOrderId).catch(() => null);
   const created = await createExtensionJob(admin, user, 'tick', {
     appId: channelInfo.appId, orderId: originalOrderId, handoverId, lines, businessId: BUSINESS_ID,
+    ...(amendment ? { amendment: { allowRemovedBaseline: false, removeWhenClean: amendmentBaseline.priorReceived === 0 && amendmentBaseline.priorLost === 0, expectedBaseline: { returnQty: amendmentBaseline.priorReceived, lostQty: amendmentBaseline.priorLost }, removeLines: lines.map((l) => ({
+      orderProductId: l.orderProductId, productId: l.productId, quantity: l.quantity,
+      received: 0, lost: 0, receipt: l.quantity, price: l.price, status: 0,
+    })) } } : {}),
     ...(freshHistories ? {
       beforeRecords: freshHistories.records,
       historiesAt: freshHistories.historiesAt,
@@ -1955,12 +2141,12 @@ async function actionTick(admin: any, user: EdgeUser, body: any) {
     return created.error;
   }
   await updateJob(admin, job.id, { status: 'sending', attempts: 1, sent_at: new Date().toISOString(), extension_device_id: created.device.id });
-  return pendingExtensionResponse(created, 'Đang chờ PC chính chủ tick hoàn trên Nhanh bằng tài khoản của chính bạn.');
+  return pendingExtensionResponse(created, amendment ? 'Đang chờ PC chính chủ bỏ đơn cũ rồi tick bổ sung trên Nhanh.' : 'Đang chờ PC chính chủ tick hoàn trên Nhanh bằng tài khoản của chính bạn.');
 }
 
 async function actionJobRetry(admin: any, user: EdgeUser, body: any) {
   if (!canRetryJob(user)) {
-    return fail('forbidden', 'Bạn không có quyền thử lại job tick (cần returns.job_retry cùng quyền xử lý hoàn và phiên Nhanh của chính mình).', 403);
+    return fail('forbidden', 'Bạn không có quyền vào trang Xử lý đơn hoàn để thử lại job tick.', 403);
   }
   const jobId = String(body?.jobId || '');
   const { data: job } = await admin
@@ -1991,11 +2177,20 @@ async function actionJobRetry(admin: any, user: EdgeUser, body: any) {
     return fail('restricted_check_failed', 'Không kiểm tra được danh sách Đơn hạn chế. Đã dừng an toàn.', 503);
   }
 
-  const otherPrior = await findPriorTick(admin, user, {
-    originalOrderId: Number(job.original_order_id), appId: Number(job.app_id), excludeJobId: job.id,
-  });
-  if (!otherPrior.ok) return otherPrior.error;
-  if (otherPrior.prior) return alreadyTickedResponse(otherPrior.prior, otherPrior.records);
+  if (job.job_kind !== 'amendment') {
+    const otherPrior = await findPriorTick(admin, user, {
+      originalOrderId: Number(job.original_order_id), appId: Number(job.app_id), excludeJobId: job.id,
+    });
+    if (!otherPrior.ok) return otherPrior.error;
+    if (otherPrior.prior) return alreadyTickedResponse(otherPrior.prior, otherPrior.records);
+  }
+  if (job.job_kind === 'amendment') {
+    const device = await getActiveDevice(admin, user.id);
+    if (!device) return fail('extension_not_paired', 'Bạn chưa ghép PC/extension của chính mình.', 409);
+    if (compareExtensionVersion(device.extension_version, AMENDMENT_MIN_EXTENSION_VERSION) < 0) {
+      return fail('extension_update_required', `Tick bổ sung cần extension v${AMENDMENT_MIN_EXTENSION_VERSION}. Cập nhật extension rồi thử lại.`, 409, { minExtensionVersion: AMENDMENT_MIN_EXTENSION_VERSION, extensionVersion: device.extension_version || null, job: publicJob(job) });
+    }
+  }
   await audit(admin, user, 'job_retry', { jobId: job.id, previousStatus: job.status });
   const created = await createExtensionJob(admin, user, 'histories', {
     orderId: Number(job.original_order_id), appId: Number(job.app_id), businessId: BUSINESS_ID,
@@ -2017,8 +2212,16 @@ async function actionListJobs(admin: any, user: EdgeUser, body: any) {
     query = query.gte('created_at', validFrom).lte('created_at', validUntil);
   }
   const { data } = await query;
+  let rows = data || [];
+  if (!body?.originalOrderId) {
+    const { data: unresolved } = await admin.from('nhanh_return_tick_jobs').select('*')
+      .in('status', ['queued','sending','verifying','unknown','failed','blocked'])
+      .lt('created_at', validFrom).order('created_at', { ascending: false }).limit(50);
+    const seen = new Set(rows.map((j: any) => j.id));
+    rows = [...rows, ...(unresolved || []).filter((j: any) => !seen.has(j.id))];
+  }
   return json({
-    ok: true, dateKey, jobs: (data || []).map(publicJob),
+    ok: true, dateKey, jobs: rows.map(publicJob),
     canRetry: canRetryJob(user), canRetryJob: canRetryJob(user),
   });
 }

@@ -1332,6 +1332,126 @@ function jobError(code, messages, extra) {
   return out;
 }
 
+
+// Tick bo sung hai pha (Vinh chot 30/12/2026): bo don cu
+// (receipt=SL san pham, lost=0, hoan=0) -> xac minh sach ban ghi
+// 16/17 -> them tong luy ke phien truoc + moi. Khong bien ban.
+// Journal ghi TRUOC moi pha; unknown chi doc lich su, khong gui mu.
+async function executeAmendmentTick(jobId, payload, journal) {
+  const histories = async () => {
+    const r = await runNhanhAction('histories', {
+      orderId: payload.orderId, appId: payload.appId, businessId: payload.businessId,
+    });
+    return r.kind === 'ok'
+      ? { ok: true, records: r.data.records || [], meta: r.meta }
+      : { ok: false, records: [], meta: r.meta, messages: r.messages || [], kind: r.kind, errorCode: r.errorCode };
+  };
+  const finish = async (outcome) => {
+    await patchJournal(jobId, { phase: 'done', ...outcome });
+    return outcome;
+  };
+  const unknown = (phase, records, meta, code = 'amendment_unknown') => finish({
+    status: 'unknown',
+    result: { records, meta, amendmentPhase: phase },
+    error: jobError(code, [], { meta }),
+  });
+
+  let phase = journal?.phase || '';
+  if (phase === 'amendment-add-sent') {
+    const after = await histories();
+    const match = after.ok ? S.amendmentCumulativeMatch(after.records, payload.lines, payload.orderId) : null;
+    if (match) {
+      return finish({
+        status: 'succeeded',
+        result: { returnOrderId: match.id, records: after.records, verifiedRecordId: match.id, meta: after.meta, amendmentPhase: 'done' },
+        error: null,
+      });
+    }
+    return unknown('add_sent', after.records, after.meta);
+  }
+  if (phase === 'amendment-remove-sent') {
+    const after = await histories();
+    if (!after.ok || !S.amendmentRemoved(after.records)) {
+      return unknown('remove_sent', after.records, after.meta);
+    }
+    phase = 'amendment-removed';
+    await patchJournal(jobId, { phase, orderId: payload.orderId });
+  }
+
+  if (phase !== 'amendment-removed') {
+    const before = await histories();
+    if (!before.ok) {
+      return {
+        status: 'failed', result: null,
+        error: jobError('return_history_check_failed', before.messages, { meta: before.meta }),
+      };
+    }
+    const beforeTotals = S.amendmentTotals(before.records);
+    const expectedBaseline = payload.amendment.expectedBaseline || { returnQty: 0, lostQty: 0 };
+    const cleanBaseline = beforeTotals.rows.length === 0
+      && expectedBaseline.returnQty === 0 && expectedBaseline.lostQty === 0;
+    if (!beforeTotals.rows.length && payload.amendment.allowRemovedBaseline && !payload.amendment.removeWhenClean) {
+      // Retry sau khi da bo cu: khong gui lai pha bo, tranh cham don da hoan du.
+      await patchJournal(jobId, { phase: 'amendment-removed', orderId: payload.orderId });
+    } else if (!beforeTotals.rows.length && !cleanBaseline) {
+      return finish({
+        status: 'failed',
+        result: { records: before.records, meta: before.meta, amendmentPhase: 'unknown' },
+        error: jobError('amendment_baseline_changed', ['Không còn bản ghi hoàn/mất cũ trên Nhanh để bỏ. Mở lại đơn để đối chiếu, chưa tick bổ sung.'], { meta: before.meta }),
+      });
+    } else if (beforeTotals.returnQty !== expectedBaseline.returnQty
+      || beforeTotals.lostQty !== expectedBaseline.lostQty) {
+      return finish({
+        status: 'failed',
+        result: { records: before.records, meta: before.meta, amendmentPhase: 'unknown' },
+        error: jobError('amendment_baseline_changed', ['Số hoàn/mất hiện tại trên Nhanh đã khác lần tick trước. Mở lại đơn để đối chiếu, chưa tick bổ sung.'], { meta: before.meta }),
+      });
+    } else {
+    await patchJournal(jobId, { phase: 'amendment-remove-sent', orderId: payload.orderId });
+    const remove = await runNhanhAction('tick', {
+      ...payload, handoverId: null, lines: payload.amendment.removeLines, amendment: undefined,
+    });
+    const afterRemove = await histories();
+    if (!afterRemove.ok || !S.amendmentRemoved(afterRemove.records)) {
+      const afterTotals = afterRemove.ok ? S.amendmentTotals(afterRemove.records) : null;
+      const unchanged = afterTotals
+        && afterTotals.returnQty === beforeTotals.returnQty
+        && afterTotals.lostQty === beforeTotals.lostQty
+        && afterTotals.rows.map((r) => String(r.id)).sort().join(',')
+          === beforeTotals.rows.map((r) => String(r.id)).sort().join(',');
+      if (unchanged && (remove.kind === 'business_error' || remove.kind === 'session_expired')) {
+        return finish({
+          status: 'failed',
+          result: { records: afterRemove.records, meta: remove.meta, amendmentPhase: 'unknown' },
+          error: jobError(remove.kind === 'session_expired' ? 'nhanh_session_expired' : 'nhanh_rejected', remove.messages, { httpStatus: remove.httpStatus, meta: remove.meta }),
+        });
+      }
+      return unknown('remove_sent', afterRemove.records, remove.meta);
+    }
+    await patchJournal(jobId, { phase: 'amendment-removed', orderId: payload.orderId });
+    }
+  }
+
+  await patchJournal(jobId, { phase: 'amendment-add-sent', orderId: payload.orderId });
+  const add = await runNhanhAction('tick', { ...payload, handoverId: null, amendment: undefined });
+  const afterAdd = await histories();
+  const match = afterAdd.ok ? S.amendmentCumulativeMatch(afterAdd.records, payload.lines, payload.orderId) : null;
+  if (match) {
+    return finish({
+      status: 'succeeded',
+      result: {
+        returnOrderId: add.kind === 'ok' ? (add.data.returnOrderId || match.id) : match.id,
+        records: afterAdd.records, verifiedRecordId: match.id, meta: add.meta, amendmentPhase: 'done',
+      },
+      error: null,
+    });
+  }
+  // Da bo cu ma them moi chua xac minh: unknown + khoa, khong bao loi
+  // thuong de tranh retry mu khi Nhanh dang o trang thai da bo cu.
+  return unknown('add_sent', afterAdd.records, add.meta,
+    add.kind === 'business_error' ? 'amendment_add_failed_after_remove' : 'amendment_unknown');
+}
+
 // Thuc thi 1 job da claim. Tra {status, result, error} de submit.
 async function executeJob(job) {
   const device = await getDevice();
@@ -1446,6 +1566,7 @@ async function executeJob(job) {
   }
 
   // --- tick: histories truoc (chan type 16) -> tick -> histories sau ---
+  if (payload.amendment) return executeAmendmentTick(verified.id, payload, journal);
   if (journal && journal.phase === 'tick-sent') {
     // Lan truoc da gui tick nhung chua co ket qua (service worker bi tat
     // giua chung): chi doc lai lich su, khong gui tick lai.

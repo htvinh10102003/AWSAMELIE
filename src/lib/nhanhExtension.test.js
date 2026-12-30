@@ -32,18 +32,18 @@ import {
   wakeNhanhExtension,
 } from './nhanhExtension.js';
 
-test('constants: fixed id, version 0.4.8, installer zip name, SHA zip, download url', () => {
+test('constants: fixed id, version 0.4.9, installer zip name, SHA zip, download url', () => {
   assert.equal(NHANH_EXTENSION_ID, 'bjajfiipokleiipgklnaomkocmmlfkee');
-  assert.equal(NHANH_EXTENSION_VERSION, '0.4.8');
-  assert.equal(NHANH_EXTENSION_FILE_NAME, 'Cai-WMS-Nhanh-Extension-v0.4.8.zip');
+  assert.equal(NHANH_EXTENSION_VERSION, '0.4.9');
+  assert.equal(NHANH_EXTENSION_FILE_NAME, 'Cai-WMS-Nhanh-Extension-v0.4.9.zip');
   assert.equal(
     NHANH_EXTENSION_SHA256,
-    '9f146462916dc9d570154614e100f5cade637d49ea5b9141402929073fd42804',
+    'ac33567a15d04012eccfc3fe165e97f7e190096134b95bc3354594c850ad6147',
   );
   assert.equal(NHANH_EXTENSION_SHA256_IS_PLACEHOLDER, false);
   assert.equal(
     NHANH_EXTENSION_DOWNLOAD_URL,
-    'https://infljrayvhidhfimksfp.supabase.co/storage/v1/object/public/app-downloads/wms/Cai-WMS-Nhanh-Extension-v0.4.8.zip?download=Cai-WMS-Nhanh-Extension-v0.4.8.zip',
+    'https://infljrayvhidhfimksfp.supabase.co/storage/v1/object/public/app-downloads/wms/Cai-WMS-Nhanh-Extension-v0.4.9.zip?download=Cai-WMS-Nhanh-Extension-v0.4.9.zip',
   );
 });
 
@@ -101,7 +101,7 @@ test('normalizeNhanhDevice doc contract status.device, fallback session cu', () 
         paired: true,
         ready: true,
         lastSeenAt: '2026-12-29T03:00:00Z',
-        extensionVersion: '0.4.8',
+        extensionVersion: '0.4.9',
         deviceName: 'PC kho',
       },
     }),
@@ -109,7 +109,7 @@ test('normalizeNhanhDevice doc contract status.device, fallback session cu', () 
       paired: true,
       ready: true,
       lastSeenAt: '2026-12-29T03:00:00Z',
-      extensionVersion: '0.4.8',
+      extensionVersion: '0.4.9',
       deviceName: 'PC kho',
     },
   );
@@ -127,7 +127,7 @@ test('normalizeNhanhDevice doc contract status.device, fallback session cu', () 
 test('hasReadyNhanhDevice phan biet device ready moi voi device cu', () => {
   const oldDevice = {
     paired: true, ready: true, lastSeenAt: '2026-12-28T00:00:00Z',
-    extensionVersion: '0.4.8', deviceName: 'PC kho',
+    extensionVersion: '0.4.9', deviceName: 'PC kho',
   };
   const baseline = nhanhDeviceBaseline(oldDevice);
   assert.equal(hasReadyNhanhDevice(oldDevice, baseline), false);
@@ -152,7 +152,7 @@ function fakeRuntime(handler) {
 }
 
 test('ping sends WMS_NHANH_PING to fixed id and reports installed', async () => {
-  const runtime = fakeRuntime((cb) => { cb({ ok: true, version: '0.4.8' }); });
+  const runtime = fakeRuntime((cb) => { cb({ ok: true, version: '0.4.9' }); });
   const res = await pingNhanhExtension({ runtime });
   assert.equal(res.installed, true);
   assert.deepEqual(runtime.calls, [{ id: NHANH_EXTENSION_ID, message: { type: NHANH_PING_MESSAGE_TYPE } }]);
@@ -457,12 +457,12 @@ test('pollExtensionJob job-done den khi status con pending thi fetch lai ngay; k
 
 
 test('compareExtensionVersions + bao cap nhat extension', () => {
-  assert.equal(compareExtensionVersions('0.4.6', '0.4.8'), -1);
-  assert.equal(compareExtensionVersions('0.4.8', '0.4.8'), 0);
+  assert.equal(compareExtensionVersions('0.4.6', '0.4.9'), -1);
+  assert.equal(compareExtensionVersions('0.4.9', '0.4.9'), 0);
   assert.equal(compareExtensionVersions('0.5.0', '0.4.9'), 1);
-  assert.equal(isExtensionUpdateAvailable('0.4.6', '0.4.8'), true);
-  assert.equal(isExtensionUpdateAvailable('0.4.8', '0.4.8'), false);
-  assert.equal(isExtensionUpdateAvailable(null, '0.4.8'), false);
+  assert.equal(isExtensionUpdateAvailable('0.4.6', '0.4.9'), true);
+  assert.equal(isExtensionUpdateAvailable('0.4.9', '0.4.9'), false);
+  assert.equal(isExtensionUpdateAvailable(null, '0.4.9'), false);
   // Chua co ID Web Store: chi mot ID unpacked hien tai, khong pha ghep.
   assert.equal(NHANH_EXTENSION_STORE_ID, '');
   assert.deepEqual(NHANH_EXTENSION_IDS, [NHANH_EXTENSION_ID]);

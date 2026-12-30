@@ -84,7 +84,7 @@ export const CARRIER_LABELS = {
 // 71 Dang chuyen hoan + 74 Xac nhan hoan van tick nhan hang duoc;
 // 72 Da chuyen hoan = da hoan xong. 58/63/64 = da huy.
 export function returnOrderBlockReason(status) {
-  const code = Number(status);
+  const code = Number(status && typeof status === 'object' ? status.id : status);
   if (code === 72) return { code: 'order_already_returned', status: code, label: 'Đã chuyển hoàn' };
   if ([58, 63, 64].includes(code)) return { code: 'order_cancelled', status: code, label: 'Đã hủy' };
   return null;
@@ -144,12 +144,20 @@ export function selectVisibleTickJobs(jobs, expanded = false, limit = 5) {
 // loc/sap xep duoc. Ma don giu dang chuoi, khong de Excel cat so 0 dau.
 export function buildTickJobExcelRows(jobs) {
   const rows = [];
+  const supersededParentIds = new Set((jobs || []).filter((j) => j?.jobKind === 'amendment' && j?.status === 'ticked' && j?.parentJobId).map((j) => String(j.parentJobId)));
   for (const job of jobs || []) {
-    const lines = Array.isArray(job?.manifest) && job.manifest.length ? job.manifest : [{}];
+    const amendment = job?.jobKind === 'amendment';
+    const lines = amendment && Array.isArray(job?.deltaManifest) && job.deltaManifest.length
+      ? job.deltaManifest
+      : Array.isArray(job?.manifest) && job.manifest.length ? job.manifest : [{}];
     const lostOnly = lines.some((l) => Number(l?.lost || 0) > 0)
       && lines.every((l) => Number(l?.received || 0) === 0);
-    const status = job?.status === 'ticked' && lostOnly
-      ? 'Đơn tick mất hàng'
+    const status = supersededParentIds.has(String(job?.id))
+      ? 'Đã gộp/thay bằng tick bổ sung'
+      : amendment && job?.status === 'ticked'
+      ? 'Tick bổ sung'
+      : job?.status === 'ticked' && lostOnly
+        ? 'Đơn tick mất hàng'
       : (TICK_JOB_STATUS_LABELS[job?.status] || job?.status || '');
     for (const line of lines) {
       rows.push({
@@ -168,6 +176,8 @@ export function buildTickJobExcelRows(jobs) {
         'Barcode / mã SP': String(line?.productCode ?? ''),
         'SL Xuất': Number(line?.quantity || 0),
         'SL nhận': Number(line?.received || 0),
+        'SL đã tick trước': amendment ? Number(line?.priorReceived || 0) : 0,
+        'SL tổng sau tick': amendment ? Number(line?.cumulativeReceived || 0) : Number(line?.received || 0),
         'SL mất': Number(line?.lost || 0),
         'SL khách giữ': Number(line?.receipt || 0),
         'Giá': Number(line?.price || 0),
@@ -406,12 +416,18 @@ export function summarizeCount(lines) {
     const rec = Number(l.received || 0);
     expected += exp;
     received += rec;
-    const missing = Math.max(0, qty - rec);
-    if (l.missingDisposition === 'receipt') receipt += missing;
+    const missing = l.priorReceived != null
+      ? Math.max(0, exp - rec)
+      : Math.max(0, qty - rec);
+    if (l.priorReceived != null) {
+      const lineLost = l.missingDisposition === 'receipt' ? 0 : missing;
+      lost += lineLost;
+      receipt += Math.max(0, qty - Number(l.priorReceived || 0) - rec - lineLost);
+    } else if (l.missingDisposition === 'receipt') receipt += missing;
     else lost += missing;
   }
   let state = 'pending';
-  if (rows.length && received >= expected && lost === 0 && receipt === 0) state = 'complete';
+  if (rows.length && received >= expected && lost === 0 && (receipt === 0 || rows.some((l) => l.priorReceived != null))) state = 'complete';
   else if (rows.length && received === 0 && (lost > 0 || receipt > 0)) state = 'lost_all';
   else if (received > 0) state = 'partial';
   else if (rows.length && received >= expected) state = 'partial';
@@ -444,16 +460,24 @@ export function buildTickLines(lines) {
     if (received > expected) {
       errors.push(`Dòng ${i + 1}: SL nhận vượt SL Hoàn`);
     }
-    const missing = quantity - received;
+    const priorReceived = Number(l.priorReceived || 0);
+    const cumulativeReceived = priorReceived + received;
+    const missing = l.priorReceived != null
+      ? Math.max(0, expected - received)
+      : quantity - received;
     const lost = l.missingDisposition === 'receipt' ? 0 : missing;
-    const receipt = l.missingDisposition === 'receipt' ? missing : 0;
+    const receipt = l.priorReceived != null
+      ? quantity - cumulativeReceived - lost
+      : (l.missingDisposition === 'receipt' ? missing : 0);
     out.push({
       orderProductId: Number(l.orderProductId),
       productId: Number(l.productId),
       productCode: l.productCode || '',
       name: l.name || '',
       quantity,
-      received,
+      received: l.priorReceived != null ? cumulativeReceived : received,
+      priorReceived,
+      deltaReceived: received,
       lost,
       receipt,
       price: Number(l.price || 0),
@@ -526,12 +550,13 @@ export const SUGGEST_TYPES = {
 // bien ban vi canh bao da hien truoc khi ban va nguoi ban da thay trang thai.
 export function shouldAutoTick(lines, {
   canProcess = true, handoverStatus = 'matched', restricted = false,
-  returnRequestAmbiguous = false,
+  returnRequestAmbiguous = false, amendment = false,
 } = {}) {
   if (!canProcess || restricted || handoverStatus === 'ambiguous') return false;
-  // Bien ban map tay theo ngay: chua map to hop hom nay thi khong
-  // auto-tick khong bien ban; tick tay xac nhan moi duoc.
-  if (handoverStatus === 'none') return false;
+  // Tick bo sung khong vao bien ban nao (Vinh chot 30/12): du phan con
+  // thieu thi tu tick du chua map bien ban. Tick thuong chua map thi
+  // khong auto-tick khong bien ban; tick tay xac nhan moi duoc.
+  if (handoverStatus === 'none' && !amendment) return false;
   // Nhieu yeu cau tra khop mo (chi ten / khong khop / vuot SL) thi chi
   // tick tay sau khi nguoi ban doi chieu, khong auto.
   if (returnRequestAmbiguous) return false;
@@ -897,9 +922,11 @@ export function applyMissingDisposition(lines, disposition, lineIndex = null) {
   const value = disposition === 'receipt' ? 'receipt' : 'lost';
   return (lines || []).map((line, i) => {
     if (lineIndex != null && i !== lineIndex) return { ...line };
-    const missing = Number(line.quantity || 0) - Number(line.received || 0);
+    const missing = line.priorReceived != null
+      ? Number(line.expectedReturn || 0) - Number(line.received || 0)
+      : Number(line.quantity || 0) - Number(line.received || 0);
     if (missing <= 0) return { ...line };
-    return { ...line, missingDisposition: value };
+    return { ...line, missingDisposition: value, userChangedDisposition: true };
   });
 }
 
@@ -929,6 +956,7 @@ export function canPipelineNextOrder({
   if (errorLocked) return { allowed: false, reason: 'error_locked' };
   if (tickInFlight) return { allowed: false, reason: 'tick_in_flight' };
   if (!current.lookupVerified) return { allowed: false, reason: 'not_verified' };
+  if (current.amendment) return { allowed: false, reason: 'amendment_no_pipeline' };
   if (current.restricted) return { allowed: false, reason: 'restricted' };
   if (current.returnRequestAmbiguous) return { allowed: false, reason: 'ambiguous' };
   if (!deviceReady) return { allowed: false, reason: compact ? 'mobile_pc_sleeping' : 'pc_not_ready' };
@@ -964,4 +992,56 @@ export function buildShortTickConfirm({ summary, handoverLabel = '', restrictedR
   if (restrictedReason) lines.push(`ĐƠN HẠN CHẾ: ${restrictedReason} (ghi audit)`);
   lines.push('Enter để Tick.');
   return lines.join('\n');
+}
+
+
+// Tick bo sung don da tick mot phan (Vinh chot 30/12/2026): baseline la
+// manifest job tick gan nhat da xac minh. Dong UI giu received = phan
+// moi ban them (delta), expectedReturn = phan con thieu truoc lan nay,
+// priorReceived = da tick truoc. Payload Nhanh hai pha do Edge dung:
+// bo cu receipt=quantity/lost=0, roi tong luy ke prior+delta.
+export function applyAmendmentBaseline(lines, baselineLines) {
+  const byOrderProduct = new Map((baselineLines || []).map((l) => [String(l.orderProductId), l]));
+  const byProduct = new Map((baselineLines || []).map((l) => [String(l.productId), l]));
+  let remaining = 0;
+  let priorTotal = 0;
+  let clamped = false;
+  const next = (lines || []).map((line) => {
+    const base = byOrderProduct.get(String(line.orderProductId))
+      || byProduct.get(String(line.productId)) || {};
+    const originalExpectedReturn = Number(line.originalExpectedReturn ?? line.expectedReturn ?? line.quantity ?? 0);
+    const priorReceived = Math.max(0, Number(base.received || 0));
+    const remainingReturn = Math.max(0, originalExpectedReturn - priorReceived);
+    remaining += remainingReturn;
+    priorTotal += priorReceived;
+    if (Number(line.received || 0) > remainingReturn) clamped = true;
+    return {
+      ...line,
+      originalExpectedReturn,
+      expectedReturn: remainingReturn,
+      priorReceived,
+      priorLost: Math.max(0, Number(base.lost || 0)),
+      priorReceipt: Math.max(0, Number(base.receipt || 0)),
+      received: Math.min(Number(line.received || 0), remainingReturn),
+      missingDisposition: remainingReturn > 0
+        ? (line.userChangedDisposition ? line.missingDisposition : (Number(base.lost || 0) > 0 ? 'lost' : 'receipt'))
+        : line.missingDisposition,
+    };
+  });
+  return { lines: next, remaining, priorTotal, clamped };
+}
+
+export function buildAmendmentSheetRows(orderId, lines) {
+  return (lines || [])
+    .filter((line) => Number(line.received || 0) > 0)
+    .map((line) => ({
+      orderId: String(orderId),
+      productName: String(line.name || line.productCode || ''),
+      quantity: Number(line.received || 0),
+      text: `${orderId} - ${line.name || line.productCode || ''} - ${Number(line.received || 0)}`,
+    }));
+}
+
+export function buildAmendmentSheetText(orderId, lines) {
+  return buildAmendmentSheetRows(orderId, lines).map((row) => row.text).join('\n');
 }

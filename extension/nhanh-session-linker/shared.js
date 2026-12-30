@@ -15,7 +15,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.4.8';
+  var VERSION = '0.4.9';
   var WMS_ORIGIN = 'https://wms.vinhstudio.io.vn';
   // Allowlist cung: chi dung mot Edge Function nay, ke ca khi WMS gui
   // edgeUrl khac trong message LINK.
@@ -721,6 +721,7 @@
             !Number.isInteger(status) || status < 0 || status > 100) return null;
         lines.push({
           orderProductId: orderProductId, productId: productId,
+          quantity: nonNegNumber(l.quantity), received: nonNegNumber(l.received),
           lost: lost, receipt: receipt, price: price, status: status,
         });
       }
@@ -728,6 +729,28 @@
         appId: tickAppId, orderId: tickOrderId, handoverId: tickHandoverId,
         lines: lines, businessId: businessId,
       };
+      if (p.amendment) {
+        var removeIn = Array.isArray(p.amendment.removeLines) ? p.amendment.removeLines : [];
+        if (tickHandoverId || !removeIn.length || removeIn.length !== lines.length) return null;
+        var removeLines = [];
+        for (var j = 0; j < removeIn.length; j++) {
+          var r = removeIn[j] || {};
+          var rOrderProductId = posInt(r.orderProductId);
+          var rProductId = posInt(r.productId);
+          var rLost = nonNegNumber(r.lost);
+          var rReceipt = nonNegNumber(r.receipt);
+          var rPrice = nonNegNumber(r.price);
+          var rStatus = Number(r.status);
+          if (!rOrderProductId || !rProductId || rLost !== 0 || rReceipt == null || rReceipt <= 0 ||
+              rPrice == null || rStatus !== 0 ||
+              rOrderProductId !== lines[j].orderProductId || rProductId !== lines[j].productId) return null;
+          removeLines.push({
+            orderProductId: rOrderProductId, productId: rProductId,
+            lost: 0, receipt: rReceipt, price: rPrice, status: 0,
+          });
+        }
+        tickPayload.amendment = { removeLines: removeLines, allowRemovedBaseline: p.amendment.allowRemovedBaseline === true, removeWhenClean: p.amendment.removeWhenClean === true, expectedBaseline: { returnQty: Math.max(0, Number(p.amendment.expectedBaseline?.returnQty || 0)), lostQty: Math.max(0, Number(p.amendment.expectedBaseline?.lostQty || 0)) } };
+      }
       // beforeRecords/historiesAt (Edge gui khi co histories tuoi tu job
       // inspect/histories): chi nhan khi dung don nay + con tuoi luc
       // validate; background kiem lai tuoi ngay truoc tick.
@@ -937,6 +960,53 @@
       lines.some(function (l) { return Number(l.lost || 0) > 0; });
   }
 
+  function amendmentRecords(records) {
+    return (records || []).filter(function (r) { return [16, 17].includes(Number(r.typeId)); });
+  }
+  function amendmentRemoved(records) {
+    return amendmentRecords(records).length === 0;
+  }
+  function amendmentTotals(records) {
+    var rows = amendmentRecords(records);
+    return {
+      rows: rows,
+      returnQty: rows.filter(function (r) { return Number(r.typeId) === 16; })
+        .reduce(function (sum, r) { return sum + Number(r.totalQuantity || 0); }, 0),
+      lostQty: rows.filter(function (r) { return Number(r.typeId) === 17; })
+        .reduce(function (sum, r) { return sum + Number(r.totalQuantity || 0); }, 0),
+    };
+  }
+  function amendmentCumulativeMatch(records, lines, orderId) {
+    var expectedReturn = (lines || []).reduce(function (sum, l) {
+      return sum + Math.max(0, Number(l.received || 0));
+    }, 0);
+    var expectedLost = (lines || []).reduce(function (sum, l) {
+      return sum + Math.max(0, Number(l.lost || 0));
+    }, 0);
+    var expectedReceipt = (lines || []).reduce(function (sum, l) {
+      return sum + Math.max(0, Number(l.receipt || 0));
+    }, 0);
+    var totalQty = (lines || []).reduce(function (sum, l) {
+      return sum + Math.max(0, Number(l.quantity || 0));
+    }, 0);
+    if (expectedReturn === 0 && expectedLost === 0) return null;
+    var totals = amendmentTotals(records);
+    if (totals.returnQty === expectedReturn && totals.lostQty === expectedLost) {
+      return totals.rows.find(function (r) { return Number(r.typeId) === 16; })
+        || totals.rows.find(function (r) { return Number(r.typeId) === 17; }) || null;
+    }
+    // Hoan du 100%: Nhanh co the chi chuyen don goc type 1 -> 72,
+    // khong tao type 16. Chi chap nhan khi khong con 16/17 va
+    // cumulative received = toan bo SL xuat, lost/receipt = 0.
+    if (orderId && totals.rows.length === 0 && expectedLost === 0 && expectedReceipt === 0
+      && totalQty > 0 && expectedReturn === totalQty) {
+      return (records || []).find(function (r) {
+        return Number(r.typeId) === 1 && String(r.id) === String(orderId) && Number(r.statusId) === 72;
+      }) || null;
+    }
+    return null;
+  }
+
   // Sau tick: xac minh bang ban ghi MOI (id chua co truoc tick) hoac dung
   // returnOrderId Nhanh tra, hoac type 16 xuat hien (truoc tick da chan
   // type 16 nen type 16 sau tick la bang chung moi). Type 17 cu khong tinh.
@@ -1033,5 +1103,9 @@
     historiesReusable: historiesReusable,
     sanitizeBeforeRecords: sanitizeBeforeRecords,
     verifyTickHistories: verifyTickHistories,
+    amendmentRecords: amendmentRecords,
+    amendmentRemoved: amendmentRemoved,
+    amendmentTotals: amendmentTotals,
+    amendmentCumulativeMatch: amendmentCumulativeMatch,
   };
 })();
