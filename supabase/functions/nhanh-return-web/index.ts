@@ -358,6 +358,16 @@ function canOverrideRestricted(user: EdgeUser): boolean {
 function canRetryJob(user: EdgeUser): boolean {
   return canProcess(user);
 }
+// Tick mat hang loat: chi Owner thay/dung (Vinh chot 30/12). Frontend an
+// tool, Edge chan ca preview lan inspect/tick/retry mang scanKind bulk.
+function isBulkLostScanKind(value: any): boolean {
+  return String(value || '') === 'bulk_lost_ecom';
+}
+function bulkLostForbidden(user: EdgeUser) {
+  return isOwnerUser(user)
+    ? null
+    : fail('owner_only', 'Tick mất hàng loạt chỉ dành cho Owner.', 403);
+}
 
 
 // ---------------------------------------------------------------------------
@@ -1503,6 +1513,7 @@ async function actionLookup(admin: any, user: EdgeUser, body: any) {
 const INSPECT_MIN_EXTENSION_VERSION = '0.4.8';
 async function actionInspectOrder(admin: any, user: EdgeUser, body: any) {
   if (!canProcess(user)) return fail('forbidden', 'Bạn không có quyền bắn hàng hoàn.', 403);
+  if (isBulkLostScanKind(body?.scanKind)) { const denied = bulkLostForbidden(user); if (denied) return denied; }
   const appId = Number(body?.appId);
   const suggestType = String(body?.suggestType || '');
   const keyword = String(body?.keyword || '').trim().slice(0, 100);
@@ -1813,6 +1824,7 @@ async function actionCheckAlreadyTicked(admin: any, user: EdgeUser, body: any) {
 // that van di qua actionTick + extension inspect/histories tung don.
 async function actionBulkLostPreview(admin: any, user: EdgeUser, body: any) {
   if (!canProcess(user)) return fail('forbidden', 'Bạn không có quyền vào trang Xử lý đơn hoàn.', 403);
+  { const denied = bulkLostForbidden(user); if (denied) return denied; }
   const input = Array.isArray(body?.ecomOrderIds) ? body.ecomOrderIds : [];
   const ids = input.map((v: any) => String(v || '').trim()).filter(Boolean).slice(0, 200);
   if (!ids.length) return fail('invalid_bulk_ids', 'Dán ít nhất một ID đơn gốc trên sàn.');
@@ -1963,6 +1975,7 @@ async function actionBulkLostPreview(admin: any, user: EdgeUser, body: any) {
 const AMENDMENT_MIN_EXTENSION_VERSION = '0.4.9';
 async function actionTick(admin: any, user: EdgeUser, body: any) {
   if (!canProcess(user)) return fail('forbidden', 'Bạn không có quyền bắn/tick hàng hoàn.', 403);
+  if (isBulkLostScanKind(body?.scanKind)) { const denied = bulkLostForbidden(user); if (denied) return denied; }
   const amendment = body?.amendment === true;
   const originalOrderId = Number(body?.originalOrderId);
   if (!Number.isInteger(originalOrderId) || originalOrderId <= 0) {
@@ -2302,6 +2315,7 @@ async function actionJobRetry(admin: any, user: EdgeUser, body: any) {
   const { data: job } = await admin
     .from('nhanh_return_tick_jobs').select('*').eq('id', jobId).maybeSingle();
   if (!job) return fail('job_not_found', 'Không tìm thấy job tick.', 404);
+  if (isBulkLostScanKind(job.scan_kind)) { const denied = bulkLostForbidden(user); if (denied) return denied; }
   if (job.status === 'ticked' || job.status === 'already_ticked') {
     return json({ ok: true, code: 'already_ticked', job: publicJob(job) });
   }

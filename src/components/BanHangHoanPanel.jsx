@@ -2742,14 +2742,16 @@ export default function BanHangHoanPanel({ compact = false }) {
         </div>
       )}
 
-      <BulkLostTick
-        edgeCall={edgeCall}
-        edgeCallWithExtensionJob={edgeCallWithExtensionJob}
-        canProcess={can.process}
-        deviceReady={deviceReady}
-        compact={compact}
-        refreshJobs={refreshJobs}
-      />
+      {can.isOwner && (
+        <BulkLostTick
+          edgeCall={edgeCall}
+          edgeCallWithExtensionJob={edgeCallWithExtensionJob}
+          canProcess={can.process}
+          deviceReady={deviceReady}
+          compact={compact}
+          refreshJobs={refreshJobs}
+        />
+      )}
 
       {/* Phu gon mot hang: han che | bien ban; job full width ben duoi */}
       <div className="space-y-3">
