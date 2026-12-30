@@ -1,5 +1,5 @@
 // ============================================================================
-// NHANH EXTENSION (v0.5.3) — hằng số + giao thức WMS <-> extension tự tick
+// NHANH EXTENSION (v0.5.4) — hằng số + giao thức WMS <-> extension tự tick
 // "WMS - Nhanh link" (Chrome MV3, ID cố định nhờ key trong manifest).
 //
 // Mô hình mới: mỗi người ghép PC/extension của chính mình. Extension giữ
@@ -32,7 +32,7 @@ export const NHANH_EXTENSION_IDS = [
   NHANH_EXTENSION_ID,
   ...(NHANH_EXTENSION_STORE_ID ? [NHANH_EXTENSION_STORE_ID] : []),
 ];
-export const NHANH_EXTENSION_VERSION = '0.5.3';
+export const NHANH_EXTENSION_VERSION = '0.5.4';
 export const NHANH_EXTENSION_FILE_NAME = `Cai-WMS-Nhanh-Extension-v${NHANH_EXTENSION_VERSION}.zip`;
 // ZIP tren bucket app-downloads chua bo cai Windows .cmd: nguoi dung tai
 // ve, giai nen, chay file .cmd, lam theo huong dan roi Reload/Load unpacked
@@ -52,9 +52,9 @@ export function compareExtensionVersions(a, b) {
 export function isExtensionUpdateAvailable(currentVersion, latestVersion = NHANH_EXTENSION_VERSION) {
   return Boolean(currentVersion) && compareExtensionVersions(currentVersion, latestVersion) < 0;
 }
-// SHA-256 của đúng ZIP chứa bộ cài .cmd v0.5.3 đang phát hành trên WMS.
-// ZIP v0.5.3 đã đóng gói; SHA khớp file phát hành trên WMS.
-export const NHANH_EXTENSION_SHA256 = 'ce7a8308ecd49ef687795b3ca17f7bfaff22f23408f20eb6713b0bb29767283a';
+// SHA-256 của đúng ZIP chứa bộ cài .cmd v0.5.4 đang phát hành trên WMS.
+// ZIP v0.5.4 đã đóng gói; SHA khớp file phát hành trên WMS.
+export const NHANH_EXTENSION_SHA256 = '6c5a4eb591293728def3a01b928ec8527253d426237e5047f56c1c4da543b243';
 export const NHANH_EXTENSION_SHA256_IS_PLACEHOLDER =
   NHANH_EXTENSION_SHA256.startsWith('PENDING');
 
@@ -445,7 +445,7 @@ export const EXTENSION_JOB_ERROR_TEXT = {
   nhanh_rejected: 'Nhanh từ chối thao tác này.',
   business_error: 'Nhanh từ chối thao tác này.',
   return_history_check_failed: 'Không đọc được lịch sử hoàn trên Nhanh nên WMS dừng an toàn, chưa tick.',
-  extension_internal_error: 'Extension trên PC chính chủ gặp lỗi nội bộ. Tải lại extension trong popup rồi thử lại.',
+  extension_internal_error: 'Extension trên PC chính chủ gặp lỗi nội bộ. Hệ thống sẽ tự kết nối lại; nếu vẫn lỗi, cập nhật extension trên WMS.',
   payload_invalid: 'Dữ liệu job gửi cho extension không hợp lệ nên chưa thao tác gì trên Nhanh.',
 };
 

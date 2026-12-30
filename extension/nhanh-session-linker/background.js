@@ -1,4 +1,4 @@
-// WMS - Nhanh link — background service worker (MV3, v0.5.3).
+// WMS - Nhanh link — background service worker (MV3, v0.5.4).
 //
 // v0.4.2 TU TICK TRONG TRINH DUYET: extension KHONG con doc/gui cookie
 // hay CSRF len Edge/WMS nua (bo quyen "cookies"). Edge nhanh-return-web
@@ -952,7 +952,7 @@ async function ensurePollAlarm() {
       await chrome.alarms.create(ALARM_POLL, { periodInMinutes: S.POLL_PERIOD_MINUTES });
     }
   } catch (e) {
-    /* alarm la phu; wake/popup van kich hoat vong poll */
+    /* alarm la phu; wake/mo popup van kich hoat tu ket noi lai */
   }
 }
 
@@ -1003,7 +1003,7 @@ async function attemptPair(pending) {
     await setLastResult({
       state: 'waitingPair',
       code: result.code,
-      message: 'Chưa ghép được do mạng/Edge (sẽ tự thử lại trong hạn mã ghép). Bấm Thử lại trong popup để thử ngay.',
+      message: 'Chưa ghép được do mạng/Edge. Extension sẽ tự thử lại trong hạn mã ghép.',
     });
     await setBadge('…', '#b45309');
     return { ok: false, state: 'waitingPair', code: result.code, pending: true, message: 'Chưa ghép được do mạng/Edge, extension sẽ tự thử lại trong hạn mã ghép.' };
@@ -1864,13 +1864,15 @@ function reconnectNow(reason, opts = {}) {
   lastReconnectStartedAt = now;
   const run = (async () => {
     const startedAt = Date.now();
-    const [device, state] = await Promise.all([
-      getDevice(), localGet(KEY_DEVICE_STATE).then((v) => v || {}),
+    const [device, state, pendingPair] = await Promise.all([
+      getDevice(), localGet(KEY_DEVICE_STATE).then((v) => v || {}), getPendingPair(),
     ]);
-    if (!device.pairedAt || !device.deviceToken) return { ok: false, code: 'not_paired', reason };
+    if (!pendingPair && (!device.pairedAt || !device.deviceToken)) {
+      return { ok: false, code: 'not_paired', reason };
+    }
     const staleMs = opts.staleMs == null ? S.RECONNECT_STALE_MS : opts.staleMs;
     const lastClaimAt = Number(state.lastClaimAt || 0);
-    if (!opts.force && lastClaimAt && now - lastClaimAt < staleMs) {
+    if (!pendingPair && !opts.force && lastClaimAt && now - lastClaimAt < staleMs) {
       return { ok: true, skipped: true, reason };
     }
     await patchDeviceState({ lastReconnectAt: now, lastReconnectReason: String(reason || 'reconnect') });
@@ -2112,37 +2114,13 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return false;
   }
 
-  if (type === 'POPUP_RELOAD_NHANH') {
-    (async () => {
-      const tabs = await queryNhanhTabs();
-      const target =
-        tabs.find((t) => t.active && isAddReturnTab(t)) ||
-        tabs.find(isAddReturnTab) ||
-        tabs.find((t) => t.active) ||
-        tabs[0];
-      if (target && typeof target.id === 'number') {
-        await chrome.tabs.reload(target.id, { bypassCache: true });
-        await chrome.tabs.update(target.id, { active: true });
-        if (typeof target.windowId === 'number') await chrome.windows.update(target.windowId, { focused: true });
-        sendResponse({ ok: true, reloaded: true });
-        return;
-      }
-      await ensureNhanhTab(null, true);
-      sendResponse({ ok: true, reloaded: false, opened: true });
-    })().catch(() => sendResponse({ ok: false, code: 'reload_nhanh_failed' }));
-    return true;
-  }
-
-  if (type === 'POPUP_RETRY') {
-    (async () => {
-      const reconnect = await reconnectNow('retry', { force: true, forceReady: true });
-      const cycle = reconnect && reconnect.cycle;
-      sendResponse(await buildStateResponse({ cycle }));
-    })().catch(() => sendResponse({ ok: false, code: 'internal_error', message: 'Extension gặp lỗi nội bộ khi thử lại.' }));
-    return true;
-  }
-
   if (type === 'POPUP_STATE') {
+    // Mo popup la tin hieu nguoi dung dang kiem tra: tu ket noi lai o
+    // nen (ghep dang cho/prewarm/heartbeat/claim), popup chi doc trang
+    // thai va cap nhat truc quan. Khong co nut thu lai/tai lai.
+    if (message.reconnect) {
+      reconnectNow('popup-open', { force: true, forceReady: true }).catch(() => {});
+    }
     buildStateResponse().then(sendResponse).catch(() => sendResponse({ ok: false, code: 'internal_error' }));
     return true;
   }

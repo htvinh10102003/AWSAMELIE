@@ -4,36 +4,89 @@
   <meta charset="utf-8" />
   <title>WMS - Nhanh link</title>
   <style>
-    body { font-family: system-ui, sans-serif; width: 300px; margin: 0; padding: 14px; color: #0f172a; }
-    h1 { font-size: 15px; margin: 0; }
-    .version { font-size: 11px; color: #94a3b8; margin: 2px 0 12px; }
-    button { width: 100%; padding: 10px; border: 0; border-radius: 8px;
-             background: #0f172a; color: #fff; font-weight: 700; font-size: 13px; cursor: pointer; }
-    button:disabled { opacity: .5; cursor: wait; }
-    .actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-    .actions button { padding: 9px 8px; font-size: 12px; background: #fff; color: #0f172a; border: 1px solid #cbd5e1; }
-    .actions button.primary { grid-column: 1 / -1; background: #0f172a; color: #fff; border-color: #0f172a; }
-    #stateBox { margin: 0 0 10px; padding: 10px 12px; border: 1px solid #e2e8f0;
-                border-radius: 8px; font-size: 12px; line-height: 1.5; white-space: pre-wrap; }
-    #stateBox:empty { display: none; }
-    #status { margin-top: 10px; font-size: 12px; line-height: 1.5; white-space: pre-wrap; }
-    #status:empty { display: none; }
-    .ok { color: #047857; } .err { color: #b91c1c; } .warn { color: #b45309; }
+    * { box-sizing: border-box; }
+    body {
+      width: 320px; margin: 0; padding: 16px;
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      color: #0f172a; background: #f8fafc;
+    }
+    .head { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; }
+    .head img { width: 34px; height: 34px; border-radius: 9px; }
+    h1 { margin: 0; font-size: 16px; line-height: 1.2; letter-spacing: -.01em; }
+    .version { margin: 2px 0 0; color: #94a3b8; font-size: 11px; }
+    .card {
+      padding: 16px; border: 1px solid #e2e8f0; border-radius: 16px;
+      background: #fff; box-shadow: 0 8px 24px rgba(15, 23, 42, .06);
+    }
+    .link { display: grid; grid-template-columns: 64px 1fr 64px; align-items: center; margin: 2px 0 16px; }
+    .node { text-align: center; }
+    .node-badge {
+      display: grid; place-items: center; width: 46px; height: 46px; margin: 0 auto 6px;
+      border-radius: 14px; font-size: 13px; font-weight: 800; letter-spacing: -.02em;
+    }
+    .node.wms .node-badge { color: #fff; background: #0f172a; }
+    .node.nhanh .node-badge { color: #9a3412; background: #ffedd5; }
+    .node-label { color: #64748b; font-size: 11px; font-weight: 700; }
+    .track { position: relative; height: 3px; margin: 0 4px 20px; border-radius: 999px; background: #e2e8f0; overflow: visible; }
+    .track::before {
+      content: ""; position: absolute; inset: 0; border-radius: inherit;
+      background: var(--track, #cbd5e1); transform-origin: left center;
+    }
+    .track::after {
+      content: ""; position: absolute; top: 50%; left: 50%; width: 11px; height: 11px;
+      border: 3px solid #fff; border-radius: 50%; background: var(--dot, #94a3b8);
+      box-shadow: 0 0 0 1px rgba(15, 23, 42, .08); transform: translate(-50%, -50%);
+    }
+    body[data-state="connecting"] .track::after,
+    body[data-state="pairing"] .track::after { animation: pulse 1.25s ease-in-out infinite; }
+    @keyframes pulse {
+      0%, 100% { box-shadow: 0 0 0 1px rgba(15, 23, 42, .08), 0 0 0 0 var(--pulse, rgba(245, 158, 11, .28)); }
+      50% { box-shadow: 0 0 0 1px rgba(15, 23, 42, .08), 0 0 0 7px transparent; }
+    }
+    body[data-state="ready"] { --track: #10b981; --dot: #059669; }
+    body[data-state="connecting"], body[data-state="pairing"] {
+      --track: #f59e0b; --dot: #d97706; --pulse: rgba(245, 158, 11, .28);
+    }
+    body[data-state="unpaired"] { --track: #cbd5e1; --dot: #94a3b8; }
+    .state { display: flex; align-items: flex-start; gap: 9px; }
+    .state-dot { flex: 0 0 auto; width: 10px; height: 10px; margin-top: 4px; border-radius: 50%; background: var(--dot, #94a3b8); }
+    #title { margin: 0; font-size: 15px; line-height: 1.35; }
+    #detail { margin: 3px 0 0; color: #64748b; font-size: 12px; line-height: 1.5; }
+    .meta {
+      display: none; margin-top: 14px; padding-top: 12px; border-top: 1px solid #f1f5f9;
+      color: #64748b; font-size: 11px; line-height: 1.55;
+    }
+    .meta.show { display: block; }
+    .meta strong { color: #334155; font-weight: 700; }
+    .foot { margin: 11px 2px 0; color: #94a3b8; font-size: 11px; line-height: 1.45; text-align: center; }
   </style>
 </head>
-<body>
-  <h1>WMS - Nhanh link</h1>
-  <p class="version">v0.5.3</p>
+<body data-state="connecting">
+  <header class="head">
+    <img src="icons/icon128.png" alt="" />
+    <div>
+      <h1>WMS - Nhanh link</h1>
+      <p class="version">v0.5.4</p>
+    </div>
+  </header>
 
-  <div id="stateBox" role="status"></div>
+  <main class="card" role="status" aria-live="polite">
+    <div class="link" aria-hidden="true">
+      <div class="node wms"><div class="node-badge">WMS</div><div class="node-label">WMS</div></div>
+      <div class="track"></div>
+      <div class="node nhanh"><div class="node-badge">N</div><div class="node-label">Nhanh</div></div>
+    </div>
+    <div class="state">
+      <span class="state-dot" aria-hidden="true"></span>
+      <div>
+        <p id="title">Đang kiểm tra kết nối…</p>
+        <p id="detail">Extension tự kết nối lại khi cần.</p>
+      </div>
+    </div>
+    <div id="meta" class="meta"></div>
+  </main>
 
-  <div class="actions">
-    <button id="retryBtn" class="primary" type="button">Thử lại</button>
-    <button id="reloadNhanhBtn" type="button">Tải lại trang Nhanh</button>
-    <button id="reloadExtensionBtn" type="button">Tải lại extension</button>
-  </div>
-
-  <div id="status" role="status"></div>
+  <p class="foot">Ghép PC thực hiện trên WMS. Không cần thao tác tại đây.</p>
   <script src="popup.js"></script>
 </body>
 </html>

@@ -1,88 +1,80 @@
-// WMS - Nhanh link — popup tối giản: trạng thái + thử lại/tải lại.
-// Ghép PC chỉ thực hiện từ WMS; popup không nhận mã ghép thủ công và
-// không đọc cookie/CSRF/deviceToken.
+// WMS - Nhanh link — popup chỉ hiển thị trạng thái ghép/kết nối.
+// Mở popup sẽ kích hoạt extension tự kết nối lại ở nền; không có nút
+// thử lại/tải lại, không nhận mã ghép và không đọc cookie/CSRF/token.
 (function () {
   'use strict';
-  var retryBtn = document.getElementById('retryBtn');
-  var reloadNhanhBtn = document.getElementById('reloadNhanhBtn');
-  var reloadExtensionBtn = document.getElementById('reloadExtensionBtn');
-  var statusEl = document.getElementById('status');
-  var stateBoxEl = document.getElementById('stateBox');
+  var titleEl = document.getElementById('title');
+  var detailEl = document.getElementById('detail');
+  var metaEl = document.getElementById('meta');
+  var firstRefresh = true;
 
-  function setStatus(text, cls) {
-    statusEl.textContent = text;
-    statusEl.className = cls || '';
-  }
   function fmtTime(at) {
-    return at ? new Date(at).toLocaleTimeString('vi-VN') : '—';
+    return at ? new Date(at).toLocaleTimeString('vi-VN') : '';
   }
 
-  function renderState(resp) {
-    var lines = [];
-    if (resp.paired) {
-      lines.push('Đã ghép thiết bị' + (resp.deviceName ? ' "' + resp.deviceName + '"' : '') +
-        (resp.pairedAt ? ' lúc ' + fmtTime(resp.pairedAt) : '') + '.');
+  function setMeta(resp) {
+    var rows = [];
+    if (resp.deviceName) rows.push(['Thiết bị', resp.deviceName]);
+    if (resp.pairedAt) rows.push(['Đã ghép lúc', fmtTime(resp.pairedAt)]);
+    if (resp.lastHeartbeatAt) rows.push(['Kết nối gần nhất', fmtTime(resp.lastHeartbeatAt)]);
+    metaEl.textContent = '';
+    rows.forEach(function (row) {
+      var line = document.createElement('div');
+      var label = document.createElement('strong');
+      label.textContent = row[0] + ': ';
+      line.appendChild(label);
+      line.appendChild(document.createTextNode(row[1]));
+      metaEl.appendChild(line);
+    });
+    metaEl.className = rows.length ? 'meta show' : 'meta';
+  }
+
+  function render(resp) {
+    var state;
+    var title;
+    var detail;
+    if (resp.ready) {
+      state = 'ready';
+      title = 'Đã ghép · Sẵn sàng';
+      detail = 'WMS và Nhanh đang kết nối trên Chrome này.';
     } else if (resp.pendingPair) {
-      lines.push('Đang chờ ghép thiết bị.');
+      state = 'pairing';
+      title = 'Đang ghép với WMS…';
+      detail = 'Extension đang tự hoàn tất ghép nối.';
+    } else if (resp.paired) {
+      state = 'connecting';
+      title = 'Đã ghép · Đang tự kết nối…';
+      detail = resp.hasNhanhTab
+        ? 'Đang chờ phiên Nhanh sẵn sàng.'
+        : 'Extension sẽ tự chuẩn bị kết nối Nhanh ở nền.';
     } else {
-      lines.push('Chưa ghép thiết bị. Bấm Ghép PC trên WMS.');
+      state = 'unpaired';
+      title = 'Chưa ghép PC';
+      detail = 'Mở WMS và bấm Ghép PC để kết nối Chrome này.';
     }
-    lines.push(
-      resp.ready
-        ? 'Sẵn sàng.'
-        : 'Chưa sẵn sàng. Giữ Chrome mở, đăng nhập Nhanh rồi bấm Thử lại.'
+    document.body.dataset.state = state;
+    titleEl.textContent = title;
+    detailEl.textContent = detail;
+    setMeta(resp);
+  }
+
+  function refresh() {
+    var reconnect = firstRefresh;
+    firstRefresh = false;
+    chrome.runtime.sendMessage(
+      { type: 'POPUP_STATE', reconnect: reconnect },
+      function (resp) {
+        if (chrome.runtime.lastError || !resp || !resp.ok) {
+          document.body.dataset.state = 'connecting';
+          titleEl.textContent = 'Đang tự kết nối…';
+          detailEl.textContent = 'Extension sẽ tự kiểm tra lại.';
+          return;
+        }
+        render(resp);
+      }
     );
-    stateBoxEl.textContent = lines.join('\n');
-    stateBoxEl.className = resp.ready ? 'ok' : resp.paired || resp.pendingPair ? 'warn' : 'err';
   }
 
-  function refreshState() {
-    chrome.runtime.sendMessage({ type: 'POPUP_STATE' }, function (resp) {
-      if (chrome.runtime.lastError || !resp || !resp.ok) return;
-      renderState(resp);
-    });
-  }
-
-  retryBtn.addEventListener('click', function () {
-    retryBtn.disabled = true;
-    setStatus('Đang thử lại...');
-    chrome.runtime.sendMessage({ type: 'POPUP_RETRY' }, function (resp) {
-      retryBtn.disabled = false;
-      if (chrome.runtime.lastError || !resp) {
-        setStatus('Không liên lạc được với extension. Bấm Tải lại extension rồi thử lại.', 'err');
-        return;
-      }
-      renderState(resp);
-      setStatus(
-        resp.ready
-          ? 'Đã sẵn sàng.'
-          : resp.paired
-            ? 'Đã kiểm tra lại. Chưa sẵn sàng — xem trạng thái phía trên.'
-            : 'Chưa ghép thiết bị. Bấm Ghép PC trên WMS.',
-        resp.ready ? 'ok' : 'warn'
-      );
-    });
-  });
-
-  reloadNhanhBtn.addEventListener('click', function () {
-    reloadNhanhBtn.disabled = true;
-    setStatus('Đang tải lại trang Nhanh...');
-    chrome.runtime.sendMessage({ type: 'POPUP_RELOAD_NHANH' }, function (resp) {
-      reloadNhanhBtn.disabled = false;
-      if (chrome.runtime.lastError || !resp || !resp.ok) {
-        setStatus('Không tải lại được trang Nhanh.', 'err');
-        return;
-      }
-      setStatus(resp.reloaded ? 'Đã tải lại trang Nhanh.' : 'Đã mở trang Nhanh.', 'ok');
-      refreshState();
-    });
-  });
-
-  reloadExtensionBtn.addEventListener('click', function () {
-    setStatus('Đang tải lại extension...');
-    chrome.runtime.reload();
-  });
-
-  refreshState();
-  setInterval(refreshState, 2000);
+  refresh();
+  setInterval(refresh, 1000);
 })();

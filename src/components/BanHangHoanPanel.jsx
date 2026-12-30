@@ -97,7 +97,7 @@ function nhanhDeviceErrorText(res) {
     return 'PC chính chủ của bạn chưa được ghép extension nên chưa tra cứu/tick được. Ghép PC của chính bạn trước khi bắn tiếp; WMS không mượn phiên của người khác.';
   }
   if (['no_content_script', 'no_nhanh_tab', 'csrf_missing'].includes(code)) {
-    return res?.error || 'Tab Nhập hoàn kho trên PC chính chủ chưa sẵn sàng. Tải lại trang Nhanh rồi thử lại.';
+    return res?.error || 'Tab Nhập hoàn kho trên PC chính chủ chưa sẵn sàng. Extension đang tự kết nối lại.';
   }
   if (code.includes('not_ready')) {
     return 'PC chính chủ của bạn đã ghép nhưng extension chưa sẵn sàng. Mở Chrome trên PC đó, bật extension và đăng nhập Nhanh; job sẽ chờ PC của bạn, không mượn phiên của người khác.';

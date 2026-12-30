@@ -1,4 +1,4 @@
-# WMS - Nhanh link (Chrome MV3) — v0.5.3
+# WMS - Nhanh link (Chrome MV3) — v0.5.4
 
 Extension ghép **thiết bị Chrome của từng nhân viên** với WMS AWSAMELIE để
 **tự tick hoàn ngay trong tab Nhập hoàn kho (addreturn) trên Nhanh của
@@ -80,9 +80,10 @@ FE khỏi poll.
 4. Extension reconnect ngay khi máy wake/Chrome active/focus và khi WMS
    gửi `{type:'WMS_NHANH_WAKE', edgeUrl, anonKey}`; alarm **30 giây** chỉ
    là fallback nếu không có event nào.
-   Popup có nút **Thử lại** (poll ngay), **Tải lại trang Nhanh**,
-   **Tải lại extension**, trạng thái ghép/sẵn sàng và hộp chẩn đoán
-   metadata. Ghép PC chỉ thực hiện từ WMS; popup không nhận mã thủ công.
+   Popup chỉ hiển thị trực quan trạng thái WMS ↔ Nhanh
+   (chưa ghép/đang ghép/đang tự kết nối/đã sẵn sàng), không có nút thao
+   tác. Mở popup tự kích hoạt reconnect ở nền. Ghép PC chỉ thực hiện từ
+   WMS; popup không nhận mã thủ công.
 
 ## Contract Edge `nhanh-return-web`
 
@@ -220,9 +221,9 @@ nguyên ID hiện tại.
    unpacked** chọn thư mục chứa `manifest.json`.
 2. Đăng nhập Nhanh; trên WMS bấm ghép thiết bị. Không cần tự mở trang
    Nhập hoàn kho.
-3. Popup extension phải báo "Đã ghép" và "Sẵn sàng tự tick". Extension
-   tự chuẩn bị tab/CSRF; chỉ khi chưa đăng nhập Nhanh mới cần đăng nhập
-   rồi bấm **Thử lại**.
+3. Popup extension phải báo "Đã ghép · Sẵn sàng". Extension tự chuẩn bị
+   tab/CSRF và tự kết nối lại; chỉ khi chưa đăng nhập Nhanh mới cần đăng
+   nhập, sau đó extension tự nhận diện lại.
 
 ## Test
 
@@ -250,4 +251,5 @@ không tick trùng, manifest/popup.
 - `deviceName` lấy từ message ghép nếu WMS gửi, không thì mặc định
   `Chrome Nhanh device` (nhân viên sửa được khi ghép tay trong popup).
 
+v0.5.4: popup chỉ trạng thái ghép trực quan, bỏ Thử lại/Tải lại trang/Tải lại extension; mở popup tự kết nối lại.
 v0.5.3: tick bổ sung cùng ngày giữ biên bản hôm nay ở pha thêm mới; khác ngày không biên bản.
