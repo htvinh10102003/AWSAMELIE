@@ -3176,6 +3176,17 @@ export default function OrderReport({ initialSpecialMode = false }) {
             appAlert(e?.message || 'Không lấy được mã đơn sàn.');
         }
     };
+    // Bill sàn vừa kéo về sau Gửi sàn (1 đơn hoặc hàng loạt): dùng ngay
+    // labelUrl đã có, mở cùng popup preview chèn vị trí như luồng in mã
+    // sàn, không kéo lại nhãn và không gửi lại đơn.
+    const openEcomResultsLocationPrint = async (results) => {
+        const okResults = (results || [])
+            .filter(r => r?.ok !== false && r?.labelUrl && (r.orderId ?? r.id))
+            .map(r => ({ orderId: r.orderId ?? r.id, labelUrl: r.labelUrl }));
+        if (okResults.length === 0) return;
+        if (!(await confirmPrintCustomerAlerts(okResults.map(r => r.orderId)))) return;
+        setInsertLocationJob({ mode: 'ecom', results: okResults });
+    };
     // Bill Nhanh qua API printlabel. Bill có vị trí mở popup preview
     // dùng chung ở trên, không chèn thẳng ở Edge nữa.
     const NhanhBillButtons = ({ items, small, onDone }) => (
@@ -4260,6 +4271,11 @@ export default function OrderReport({ initialSpecialMode = false }) {
                                                         {ecomLabelUrl && (
                                                             <button onClick={() => window.open(ecomLabelUrl, '_blank')} className="px-4 py-2 bg-white border border-slate-300 text-sm font-bold rounded-lg hover:bg-slate-50 flex items-center gap-2"><Printer size={15} /> In phiếu gửi (PDF)</button>
                                                         )}
+                                                        {ecomLabelUrl && (canPrintOrder && canInsertLocation ? (
+                                                            <button onClick={() => openEcomResultsLocationPrint([{ orderId: detailOrder.id, labelUrl: ecomLabelUrl, ok: true }])} className="px-4 py-2 bg-emerald-600 text-white text-sm font-bold rounded-lg hover:bg-emerald-700 flex items-center gap-2"><Printer size={15} /> In bill sàn + vị trí</button>
+                                                        ) : canPrintOrder ? (
+                                                            <LockedButton notice="Cần quyền orders.print_insert_location để in bill sàn chèn vị trí." className="px-4 py-2 bg-slate-100 text-slate-400 text-sm font-bold rounded-lg">In bill sàn + vị trí</LockedButton>
+                                                        ) : null)}
                                                         {!ecomLabelUrl && !ecomSending && (ecomTracking || (ecomMsg && ecomMsg.includes('Đã gửi'))) && (
                                                             <button onClick={handleRelabelDetail} disabled={!!relabelLoadingIds[String(detailOrder.id)]} className="px-4 py-2 bg-white border border-slate-300 text-sm font-bold rounded-lg hover:bg-slate-50 disabled:opacity-50 flex items-center gap-2">
                                                                 {relabelLoadingIds[String(detailOrder.id)] && <RefreshCw size={14} className="animate-spin" />} Kéo lại nhãn
@@ -4539,16 +4555,23 @@ export default function OrderReport({ initialSpecialMode = false }) {
                                 </div>
                             )}
                             {bulkEcomResult?.message && <p className="text-sm text-red-600">{bulkEcomResult.message}</p>}
-                            {bulkEcomDisplayLabelUrls.length >= 2 && (
+                            {bulkEcomDisplayLabelUrls.length >= 1 && (
                                 <div className="flex flex-wrap gap-2">
                                     <button onClick={() => downloadMergedLabels(bulkEcomDisplayLabelUrls, bulkEcomDisplayResults.filter(r => r.ok && r.labelUrl).map(r => r.orderId ?? r.id)).catch(() => {})} disabled={mergingLabels || bulkEcomRunning} className="px-4 py-2 bg-emerald-600 text-white text-sm font-bold rounded-lg hover:bg-emerald-700 disabled:opacity-50 flex items-center gap-2">
                                         {mergingLabels && <RefreshCw size={14} className="animate-spin" />} In tất cả phiếu (1 file PDF)
                                     </button>
-                                    {canSortPrint && (
+                                    {canSortPrint && bulkEcomDisplayLabelUrls.length >= 2 && (
                                         <button onClick={() => printLabelsSorted(bulkEcomDisplayResults).catch(() => {})} disabled={mergingLabels || bulkEcomRunning} className="px-4 py-2 bg-white border border-emerald-600 text-emerald-700 text-sm font-bold rounded-lg hover:bg-emerald-50 disabled:opacity-50 flex items-center gap-2">
                                             <Printer size={14} /> In đơn sắp xếp thứ tự
                                         </button>
                                     )}
+                                    {canPrintOrder && canInsertLocation ? (
+                                        <button onClick={() => openEcomResultsLocationPrint(bulkEcomDisplayResults)} disabled={mergingLabels || bulkEcomRunning} className="px-4 py-2 bg-white border border-emerald-600 text-emerald-700 text-sm font-bold rounded-lg hover:bg-emerald-50 disabled:opacity-50 flex items-center gap-2">
+                                            <Printer size={15} /> In bill sàn + vị trí ({bulkEcomDisplayLabelUrls.length})
+                                        </button>
+                                    ) : canPrintOrder ? (
+                                        <LockedButton notice="Cần quyền orders.print_insert_location để in bill sàn chèn vị trí." className="px-4 py-2 bg-slate-100 text-slate-400 text-sm font-bold rounded-lg">In bill sàn + vị trí ({bulkEcomDisplayLabelUrls.length})</LockedButton>
+                                    ) : null}
                                 </div>
                             )}
                             {mergeLabelsMsg && <p className="text-sm text-red-600">{mergeLabelsMsg}</p>}
@@ -4620,8 +4643,8 @@ export default function OrderReport({ initialSpecialMode = false }) {
                                         </button>
                                     )}
                                     {canInsertLocation && (
-                                        <button onClick={async () => { const okResults = printLabelsDisplayResults.filter(r => r.ok && r.labelUrl).map(r => ({ orderId: r.orderId ?? r.id, labelUrl: r.labelUrl })); if (await confirmPrintCustomerAlerts(okResults.map(r => r.orderId))) setInsertLocationJob({ mode: 'ecom', results: okResults }); }} disabled={mergingLabels} className="px-4 py-2 bg-white border border-emerald-600 text-emerald-700 text-sm font-bold rounded-lg hover:bg-emerald-50 disabled:opacity-50 flex items-center gap-2">
-                                            <Printer size={15} /> In đơn chèn vị trí
+                                        <button onClick={() => openEcomResultsLocationPrint(printLabelsDisplayResults)} disabled={mergingLabels || printLabelsRunning} className="px-4 py-2 bg-white border border-emerald-600 text-emerald-700 text-sm font-bold rounded-lg hover:bg-emerald-50 disabled:opacity-50 flex items-center gap-2">
+                                            <Printer size={15} /> In bill sàn + vị trí
                                         </button>
                                     )}
                                 </div>
@@ -4732,11 +4755,20 @@ export default function OrderReport({ initialSpecialMode = false }) {
                                                 {okItems.length > 0 && <NhanhBillButtons small items={okItems.map(it => ({ id: it.id, carrier_code: it.carrierCode || '' }))} />}
                                             </>
                                         )}
-                                        {isEcomEntry && ecomLabelUrls.length >= 2 && (
-                                            <div className="flex gap-2 pt-1">
-                                                <button onClick={() => downloadMergedLabels(ecomLabelUrls, items.filter(it => it.ok && it.labelUrl).map(it => it.orderId ?? it.id)).catch(() => {})} disabled={mergingLabels} className="px-3 py-1.5 bg-emerald-600 text-white text-xs font-bold rounded-lg hover:bg-emerald-700 disabled:opacity-50 flex items-center gap-1">
-                                                    {mergingLabels && <RefreshCw size={13} className="animate-spin" />} In tất cả phiếu (1 file PDF)
-                                                </button>
+                                        {isEcomEntry && ecomLabelUrls.length >= 1 && (
+                                            <div className="flex flex-wrap gap-2 pt-1">
+                                                {ecomLabelUrls.length >= 2 && (
+                                                    <button onClick={() => downloadMergedLabels(ecomLabelUrls, items.filter(it => it.ok && it.labelUrl).map(it => it.orderId ?? it.id)).catch(() => {})} disabled={mergingLabels} className="px-3 py-1.5 bg-emerald-600 text-white text-xs font-bold rounded-lg hover:bg-emerald-700 disabled:opacity-50 flex items-center gap-1">
+                                                        {mergingLabels && <RefreshCw size={13} className="animate-spin" />} In tất cả phiếu (1 file PDF)
+                                                    </button>
+                                                )}
+                                                {canPrintOrder && canInsertLocation ? (
+                                                    <button onClick={() => openEcomResultsLocationPrint(items)} disabled={mergingLabels} className="px-3 py-1.5 bg-white border border-emerald-600 text-emerald-700 text-xs font-bold rounded-lg hover:bg-emerald-50 disabled:opacity-50 flex items-center gap-1">
+                                                        <Printer size={13} /> In bill sàn + vị trí ({ecomLabelUrls.length})
+                                                    </button>
+                                                ) : canPrintOrder ? (
+                                                    <LockedButton notice="Cần quyền orders.print_insert_location để in bill sàn chèn vị trí." className="px-3 py-1.5 bg-slate-100 text-slate-400 text-xs font-bold rounded-lg">In bill sàn + vị trí ({ecomLabelUrls.length})</LockedButton>
+                                                ) : null}
                                             </div>
                                         )}
                                         {isEcomEntry && mergeLabelsMsg && <p className="text-xs text-red-600">{mergeLabelsMsg}</p>}
