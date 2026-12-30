@@ -1,11 +1,12 @@
-// WMS - Nhanh link — popup chỉ hiển thị trạng thái ghép/kết nối.
-// Mở popup sẽ kích hoạt extension tự kết nối lại ở nền; không có nút
-// thử lại/tải lại, không nhận mã ghép và không đọc cookie/CSRF/token.
+// WMS - Nhanh link — popup hiển thị trạng thái + nút bật/tắt chủ động.
+// Không có nút thử lại/tải lại, không nhận mã ghép, không đọc cookie/CSRF/token.
 (function () {
   'use strict';
   var titleEl = document.getElementById('title');
   var detailEl = document.getElementById('detail');
   var metaEl = document.getElementById('meta');
+  var toggleEl = document.getElementById('enabledToggle');
+  var toggleLabelEl = document.getElementById('toggleLabel');
   var firstRefresh = true;
 
   function fmtTime(at) {
@@ -33,7 +34,17 @@
     var state;
     var title;
     var detail;
-    if (resp.ready) {
+    toggleEl.checked = resp.manualEnabled !== false;
+    toggleLabelEl.textContent = resp.manualEnabled === false ? 'Đang tắt' : 'Đang bật';
+    if (resp.manualEnabled === false && resp.draining) {
+      state = 'draining';
+      title = 'Đang dừng sau job hiện tại…';
+      detail = 'Job đã nhận chạy nốt, extension không nhận job mới.';
+    } else if (resp.manualEnabled === false) {
+      state = 'off';
+      title = 'Đã tắt thủ công';
+      detail = 'Bật lại tại đây hoặc bấm Ghép PC trên trang Xử lý đơn hoàn.';
+    } else if (resp.ready) {
       state = 'ready';
       title = 'Đã ghép · Sẵn sàng';
       detail = 'WMS và Nhanh đang kết nối trên Chrome này.';
@@ -74,6 +85,18 @@
       }
     );
   }
+
+  toggleEl.addEventListener('change', function () {
+    toggleEl.disabled = true;
+    chrome.runtime.sendMessage(
+      { type: 'POPUP_SET_ENABLED', enabled: toggleEl.checked },
+      function (resp) {
+        toggleEl.disabled = false;
+        if (!chrome.runtime.lastError && resp && resp.ok) render(resp);
+        else refresh();
+      }
+    );
+  });
 
   refresh();
   setInterval(refresh, 1000);

@@ -78,6 +78,7 @@ const KEY_READY_KICK = 'readyKickAttempts'; // session: {appId|'any': at} chong 
 const KEY_READY_BOOTSTRAP_TAB = 'readyBootstrapTab';
 const KEY_PREWARM_ATTEMPTS = 'prewarmAttempts'; // session: {appId: at}
 const KEY_ACTIVE_RETURNS_TAB = 'activeReturnsTab'; // session: chi hoat dong khi tab Xu ly don hoan da bam Ghep PC con mo
+const KEY_MANUAL_ENABLED = 'manualEnabled'; // local: nut bat/tat chu dong trong popup, mac dinh bat
 const KEY_HANDOVERS_BREAKER = 'handoversPermissionBreaker'; // session: {appId|'any': {at}} // session: tab addreturn khong ro appId do extension mo
 const ALARM_POLL = 'nhanh-device-poll';
 const EDGE_TIMEOUT_MS = 15000;
@@ -129,22 +130,49 @@ async function activateFromReturnsTab(sender) {
   const url = (sender && sender.tab && sender.tab.url) || (sender && sender.url) || '';
   if (typeof tabId !== 'number' || !isProcessReturnsUrl(url)) return false;
   await sessionSet(KEY_ACTIVE_RETURNS_TAB, { tabId, at: Date.now() });
+  // Bam Ghep PC la hanh dong chu dong: bat lai neu truoc do nguoi dung tat tay.
+  await localSet(KEY_MANUAL_ENABLED, true);
+  manualEnabledCache = { at: Date.now(), value: true };
   activeCheckCache = { at: Date.now(), value: true };
   return true;
 }
 let activeCheckCache = { at: 0, value: false };
-async function isExtensionActive() {
-  if (Date.now() - activeCheckCache.at < 1000) return activeCheckCache.value;
-  let value = false;
+let manualEnabledCache = { at: 0, value: true };
+async function isManualEnabled() {
+  if (Date.now() - manualEnabledCache.at < 1000) return manualEnabledCache.value;
+  const stored = await localGet(KEY_MANUAL_ENABLED);
+  const value = stored !== false;
+  manualEnabledCache = { at: Date.now(), value };
+  return value;
+}
+async function isReturnsTabActive() {
   try {
     const active = await sessionGet(KEY_ACTIVE_RETURNS_TAB);
     if (active && typeof active.tabId === 'number') {
       const tab = await chrome.tabs.get(active.tabId);
-      value = Boolean(tab && isProcessReturnsUrl(tab.url));
+      const value = Boolean(tab && isProcessReturnsUrl(tab.url));
       if (!value) await sessionRemove(KEY_ACTIVE_RETURNS_TAB);
+      return value;
     }
-  } catch (e) { value = false; }
+  } catch (e) { /* tab da dong */ }
+  return false;
+}
+async function isExtensionActive() {
+  if (Date.now() - activeCheckCache.at < 1000) return activeCheckCache.value;
+  const value = (await isManualEnabled()) && (await isReturnsTabActive());
   activeCheckCache = { at: Date.now(), value };
+  return value;
+}
+async function setManualEnabled(enabled) {
+  const value = enabled !== false;
+  await localSet(KEY_MANUAL_ENABLED, value);
+  manualEnabledCache = { at: Date.now(), value };
+  activeCheckCache = { at: 0, value: false };
+  // Tat giua job: khong kill ngang. Job da claim chay not + gui ket qua;
+  // runCycle ke tiep bi isExtensionActive chan nen khong claim/heartbeat moi.
+  if (!value) await setBadge('OFF', '#64748b');
+  else if (!cycleInFlight) await setBadge('', null);
+  if (value) reconnectNow('manual-on', { force: true }).catch(() => {});
   return value;
 }
 async function setBadge(text, color) {
@@ -2020,11 +2048,17 @@ async function buildStateResponse(extra) {
   const deviceState = (await localGet(KEY_DEVICE_STATE)) || {};
   const capture = await getCapture();
   const cfg = await getEdgeConfig();
+  const manualEnabled = await isManualEnabled();
+  const returnsTabActive = await isReturnsTabActive();
   return {
     ok: true,
+    manualEnabled,
+    returnsTabActive,
+    active: manualEnabled && returnsTabActive,
+    draining: !manualEnabled && cycleInFlight,
     version: S.VERSION,
     paired: ready.paired,
-    ready: ready.ready,
+    ready: manualEnabled && returnsTabActive && ready.ready,
     deviceName: ready.deviceName,
     pairedAt: ready.pairedAt,
     hasNhanhTab: ready.hasNhanhTab,
@@ -2193,6 +2227,13 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return false;
   }
 
+  if (type === 'POPUP_SET_ENABLED') {
+    setManualEnabled(message.enabled !== false)
+      .then(() => buildStateResponse())
+      .then(sendResponse)
+      .catch(() => sendResponse({ ok: false, code: 'internal_error' }));
+    return true;
+  }
   if (type === 'POPUP_STATE') {
     // Mo popup la tin hieu nguoi dung dang kiem tra: tu ket noi lai o
     // nen (ghep dang cho/prewarm/heartbeat/claim), popup chi doc trang

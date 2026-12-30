@@ -21,7 +21,7 @@ function loadShared() {
 
 test('shared: version + extract/sanitize capture', () => {
   const S = loadShared();
-  assert.equal(S.VERSION, '0.5.5');
+  assert.equal(S.VERSION, '0.5.6');
   assert.deepEqual(
     JSON.parse(
       JSON.stringify(
@@ -603,7 +603,7 @@ test('background: pair sinh deviceToken, khong gui cookie/CSRF, alarm 30s', asyn
   const pairCall = bg.edgeCalls.find((c) => c.body.action === 'devicePair');
   assert.equal(pairCall.body.deviceToken, token);
   assert.equal(pairCall.body.deviceName, 'Chrome kho test');
-  assert.equal(pairCall.body.extensionVersion, '0.5.5');
+  assert.equal(pairCall.body.extensionVersion, '0.5.6');
   assert.equal(pairCall.body.pairingCode, 'ABCDEFGHIJKLMNOP');
   const edgeJson = JSON.stringify(bg.edgeCalls);
   assert.doesNotMatch(edgeJson, /csrf-captured-secret|cookie/i);
@@ -742,9 +742,9 @@ test('background: webRequest chi bat khi da kich hoat o Xu ly don hoan', async (
   assert.equal(status.hasCapturedCsrf, true);
 });
 
-test('manifest/popup: WMS - Nhanh link v0.5.5, popup chi trang thai truc quan, tu ket noi lai', () => {
+test('manifest/popup: WMS - Nhanh link v0.5.6, popup chi trang thai truc quan, tu ket noi lai', () => {
   const manifest = JSON.parse(read('manifest.json'));
-  assert.equal(manifest.version, '0.5.5');
+  assert.equal(manifest.version, '0.5.6');
   assert.equal(manifest.name, 'WMS - Nhanh link');
   assert.equal(manifest.action.default_title, 'WMS - Nhanh link');
   assert.ok(!manifest.permissions.includes('cookies'));
@@ -758,6 +758,9 @@ test('manifest/popup: WMS - Nhanh link v0.5.5, popup chi trang thai truc quan, t
   assert.match(html, /data-state="connecting"/);
   assert.match(html, /Đã ghép|Đang kiểm tra kết nối/);
   assert.match(js, /POPUP_STATE', reconnect: reconnect/);
+  assert.match(html, /id="enabledToggle"/);
+  assert.match(js, /POPUP_SET_ENABLED/);
+  assert.match(read('background.js'), /KEY_MANUAL_ENABLED/);
   assert.doesNotMatch(js, /POPUP_RETRY|POPUP_RELOAD_NHANH|chrome\.runtime\.reload/);
   assert.doesNotMatch(read('background.js'), /POPUP_RETRY|POPUP_RELOAD_NHANH/);
   assert.doesNotMatch(read('background.js'), /reconnectNow\('popup-open'/);
@@ -774,7 +777,7 @@ test('manifest/popup: WMS - Nhanh link v0.5.5, popup chi trang thai truc quan, t
 });
 
 
-test('background v0.5.5: popup khong tu reconnect, alarm chi retry khi trang hoan con mo', async () => {
+test('background v0.5.6: popup khong tu reconnect, alarm chi retry khi trang hoan con mo', async () => {
   const bg = loadBackground();
   bg.script.edgeFailActions.add('devicePair');
   const waiting = await bg.callExternal({
@@ -793,6 +796,30 @@ test('background v0.5.5: popup khong tu reconnect, alarm chi retry khi trang hoa
   const after = await bg.callInternal({ type: 'POPUP_STATE' });
   assert.equal(after.paired, true);
   assert.notEqual(after.lastReconnectReason, 'popup-open');
+});
+
+
+test('background v0.5.6: nut bat/tat chan claim moi, bat lai thi chay tiep', async () => {
+  const bg = loadBackground();
+  const pair = await bg.callExternal({
+    type: 'WMS_PAIR_NHANH_DEVICE', pairingCode: 'ABCD-EFGH-IJKL-MNOP',
+    edgeUrl: EDGE_URL, anonKey: 'anon-test-key', deviceName: 'Chrome kho test',
+  });
+  assert.equal(pair.state, 'paired');
+  await sleep(80);
+  const off = await bg.callInternal({ type: 'POPUP_SET_ENABLED', enabled: false });
+  assert.equal(off.manualEnabled, false);
+  assert.equal(off.ready, false);
+  const claimsBefore = bg.edgeCalls.filter((c) => c.body.action === 'deviceClaim').length;
+  const heartbeatsBefore = bg.edgeCalls.filter((c) => c.body.action === 'deviceHeartbeat').length;
+  bg.listeners.alarm({ name: 'nhanh-device-poll' });
+  await sleep(120);
+  assert.equal(bg.edgeCalls.filter((c) => c.body.action === 'deviceClaim').length, claimsBefore);
+  assert.equal(bg.edgeCalls.filter((c) => c.body.action === 'deviceHeartbeat').length, heartbeatsBefore);
+  const on = await bg.callInternal({ type: 'POPUP_SET_ENABLED', enabled: true });
+  assert.equal(on.manualEnabled, true);
+  await sleep(120);
+  assert.ok(bg.edgeCalls.filter((c) => c.body.action === 'deviceClaim').length > claimsBefore);
 });
 
 
@@ -826,7 +853,7 @@ test('background v0.4.8: tab cu khong ping duoc thi chua ready, heartbeat ngay k
   assert.equal(status.ready, true);
 });
 
-test('background v0.5.5: ghep xong prewarm song song 3 kenh va bat CSRF', async () => {
+test('background v0.5.6: ghep xong prewarm song song 3 kenh va bat CSRF', async () => {
   const bg = loadBackground({
     tabs: [{ id: 7, windowId: 1, active: true, status: 'complete',
       url: 'https://nhanh.vn/ecommerce/manage/order?businessId=176023&appId=8855' }],

@@ -1,5 +1,5 @@
 // ============================================================================
-// NHANH EXTENSION (v0.5.5) — hằng số + giao thức WMS <-> extension tự tick
+// NHANH EXTENSION (v0.5.6) — hằng số + giao thức WMS <-> extension tự tick
 // "WMS - Nhanh link" (Chrome MV3, ID cố định nhờ key trong manifest).
 //
 // Mô hình mới: mỗi người ghép PC/extension của chính mình. Extension giữ
@@ -32,7 +32,7 @@ export const NHANH_EXTENSION_IDS = [
   NHANH_EXTENSION_ID,
   ...(NHANH_EXTENSION_STORE_ID ? [NHANH_EXTENSION_STORE_ID] : []),
 ];
-export const NHANH_EXTENSION_VERSION = '0.5.5';
+export const NHANH_EXTENSION_VERSION = '0.5.6';
 export const NHANH_EXTENSION_FILE_NAME = `Cai-WMS-Nhanh-Extension-v${NHANH_EXTENSION_VERSION}.zip`;
 // ZIP tren bucket app-downloads chua bo cai Windows .cmd: nguoi dung tai
 // ve, giai nen, chay file .cmd, lam theo huong dan roi Reload/Load unpacked
@@ -52,9 +52,9 @@ export function compareExtensionVersions(a, b) {
 export function isExtensionUpdateAvailable(currentVersion, latestVersion = NHANH_EXTENSION_VERSION) {
   return Boolean(currentVersion) && compareExtensionVersions(currentVersion, latestVersion) < 0;
 }
-// SHA-256 của đúng ZIP chứa bộ cài .cmd v0.5.5 đang phát hành trên WMS.
-// ZIP v0.5.5 đã đóng gói; SHA khớp file phát hành trên WMS.
-export const NHANH_EXTENSION_SHA256 = 'e5052aa2c42a906b345fcd6c74cace58ccb9d8478f8ee3a39cfebe732b284a7c';
+// SHA-256 của đúng ZIP chứa bộ cài .cmd v0.5.6 đang phát hành trên WMS.
+// ZIP v0.5.6 đã đóng gói; SHA khớp file phát hành trên WMS.
+export const NHANH_EXTENSION_SHA256 = '6795ba34f5dd16281aa25430ff7b68f3bf38a8d252e340edcdcb39f2c04ee95f';
 export const NHANH_EXTENSION_SHA256_IS_PLACEHOLDER =
   NHANH_EXTENSION_SHA256.startsWith('PENDING');
 
