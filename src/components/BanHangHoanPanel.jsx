@@ -30,7 +30,7 @@ import {
   planUnknownLookupFallback, removeTickErrorTrayEntry,
   selectVisibleTickJobs, TICK_JOB_ATTENTION_STATUSES, undoLastReceive,
   upsertTickErrorTray,
-  ownerSessionStatusLabel, returnOrderBlockReason, selectHandover, shouldAutoTick, stableReturnLineImage,
+  ownerSessionStatusLabel, returnOrderBlockReason, selectHandover, shouldAutoTick, stableReturnLineImage, summarizeRefundStatus,
   stableReturnLineKey, summarizeCount, vnDateKey,
 } from '../lib/returnWebLogic';
 
@@ -1811,6 +1811,16 @@ export default function BanHangHoanPanel({ compact = false }) {
     depotId: current.depotId,
     carrierKey: current.carrierKey,
   }) : null;
+  const refundStatus = current
+    ? summarizeRefundStatus(current.returnRows?.length ? current.returnRows : (current.returnRow ? [current.returnRow] : []))
+    : null;
+  const refundStatusCls = {
+    emerald: 'bg-emerald-100 text-emerald-800',
+    sky: 'bg-sky-100 text-sky-800',
+    amber: 'bg-amber-100 text-amber-900',
+    violet: 'bg-violet-100 text-violet-800',
+    slate: 'bg-slate-100 text-slate-700',
+  }[refundStatus?.tone] || 'bg-slate-100 text-slate-700';
 
   // --- Tick hoan --------------------------------------------------------------
   // Pipeline: toi da 1 tick dang chay. Loi/unknown -> khay loi ghim +
@@ -2574,6 +2584,9 @@ export default function BanHangHoanPanel({ compact = false }) {
           <div className="flex flex-wrap items-center gap-2">
             <Undo2 size={18} className="text-slate-500" />
             <span className="font-extrabold text-lg text-slate-900">Đơn gốc {current.order.id}</span>
+            <span className={`text-xs font-extrabold px-2 py-1 rounded-full ${refundStatusCls}`} title="Trạng thái hoàn tiền từ yêu cầu trả hàng đồng bộ Nhanh/sàn">
+              Hoàn tiền: {refundStatus?.label || 'Chưa rõ'}
+            </span>
             <span className="text-xs font-bold px-2 py-1 rounded-full bg-slate-100 text-slate-700">
               {RETURN_CHANNELS[current.channel].label} · {depotLabel(current.depotId)} · HVC gốc {CARRIER_LABELS[current.carrierKey]}
             </span>

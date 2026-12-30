@@ -38,7 +38,7 @@ import {
   undoLastReceive,
   upsertTickErrorTray,
   parseBulkLostIds, buildBulkLostTickLines, bulkLostChannelCandidates, bulkLostResultState,
-  stableReturnLineImage, stableReturnLineKey,
+  stableReturnLineImage, stableReturnLineKey, summarizeRefundStatus,
 } from './returnWebLogic.js';
 
 test('carrier key chuan hoa tu HVC don goc', () => {
@@ -692,4 +692,29 @@ test('inspect xong giu key DOM va anh provisional, khong remount gay nhay', () =
     provisional[0].image,
   );
   assert.equal(stableReturnLineImage(verified[0].image, ''), verified[0].image);
+});
+
+test('trang thai hoan tien tren popup lay tu yeu cau tra Nhanh/san', () => {
+  assert.deepEqual(summarizeRefundStatus([]), {
+    label: 'Chưa rõ', tone: 'slate', requestCount: 0, statuses: [],
+  });
+  assert.equal(summarizeRefundStatus([
+    { return_id: 'R1', nhanh_status_id: 1, nhanh_status_name: 'Đã hoàn tiền' },
+  ]).label, 'Đã hoàn tiền');
+  assert.equal(summarizeRefundStatus([
+    { return_id: 'R1', nhanh_status_id: 5 },
+    { return_id: 'R1', nhanh_status_id: 5 },
+    { return_id: 'R2', nhanh_status_id: 2 },
+    { return_id: 'R3', nhanh_status_id: 3 },
+  ]).label, 'Đang hoàn tiền · Đang xử lý');
+  assert.equal(summarizeRefundStatus([
+    { return_id: 'R1', nhanh_status_id: 1 },
+    { return_id: 'R2', nhanh_status_id: 1 },
+  ]).label, 'Đã hoàn tiền ×2');
+  assert.equal(summarizeRefundStatus([
+    { return_id: 'R1', ecom_status_name: 'Refund approved' },
+  ]).label, 'Refund approved');
+  assert.equal(summarizeRefundStatus([
+    { return_id: 'R1', nhanh_status_id: 3 },
+  ]).label, 'Đã hủy yêu cầu');
 });

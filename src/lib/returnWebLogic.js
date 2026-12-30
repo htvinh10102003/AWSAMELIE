@@ -810,6 +810,74 @@ export function isCancelledReturnRequest(row) {
     || text.includes('da huy yeu cau');
 }
 
+// Trang thai hoan tien hien tren cung popup, canh ID Nhanh. Lay tu
+// ecom_return_orders da dong bo tu Nhanh/san (nhanh_status_* truoc,
+// ecom_status_name du phong). Nhieu yeu cau tra khac trang thai thi liet
+// ke kem so luong, khong tu rut gon thanh mot trang thai sai.
+export function summarizeRefundStatus(returnRows) {
+  const labels = {
+    1: 'Đã hoàn tiền',
+    2: 'Đang xử lý',
+    3: 'Đã hủy yêu cầu',
+    4: 'Đang khiếu nại',
+    5: 'Đang hoàn tiền',
+  };
+  const tones = {
+    1: 'emerald',
+    2: 'amber',
+    3: 'slate',
+    4: 'violet',
+    5: 'sky',
+  };
+  const seen = new Set();
+  const deduped = [];
+  for (const row of returnRows || []) {
+    if (!row) continue;
+    const key = String(row.return_id || row.returnId || '');
+    if (key && seen.has(key)) continue;
+    if (key) seen.add(key);
+    deduped.push(row);
+  }
+  if (!deduped.length) {
+    return { label: 'Chưa rõ', tone: 'slate', requestCount: 0, statuses: [] };
+  }
+  const active = deduped.filter((row) => !isCancelledReturnRequest(row));
+  const rows = active.length ? active : deduped;
+  const counts = new Map();
+  for (const row of rows) {
+    const statusId = Number(row.nhanh_status_id ?? row.nhanhStatusId);
+    const known = Number.isInteger(statusId) && labels[statusId];
+    const label = known
+      ? labels[statusId]
+      : String(row.nhanh_status_name || row.ecom_status_name || row.status_name || '').trim() || 'Chưa rõ';
+    const key = known ? `id:${statusId}` : `label:${label}`;
+    const existing = counts.get(key);
+    if (existing) existing.count += 1;
+    else counts.set(key, {
+      statusId: known ? statusId : null,
+      label,
+      tone: known ? tones[statusId] : 'slate',
+      count: 1,
+    });
+  }
+  const priority = [1, 5, 2, 4, 3];
+  const statuses = [...counts.values()].sort((a, b) => {
+    const ai = a.statusId == null ? 99 : priority.indexOf(a.statusId);
+    const bi = b.statusId == null ? 99 : priority.indexOf(b.statusId);
+    return ai - bi || a.label.localeCompare(b.label, 'vi');
+  });
+  return {
+    label: statuses
+      .map((status) => (rows.length > 1 && status.count > 1
+        ? `${status.label} ×${status.count}`
+        : status.label))
+      .join(' · '),
+    tone: statuses.length === 1 ? statuses[0].tone : 'amber',
+    requestCount: rows.length,
+    statuses,
+  };
+}
+
 function plainTokens(value) {
   return String(value || '').toLowerCase().normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd')
