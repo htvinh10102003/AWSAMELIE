@@ -2107,12 +2107,13 @@ export default function BanHangHoanPanel({ compact = false }) {
               CẦN CẬP NHẬT EXTENSION: đang v{device.extensionVersion}, bản hiện tại v{NHANH_EXTENSION_VERSION}.
               {NHANH_EXTENSION_STORE_URL
                 ? ' Bấm để kiểm tra/cài bản mới ngay.'
-                : ' Tải bản mới, giải nén đè đúng thư mục cũ rồi Reload extension — không xóa extension để giữ ghép PC.'}
+                : ' Tải ZIP bộ cài, giải nén rồi chạy file .cmd, sau đó bấm Reload trên thẻ extension — không xóa extension để giữ ghép PC.'}
             </span>
             <a
               href={NHANH_EXTENSION_UPDATE_URL}
-              target="_blank"
-              rel="noreferrer"
+              {...(NHANH_EXTENSION_STORE_URL
+                ? { target: '_blank', rel: 'noreferrer' }
+                : { download: true })}
               className="ml-auto px-3 py-2 rounded-lg bg-yellow-500 text-yellow-950 text-sm font-extrabold flex items-center gap-1.5 shrink-0"
             >
               <Download size={16} /> Cập nhật ngay
@@ -2214,16 +2215,15 @@ export default function BanHangHoanPanel({ compact = false }) {
                 <span className="font-bold text-slate-900">Extension Nhanh tự tick v{NHANH_EXTENSION_VERSION}</span>
                 <a
                   href={NHANH_EXTENSION_DOWNLOAD_URL}
-                  target="_blank"
-                  rel="noreferrer"
+                  download
                   className="ml-auto px-3 py-1.5 rounded-lg bg-slate-900 text-white text-sm font-bold flex items-center gap-1.5"
                 >
-                  <Download size={16} /> Tải extension
+                  <Download size={16} /> Tải bộ cài (ZIP)
                 </a>
                 <span className="w-full text-xs text-slate-500 font-semibold">
-                  Cài extension trên Chrome của PC chính chủ, đăng nhập Nhanh rồi mở WMS trên PC đó bấm Ghép PC.
-                  SHA-256: {NHANH_EXTENSION_SHA256_IS_PLACEHOLDER
-                    ? <span className="font-bold">chưa có — sẽ cập nhật sau khi đóng gói zip v{NHANH_EXTENSION_VERSION}</span>
+                  Trên PC Windows chính chủ: tải ZIP, giải nén rồi chạy file .cmd, làm theo hướng dẫn trong cửa sổ cài đặt, đăng nhập Nhanh rồi mở WMS trên PC đó bấm Ghép PC.
+                  SHA-256 ZIP bộ cài: {NHANH_EXTENSION_SHA256_IS_PLACEHOLDER
+                    ? <span className="font-bold">chưa có</span>
                     : <span className="font-mono break-all">{NHANH_EXTENSION_SHA256}</span>}
                 </span>
               </div>
@@ -2234,23 +2234,23 @@ export default function BanHangHoanPanel({ compact = false }) {
                   <span className="font-bold text-slate-900 text-sm">Extension Nhanh tự tick v{NHANH_EXTENSION_VERSION}</span>
                   <a
                     href={NHANH_EXTENSION_DOWNLOAD_URL}
-                    target="_blank"
-                    rel="noreferrer"
+                    download
                     className="ml-auto px-3 py-1.5 rounded-lg bg-slate-900 text-white text-sm font-bold flex items-center gap-1.5"
                   >
-                    <Download size={16} /> Tải extension
+                    <Download size={16} /> Tải bộ cài (ZIP)
                   </a>
                 </div>
                 <p className="text-xs text-slate-500 font-semibold mt-1.5">
-                  File tải dự kiến, sẽ dùng sau khi đóng gói + upload — trước lúc đó link có thể chưa tải được.
+                  Bộ cài Windows cho PC chính chủ, đóng trong ZIP. Tải ZIP, giải nén rồi chạy file .cmd bên trong.
                   <span className="block mt-1 break-all">
-                    SHA-256: {NHANH_EXTENSION_SHA256_IS_PLACEHOLDER
-                      ? <span className="font-bold">chưa có — sẽ cập nhật sau khi đóng gói zip v{NHANH_EXTENSION_VERSION}</span>
+                    SHA-256 ZIP bộ cài: {NHANH_EXTENSION_SHA256_IS_PLACEHOLDER
+                      ? <span className="font-bold">chưa có</span>
                       : <span className="font-mono">{NHANH_EXTENSION_SHA256}</span>}
                   </span>
                 </p>
                 <ol className="text-xs text-slate-600 font-semibold mt-2 space-y-1 list-decimal list-inside">
-                  <li>Tải zip, giải nén; Chrome mở <span className="font-mono">chrome://extensions</span>, bật Developer mode, Load unpacked thư mục đó (cập nhật: giải nén đè thư mục cũ rồi Reload, không xóa extension).</li>
+                  <li>Tải file <span className="font-mono">Cai-WMS-Nhanh-Extension-v{NHANH_EXTENSION_VERSION}.zip</span>, giải nén rồi nhấp đúp file <span className="font-mono">Cai-WMS-Nhanh-Extension-v{NHANH_EXTENSION_VERSION}.cmd</span> bên trong để chạy; nếu Windows SmartScreen hiện cảnh báo, bấm <span className="font-bold">More info → Run anyway</span>, rồi làm theo hướng dẫn trong cửa sổ cài đặt.</li>
+                  <li>Khi Chrome mở <span className="font-mono">chrome://extensions</span>: bản mới bật Developer mode rồi Load unpacked bằng đường dẫn bộ cài đã copy; cập nhật chỉ bấm Reload trên thẻ extension, không xóa extension để giữ ghép PC.</li>
                   <li>Đăng nhập Nhanh của bạn, quay lại WMS bấm Ghép PC.</li>
                 </ol>
               </div>
