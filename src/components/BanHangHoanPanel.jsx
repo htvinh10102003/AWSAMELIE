@@ -2450,8 +2450,8 @@ export default function BanHangHoanPanel({ compact = false }) {
       {/* Kiem dem san pham: popup lon tap trung, tick xong current=null
           nen tu dong va focus lai o ban don tiep theo. */}
       {current && (
-        <div className="fixed inset-0 z-40 bg-slate-900/60 p-2 sm:p-4 overflow-y-auto" role="dialog" aria-modal="true" aria-label={`Xử lý đơn hoàn ${current.order.id}`}>
-        <div className="mx-auto w-full max-w-6xl min-h-full sm:min-h-0 bg-white rounded-2xl border-2 border-slate-300 shadow-2xl p-3 sm:p-5 space-y-3">
+        <div className="fixed inset-0 z-40 bg-slate-950/55 backdrop-blur-md p-1 sm:p-2 lg:p-3 overflow-y-auto" role="dialog" aria-modal="true" aria-label={`Xử lý đơn hoàn ${current.order.id}`}>
+        <div className="mx-auto w-full max-w-[1800px] min-h-[calc(100dvh-0.5rem)] sm:min-h-[calc(100dvh-1rem)] lg:min-h-[calc(100dvh-1.5rem)] bg-white rounded-2xl border-2 border-slate-300 shadow-2xl p-3 sm:p-5 lg:p-6 space-y-3">
           <div className="flex flex-wrap items-center gap-2">
             <Undo2 size={18} className="text-slate-500" />
             <span className="font-extrabold text-lg text-slate-900">Đơn gốc {current.order.id}</span>
@@ -2557,32 +2557,42 @@ export default function BanHangHoanPanel({ compact = false }) {
             </div>
           )}
 
-          <div className="space-y-2">
+          <div className={`grid gap-3 ${current.lines.length > 1 ? 'xl:grid-cols-2' : ''}`}>
             {current.lines.map((line, i) => {
               const missing = current.amendment ? Math.max(0, line.expectedReturn - line.received) : line.quantity - line.received;
               const expectedMissing = Math.max(0, line.expectedReturn - line.received);
               const done = line.expectedReturn > 0 && line.received >= line.expectedReturn;
+              const imageSizeClass = current.lines.length === 1
+                ? 'w-36 h-48 sm:w-64 sm:h-80 lg:w-[340px] lg:h-[440px] xl:w-[400px] xl:h-[520px]'
+                : current.lines.length === 2
+                  ? 'w-32 h-44 sm:w-52 sm:h-72 lg:w-[280px] lg:h-[370px]'
+                  : 'w-28 h-36 sm:w-44 sm:h-60 lg:w-56 lg:h-72';
+              const actionOffsetClass = current.lines.length === 1
+                ? 'sm:pl-[272px] lg:pl-[356px] xl:pl-[416px]'
+                : current.lines.length === 2
+                  ? 'sm:pl-[224px] lg:pl-[296px]'
+                  : 'sm:pl-[192px] lg:pl-[240px]';
               return (
-                <div key={line.orderProductId || line.productId || line.productCode || i} className={`rounded-xl border px-3 py-2.5 ${done ? 'border-emerald-200 bg-emerald-50/50' : 'border-slate-200 bg-white'}`}>
-                  <div className="flex items-center gap-3">
+                <div key={line.orderProductId || line.productId || line.productCode || i} className={`rounded-2xl border px-3 py-3 sm:px-4 sm:py-4 ${done ? 'border-emerald-200 bg-emerald-50/50' : 'border-slate-200 bg-white'}`}>
+                  <div className="flex items-center gap-3 sm:gap-5">
                     {line.image ? (
-                      <img src={line.image} alt="" className="w-28 h-36 sm:w-40 sm:h-52 lg:w-48 lg:h-60 rounded-xl object-cover shrink-0 border border-slate-200" />
+                      <img src={line.image} alt="" className={`${imageSizeClass} rounded-2xl object-cover shrink-0 border border-slate-200 shadow-sm`} />
                     ) : (
-                      <div className="w-28 h-36 sm:w-40 sm:h-52 lg:w-48 lg:h-60 rounded-xl bg-slate-100 border border-slate-200 shrink-0 flex items-center justify-center text-slate-400" aria-hidden="true">
-                        <PackageSearch size={20} />
+                      <div className={`${imageSizeClass} rounded-2xl bg-slate-100 border border-slate-200 shrink-0 flex items-center justify-center text-slate-400`} aria-hidden="true">
+                        <PackageSearch size={40} />
                       </div>
                     )}
                     <div className="min-w-0 flex-1">
-                      <div className="font-bold text-slate-900 text-xl sm:text-2xl lg:text-[28px] leading-snug line-clamp-2">{line.name}</div>
-                      <div className="text-sm sm:text-base text-slate-600 mt-2 flex flex-wrap items-center gap-x-3 gap-y-1">
-                        <span className="font-mono text-xs font-semibold text-slate-500">{line.productCode || 'Chưa có barcode'}</span>
+                      <div className={`font-extrabold text-slate-900 leading-tight line-clamp-3 ${current.lines.length === 1 ? 'text-2xl sm:text-4xl lg:text-5xl' : 'text-xl sm:text-3xl lg:text-4xl'}`}>{line.name}</div>
+                      <div className="text-base sm:text-xl text-slate-600 mt-3 flex flex-wrap items-center gap-x-4 gap-y-2">
+                        <span className="font-mono text-sm sm:text-base font-semibold text-slate-500">{line.productCode || 'Chưa có barcode'}</span>
                         <span className="font-bold">SL Xuất {line.quantity}</span>
                         <span className="font-bold">SL Hoàn {current.amendment ? line.originalExpectedReturn : line.expectedReturn}</span>
                         {current.amendment && <span className="font-bold text-amber-800">Đã tick trước {line.priorReceived} · Nhận thêm {line.received}/{line.expectedReturn} · Tổng sau tick {line.priorReceived + line.received}/{line.originalExpectedReturn}</span>}
                       </div>
                     </div>
                     <div className="shrink-0 text-right">
-                      <div className={`text-2xl font-extrabold leading-none ${done ? 'text-emerald-700' : 'text-slate-900'}`}>
+                      <div className={`text-4xl sm:text-5xl font-extrabold leading-none ${done ? 'text-emerald-700' : 'text-slate-900'}`}>
                         {line.received}<span className="text-slate-400 font-bold">/{line.expectedReturn}</span>
                       </div>
                       <div className={`mt-1 text-[11px] font-bold px-1.5 py-0.5 rounded-full ${done && missing === 0 ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-800'}`}>
@@ -2591,14 +2601,14 @@ export default function BanHangHoanPanel({ compact = false }) {
                     </div>
                   </div>
                   {missing > 0 && (
-                    <div className="flex flex-wrap items-center gap-2 mt-2 sm:pl-[176px] lg:pl-[208px]">
+                    <div className={`flex flex-wrap items-center gap-2 mt-3 ${actionOffsetClass}`}>
                       {expectedMissing > 0 && (
                         <button
                           type="button"
                           disabled={tickUnknownBlocked}
                           onClick={() => handleManualReceive(i)}
                           title="Tem/barcode mờ: bấm từng chiếc"
-                          className="px-3 py-1.5 rounded-full bg-emerald-600 text-white text-xs font-extrabold disabled:opacity-50"
+                          className="px-5 py-2.5 rounded-full bg-emerald-600 text-white text-sm font-extrabold disabled:opacity-50"
                         >
                           Nhận tay
                         </button>
@@ -2608,7 +2618,7 @@ export default function BanHangHoanPanel({ compact = false }) {
                           type="button"
                           aria-pressed={line.missingDisposition === 'lost'}
                           onClick={() => adjustLine(i, { missingDisposition: 'lost' })}
-                          className={`px-3 py-1.5 rounded-full text-xs font-extrabold ${line.missingDisposition === 'lost' ? 'bg-slate-900 text-white' : 'text-slate-600'}`}
+                          className={`px-5 py-2.5 rounded-full text-sm font-extrabold ${line.missingDisposition === 'lost' ? 'bg-slate-900 text-white' : 'text-slate-600'}`}
                         >
                           Mất hàng
                         </button>
@@ -2616,7 +2626,7 @@ export default function BanHangHoanPanel({ compact = false }) {
                           type="button"
                           aria-pressed={line.missingDisposition === 'receipt'}
                           onClick={() => adjustLine(i, { missingDisposition: 'receipt' })}
-                          className={`px-3 py-1.5 rounded-full text-xs font-extrabold ${line.missingDisposition === 'receipt' ? 'bg-slate-900 text-white' : 'text-slate-600'}`}
+                          className={`px-5 py-2.5 rounded-full text-sm font-extrabold ${line.missingDisposition === 'receipt' ? 'bg-slate-900 text-white' : 'text-slate-600'}`}
                         >
                           Khách giữ
                         </button>
