@@ -42,7 +42,7 @@ test('safeNextPath chặn open redirect và vòng lặp auth', () => {
   for (const value of unsafe) {
     assert.equal(safeNextPath(value, '/mobile'), '/mobile', String(value));
   }
-  assert.equal(safeNextPath('//evil.example', '//also-evil.example'), '/order-report-special');
+  assert.equal(safeNextPath('//evil.example', '//also-evil.example'), '/welcome');
 });
 
 test('isApprovedWmsUser nhận role hợp lệ, chặn status khác approved trong app_metadata', () => {

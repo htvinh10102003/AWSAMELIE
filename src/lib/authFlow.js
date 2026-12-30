@@ -8,8 +8,8 @@ import { ROLES, SUPER_OWNER_EMAIL } from './permissions.js';
 
 export { SUPER_OWNER_EMAIL };
 export const VALID_WMS_ROLES = ROLES;
-export const DESKTOP_NEXT_PATH = '/order-report-special';
-export const MOBILE_NEXT_PATH = '/mobile';
+export const DESKTOP_NEXT_PATH = '/welcome';
+export const MOBILE_NEXT_PATH = '/welcome';
 export const MIN_NEW_PASSWORD_LENGTH = 8;
 
 export const NOT_PROVISIONED_MESSAGE =

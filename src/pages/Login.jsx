@@ -1,4 +1,6 @@
 import { useState } from 'react';
+import UserAvatar from '../components/UserAvatar';
+import { findRememberedAccount, forgetRememberedAccount, readRememberedAccounts, rememberAccount } from '../lib/rememberedAccounts';
 import { useNavigate, useSearchParams, useLocation } from 'react-router-dom';
 import { supabase } from '../lib/supabase';
 import { writeGateCache, markBrowserSessionStarted } from '../lib/permCache';
@@ -20,7 +22,10 @@ import {
   Fingerprint,
   PackageCheck,
   CheckCircle2,
-  Box
+  Box,
+  Search,
+  UserRound,
+  X
 } from 'lucide-react';
 
 //  COMPONENT ITEM TÍNH NĂNG
@@ -56,7 +61,9 @@ export default function Login() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
-  const [rememberMe, setRememberMe] = useState(false);
+  const [rememberedAccounts, setRememberedAccounts] = useState(() => readRememberedAccounts());
+  const [loginStep, setLoginStep] = useState(() => (readRememberedAccounts().length ? 'accounts' : 'email'));
+  const [selectedAccount, setSelectedAccount] = useState(null);
 
   // === STATES PHẢN HỒI HỆ THỐNG ===
   const [loading, setLoading] = useState(false);
@@ -70,6 +77,26 @@ export default function Login() {
 
   const isMobileDevice = /Mobi|Android|iPhone|iPad/i.test(navigator.userAgent);
   const nextPath = safeNextPath(location.state?.from, defaultNextPath(isMobileDevice));
+
+  const chooseAccount = (account) => {
+    setSelectedAccount(account);
+    setEmail(account.email);
+    setPassword('');
+    setError('');
+    setLoginStep('password');
+  };
+  const handleFindAccount = (e) => {
+    e.preventDefault();
+    const cleanEmail = email.trim().toLowerCase();
+    // Chỉ hiện hồ sơ đã từng đăng nhập trên chính máy này. Email lạ vẫn
+    // sang bước mật khẩu như nhau, không dò được tài khoản có tồn tại hay không.
+    chooseAccount(findRememberedAccount(cleanEmail) || { email: cleanEmail, name: cleanEmail.split('@')[0], avatarUrl: null });
+  };
+  const removeRemembered = (accountEmail) => {
+    const rows = forgetRememberedAccount(accountEmail);
+    setRememberedAccounts(rows);
+    if (!rows.length) setLoginStep('email');
+  };
 
   // XỬ LÝ ĐĂNG NHẬP BẰNG EMAIL/MẬT KHẨU
   const handleLogin = async (e) => {
@@ -96,6 +123,7 @@ export default function Login() {
         const { data: { user } } = await supabase.auth.getUser();
         if (user) {
           writeGateCache(user.id, user, {});
+          rememberAccount(user);
           markBrowserSessionStarted();
         }
       } catch {
@@ -103,7 +131,7 @@ export default function Login() {
       }
       // Trả về đúng nơi người dùng tới từ đó nếu hợp lệ (ví dụ /mobile
       // khi đăng xuất từ điện thoại); nếu không, mobile về /mobile và
-      // desktop về /order-report-special.
+      // mặc định về trang Xin chào.
       navigate(nextPath, { replace: true });
     } catch (loginError) {
       setError(mapAuthError(loginError, 'login'));
@@ -300,31 +328,40 @@ export default function Login() {
                   </div>
                 )}
 
-                <form onSubmit={handleLogin} className="space-y-5">
-                  {/* Email */}
-                  <div>
-                    <label className="mb-2 block text-xs font-bold uppercase tracking-wider text-slate-600">
-                      Tài khoản Email
-                    </label>
-                    <div className="relative">
-                      <input
-                        type="email"
-                        required
-                        value={email}
-                        onChange={(e) => {
-                          setEmail(e.target.value);
-                          if (error) setError('');
-                        }}
-                        placeholder="dev@vinhstudio.io.vn"
-                        className="w-full rounded-xl border border-slate-200 bg-slate-50 py-3.5 pl-11 pr-4 text-sm font-semibold text-slate-900 placeholder-slate-400 outline-none transition-all focus:border-emerald-600 focus:bg-white focus:ring-4 focus:ring-emerald-600/20"
-                      />
-                      <Mail
-                        size={18}
-                        className="absolute left-4 top-3.5 text-slate-400"
-                      />
-                    </div>
+                {loginStep === 'accounts' ? (
+                  <div className="space-y-3">
+                    <p className="text-sm font-semibold text-slate-600">Tài khoản đã đăng nhập trên máy này</p>
+                    {rememberedAccounts.map((account) => (
+                      <div key={account.email} className="relative">
+                        <button type="button" onClick={() => chooseAccount(account)} className="flex w-full items-center gap-3 rounded-2xl border border-slate-200 bg-slate-50 p-3 pr-11 text-left transition hover:border-emerald-300 hover:bg-emerald-50">
+                          <UserAvatar avatarUrl={account.avatarUrl} name={account.name} email={account.email} size={48} />
+                          <span className="min-w-0"><span className="block truncate font-bold text-slate-900">{account.name}</span><span className="block truncate text-sm text-slate-500">{account.email}</span></span>
+                        </button>
+                        <button type="button" aria-label={`Xóa ${account.email} khỏi máy này`} title="Xóa khỏi máy này" onClick={() => removeRemembered(account.email)} className="absolute right-2 top-1/2 -translate-y-1/2 rounded-full p-1.5 text-slate-400 hover:bg-white hover:text-red-600"><X size={16} /></button>
+                      </div>
+                    ))}
+                    <button type="button" onClick={() => { setEmail(''); setSelectedAccount(null); setLoginStep('email'); }} className="flex w-full items-center justify-center gap-2 rounded-xl border border-dashed border-slate-300 py-3.5 text-sm font-bold text-slate-700 hover:bg-slate-50"><UserRound size={18} /> Dùng tài khoản khác</button>
+                    <p className="text-center text-xs text-slate-500">Chỉ lưu tên, email và ảnh đại diện trên máy này; không lưu mật khẩu.</p>
                   </div>
-
+                ) : loginStep === 'email' ? (
+                  <form onSubmit={handleFindAccount} className="space-y-5">
+                    <div>
+                      <label className="mb-2 block text-xs font-bold uppercase tracking-wider text-slate-600">Tài khoản Email</label>
+                      <div className="relative">
+                        <input type="email" required autoFocus value={email} onChange={(e) => { setEmail(e.target.value); if (error) setError(''); }} placeholder="dev@vinhstudio.io.vn" className="w-full rounded-xl border border-slate-200 bg-slate-50 py-3.5 pl-11 pr-4 text-sm font-semibold text-slate-900 placeholder-slate-400 outline-none transition-all focus:border-emerald-600 focus:bg-white focus:ring-4 focus:ring-emerald-600/20" />
+                        <Mail size={18} className="absolute left-4 top-3.5 text-slate-400" />
+                      </div>
+                    </div>
+                    <button type="submit" className="flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 py-4 text-sm font-bold text-white shadow-md transition hover:bg-emerald-700"><Search size={18} /> Tìm tài khoản</button>
+                    {rememberedAccounts.length > 0 && <button type="button" onClick={() => setLoginStep('accounts')} className="w-full text-sm font-bold text-emerald-700 hover:underline">Quay lại danh sách tài khoản</button>}
+                  </form>
+                ) : (
+                <form onSubmit={handleLogin} className="space-y-5">
+                  <div className="flex items-center gap-3 rounded-2xl border border-slate-200 bg-slate-50 p-3">
+                    <UserAvatar avatarUrl={selectedAccount?.avatarUrl} name={selectedAccount?.name || email} email={email} size={52} />
+                    <div className="min-w-0 flex-1"><p className="truncate font-bold text-slate-900">{selectedAccount?.name || email.split('@')[0]}</p><p className="truncate text-sm text-slate-500">{email}</p></div>
+                    <button type="button" onClick={() => { setPassword(''); setError(''); setLoginStep(rememberedAccounts.length ? 'accounts' : 'email'); }} className="text-sm font-bold text-emerald-700 hover:underline">Đổi</button>
+                  </div>
                   {/* Mật khẩu */}
                   <div>
                     <div className="mb-2 flex items-center justify-between">
@@ -373,19 +410,6 @@ export default function Login() {
                     </div>
                   </div>
 
-                  {/* Ghi nhớ đăng nhập */}
-                  <div className="flex items-center pt-1">
-                    <label className="flex cursor-pointer select-none items-center gap-2 text-sm font-semibold text-slate-600 hover:text-slate-900 transition-colors">
-                      <input
-                        type="checkbox"
-                        checked={rememberMe}
-                        onChange={(e) => setRememberMe(e.target.checked)}
-                        className="h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-600"
-                      />
-                      Duy trì đăng nhập
-                    </label>
-                  </div>
-
                   <button
                     type="submit"
                     disabled={loading || googleLoading}
@@ -401,6 +425,7 @@ export default function Login() {
                     )}
                   </button>
                 </form>
+                )}
 
                 <div className="my-6 flex items-center gap-3" aria-hidden="true">
                   <span className="h-px flex-1 bg-slate-200" />

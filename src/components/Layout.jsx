@@ -103,7 +103,7 @@ export default function Layout() {
     if (kickingRef.current) return;
     kickingRef.current = true;
     clearPermCache(userRef.current?.id);
-    try { await supabase.auth.signOut(); } catch (e) {}
+    try { await supabase.auth.signOut({ scope: 'local' }); } catch (e) {}
     navigate(reason === 'not_approved' ? '/login?auth_error=not_approved' : '/login?session_expired=1', { replace: true });
   };
 
@@ -503,7 +503,7 @@ export default function Layout() {
 
   const handleLogout = async () => {
     clearPermCache(user?.id);
-    await supabase.auth.signOut();
+    await supabase.auth.signOut({ scope: 'local' });
     navigate('/login');
   };
 
@@ -726,6 +726,7 @@ export default function Layout() {
     {
       groupLabel: 'Báo cáo & Vận hành',
       items: [
+        { id: 'welcome', label: 'Xin chào', path: '/welcome', icon: Sparkles },
         {
           id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard,
           matchRoutes: ['/dashboard', '/dashboard-', '/status-transitions'],

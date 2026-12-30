@@ -412,7 +412,7 @@ export default function Mobile() {
                     const snap = snapshotRef.current;
                     if (getUserRole(user) !== snap.role || isOwnerUser(user) !== snap.isOwner || getExtraGrants(user).join(',') !== snap.perms) {
                         clearPermCache(user.id);
-                        await supabase.auth.signOut();
+                        await supabase.auth.signOut({ scope: 'local' });
                         setSession(null);
                         return;
                     }
@@ -420,7 +420,7 @@ export default function Mobile() {
                 const { data: revoked } = await supabase.from('system_configs').select('value').eq('key', sessionRevokedKey(user.id)).maybeSingle();
                 if (revoked && isRevokedAfterLogin(revoked.value, user)) {
                     clearPermCache(user.id);
-                    await supabase.auth.signOut();
+                    await supabase.auth.signOut({ scope: 'local' });
                     setSession(null);
                 }
             } catch { /* bo qua */ }
@@ -1059,12 +1059,12 @@ export default function Mobile() {
         try {
             clearPermCache(session?.user?.id);
             await Promise.race([
-                supabase.auth.signOut(),
+                supabase.auth.signOut({ scope: 'local' }),
                 new Promise(resolve => setTimeout(resolve, 3000)),
             ]);
         } catch (e) {}
         setSession(null);
-        navigate('/login', { replace: true, state: { from: '/mobile' } });
+        navigate('/login', { replace: true });
     };
 
     const filteredPrintListForSort = applyPrintFilters(printOrders, { stale: printOnlyStale, overdue: false, status: printStatusFilter, channel: printChannelFilter });
@@ -1099,7 +1099,7 @@ export default function Mobile() {
                 <div className="w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-6 text-center shadow-sm">
                     <h1 className="text-lg font-bold text-slate-900">Email chưa được cấp tài khoản WMS</h1>
                     <p className="mt-2 text-sm text-slate-600">Liên hệ quản trị viên để được mời vào hệ thống.</p>
-                    <button onClick={async () => { await supabase.auth.signOut(); setSession(null); }} className="mt-5 w-full rounded-xl bg-slate-900 px-4 py-3 text-sm font-bold text-white">Đăng xuất</button>
+                    <button onClick={async () => { await supabase.auth.signOut({ scope: 'local' }); setSession(null); }} className="mt-5 w-full rounded-xl bg-slate-900 px-4 py-3 text-sm font-bold text-white">Đăng xuất</button>
                 </div>
             </div>
         );

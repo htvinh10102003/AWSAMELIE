@@ -17,6 +17,7 @@ const CheckHangGiucVe = lazy(() => import('./pages/CheckHangGiucVe'));
 const PackingSpeed = lazy(() => import('./pages/PackingSpeed'));
 const PackingOrders = lazy(() => import('./pages/PackingOrders'));
 const Login = lazy(() => import('./pages/Login'));
+const Welcome = lazy(() => import('./pages/Welcome'));
 const AuthCallback = lazy(() => import('./pages/AuthCallback'));
 const NhanhAuthCallback = lazy(() => import('./pages/NhanhAuthCallback'));
 const SetPassword = lazy(() => import('./pages/SetPassword'));
@@ -80,7 +81,8 @@ export default function App() {
         <Route path="/" element={<Layout />}>
 
           {/* 📊 TAB DASHBOARD (TỔNG QUAN) - Cụm featureId="dashboard" */}
-          <Route index element={<Navigate to="/order-report-special" replace />} />
+          <Route index element={<Navigate to="/welcome" replace />} />
+          <Route path="welcome" element={<Welcome />} />
           <Route path="dashboard" element={
             <FeatureGuard featureId="dashboard" subFeatureId="don_di_hang_ngay">
               <Dashboard />

@@ -130,7 +130,7 @@ async function acquireSetPasswordSession(params) {
 async function signOutQuietly(userId) {
   clearPermCache(userId);
   try {
-    const { error } = await supabase.auth.signOut();
+    const { error } = await supabase.auth.signOut({ scope: 'local' });
     if (error) await supabase.auth.signOut({ scope: 'local' });
   } catch {
     try {

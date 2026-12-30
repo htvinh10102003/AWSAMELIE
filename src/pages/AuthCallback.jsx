@@ -9,6 +9,7 @@ import {
   safeNextPath,
 } from '../lib/authFlow';
 import { clearPermCache, markBrowserSessionStarted, writeGateCache } from '../lib/permCache';
+import { rememberAccount } from '../lib/rememberedAccounts';
 
 function readCallbackParams() {
   const search = new URLSearchParams(window.location.search);
@@ -87,7 +88,7 @@ async function acquireCallbackSession(params) {
 async function signOutQuietly(userId) {
   clearPermCache(userId);
   try {
-    const { error } = await supabase.auth.signOut();
+    const { error } = await supabase.auth.signOut({ scope: 'local' });
     if (error) await supabase.auth.signOut({ scope: 'local' });
   } catch {
     try {
@@ -139,6 +140,7 @@ export default function AuthCallback() {
 
         try {
           writeGateCache(user.id, user, {});
+          rememberAccount(user);
           markBrowserSessionStarted();
         } catch {
           // Layout/FeatureGuard will reload permissions if cache write fails.

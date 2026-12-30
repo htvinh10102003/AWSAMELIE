@@ -77,6 +77,7 @@ const KEY_MANAGED_TABS = 'managedNhanhTabs'; // session: {appId: [{tabId,created
 const KEY_READY_KICK = 'readyKickAttempts'; // session: {appId|'any': at} chong mo/reload tab lap khi chua dang nhap
 const KEY_READY_BOOTSTRAP_TAB = 'readyBootstrapTab';
 const KEY_PREWARM_ATTEMPTS = 'prewarmAttempts'; // session: {appId: at}
+const KEY_ACTIVE_RETURNS_TAB = 'activeReturnsTab'; // session: chi hoat dong khi tab Xu ly don hoan da bam Ghep PC con mo
 const KEY_HANDOVERS_BREAKER = 'handoversPermissionBreaker'; // session: {appId|'any': {at}} // session: tab addreturn khong ro appId do extension mo
 const ALARM_POLL = 'nhanh-device-poll';
 const EDGE_TIMEOUT_MS = 15000;
@@ -117,6 +118,35 @@ async function sessionRemove(key) {
   await chrome.storage.session.remove(key);
 }
 
+function isProcessReturnsUrl(value) {
+  try {
+    const url = new URL(value || '');
+    return url.origin === S.WMS_ORIGIN && ['/process-returns', '/ban-hang-hoan', '/xu-ly-don-hoan'].includes(url.pathname.replace(/\/+$/, ''));
+  } catch (e) { return false; }
+}
+async function activateFromReturnsTab(sender) {
+  const tabId = sender && sender.tab && sender.tab.id;
+  const url = (sender && sender.tab && sender.tab.url) || (sender && sender.url) || '';
+  if (typeof tabId !== 'number' || !isProcessReturnsUrl(url)) return false;
+  await sessionSet(KEY_ACTIVE_RETURNS_TAB, { tabId, at: Date.now() });
+  activeCheckCache = { at: Date.now(), value: true };
+  return true;
+}
+let activeCheckCache = { at: 0, value: false };
+async function isExtensionActive() {
+  if (Date.now() - activeCheckCache.at < 1000) return activeCheckCache.value;
+  let value = false;
+  try {
+    const active = await sessionGet(KEY_ACTIVE_RETURNS_TAB);
+    if (active && typeof active.tabId === 'number') {
+      const tab = await chrome.tabs.get(active.tabId);
+      value = Boolean(tab && isProcessReturnsUrl(tab.url));
+      if (!value) await sessionRemove(KEY_ACTIVE_RETURNS_TAB);
+    }
+  } catch (e) { value = false; }
+  activeCheckCache = { at: Date.now(), value };
+  return value;
+}
 async function setBadge(text, color) {
   try {
     await chrome.action.setBadgeText({ text: text || '' });
@@ -270,6 +300,9 @@ async function getCapture(appId, opts = {}) {
 let captureChain = Promise.resolve();
 function handleCapture(found, source) {
   if (!found) return Promise.resolve();
+  return isExtensionActive().then((active) => active ? handleCaptureActive(found, source) : null);
+}
+function handleCaptureActive(found, source) {
   captureChain = captureChain
     .then(async () => {
       const rec = await loadCaptureRecord();
@@ -328,6 +361,10 @@ function handleCapture(found, source) {
 function onWebRequestHeaders(eventName) {
   return (details) => {
     if (!S.shouldObserveWebRequest(details)) return;
+    isExtensionActive().then((active) => { if (active) onWebRequestHeadersActive(eventName, details); }).catch(() => {});
+  };
+}
+function onWebRequestHeadersActive(eventName, details) {
     const found = S.extractCaptureFromHeaders(details.requestHeaders);
     const context = S.refererAppIdFromWebRequest(details);
     const capture = {
@@ -365,7 +402,6 @@ function onWebRequestHeaders(eventName) {
         })
         .catch(() => {});
     }
-  };
 }
 
 const WEBREQUEST_FILTER = { urls: ['https://nhanh.vn/*', 'https://*.nhanh.vn/*'] };
@@ -527,6 +563,32 @@ async function registerManagedTab(appId, tabId) {
       { tabId, createdAt: Date.now() }];
   });
 }
+let groupManagedTabsChain = Promise.resolve();
+function groupManagedTabs() {
+  const run = groupManagedTabsChain.then(async () => {
+    if (!chrome.tabs?.group || !chrome.tabGroups?.update) return;
+    const [managed, tabs] = await Promise.all([getManagedTabs(), queryNhanhTabs()]);
+    const managedIds = new Set(Object.values(managed).flat().map((r) => r.tabId));
+    const byWindow = new Map();
+    for (const tab of tabs) {
+      if (!managedIds.has(tab.id) || typeof tab.windowId !== 'number') continue;
+      if (!byWindow.has(tab.windowId)) byWindow.set(tab.windowId, []);
+      byWindow.get(tab.windowId).push(tab);
+    }
+    for (const rows of byWindow.values()) {
+      try {
+        const groupId = await chrome.tabs.group({ tabIds: rows.map((t) => t.id) });
+        await chrome.tabGroups.update(groupId, {
+          title: 'WMS - Nhanh',
+          color: 'green',
+          collapsed: !rows.some((t) => t.active),
+        });
+      } catch (e) { /* tab vua dong/cua so khong ho tro group */ }
+    }
+  });
+  groupManagedTabsChain = run.catch(() => {});
+  return run;
+}
 async function forgetManagedTab(tabId) {
   await mutateManagedTabs((managed) => {
     for (const key of Object.keys(managed)) {
@@ -592,6 +654,7 @@ async function openAddReturnTab(appId) {
   });
   if (!created || typeof created.id !== 'number') return null;
   await registerManagedTab(targetAppId, created.id);
+  groupManagedTabs().catch(() => {});
   const ready = await waitForResponsiveTab(created.id, targetAppId);
   if (ready) await pruneManagedTabs(await queryNhanhTabs(), { [targetAppId]: created.id });
   return ready;
@@ -1018,7 +1081,8 @@ async function attemptPair(pending) {
   return { ok: false, state: 'failed', code: result.code, pending: false, message: result.error || 'Ghép thiết bị thất bại. Tạo mã mới trên WMS rồi thử lại.' };
 }
 
-async function startPair(input) {
+async function startPair(input, sender) {
+  if (!(await activateFromReturnsTab(sender))) return { ok: false, state: 'failed', code: 'returns_page_required', message: 'Chỉ ghép/kích hoạt extension tại trang Xử lý đơn hoàn.' };
   const pairingCode = S.normalizePairingCode(input.pairingCode);
   if (pairingCode.length < 12) {
     return { ok: false, state: 'failed', code: 'pairing_code_invalid', message: 'Mã ghép không hợp lệ. Tạo mã mới trong WMS rồi thử lại.' };
@@ -1107,6 +1171,7 @@ function readinessSignature(ready) {
 }
 
 async function sendHeartbeat(force) {
+  if (!(await isExtensionActive())) return { ok: false, code: 'inactive_outside_returns', ready: null };
   const startedAt = Date.now();
   const [device, state, ready] = await Promise.all([
     getDevice(), localGet(KEY_DEVICE_STATE).then((v) => v || {}), readiness(),
@@ -1169,6 +1234,7 @@ async function prewarmChannel(appId, force, snapshot) {
   const checked = cached ? [cached]
     : await pingNhanhTabsFast(candidates, appId, snapshot.managedIds);
   let responsive = checked.find((x) => x.ping && x.ping.hookReady) || null;
+  if (responsive?.tab?.id) await registerManagedTab(appId, responsive.tab.id);
   let capture = captureFromRecord(snapshot.captureRecord, appId);
   if (responsive && capture.csrfToken) {
     if ((snapshot.managed[String(appId)] || []).length > 1) {
@@ -1214,12 +1280,14 @@ async function prewarmAllChannels(force) {
   const settled = await Promise.allSettled(
     S.CHANNEL_APP_IDS.map((appId) => prewarmChannel(appId, force, snapshot))
   );
+  await groupManagedTabs().catch(() => {});
   return settled.map((x, i) => x.status === 'fulfilled'
     ? x.value
     : { appId: S.CHANNEL_APP_IDS[i], ready: false, code: 'prewarm_failed' });
 }
 
 async function ensureReadyFast(reason, force) {
+  if (!(await isExtensionActive())) return { ok: false, code: 'inactive_outside_returns' };
   if (readyKickInFlight) return readyKickInFlight;
   const run = (async () => {
     const device = await getDevice();
@@ -1730,6 +1798,7 @@ function extractClaimedJob(data) {
 // heartbeat+claim (song song khi reconnect; claim truoc khi WMS wake
 // co job) -> job doc song song, tick tuan tu sau, submit song song.
 async function runCycle(opts) {
+  if (!(await isExtensionActive())) return { ok: false, code: 'inactive_outside_returns', ran: 0 };
   if (cycleInFlight) {
     cycleQueued = true;
     if (opts && opts.urgent) cycleQueuedUrgent = true;
@@ -1857,6 +1926,10 @@ async function requestExtensionUpdateCheck() {
 // den cung luc (idle active + focus + tab activated) duoc gop trong 3s;
 // event focus thuong chi chay khi claim da cu hon 10s de khong spam.
 function reconnectNow(reason, opts = {}) {
+  // Ngoai trang Xu ly don hoan da kich hoat: khong heartbeat/claim/prewarm.
+  return isExtensionActive().then((active) => active ? reconnectNowActive(reason, opts) : { ok: false, code: 'inactive_outside_returns', reason });
+}
+function reconnectNowActive(reason, opts = {}) {
   const now = Date.now();
   if (reconnectInFlight && now - lastReconnectStartedAt < S.RECONNECT_COALESCE_MS) {
     return reconnectInFlight;
@@ -1935,7 +2008,6 @@ if (chrome.windows && chrome.windows.onFocusChanged) {
     if (windowId !== none) reconnectNow('window-focus').catch(() => {});
   });
 }
-ensurePollAlarm().catch(() => {});
 // Service worker vua duoc danh thuc boi bat ky event nao sau sleep:
 // neu claim da cu hon 45s thi reconnect ngay thay vi cho alarm ke tiep.
 reconnectNow('worker-start', { staleMs: 45000 }).catch(() => {});
@@ -2029,13 +2101,17 @@ chrome.runtime.onMessageExternal.addListener((message, sender, sendResponse) => 
       anonKey: message.anonKey,
       deviceName: message.deviceName,
       accountLabel: message.accountLabel,
-    })
+    }, sender)
       .then(sendResponse)
       .catch(() => sendResponse({ ok: false, state: 'failed', code: 'internal_error', message: 'Extension gặp lỗi nội bộ khi ghép thiết bị. Thử lại sau.' }));
     return true;
   }
   if (type === 'WMS_NHANH_WAKE') {
     (async () => {
+      if (!(await isExtensionActive()) || !isProcessReturnsUrl((sender.tab && sender.tab.url) || sender.url)) {
+        sendResponse({ ok: false, code: 'inactive_outside_returns' });
+        return;
+      }
       const cfg = await saveEdgeConfig(message.edgeUrl, message.anonKey);
       if (!cfg) {
         sendResponse({ ok: false, code: 'edge_url_not_allowed', message: 'Địa chỉ Edge Function không thuộc allowlist của extension.' });
@@ -2079,8 +2155,11 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       // Tab vua load/cap nhat extension: tu phat sinh request chi doc de
       // bat CSRF, khong cho nhan vien ban ma tren Nhanh.
       if (sender.tab && isAddReturnTab(sender.tab)) {
-        getCapture(refererAppId).then((cap) => {
-          if (!cap.csrfToken) triggerCaptureNonBlocking(sender.tab, refererAppId);
+        isExtensionActive().then((active) => {
+          if (!active) return;
+          return getCapture(refererAppId).then((cap) => {
+            if (!cap.csrfToken) triggerCaptureNonBlocking(sender.tab, refererAppId);
+          });
         }).catch(() => {});
       }
       sendHeartbeat(false).catch(() => {});
@@ -2118,9 +2197,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     // Mo popup la tin hieu nguoi dung dang kiem tra: tu ket noi lai o
     // nen (ghep dang cho/prewarm/heartbeat/claim), popup chi doc trang
     // thai va cap nhat truc quan. Khong co nut thu lai/tai lai.
-    if (message.reconnect) {
-      reconnectNow('popup-open', { force: true, forceReady: true }).catch(() => {});
-    }
+    // Popup chi doc trang thai; khong tu kich hoat ngoai Xu ly don hoan.
     buildStateResponse().then(sendResponse).catch(() => sendResponse({ ok: false, code: 'internal_error' }));
     return true;
   }

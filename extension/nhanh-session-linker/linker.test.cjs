@@ -21,7 +21,7 @@ function loadShared() {
 
 test('shared: version + extract/sanitize capture', () => {
   const S = loadShared();
-  assert.equal(S.VERSION, '0.5.4');
+  assert.equal(S.VERSION, '0.5.5');
   assert.deepEqual(
     JSON.parse(
       JSON.stringify(
@@ -420,10 +420,13 @@ function loadBackground(options = {}) {
     updateCheckCalls: 0,
     updateReloadCalls: 0,
     idleDetectionInterval: null,
-    tabs: options.tabs || [{
+    tabs: [...(options.tabs || []).some((t) => t.id === 1) ? [] : [{ id: 1, windowId: 1, active: true, status: 'complete', url: 'https://wms.vinhstudio.io.vn/process-returns' }], ...(options.tabs || [{
+      id: 1, windowId: 1, active: true, status: 'complete',
+      url: 'https://wms.vinhstudio.io.vn/process-returns',
+    }, {
       id: 7, windowId: 1, active: true, status: 'complete',
       url: 'https://nhanh.vn/ecommerce/manage/addreturn?businessId=176023&appId=8195',
-    }],
+    }])],
     responsiveTabIds: new Set(options.responsiveTabIds || [7]),
     reloadRepairsTabIds: new Set(options.reloadRepairsTabIds || []),
     createdTabResponsive: options.createdTabResponsive !== false,
@@ -487,7 +490,8 @@ function loadBackground(options = {}) {
         script.reloadCalls.push(tabId);
         if (script.reloadRepairsTabIds.has(tabId)) script.responsiveTabIds.add(tabId);
       },
-      get: async (tabId) => clone(script.tabs.find((t) => t.id === tabId) || script.tabs[0]),
+      get: async (tabId) => { const tab = script.tabs.find((t) => t.id === tabId); if (!tab) throw new Error('No tab'); return clone(tab); },
+      group: async ({ tabIds }) => { script.groupCalls = script.groupCalls || []; script.groupCalls.push(tabIds); return 55; },
       sendMessage: async (tabId, msg) => {
         tabMessages.push({ tabId, msg: clone(msg) });
         if (!script.responsiveTabIds.has(tabId)) throw new Error('Could not establish connection. Receiving end does not exist.');
@@ -502,6 +506,7 @@ function loadBackground(options = {}) {
         return { ok: true };
       },
     },
+    tabGroups: { update: async (id, opts) => { script.groupUpdates = script.groupUpdates || []; script.groupUpdates.push({ id, opts }); } },
     windows: {
       WINDOW_ID_NONE: -1,
       update: async () => {},
@@ -555,7 +560,7 @@ function loadBackground(options = {}) {
   vm.runInContext(read('background.js'), sandbox);
   const callExternal = (message) =>
     new Promise((resolve) =>
-      listeners.external(message, { origin: 'https://wms.vinhstudio.io.vn' }, resolve)
+      listeners.external(message, { origin: 'https://wms.vinhstudio.io.vn', url: 'https://wms.vinhstudio.io.vn/process-returns', tab: { id: 1, url: 'https://wms.vinhstudio.io.vn/process-returns' } }, resolve)
     );
   const callInternal = (message) =>
     new Promise((resolve) =>
@@ -598,7 +603,7 @@ test('background: pair sinh deviceToken, khong gui cookie/CSRF, alarm 30s', asyn
   const pairCall = bg.edgeCalls.find((c) => c.body.action === 'devicePair');
   assert.equal(pairCall.body.deviceToken, token);
   assert.equal(pairCall.body.deviceName, 'Chrome kho test');
-  assert.equal(pairCall.body.extensionVersion, '0.5.4');
+  assert.equal(pairCall.body.extensionVersion, '0.5.5');
   assert.equal(pairCall.body.pairingCode, 'ABCDEFGHIJKLMNOP');
   const edgeJson = JSON.stringify(bg.edgeCalls);
   assert.doesNotMatch(edgeJson, /csrf-captured-secret|cookie/i);
@@ -715,8 +720,9 @@ test('background: tick timeout -> unknown, khong gui lai; result gui loi thi gui
   assert.equal(results.at(-1).body.status, 'unknown');
 });
 
-test('background: webRequest 2 moc, tabId=-1 duoc nhan, extension bi loai', async () => {
+test('background: webRequest chi bat khi da kich hoat o Xu ly don hoan', async () => {
   const bg = loadBackground();
+  await pairAndCapture(bg);
   const details = {
     url: 'https://nhanh.vn/ecommerce/manage/loadorderdata?act=loadhandovers',
     method: 'POST', tabId: -1, type: 'xmlhttprequest',
@@ -733,19 +739,19 @@ test('background: webRequest 2 moc, tabId=-1 duoc nhan, extension bi loai', asyn
   const status = await bg.callExternal({ type: 'STATUS' });
   assert.equal(status.diagnostics.webRequest.seen, 2);
   assert.equal(status.diagnostics.webRequest.withCsrf, 0);
-  assert.equal(status.hasCapturedCsrf, false);
+  assert.equal(status.hasCapturedCsrf, true);
 });
 
-test('manifest/popup: WMS - Nhanh link v0.5.4, popup chi trang thai truc quan, tu ket noi lai', () => {
+test('manifest/popup: WMS - Nhanh link v0.5.5, popup chi trang thai truc quan, tu ket noi lai', () => {
   const manifest = JSON.parse(read('manifest.json'));
-  assert.equal(manifest.version, '0.5.4');
+  assert.equal(manifest.version, '0.5.5');
   assert.equal(manifest.name, 'WMS - Nhanh link');
   assert.equal(manifest.action.default_title, 'WMS - Nhanh link');
   assert.ok(!manifest.permissions.includes('cookies'));
   const wmsScript = manifest.content_scripts.find((c) => c.js.includes('wms-content.js'));
   assert.deepEqual(wmsScript.matches, ['https://wms.vinhstudio.io.vn/*']);
   assert.ok(manifest.host_permissions.includes('https://wms.vinhstudio.io.vn/*'));
-  assert.deepEqual(manifest.permissions.sort(), ['alarms', 'idle', 'storage', 'webRequest']);
+  assert.deepEqual(manifest.permissions.sort(), ['alarms', 'idle', 'storage', 'tabGroups', 'webRequest']);
   const html = read('popup.html');
   const js = read('popup.js');
   assert.doesNotMatch(html, /<button|Thử lại|Tải lại trang Nhanh|Tải lại extension/);
@@ -754,7 +760,9 @@ test('manifest/popup: WMS - Nhanh link v0.5.4, popup chi trang thai truc quan, t
   assert.match(js, /POPUP_STATE', reconnect: reconnect/);
   assert.doesNotMatch(js, /POPUP_RETRY|POPUP_RELOAD_NHANH|chrome\.runtime\.reload/);
   assert.doesNotMatch(read('background.js'), /POPUP_RETRY|POPUP_RELOAD_NHANH/);
-  assert.match(read('background.js'), /reconnectNow\('popup-open', \{ force: true, forceReady: true \}\)/);
+  assert.doesNotMatch(read('background.js'), /reconnectNow\('popup-open'/);
+  assert.match(read('background.js'), /inactive_outside_returns/);
+  assert.match(read('background.js'), /chrome\.tabGroups\.update/);
   assert.match(html, /<h1>WMS - Nhanh link<\/h1>/);
   assert.doesNotMatch(html, /pairingCode|pairBtn|deviceName|Mã ghép thủ công/);
   assert.doesNotMatch(js, /POPUP_PAIR|pairingCode|pairBtn/);
@@ -766,7 +774,7 @@ test('manifest/popup: WMS - Nhanh link v0.5.4, popup chi trang thai truc quan, t
 });
 
 
-test('background v0.5.4: mo popup tu reconnect, pending pair cung tu ghep lai', async () => {
+test('background v0.5.5: popup khong tu reconnect, alarm chi retry khi trang hoan con mo', async () => {
   const bg = loadBackground();
   bg.script.edgeFailActions.add('devicePair');
   const waiting = await bg.callExternal({
@@ -777,11 +785,14 @@ test('background v0.5.4: mo popup tu reconnect, pending pair cung tu ghep lai', 
   bg.script.edgeFailActions.delete('devicePair');
   const state = await bg.callInternal({ type: 'POPUP_STATE', reconnect: true });
   assert.equal(state.ok, true);
+  await sleep(50);
+  assert.equal(bg.edgeCalls.filter((c) => c.body.action === 'devicePair').length, 1);
+  bg.listeners.alarm({ name: 'nhanh-device-poll' });
   await sleep(150);
   assert.ok(bg.edgeCalls.filter((c) => c.body.action === 'devicePair').length >= 2);
   const after = await bg.callInternal({ type: 'POPUP_STATE' });
   assert.equal(after.paired, true);
-  assert.equal(after.lastReconnectReason, 'popup-open');
+  assert.notEqual(after.lastReconnectReason, 'popup-open');
 });
 
 
@@ -815,7 +826,7 @@ test('background v0.4.8: tab cu khong ping duoc thi chua ready, heartbeat ngay k
   assert.equal(status.ready, true);
 });
 
-test('background v0.5.4: ghep xong prewarm song song 3 kenh va bat CSRF', async () => {
+test('background v0.5.5: ghep xong prewarm song song 3 kenh va bat CSRF', async () => {
   const bg = loadBackground({
     tabs: [{ id: 7, windowId: 1, active: true, status: 'complete',
       url: 'https://nhanh.vn/ecommerce/manage/order?businessId=176023&appId=8855' }],

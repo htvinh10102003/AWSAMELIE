@@ -152,7 +152,7 @@ export default function DevtoolGuard() {
             } catch {}
             setLocked(true);
             clearPermCache(u.id);
-            await supabase.auth.signOut().catch(() => {});
+            await supabase.auth.signOut({ scope: 'local' }).catch(() => {});
           }
           // Khoa that bai (mang/edge) thi de lan mo sau thu lai.
         } catch {}
