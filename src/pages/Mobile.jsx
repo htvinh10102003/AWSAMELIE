@@ -1369,11 +1369,14 @@ export default function Mobile() {
                 )}
                 {activeTab === 'search' && (
                     <div className="bg-slate-100 px-3 pt-2 pb-2 space-y-2 border-b border-slate-200">
-                        <div className="grid grid-cols-3 gap-1.5 bg-slate-100 border border-slate-200 rounded-2xl p-1.5">
-                            <button onClick={() => { setSearchMode('carrier'); setDbSearched(false); setDbSearchResults([]); setDbSearchError(''); }} className={`min-w-0 px-1 py-3 rounded-xl text-[13px] font-bold whitespace-nowrap ${searchMode === 'carrier' ? 'bg-emerald-600 text-white shadow-sm' : 'text-slate-500 hover:bg-white'}`}>Mã vận đơn</button>
-                            <button onClick={() => { setSearchMode('id'); setDbSearched(false); setDbSearchResults([]); setDbSearchError(''); }} className={`min-w-0 px-1 py-3 rounded-xl text-[13px] font-bold whitespace-nowrap ${searchMode === 'id' ? 'bg-emerald-600 text-white shadow-sm' : 'text-slate-500 hover:bg-white'}`}>ID đơn</button>
-                            <button onClick={() => { setSearchMode('ecom'); setDbSearched(false); setDbSearchResults([]); setDbSearchError(''); }} className={`min-w-0 px-1 py-3 rounded-xl text-[13px] font-bold whitespace-nowrap ${searchMode === 'ecom' ? 'bg-emerald-600 text-white shadow-sm' : 'text-slate-500 hover:bg-white'}`}>ID sàn</button>
-                        </div>
+                        <label className="flex items-center gap-2 bg-white border border-slate-200 rounded-2xl px-3 py-1.5">
+                            <span className="shrink-0 text-sm font-bold text-slate-600">Tìm theo</span>
+                            <select value={searchMode} onChange={(e) => { setSearchMode(e.target.value); setDbSearched(false); setDbSearchResults([]); setDbSearchError(''); }} className="min-w-0 flex-1 bg-emerald-600 text-white rounded-xl px-3 py-2.5 text-sm font-bold outline-none">
+                                <option value="carrier">Mã vận đơn</option>
+                                <option value="id">ID đơn</option>
+                                <option value="ecom">ID sàn</option>
+                            </select>
+                        </label>
                         <form onSubmit={(e) => { e.preventDefault(); handleDbSearch(); }} className="space-y-2">
                             <div className="flex gap-2">
                                 <div className="relative flex-1">
