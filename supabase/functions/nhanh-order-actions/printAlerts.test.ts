@@ -15,6 +15,9 @@ import {
   sanitizeBillNoteHtml,
   renderBillNoteHtml,
   billNotesByOrderId,
+  normalizeBillNotePosition,
+  billNotePositionOfRule,
+  resolveBillNotePosition,
 } from "./printAlerts.ts";
 
 const order = (over: Record<string, unknown> = {}) => ({
@@ -101,4 +104,13 @@ test("HTML ghi chú an toàn + khung !", () => {
   assert.match(renderBillNoteHtml(rule, order({ description: "HPW #4435<" })), /HPW #4435&lt;/);
   const groups = matchPrintCustomerAlerts([order({ description: "HPW #4435" })], [rule]);
   assert.equal(billNotesByOrderId(groups).get("1")?.[0].style.fontSize, 28);
+});
+
+test("vị trí khung ghi chú theo rule từng mặt in", () => {
+  const pos = normalizeBillNotePosition({ bill: { x: 20, yTop: 100, width: 200 }, tiktok: { x: 10, yTop: 300, width: 150 } });
+  assert.deepEqual(pos.bill, { x: 20, yTop: 100, width: 200 });
+  assert.equal(billNotePositionOfRule({}), null);
+  assert.deepEqual(resolveBillNotePosition(pos, "bill", 594, 840), { x: 40, yTop: 200, width: 400 });
+  const groups = matchPrintCustomerAlerts([order({})], [{ phone: "0901234567", action: "note", bill_note_text: "X", bill_note_position: pos }]);
+  assert.deepEqual(billNotesByOrderId(groups).get("1")?.[0].position?.tiktok, { x: 10, yTop: 300, width: 150 });
 });

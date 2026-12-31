@@ -137,6 +137,60 @@ export function billNoteStyleOfRule(rule) {
   return normalizeBillNoteStyle(rule?.bill_note_style);
 }
 
+// Vị trí khung ghi chú lưu THEO RULE, riêng từng mặt in (pt, gốc trên-trái
+// của trang mẫu). Rule cũ chưa có bill_note_position -> null, Edge dùng
+// vùng mặc định chung print_alert_overlay_config như trước.
+export const BILL_NOTE_POSITION_SURFACES = [
+  { id: 'bill', label: 'Bill Nhanh A6', pageWidth: 297, pageHeight: 420 },
+  { id: 'shopee', label: 'Nhãn Shopee', pageWidth: 283, pageHeight: 425 },
+  { id: 'tiktok', label: 'Nhãn TikTok', pageWidth: 283, pageHeight: 425 },
+  { id: 'lazada', label: 'Nhãn Lazada', pageWidth: 283, pageHeight: 425 },
+];
+export const DEFAULT_BILL_NOTE_POSITION = Object.fromEntries(
+  BILL_NOTE_POSITION_SURFACES.map((m) => [m.id, { x: 8, yTop: m.pageHeight - 68, width: m.pageWidth - 16 }]),
+);
+const clampPos = (v, fallback, min, max) => {
+  const n = Number(v);
+  return Math.round(Math.min(max, Math.max(min, Number.isFinite(n) ? n : fallback)));
+};
+export function normalizeBillNotePosition(raw) {
+  const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  // Hỗ trợ dạng phẳng {x,yTop,width} áp cho mọi mặt in.
+  const flat = ['x', 'yTop', 'y', 'width'].some((k) => src[k] !== undefined);
+  const out = {};
+  for (const m of BILL_NOTE_POSITION_SURFACES) {
+    const cfg = (flat ? src : src[m.id]) || {};
+    const d = DEFAULT_BILL_NOTE_POSITION[m.id];
+    const width = clampPos(cfg.width, d.width, 90, m.pageWidth - 8);
+    out[m.id] = {
+      x: clampPos(cfg.x, d.x, 0, Math.max(0, m.pageWidth - width)),
+      yTop: clampPos(cfg.yTop ?? cfg.y, d.yTop, 0, m.pageHeight - 24),
+      width,
+    };
+  }
+  return out;
+}
+export function billNotePositionOfRule(rule) {
+  const raw = rule?.bill_note_position;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw) || !Object.keys(raw).length) return null;
+  return normalizeBillNotePosition(raw);
+}
+// Quy đổi vị trí đã lưu sang trang thật (co theo tỉ lệ khổ, kẹp trong trang).
+export function resolveBillNotePosition(rule, surface, pageWidth, pageHeight) {
+  const pos = billNotePositionOfRule(rule);
+  if (!pos) return null;
+  const meta = BILL_NOTE_POSITION_SURFACES.find((m) => m.id === surface) || BILL_NOTE_POSITION_SURFACES[0];
+  const cfg = pos[meta.id];
+  const sx = pageWidth / meta.pageWidth;
+  const sy = pageHeight / meta.pageHeight;
+  const width = Math.max(60, Math.min(cfg.width * sx, pageWidth - 8));
+  return {
+    x: Math.max(0, Math.min(cfg.x * sx, Math.max(0, pageWidth - width))),
+    yTop: Math.max(0, Math.min(cfg.yTop * sy, Math.max(0, pageHeight - 24))),
+    width,
+  };
+}
+
 const SALE_CHANNEL_TO_ALERT = { '1': 'admin', '42': 'shopee', '48': 'tiktok', '41': 'lazada' };
 export const alertChannelOfOrder = (order) =>
   SALE_CHANNEL_TO_ALERT[String(order?.sale_channel ?? '')] || 'other';
@@ -265,7 +319,7 @@ export function billNotesByOrderId(groups) {
     for (const o of g.orders) {
       const text = resolveBillNote(g.rule, o);
       if (!text) continue;
-      const item = { text, html: renderBillNoteHtml(g.rule, o), style: billNoteStyleOfRule(g.rule) };
+      const item = { text, html: renderBillNoteHtml(g.rule, o), style: billNoteStyleOfRule(g.rule), position: billNotePositionOfRule(g.rule) };
       const id = String(o.id);
       if (!map.has(id)) map.set(id, []);
       if (!map.get(id).some((x) => x.text === item.text && x.html === item.html)) map.get(id).push(item);
@@ -296,7 +350,7 @@ export function formatPrintAlertMessage(groups, perGroupCap = 20) {
 }
 
 // Validate form rule ở UI (server/DB cũng chặn bằng CHECK + unique).
-export function validateAlertRuleInput({ customer_name, phone, note, channels, action, bill_note_mode, bill_note_text, bill_note_marker, bill_note_template, bill_note_html, bill_note_style } = {}) {
+export function validateAlertRuleInput({ customer_name, phone, note, channels, action, bill_note_mode, bill_note_text, bill_note_marker, bill_note_template, bill_note_html, bill_note_style, bill_note_position } = {}) {
   const name = String(customer_name || '').trim();
   const ph = String(phone || '').trim();
   const nt = String(note || '').trim();
@@ -325,6 +379,7 @@ export function validateAlertRuleInput({ customer_name, phone, note, channels, a
   if (act !== 'remind') {
     if (String(bill_note_html || '').length > 2000) return 'Mẫu HTML ghi chú tối đa 2000 ký tự.';
     if (bill_note_style && (typeof bill_note_style !== 'object' || Array.isArray(bill_note_style))) return 'Kiểu khung ghi chú không hợp lệ.';
+    if (bill_note_position && (typeof bill_note_position !== 'object' || Array.isArray(bill_note_position))) return 'Vị trí khung ghi chú không hợp lệ.';
   }
   const chans = ruleChannels({ channels });
   if (chans.some((c) => !ALERT_CHANNELS.some((a) => a.id === c))) return 'Kênh áp dụng không hợp lệ.';
@@ -354,6 +409,8 @@ export function alertRulePayload(input, email) {
       ? sanitizeBillNoteHtml(input?.bill_note_html || DEFAULT_BILL_NOTE_HTML) : null,
     bill_note_style: alertActionOfRule(input) !== 'remind'
       ? normalizeBillNoteStyle(input?.bill_note_style) : null,
+    bill_note_position: alertActionOfRule(input) !== 'remind'
+      ? normalizeBillNotePosition(input?.bill_note_position) : null,
     channels: ruleChannels(input),
     enabled: input?.enabled !== false,
     ...(email ? { updated_by: email } : {}),
@@ -373,6 +430,7 @@ export function findDuplicateRule(rules, payload, excludeId = null) {
     String(r.bill_note_template || '').trim().toLowerCase(),
     sanitizeBillNoteHtml(r.bill_note_html || DEFAULT_BILL_NOTE_HTML),
     JSON.stringify(normalizeBillNoteStyle(r.bill_note_style)),
+    JSON.stringify(billNotePositionOfRule(r)),
     ruleChannels(r).slice().sort().join(','),
   ].join('|');
   const target = key(payload);

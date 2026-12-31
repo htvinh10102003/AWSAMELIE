@@ -116,6 +116,7 @@ export interface AlertRule {
   bill_note_template?: string | null;
   bill_note_html?: string | null;
   bill_note_style?: unknown;
+  bill_note_position?: unknown;
   channels?: string[] | null;
   enabled?: boolean | null;
 }
@@ -177,7 +178,9 @@ export interface BillNoteStyle {
   borderColor: string; backgroundColor: string; textColor: string;
   borderWidth: number; fontSize: number; icon: string; iconSize: number;
 }
-export interface BillNoteItem { text: string; html: string; style: BillNoteStyle }
+export interface BillNotePosition { x: number; yTop: number; width: number }
+export type BillNotePositionMap = Record<string, BillNotePosition>;
+export interface BillNoteItem { text: string; html: string; style: BillNoteStyle; position: BillNotePositionMap | null }
 export const DEFAULT_BILL_NOTE_HTML = '<div><strong>!</strong><span>{note}</span></div>';
 const safeHex = (v: unknown, fallback: string): string =>
   /^#[0-9a-f]{6}$/i.test(String(v || "")) ? String(v).toLowerCase() : fallback;
@@ -238,6 +241,62 @@ export function renderBillNoteHtml(rule: AlertRule, order: AlertOrder): string {
 }
 export function billNoteStyleOfRule(rule: AlertRule): BillNoteStyle {
   return normalizeBillNoteStyle(rule?.bill_note_style);
+}
+
+// Vị trí khung ghi chú lưu THEO RULE, riêng từng mặt in (pt, gốc trên-trái
+// trang mẫu). Rule cũ chưa có -> null, dùng vùng mặc định chung.
+export const BILL_NOTE_POSITION_SURFACES = [
+  { id: "bill", label: "Bill Nhanh A6", pageWidth: 297, pageHeight: 420 },
+  { id: "shopee", label: "Nhãn Shopee", pageWidth: 283, pageHeight: 425 },
+  { id: "tiktok", label: "Nhãn TikTok", pageWidth: 283, pageHeight: 425 },
+  { id: "lazada", label: "Nhãn Lazada", pageWidth: 283, pageHeight: 425 },
+];
+export const DEFAULT_BILL_NOTE_POSITION: BillNotePositionMap = Object.fromEntries(
+  BILL_NOTE_POSITION_SURFACES.map((m) => [m.id, { x: 8, yTop: m.pageHeight - 68, width: m.pageWidth - 16 }]),
+);
+const clampPos = (v: unknown, fallback: number, min: number, max: number): number => {
+  const n = Number(v);
+  return Math.round(Math.min(max, Math.max(min, Number.isFinite(n) ? n : fallback)));
+};
+export function normalizeBillNotePosition(raw: unknown): BillNotePositionMap {
+  const src: any = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+  const flat = ["x", "yTop", "y", "width"].some((k) => src[k] !== undefined);
+  const out: BillNotePositionMap = {};
+  for (const m of BILL_NOTE_POSITION_SURFACES) {
+    const cfg = (flat ? src : src[m.id]) || {};
+    const d = DEFAULT_BILL_NOTE_POSITION[m.id];
+    const width = clampPos(cfg.width, d.width, 90, m.pageWidth - 8);
+    out[m.id] = {
+      x: clampPos(cfg.x, d.x, 0, Math.max(0, m.pageWidth - width)),
+      yTop: clampPos(cfg.yTop ?? cfg.y, d.yTop, 0, m.pageHeight - 24),
+      width,
+    };
+  }
+  return out;
+}
+export function billNotePositionOfRule(rule: AlertRule): BillNotePositionMap | null {
+  const raw: any = rule?.bill_note_position;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw) || !Object.keys(raw).length) return null;
+  return normalizeBillNotePosition(raw);
+}
+export function resolveBillNotePosition(
+  position: BillNotePositionMap | null,
+  surface: string,
+  pageWidth: number,
+  pageHeight: number,
+): BillNotePosition | null {
+  if (!position) return null;
+  const meta = BILL_NOTE_POSITION_SURFACES.find((m) => m.id === surface) || BILL_NOTE_POSITION_SURFACES[0];
+  const cfg = position[meta.id];
+  if (!cfg) return null;
+  const sx = pageWidth / meta.pageWidth;
+  const sy = pageHeight / meta.pageHeight;
+  const width = Math.max(60, Math.min(cfg.width * sx, pageWidth - 8));
+  return {
+    x: Math.max(0, Math.min(cfg.x * sx, Math.max(0, pageWidth - width))),
+    yTop: Math.max(0, Math.min(cfg.yTop * sy, Math.max(0, pageHeight - 24))),
+    width,
+  };
 }
 
 const SALE_CHANNEL_TO_ALERT: Record<string, string> = {
@@ -374,7 +433,7 @@ export function billNotesByOrderId(groups: AlertGroup[]): Map<string, BillNoteIt
     for (const o of g.orders) {
       const text = resolveBillNote(g.rule, o);
       if (!text) continue;
-      const item = { text, html: renderBillNoteHtml(g.rule, o), style: billNoteStyleOfRule(g.rule) };
+      const item = { text, html: renderBillNoteHtml(g.rule, o), style: billNoteStyleOfRule(g.rule), position: billNotePositionOfRule(g.rule) };
       const id = String(o.id);
       if (!map.has(id)) map.set(id, []);
       if (!map.get(id)!.some((x) => x.text === item.text && x.html === item.html)) map.get(id)!.push(item);
@@ -997,7 +1056,7 @@ const loadAlertContext = async (supabaseAdmin: any, orderIds: Array<string | num
   const ids = [...new Set((orderIds || []).map((v) => String(v)).filter(Boolean))];
   const { data: rules, error: ruleErr } = await supabaseAdmin
     .from('print_customer_alerts')
-    .select('id, customer_name, normalized_name, phone, normalized_phone, note, action, bill_note_mode, bill_note_text, bill_note_marker, bill_note_template, bill_note_html, bill_note_style, channels, enabled')
+    .select('id, customer_name, normalized_name, phone, normalized_phone, note, action, bill_note_mode, bill_note_text, bill_note_marker, bill_note_template, bill_note_html, bill_note_style, bill_note_position, channels, enabled')
     .eq('enabled', true);
   if (ruleErr) {
     throw new Error(`Không kiểm tra được cảnh báo khách/SĐT (bảng print_customer_alerts): ${ruleErr.message}. Chưa tạo file in để tránh sót ghi chú.`);
@@ -1059,6 +1118,7 @@ const drawAlertOverlay = async (
   manifest: PageManifest,
   alertCtx: AlertContext,
   supabaseAdmin: any,
+  docSurface: 'bill' | 'label' = 'label',
 ) => {
   const pages = merged.getPages();
   if (!manifestMatchesPageCount(manifest, pages.length)) {
@@ -1075,19 +1135,25 @@ const drawAlertOverlay = async (
     const page = pages[p.pageIndex];
     const pageW = page.getWidth();
     const pageH = page.getHeight();
-    const cfg = resolveOverlayCfg(alertCtx.overlayConfig, alertCtx.channelByOrder.get(p.orderId) || 'default', pageW, pageH);
+    const channel = alertCtx.channelByOrder.get(p.orderId) || 'default';
+    const surface = docSurface === 'bill' ? 'bill' : (['shopee', 'tiktok', 'lazada'].includes(channel) ? channel : 'bill');
+    const cfg = resolveOverlayCfg(alertCtx.overlayConfig, channel, pageW, pageH);
     const hexRgb = (hex: string) => {
       const n = parseInt(hex.slice(1), 16);
       return rgb(((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255);
     };
     // Mỗi rule một khung riêng xếp chồng từ vùng overlay xuống đáy/trên
     // theo yTop; khung to dấu ! để nhân viên chú ý ngay.
-    type Prepared = { item: BillNoteItem; lines: string[]; boxHeight: number; iconWidth: number };
+    type Prepared = { item: BillNoteItem; lines: string[]; boxHeight: number; iconWidth: number; x: number; yTop: number; width: number };
     const prepared: Prepared[] = notes.map((item) => {
+      // Vị trí riêng của rule thắng vùng mặc định chung; rule cũ chưa
+      // lưu vị trí thì giữ nguyên hành vi cũ.
+      const own = resolveBillNotePosition(item.position, surface, pageW, pageH);
+      const itemCfg = own ? { ...cfg, ...own } : cfg;
       const style = item.style;
       const padding = 8;
       const iconWidth = Math.min(52, Math.max(30, style.iconSize + 12));
-      const usable = Math.max(40, cfg.width - padding * 2 - iconWidth);
+      const usable = Math.max(40, itemCfg.width - padding * 2 - iconWidth);
       const lines: string[] = [];
       let cur = '';
       for (const word of item.text.split(/\s+/)) {
@@ -1104,20 +1170,32 @@ const drawAlertOverlay = async (
         shown[shown.length - 1] = `${last}…`;
       }
       const boxHeight = Math.ceil(Math.max(style.iconSize + padding * 2, shown.length * style.fontSize * 1.3 + padding * 2));
-      return { item, lines: shown, boxHeight, iconWidth };
+      return { item, lines: shown, boxHeight, iconWidth, x: itemCfg.x, yTop: itemCfg.yTop, width: itemCfg.width };
     });
-    const totalHeight = prepared.reduce((sum, x) => sum + x.boxHeight, 0) + Math.max(0, prepared.length - 1) * 6;
-    let yTop = Math.min(cfg.yTop, Math.max(4, pageH - totalHeight - 4));
+    // Nhiều rule cùng đơn: giữ vị trí từng rule, khung sau chồng khung
+    // trước thì tự đẩy xuống dưới để không che nhau.
+    const placed: Array<{ x: number; yTop: number; width: number; boxHeight: number }> = [];
+    for (const prep of prepared) {
+      let yTop = Math.min(prep.yTop, Math.max(4, pageH - prep.boxHeight - 4));
+      for (const prev of placed) {
+        const overlapX = prep.x < prev.x + prev.width && prev.x < prep.x + prep.width;
+        const overlapY = yTop < prev.yTop + prev.boxHeight && prev.yTop < yTop + prep.boxHeight;
+        if (overlapX && overlapY) yTop = Math.min(prev.yTop + prev.boxHeight + 6, Math.max(4, pageH - prep.boxHeight - 4));
+      }
+      prep.yTop = yTop;
+      placed.push({ x: prep.x, yTop, width: prep.width, boxHeight: prep.boxHeight });
+    }
     for (const prep of prepared) {
       const { item, lines: shown, boxHeight, iconWidth } = prep;
+      const yTop = prep.yTop;
       const style = item.style;
       const padding = 8;
       const y = pageH - yTop - boxHeight;
       page.drawRectangle({
-        x: cfg.x, y, width: cfg.width, height: boxHeight,
+        x: prep.x, y, width: prep.width, height: boxHeight,
         color: hexRgb(style.backgroundColor), borderColor: hexRgb(style.borderColor), borderWidth: style.borderWidth,
       });
-      const iconCx = cfg.x + padding + iconWidth / 2;
+      const iconCx = prep.x + padding + iconWidth / 2;
       const iconCy = y + boxHeight / 2;
       const radius = Math.min(iconWidth / 2 - 2, boxHeight / 2 - padding);
       page.drawCircle({ x: iconCx, y: iconCy, size: Math.max(12, radius), color: hexRgb(style.borderColor) });
@@ -1129,12 +1207,11 @@ const drawAlertOverlay = async (
       let textY = pageH - yTop - padding - style.fontSize;
       for (const line of shown) {
         page.drawText(line, {
-          x: cfg.x + padding + iconWidth, y: textY,
+          x: prep.x + padding + iconWidth, y: textY,
           size: style.fontSize, font, color: hexRgb(style.textColor),
         });
         textY -= style.fontSize * 1.3;
       }
-      yTop += boxHeight + 6;
     }
   }
 };
@@ -1803,7 +1880,7 @@ serve(async (req) => {
         if (manifest.totalPages !== pdf.getPageCount()) {
           throw new Error(`Không map được trang PDF bill Nhanh (${pdf.getPageCount()} trang/${entries.length} đơn) nên dừng để tránh chèn nhầm đơn.`);
         }
-        await drawAlertOverlay(pdf, manifest, alertCtx, supabaseAdmin);
+        await drawAlertOverlay(pdf, manifest, alertCtx, supabaseAdmin, 'bill');
         const path = `printlabel/${crypto.randomUUID()}.pdf`;
         const { error: uploadErr } = await supabaseAdmin.storage.from('print-jobs')
           .upload(path, await pdf.save(), { contentType: 'application/pdf', upsert: false });

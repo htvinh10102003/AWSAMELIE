@@ -6,6 +6,7 @@ import {
   alertRulePayload, findDuplicateRule, ruleReminds, ruleInsertsNote, buildPageManifest,
   manifestMatchesPageCount, resolveOverlayCfg, customerOfOrder, extractBillNoteValue, resolveBillNote,
   sanitizeBillNoteHtml, renderBillNoteHtml, normalizeBillNoteStyle, billNotesByOrderId,
+  normalizeBillNotePosition, billNotePositionOfRule, resolveBillNotePosition,
 } from './printCustomerAlerts.js';
 
 test('normalizePhone: +84/84/dấu cách/gạch về 0, khớp toàn bộ', () => {
@@ -189,4 +190,17 @@ test('HTML ghi chú an toàn + style khung !', () => {
   const payload = alertRulePayload({ phone: '0901234567', ...rule });
   assert.doesNotMatch(payload.bill_note_html, /script|onclick/i);
   assert.equal(payload.bill_note_style.fontSize, 28);
+});
+
+test('vị trí khung ghi chú theo rule từng mặt in', () => {
+  const pos = normalizeBillNotePosition({ bill: { x: 20, yTop: 100, width: 200 }, shopee: { x: 999, yTop: -5, width: 999 } });
+  assert.deepEqual(pos.bill, { x: 20, yTop: 100, width: 200 });
+  assert.equal(pos.shopee.x + pos.shopee.width <= 283, true);
+  assert.equal(pos.shopee.yTop, 0);
+  assert.equal(billNotePositionOfRule({}), null);
+  assert.deepEqual(resolveBillNotePosition({ bill_note_position: pos }, 'bill', 594, 840), { x: 40, yTop: 200, width: 400 });
+  const payload = alertRulePayload({ phone: '0901234567', action: 'note', bill_note_text: 'X', bill_note_position: pos });
+  assert.deepEqual(payload.bill_note_position.bill, { x: 20, yTop: 100, width: 200 });
+  const groups = matchPrintCustomerAlerts([order({})], [{ phone: '0901234567', action: 'note', bill_note_text: 'X', bill_note_position: pos }]);
+  assert.deepEqual(billNotesByOrderId(groups).get('1')[0].position.bill, { x: 20, yTop: 100, width: 200 });
 });

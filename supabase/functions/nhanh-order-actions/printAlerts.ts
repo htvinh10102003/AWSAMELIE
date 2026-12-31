@@ -17,6 +17,7 @@ export interface AlertRule {
   bill_note_template?: string | null;
   bill_note_html?: string | null;
   bill_note_style?: unknown;
+  bill_note_position?: unknown;
   channels?: string[] | null;
   enabled?: boolean | null;
 }
@@ -78,7 +79,9 @@ export interface BillNoteStyle {
   borderColor: string; backgroundColor: string; textColor: string;
   borderWidth: number; fontSize: number; icon: string; iconSize: number;
 }
-export interface BillNoteItem { text: string; html: string; style: BillNoteStyle }
+export interface BillNotePosition { x: number; yTop: number; width: number }
+export type BillNotePositionMap = Record<string, BillNotePosition>;
+export interface BillNoteItem { text: string; html: string; style: BillNoteStyle; position: BillNotePositionMap | null }
 export const DEFAULT_BILL_NOTE_HTML = '<div><strong>!</strong><span>{note}</span></div>';
 const safeHex = (v: unknown, fallback: string): string =>
   /^#[0-9a-f]{6}$/i.test(String(v || "")) ? String(v).toLowerCase() : fallback;
@@ -139,6 +142,62 @@ export function renderBillNoteHtml(rule: AlertRule, order: AlertOrder): string {
 }
 export function billNoteStyleOfRule(rule: AlertRule): BillNoteStyle {
   return normalizeBillNoteStyle(rule?.bill_note_style);
+}
+
+// Vị trí khung ghi chú lưu THEO RULE, riêng từng mặt in (pt, gốc trên-trái
+// trang mẫu). Rule cũ chưa có -> null, dùng vùng mặc định chung.
+export const BILL_NOTE_POSITION_SURFACES = [
+  { id: "bill", label: "Bill Nhanh A6", pageWidth: 297, pageHeight: 420 },
+  { id: "shopee", label: "Nhãn Shopee", pageWidth: 283, pageHeight: 425 },
+  { id: "tiktok", label: "Nhãn TikTok", pageWidth: 283, pageHeight: 425 },
+  { id: "lazada", label: "Nhãn Lazada", pageWidth: 283, pageHeight: 425 },
+];
+export const DEFAULT_BILL_NOTE_POSITION: BillNotePositionMap = Object.fromEntries(
+  BILL_NOTE_POSITION_SURFACES.map((m) => [m.id, { x: 8, yTop: m.pageHeight - 68, width: m.pageWidth - 16 }]),
+);
+const clampPos = (v: unknown, fallback: number, min: number, max: number): number => {
+  const n = Number(v);
+  return Math.round(Math.min(max, Math.max(min, Number.isFinite(n) ? n : fallback)));
+};
+export function normalizeBillNotePosition(raw: unknown): BillNotePositionMap {
+  const src: any = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+  const flat = ["x", "yTop", "y", "width"].some((k) => src[k] !== undefined);
+  const out: BillNotePositionMap = {};
+  for (const m of BILL_NOTE_POSITION_SURFACES) {
+    const cfg = (flat ? src : src[m.id]) || {};
+    const d = DEFAULT_BILL_NOTE_POSITION[m.id];
+    const width = clampPos(cfg.width, d.width, 90, m.pageWidth - 8);
+    out[m.id] = {
+      x: clampPos(cfg.x, d.x, 0, Math.max(0, m.pageWidth - width)),
+      yTop: clampPos(cfg.yTop ?? cfg.y, d.yTop, 0, m.pageHeight - 24),
+      width,
+    };
+  }
+  return out;
+}
+export function billNotePositionOfRule(rule: AlertRule): BillNotePositionMap | null {
+  const raw: any = rule?.bill_note_position;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw) || !Object.keys(raw).length) return null;
+  return normalizeBillNotePosition(raw);
+}
+export function resolveBillNotePosition(
+  position: BillNotePositionMap | null,
+  surface: string,
+  pageWidth: number,
+  pageHeight: number,
+): BillNotePosition | null {
+  if (!position) return null;
+  const meta = BILL_NOTE_POSITION_SURFACES.find((m) => m.id === surface) || BILL_NOTE_POSITION_SURFACES[0];
+  const cfg = position[meta.id];
+  if (!cfg) return null;
+  const sx = pageWidth / meta.pageWidth;
+  const sy = pageHeight / meta.pageHeight;
+  const width = Math.max(60, Math.min(cfg.width * sx, pageWidth - 8));
+  return {
+    x: Math.max(0, Math.min(cfg.x * sx, Math.max(0, pageWidth - width))),
+    yTop: Math.max(0, Math.min(cfg.yTop * sy, Math.max(0, pageHeight - 24))),
+    width,
+  };
 }
 
 const SALE_CHANNEL_TO_ALERT: Record<string, string> = {
@@ -275,7 +334,7 @@ export function billNotesByOrderId(groups: AlertGroup[]): Map<string, BillNoteIt
     for (const o of g.orders) {
       const text = resolveBillNote(g.rule, o);
       if (!text) continue;
-      const item = { text, html: renderBillNoteHtml(g.rule, o), style: billNoteStyleOfRule(g.rule) };
+      const item = { text, html: renderBillNoteHtml(g.rule, o), style: billNoteStyleOfRule(g.rule), position: billNotePositionOfRule(g.rule) };
       const id = String(o.id);
       if (!map.has(id)) map.set(id, []);
       if (!map.get(id)!.some((x) => x.text === item.text && x.html === item.html)) map.get(id)!.push(item);

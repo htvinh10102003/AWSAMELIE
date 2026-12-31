@@ -3,13 +3,14 @@
 // sàn. Mẫu bill lấy từ Nhanh.vn; lọc & ưu tiên ở Admin.
 // Xem: tài khoản có quyền in/Đơn hàng (RLS chặn phía DB).
 // Sửa: canEdit = config.edit_sensitive (RLS cũng chặn phía DB).
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { AlertTriangle, Loader2, MapPin, Plus, Trash2 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import {
   ALERT_CHANNELS, ALERT_ACTIONS, BILL_NOTE_MODES, alertActionOfRule, billNoteModeOfRule,
   validateAlertRuleInput, alertRulePayload, findDuplicateRule,
   DEFAULT_BILL_NOTE_HTML, BILL_NOTE_STYLE_PRESETS, normalizeBillNoteStyle, renderBillNoteHtml,
+  BILL_NOTE_POSITION_SURFACES, DEFAULT_BILL_NOTE_POSITION, normalizeBillNotePosition,
 } from '../lib/printCustomerAlerts';
 import {
   DEFAULT_LOCATION_OVERLAY_CONFIG,
@@ -20,7 +21,7 @@ import {
 } from '../lib/locationOverlay';
 import LocationOverlayControls from './LocationOverlayControls';
 
-const EMPTY_FORM = { customer_name: '', phone: '', note: '', action: 'both', bill_note_mode: 'fixed', bill_note_text: '', bill_note_marker: '#', bill_note_template: '{value}', bill_note_html: DEFAULT_BILL_NOTE_HTML, bill_note_style: { ...BILL_NOTE_STYLE_PRESETS[0].style }, sample_note: 'HPW #4435', channels: ['all'], enabled: true };
+const EMPTY_FORM = { customer_name: '', phone: '', note: '', action: 'both', bill_note_mode: 'fixed', bill_note_text: '', bill_note_marker: '#', bill_note_template: '{value}', bill_note_html: DEFAULT_BILL_NOTE_HTML, bill_note_style: { ...BILL_NOTE_STYLE_PRESETS[0].style }, bill_note_position: normalizeBillNotePosition(null), sample_note: 'HPW #4435', channels: ['all'], enabled: true };
 const inputCls = 'w-full px-3 py-2 border border-slate-200 rounded-lg text-sm outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 font-medium';
 
 export default function PrintOrderSettings({ canEdit = false, userEmail = '' }) {
@@ -35,6 +36,8 @@ export default function PrintOrderSettings({ canEdit = false, userEmail = '' }) 
   const [locationSurface, setLocationSurface] = useState('shopee');
   const [locationCfg, setLocationCfg] = useState(() => normalizeLocationOverlayConfig(null));
   const [locationMsg, setLocationMsg] = useState('');
+  const [noteSurface, setNoteSurface] = useState('bill');
+  const noteDragRef = useRef(null);
 
   const load = async () => {
     const { data, error } = await supabase.from('print_customer_alerts')
@@ -138,6 +141,29 @@ export default function PrintOrderSettings({ canEdit = false, userEmail = '' }) 
     setSaving(false);
   };
 
+
+  const noteMeta = BILL_NOTE_POSITION_SURFACES.find((m) => m.id === noteSurface) || BILL_NOTE_POSITION_SURFACES[0];
+  const setNotePos = (patch) => setForm((f) => {
+    const cur = normalizeBillNotePosition(f.bill_note_position);
+    return { ...f, bill_note_position: normalizeBillNotePosition({ ...cur, [noteMeta.id]: { ...cur[noteMeta.id], ...patch } }) };
+  });
+  const startNoteDrag = (mode, pos) => (e) => {
+    e.preventDefault(); e.stopPropagation();
+    const page = e.currentTarget.closest('[data-note-page]');
+    if (!page) return;
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+    noteDragRef.current = { mode, startX: e.clientX, startY: e.clientY, rect: page.getBoundingClientRect(), pos: { ...pos } };
+  };
+  const moveNoteDrag = (e) => {
+    const d = noteDragRef.current;
+    if (!d) return;
+    const dx = ((e.clientX - d.startX) / d.rect.width) * noteMeta.pageWidth;
+    const dy = ((e.clientY - d.startY) / d.rect.height) * noteMeta.pageHeight;
+    if (d.mode === 'resize') setNotePos({ width: Math.round(d.pos.width + dx) });
+    else setNotePos({ x: Math.round(d.pos.x + dx), yTop: Math.round(d.pos.yTop + dy) });
+  };
+  const endNoteDrag = () => { noteDragRef.current = null; };
+
   if (rules === null) {
     return <p className="text-sm text-slate-500 flex items-center gap-2"><Loader2 size={15} className="animate-spin" /> Đang tải cài đặt in đơn...</p>;
   }
@@ -177,7 +203,7 @@ export default function PrintOrderSettings({ canEdit = false, userEmail = '' }) 
                   <p className="text-xs font-semibold text-amber-800">
                     Chèn bill: {billNoteModeOfRule(r) === 'extract'
                       ? `trích sau “${r.bill_note_marker || '#'}” theo mẫu “${r.bill_note_template || '{value}'}”`
-                      : `“${r.bill_note_text || r.note}”`} · khung {normalizeBillNoteStyle(r.bill_note_style).icon}
+                      : `“${r.bill_note_text || r.note}”`} · khung {normalizeBillNoteStyle(r.bill_note_style).icon} · vị trí Bill X{normalizeBillNotePosition(r.bill_note_position).bill.x}/Y{normalizeBillNotePosition(r.bill_note_position).bill.yTop}/rộng {normalizeBillNotePosition(r.bill_note_position).bill.width}
                   </p>
                 )}
                 <p className="text-xs text-slate-400">
@@ -189,7 +215,7 @@ export default function PrintOrderSettings({ canEdit = false, userEmail = '' }) 
                   <button onClick={() => handleToggleEnabled(r)} disabled={saving} className="px-3 py-1.5 bg-white border border-slate-300 text-xs font-bold rounded-lg hover:bg-slate-50 disabled:opacity-50">
                     {r.enabled ? 'Tắt' : 'Bật'}
                   </button>
-                  <button onClick={() => { setEditingId(r.id); setForm({ customer_name: r.customer_name || '', phone: r.phone || '', note: r.note || '', action: alertActionOfRule(r), bill_note_mode: billNoteModeOfRule(r), bill_note_text: r.bill_note_text || '', bill_note_marker: r.bill_note_marker || '#', bill_note_template: r.bill_note_template || '{value}', bill_note_html: r.bill_note_html || DEFAULT_BILL_NOTE_HTML, bill_note_style: normalizeBillNoteStyle(r.bill_note_style), sample_note: 'HPW #4435', channels: Array.isArray(r.channels) && r.channels.length ? r.channels : ['all'], enabled: r.enabled }); setMsg(''); }} disabled={saving} className="px-3 py-1.5 bg-white border border-slate-300 text-xs font-bold rounded-lg hover:bg-slate-50 disabled:opacity-50">Sửa</button>
+                  <button onClick={() => { setEditingId(r.id); setForm({ customer_name: r.customer_name || '', phone: r.phone || '', note: r.note || '', action: alertActionOfRule(r), bill_note_mode: billNoteModeOfRule(r), bill_note_text: r.bill_note_text || '', bill_note_marker: r.bill_note_marker || '#', bill_note_template: r.bill_note_template || '{value}', bill_note_html: r.bill_note_html || DEFAULT_BILL_NOTE_HTML, bill_note_style: normalizeBillNoteStyle(r.bill_note_style), bill_note_position: normalizeBillNotePosition(r.bill_note_position), sample_note: 'HPW #4435', channels: Array.isArray(r.channels) && r.channels.length ? r.channels : ['all'], enabled: r.enabled }); setMsg(''); }} disabled={saving} className="px-3 py-1.5 bg-white border border-slate-300 text-xs font-bold rounded-lg hover:bg-slate-50 disabled:opacity-50">Sửa</button>
                   <button onClick={() => handleDelete(r)} disabled={saving} className="px-3 py-1.5 bg-white border border-red-300 text-red-600 text-xs font-bold rounded-lg hover:bg-red-50 disabled:opacity-50 flex items-center gap-1">
                     <Trash2 size={13} /> Xóa
                   </button>
@@ -296,20 +322,73 @@ export default function PrintOrderSettings({ canEdit = false, userEmail = '' }) 
                       placeholder={DEFAULT_BILL_NOTE_HTML} className={`${inputCls} font-mono text-xs`} />
                     <span className="text-[11px] text-slate-400">Chỉ giữ div/span/b/strong/br và style trình bày an toàn; script, link, ảnh, sự kiện onclick… tự bị loại.</span>
                   </label>
-                  <div>
-                    <span className="text-[11px] font-bold uppercase tracking-wide text-slate-400">Xem trước trên bill</span>
+                  <div className="space-y-3">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-xs font-bold text-slate-600">Vị trí khung trên bill/nhãn (lưu theo rule này):</span>
+                      {BILL_NOTE_POSITION_SURFACES.map((m) => (
+                        <button key={m.id} type="button" onClick={() => setNoteSurface(m.id)}
+                          className={`px-3 py-1.5 rounded-lg text-xs font-bold border ${noteSurface === m.id ? 'bg-amber-600 text-white border-amber-600' : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'}`}>
+                          {m.label}
+                        </button>
+                      ))}
+                    </div>
                     {(() => {
+                      const meta = BILL_NOTE_POSITION_SURFACES.find((m) => m.id === noteSurface) || BILL_NOTE_POSITION_SURFACES[0];
+                      const positions = normalizeBillNotePosition(form.bill_note_position);
+                      const pos = positions[meta.id];
                       const style = normalizeBillNoteStyle(form.bill_note_style);
                       const html = renderBillNoteHtml(form, { description: form.sample_note });
-                      if (!html) return <p className="text-sm font-bold text-slate-500">Chưa trích được nội dung từ ghi chú mẫu</p>;
+                      const setPos = setNotePos;
+                      const onPointer = (mode) => startNoteDrag(mode, pos);
+                      const onMove = moveNoteDrag;
+                      const endDrag = endNoteDrag;
                       return (
-                        <div className="mt-1 flex items-center gap-3 break-words"
-                          style={{ border: `${style.borderWidth}px solid ${style.borderColor}`, backgroundColor: style.backgroundColor, color: style.textColor, fontSize: style.fontSize, fontWeight: 800, padding: 10 }}>
-                          <span className="flex shrink-0 items-center justify-center rounded-full text-white"
-                            style={{ width: style.iconSize + 14, height: style.iconSize + 14, backgroundColor: style.borderColor, fontSize: style.iconSize, lineHeight: 1 }}>
-                            {style.icon}
-                          </span>
-                          <span dangerouslySetInnerHTML={{ __html: html }} />
+                        <div className="grid grid-cols-1 lg:grid-cols-[300px_minmax(0,1fr)] gap-4 items-start">
+                          <div data-note-page className="relative mx-auto w-full max-w-[300px] overflow-hidden rounded-lg border border-slate-300 bg-white shadow-sm touch-none select-none"
+                            style={{ aspectRatio: `${meta.pageWidth} / ${meta.pageHeight}`, containerType: 'inline-size' }}
+                            onPointerMove={onMove} onPointerUp={endDrag} onPointerCancel={endDrag}>
+                            <div className="absolute left-[8%] right-[8%] top-[4%] h-[9%] bg-[repeating-linear-gradient(90deg,#111_0_2px,transparent_2px_5px)]" />
+                            <div className="absolute left-[8%] right-[8%] top-[15%] border-t border-slate-300 pt-2 text-[10px] font-bold text-slate-500">
+                              {meta.id === 'bill' ? 'BILL NHANH · THÔNG TIN ĐƠN' : 'MÃ VẬN ĐƠN · ĐỊA CHỈ · QR'}
+                            </div>
+                            <div className="absolute left-[8%] right-[8%] bottom-[5%] border-t border-slate-300 pt-2 text-[10px] text-slate-400">Chỉ dẫn giao hàng / COD</div>
+                            {html ? (
+                              <div role="button" aria-label="Kéo để chọn vị trí khung ghi chú" title="Kéo khung để chọn vị trí"
+                                onPointerDown={onPointer('move')}
+                                className="absolute flex cursor-move items-center gap-[3cqw] break-words"
+                                style={{
+                                  left: `${(pos.x / meta.pageWidth) * 100}%`, top: `${(pos.yTop / meta.pageHeight) * 100}%`,
+                                  width: `${(pos.width / meta.pageWidth) * 100}%`,
+                                  border: `${style.borderWidth}px solid ${style.borderColor}`, backgroundColor: style.backgroundColor,
+                                  color: style.textColor, fontSize: `${(style.fontSize / meta.pageWidth) * 100}cqw`, fontWeight: 800, padding: '2.5cqw',
+                                }}>
+                                <span className="flex shrink-0 items-center justify-center rounded-full text-white"
+                                  style={{ width: `${((style.iconSize + 14) / meta.pageWidth) * 100}cqw`, height: `${((style.iconSize + 14) / meta.pageWidth) * 100}cqw`, backgroundColor: style.borderColor, fontSize: `${(style.iconSize / meta.pageWidth) * 100}cqw`, lineHeight: 1 }}>
+                                  {style.icon}
+                                </span>
+                                <span className="min-w-0" dangerouslySetInnerHTML={{ __html: html }} />
+                                <span aria-hidden="true" title="Kéo để đổi chiều rộng" onPointerDown={onPointer('resize')}
+                                  className="absolute -bottom-2 -right-2 h-5 w-5 cursor-ew-resize rounded-full border-2 border-white bg-amber-600 shadow" />
+                              </div>
+                            ) : <p className="absolute inset-x-3 bottom-3 text-sm font-bold text-slate-500">Chưa trích được nội dung từ ghi chú mẫu</p>}
+                          </div>
+                          <div className="space-y-3">
+                            <div className="grid grid-cols-3 gap-3">
+                              {[['x', 'X (pt)'], ['yTop', 'Y từ trên (pt)'], ['width', 'Chiều rộng (pt)']].map(([key, label]) => (
+                                <label key={key} className="block">
+                                  <span className="text-xs font-bold text-slate-500 block mb-1">{label}</span>
+                                  <input type="number" value={pos[key]} onChange={(e) => setPos({ [key]: Number(e.target.value) })} className={inputCls} />
+                                </label>
+                              ))}
+                            </div>
+                            <p className="text-xs text-slate-500">Kéo khung trên preview để đặt vị trí, kéo chấm cam ở góc để đổi chiều rộng. Mỗi mặt in (Bill/Shopee/TikTok/Lazada) lưu vị trí riêng trong rule này; trang thật khác khổ sẽ tự co theo tỉ lệ.</p>
+                            <div className="flex flex-wrap gap-2">
+                              <button type="button" onClick={() => setPos({ ...DEFAULT_BILL_NOTE_POSITION[meta.id] })}
+                                className="px-3 py-1.5 rounded-lg text-xs font-bold border bg-white border-slate-300 text-slate-700 hover:bg-slate-50">Mặc định mặt này</button>
+                              <button type="button" onClick={() => setForm((f) => ({ ...f, bill_note_position: Object.fromEntries(BILL_NOTE_POSITION_SURFACES.map((m) => [m.id, { ...pos }])) }))}
+                                className="px-3 py-1.5 rounded-lg text-xs font-bold border bg-white border-slate-300 text-slate-700 hover:bg-slate-50">Áp vị trí này cho mọi mặt in</button>
+                            </div>
+                          </div>
                         </div>
                       );
                     })()}
