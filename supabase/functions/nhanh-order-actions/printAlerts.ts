@@ -148,6 +148,9 @@ export function billNoteStyleOfRule(rule: AlertRule): BillNoteStyle {
 // trang mẫu). Rule cũ chưa có -> null, dùng vùng mặc định chung.
 export const BILL_NOTE_POSITION_SURFACES = [
   { id: "bill", label: "Bill Nhanh A6", pageWidth: 297, pageHeight: 420 },
+  // K80: rộng 80mm (~227pt), dài theo nội dung; preview 200mm (~567pt),
+  // Y giữ tuyệt đối từ trên khi bill thật dài/ngắn khác.
+  { id: "k80", label: "Bill K80", pageWidth: 227, pageHeight: 567, variableHeight: true },
   { id: "shopee", label: "Nhãn Shopee", pageWidth: 283, pageHeight: 425 },
   { id: "tiktok", label: "Nhãn TikTok", pageWidth: 283, pageHeight: 425 },
   { id: "lazada", label: "Nhãn Lazada", pageWidth: 283, pageHeight: 425 },
@@ -191,7 +194,7 @@ export function resolveBillNotePosition(
   const cfg = position[meta.id];
   if (!cfg) return null;
   const sx = pageWidth / meta.pageWidth;
-  const sy = pageHeight / meta.pageHeight;
+  const sy = (meta as any).variableHeight ? 1 : pageHeight / meta.pageHeight;
   const width = Math.max(60, Math.min(cfg.width * sx, pageWidth - 8));
   return {
     x: Math.max(0, Math.min(cfg.x * sx, Math.max(0, pageWidth - width))),

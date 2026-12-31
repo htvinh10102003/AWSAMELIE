@@ -203,4 +203,9 @@ test('vị trí khung ghi chú theo rule từng mặt in', () => {
   assert.deepEqual(payload.bill_note_position.bill, { x: 20, yTop: 100, width: 200 });
   const groups = matchPrintCustomerAlerts([order({})], [{ phone: '0901234567', action: 'note', bill_note_text: 'X', bill_note_position: pos }]);
   assert.deepEqual(billNotesByOrderId(groups).get('1')[0].position.bill, { x: 20, yTop: 100, width: 200 });
+  // K80 rộng 227pt: vị trí riêng, Y tuyệt đối không co theo chiều dài bill.
+  const k80 = normalizeBillNotePosition({ k80: { x: 8, yTop: 300, width: 211 } });
+  assert.deepEqual(k80.k80, { x: 8, yTop: 300, width: 211 });
+  assert.deepEqual(resolveBillNotePosition({ bill_note_position: k80 }, 'k80', 227, 900), { x: 8, yTop: 300, width: 211 });
+  assert.deepEqual(resolveBillNotePosition({ bill_note_position: k80 }, 'k80', 227, 340), { x: 8, yTop: 300, width: 211 });
 });

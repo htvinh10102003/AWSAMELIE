@@ -113,4 +113,7 @@ test("vị trí khung ghi chú theo rule từng mặt in", () => {
   assert.deepEqual(resolveBillNotePosition(pos, "bill", 594, 840), { x: 40, yTop: 200, width: 400 });
   const groups = matchPrintCustomerAlerts([order({})], [{ phone: "0901234567", action: "note", bill_note_text: "X", bill_note_position: pos }]);
   assert.deepEqual(billNotesByOrderId(groups).get("1")?.[0].position?.tiktok, { x: 10, yTop: 300, width: 150 });
+  const k80 = normalizeBillNotePosition({ k80: { x: 8, yTop: 300, width: 211 } });
+  assert.deepEqual(k80.k80, { x: 8, yTop: 300, width: 211 });
+  assert.deepEqual(resolveBillNotePosition(k80, "k80", 227, 900), { x: 8, yTop: 300, width: 211 });
 });

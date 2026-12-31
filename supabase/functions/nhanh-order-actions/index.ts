@@ -247,6 +247,9 @@ export function billNoteStyleOfRule(rule: AlertRule): BillNoteStyle {
 // trang mẫu). Rule cũ chưa có -> null, dùng vùng mặc định chung.
 export const BILL_NOTE_POSITION_SURFACES = [
   { id: "bill", label: "Bill Nhanh A6", pageWidth: 297, pageHeight: 420 },
+  // K80: rộng 80mm (~227pt), dài theo nội dung; preview 200mm (~567pt),
+  // Y giữ tuyệt đối từ trên khi bill thật dài/ngắn khác.
+  { id: "k80", label: "Bill K80", pageWidth: 227, pageHeight: 567, variableHeight: true },
   { id: "shopee", label: "Nhãn Shopee", pageWidth: 283, pageHeight: 425 },
   { id: "tiktok", label: "Nhãn TikTok", pageWidth: 283, pageHeight: 425 },
   { id: "lazada", label: "Nhãn Lazada", pageWidth: 283, pageHeight: 425 },
@@ -290,7 +293,7 @@ export function resolveBillNotePosition(
   const cfg = position[meta.id];
   if (!cfg) return null;
   const sx = pageWidth / meta.pageWidth;
-  const sy = pageHeight / meta.pageHeight;
+  const sy = (meta as any).variableHeight ? 1 : pageHeight / meta.pageHeight;
   const width = Math.max(60, Math.min(cfg.width * sx, pageWidth - 8));
   return {
     x: Math.max(0, Math.min(cfg.x * sx, Math.max(0, pageWidth - width))),
@@ -1118,7 +1121,7 @@ const drawAlertOverlay = async (
   manifest: PageManifest,
   alertCtx: AlertContext,
   supabaseAdmin: any,
-  docSurface: 'bill' | 'label' = 'label',
+  docSurface: 'bill' | 'k80' | 'label' = 'label',
 ) => {
   const pages = merged.getPages();
   if (!manifestMatchesPageCount(manifest, pages.length)) {
@@ -1136,7 +1139,7 @@ const drawAlertOverlay = async (
     const pageW = page.getWidth();
     const pageH = page.getHeight();
     const channel = alertCtx.channelByOrder.get(p.orderId) || 'default';
-    const surface = docSurface === 'bill' ? 'bill' : (['shopee', 'tiktok', 'lazada'].includes(channel) ? channel : 'bill');
+    const surface = docSurface === 'bill' || docSurface === 'k80' ? docSurface : (['shopee', 'tiktok', 'lazada'].includes(channel) ? channel : 'bill');
     const cfg = resolveOverlayCfg(alertCtx.overlayConfig, channel, pageW, pageH);
     const hexRgb = (hex: string) => {
       const n = parseInt(hex.slice(1), 16);
@@ -1880,7 +1883,7 @@ serve(async (req) => {
         if (manifest.totalPages !== pdf.getPageCount()) {
           throw new Error(`Không map được trang PDF bill Nhanh (${pdf.getPageCount()} trang/${entries.length} đơn) nên dừng để tránh chèn nhầm đơn.`);
         }
-        await drawAlertOverlay(pdf, manifest, alertCtx, supabaseAdmin, 'bill');
+        await drawAlertOverlay(pdf, manifest, alertCtx, supabaseAdmin, options.type === 'k80' ? 'k80' : 'bill');
         const path = `printlabel/${crypto.randomUUID()}.pdf`;
         const { error: uploadErr } = await supabaseAdmin.storage.from('print-jobs')
           .upload(path, await pdf.save(), { contentType: 'application/pdf', upsert: false });

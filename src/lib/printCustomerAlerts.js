@@ -142,6 +142,9 @@ export function billNoteStyleOfRule(rule) {
 // vùng mặc định chung print_alert_overlay_config như trước.
 export const BILL_NOTE_POSITION_SURFACES = [
   { id: 'bill', label: 'Bill Nhanh A6', pageWidth: 297, pageHeight: 420 },
+  // K80: rộng 80mm (~227pt), dài theo nội dung; preview lấy 200mm
+  // (~567pt), Y giữ tuyệt đối từ trên khi bill thật dài/ngắn khác.
+  { id: 'k80', label: 'Bill K80', pageWidth: 227, pageHeight: 567, variableHeight: true },
   { id: 'shopee', label: 'Nhãn Shopee', pageWidth: 283, pageHeight: 425 },
   { id: 'tiktok', label: 'Nhãn TikTok', pageWidth: 283, pageHeight: 425 },
   { id: 'lazada', label: 'Nhãn Lazada', pageWidth: 283, pageHeight: 425 },
@@ -182,7 +185,7 @@ export function resolveBillNotePosition(rule, surface, pageWidth, pageHeight) {
   const meta = BILL_NOTE_POSITION_SURFACES.find((m) => m.id === surface) || BILL_NOTE_POSITION_SURFACES[0];
   const cfg = pos[meta.id];
   const sx = pageWidth / meta.pageWidth;
-  const sy = pageHeight / meta.pageHeight;
+  const sy = meta.variableHeight ? 1 : pageHeight / meta.pageHeight;
   const width = Math.max(60, Math.min(cfg.width * sx, pageWidth - 8));
   return {
     x: Math.max(0, Math.min(cfg.x * sx, Math.max(0, pageWidth - width))),

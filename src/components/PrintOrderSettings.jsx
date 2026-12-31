@@ -349,7 +349,7 @@ export default function PrintOrderSettings({ canEdit = false, userEmail = '' }) 
                             onPointerMove={onMove} onPointerUp={endDrag} onPointerCancel={endDrag}>
                             <div className="absolute left-[8%] right-[8%] top-[4%] h-[9%] bg-[repeating-linear-gradient(90deg,#111_0_2px,transparent_2px_5px)]" />
                             <div className="absolute left-[8%] right-[8%] top-[15%] border-t border-slate-300 pt-2 text-[10px] font-bold text-slate-500">
-                              {meta.id === 'bill' ? 'BILL NHANH · THÔNG TIN ĐƠN' : 'MÃ VẬN ĐƠN · ĐỊA CHỈ · QR'}
+                              {meta.id === 'bill' ? 'BILL NHANH · THÔNG TIN ĐƠN' : meta.id === 'k80' ? 'BILL K80 · THÔNG TIN ĐƠN' : 'MÃ VẬN ĐƠN · ĐỊA CHỈ · QR'}
                             </div>
                             <div className="absolute left-[8%] right-[8%] bottom-[5%] border-t border-slate-300 pt-2 text-[10px] text-slate-400">Chỉ dẫn giao hàng / COD</div>
                             {html ? (
@@ -381,7 +381,7 @@ export default function PrintOrderSettings({ canEdit = false, userEmail = '' }) 
                                 </label>
                               ))}
                             </div>
-                            <p className="text-xs text-slate-500">Kéo khung trên preview để đặt vị trí, kéo chấm cam ở góc để đổi chiều rộng. Mỗi mặt in (Bill/Shopee/TikTok/Lazada) lưu vị trí riêng trong rule này; trang thật khác khổ sẽ tự co theo tỉ lệ.</p>
+                            <p className="text-xs text-slate-500">Kéo khung trên preview để đặt vị trí, kéo chấm cam ở góc để đổi chiều rộng. Mỗi mặt in (Bill A6/K80/Shopee/TikTok/Lazada) lưu vị trí riêng trong rule này; K80 rộng 80mm, dài theo nội dung nên Y tính tuyệt đối từ trên, trang thật khác khổ tự co ngang theo tỉ lệ.</p>
                             <div className="flex flex-wrap gap-2">
                               <button type="button" onClick={() => setPos({ ...DEFAULT_BILL_NOTE_POSITION[meta.id] })}
                                 className="px-3 py-1.5 rounded-lg text-xs font-bold border bg-white border-slate-300 text-slate-700 hover:bg-slate-50">Mặc định mặt này</button>
