@@ -19,5 +19,8 @@ export async function createNhanhPrintLinks(orderIds, printSize, options = {}) {
   if (!res.ok || !data.success || !data.printUrls?.length) {
     throw new Error(data.message || 'Không tạo được link in qua Nhanh.');
   }
+  if (data.statusUpdateFailed > 0) {
+    console.warn(data.message, data.statusUpdates?.filter((u) => !u.ok));
+  }
   return data;
 }

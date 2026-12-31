@@ -4,6 +4,7 @@ import {
   chunkPrintOrderIds,
   invalidPrintOrderIds,
   normalizePrintOrderIds,
+  planPrintStatusTransition,
   resolveNhanhPrintOptions,
 } from "./printLabel.ts";
 
@@ -27,3 +28,11 @@ test("read invalid ids from ERR_DATA_404", () => {
   assert.deepEqual(invalidPrintOrderIds({ errorCode: "OTHER", data: { ids: [4] } }), []);
 });
 
+
+test("after print link, only pre-packing orders move to packing", () => {
+  for (const status of [54, 55, 56, 57]) assert.equal(planPrintStatusTransition(status), "transition");
+  assert.equal(planPrintStatusTransition(42), "already_packing");
+  for (const status of [40, 43, 58, 59, 60, 72, null, undefined]) {
+    assert.equal(planPrintStatusTransition(status), "skip");
+  }
+});

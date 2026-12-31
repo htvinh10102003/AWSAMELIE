@@ -1,7 +1,7 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { nhanhOrderListByIdBody, pickExactNhanhOrder } from "./orderMatch.ts";
-import { chunkPrintOrderIds, invalidPrintOrderIds, normalizePrintOrderIds, resolveNhanhPrintOptions } from "./printLabel.ts";
+import { chunkPrintOrderIds, invalidPrintOrderIds, normalizePrintOrderIds, planPrintStatusTransition, PRINT_PACKING_STATUS, resolveNhanhPrintOptions } from "./printLabel.ts";
 import { PDFDocument, rgb } from 'https://esm.sh/pdf-lib@1.17.1';
 import fontkit from 'https://esm.sh/@pdf-lib/fontkit@1.1.1';
 
@@ -1194,6 +1194,7 @@ serve(async (req) => {
         send: 'orders.send',
         cancel: 'orders.cancel',
         edit: 'orders.edit',
+        bulkStatus: 'orders.edit',
         create: 'orders.create',
         // Dong goi: tick trang Dong goi la dong duoc (Vinh chot 12/12).
         pack: 'page.packing.dong_goi_don_hang',
@@ -1378,12 +1379,136 @@ serve(async (req) => {
 
 
     // API in don moi cua Nhanh (order/printlabel): tao link PDF/HTML
-    // toi da 100 don/lan, link han 24h. API khong doi trang thai don
-    // va khong ghi nguoi dong goi; WMS van ghi log in o frontend/bot.
+    // toi da 100 don/lan, link han 24h. API tu no khong doi trang thai
+    // don/ghi nguoi in; markPrintedOrdersPacking lam viec do ngay sau
+    // khi tao link thanh cong.
     // Co canh bao khach thi tai PDF ve, overlay dung trang tung don
     // (docs: moi don 1 trang; lech so trang thi dung, khong in sai).
 
-    const createNhanhPrintLinks = async (rawIds: unknown[], optionsPayload: any) => {
+    // Sau khi Nhanh tao link in thanh cong: don truoc dong goi
+    // (54/55/56/57) chuyen sang 42 Dang dong goi tren Nhanh + WMS.
+    // Don da dong/gui/huy/hoan khong keo lui. Moi don ghi rieng
+    // printed_at + nguoi in tren orders va 1 dong admin_action_logs.
+    const markPrintedOrdersPacking = async (
+      orderIds: number[],
+      printOptions: { type: string; paper: string; format: string },
+      actorOverride?: { id?: string | null; email?: string | null; name?: string | null },
+    ) => {
+      const printedAt = new Date().toISOString();
+      const actorEmail = actorOverride?.email ?? user?.email ?? null;
+      const actorName = actorOverride?.name
+        || user?.user_metadata?.full_name
+        || user?.user_metadata?.name
+        || (actorEmail ? String(actorEmail).split('@')[0] : 'telegram-bot');
+      const wmsStatus = new Map<number, number>();
+      try {
+        const { data } = await supabaseAdmin.from('orders')
+          .select('id, status')
+          .in('id', orderIds.map(String));
+        (data || []).forEach((row: any) => wmsStatus.set(Number(row.id), Number(row.status)));
+      } catch { /* Dung trang thai Nhanh ben duoi */ }
+
+      const nhanhStatus = new Map<number, number>();
+      try {
+        const r = await callPos('/order/list', {
+          filters: { ids: orderIds },
+          paginator: { size: orderIds.length },
+        });
+        if (r.code === 1 && Array.isArray(r.data)) {
+          const counts = new Map<number, number>();
+          r.data.forEach((row: any) => {
+            const id = Number(row?.info?.id ?? row?.id);
+            if (orderIds.includes(id)) counts.set(id, (counts.get(id) || 0) + 1);
+          });
+          r.data.forEach((row: any) => {
+            const id = Number(row?.info?.id ?? row?.id);
+            const status = Number(row?.info?.status ?? row?.status);
+            if (orderIds.includes(id) && counts.get(id) === 1 && Number.isFinite(status)) {
+              nhanhStatus.set(id, status);
+            }
+          });
+        }
+      } catch { /* Fallback trang thai WMS */ }
+
+      const updates: any[] = orderIds.map((orderId) => {
+        const statusBefore = nhanhStatus.get(orderId) ?? wmsStatus.get(orderId) ?? null;
+        return {
+          orderId,
+          statusBefore,
+          statusAfter: statusBefore,
+          transition: planPrintStatusTransition(statusBefore),
+          ok: true,
+          error: null as string | null,
+        };
+      });
+
+      const toTransition = updates.filter((u) => u.transition === 'transition');
+      for (let i = 0; i < toTransition.length; i += 5) {
+        await Promise.all(toTransition.slice(i, i + 5).map(async (u) => {
+          try {
+            const r = await callPos('/order/edit', { info: { id: u.orderId, status: PRINT_PACKING_STATUS } });
+            if (r.code !== 1) throw new Error(nhanhErr(r));
+            u.statusAfter = PRINT_PACKING_STATUS;
+          } catch (e: any) {
+            u.ok = false;
+            u.error = e?.message || 'Không đổi được trạng thái Đang đóng gói trên Nhanh.';
+          }
+        }));
+      }
+      updates.forEach((u) => {
+        if (u.transition === 'already_packing') u.statusAfter = PRINT_PACKING_STATUS;
+      });
+
+      try {
+        const { error } = await supabaseAdmin.from('orders').update({
+          printed_at: printedAt,
+          printed_by_name: actorName,
+          printed_by_email: actorEmail,
+          updated_at: printedAt,
+        }).in('id', orderIds.map(String));
+        if (error) throw error;
+        const packingIds = updates
+          .filter((u) => u.ok && u.statusAfter === PRINT_PACKING_STATUS)
+          .map((u) => String(u.orderId));
+        if (packingIds.length) {
+          const { error: statusErr } = await supabaseAdmin.from('orders')
+            .update({ status: PRINT_PACKING_STATUS, updated_at: printedAt })
+            .in('id', packingIds);
+          if (statusErr) throw statusErr;
+        }
+      } catch (e: any) {
+        updates.forEach((u) => {
+          if (u.ok) {
+            u.ok = false;
+            u.error = `Đã tạo link in nhưng chưa ghi được WMS: ${e?.message || e}`;
+          }
+        });
+      }
+
+      await logOrderActions(updates.map((u) => ({
+        user_id: actorOverride?.id ?? user?.id ?? null,
+        user_email: actorEmail,
+        action: 'print_label',
+        target_type: 'order',
+        target_id: String(u.orderId),
+        details: {
+          printed_by_name: actorName,
+          printed_by_email: actorEmail,
+          printed_at: printedAt,
+          type: printOptions.type,
+          paper: printOptions.paper,
+          format: printOptions.format,
+          status_before: u.statusBefore,
+          status_after: u.statusAfter,
+          transition: u.transition,
+          error: u.error,
+        },
+        result: u.ok ? 'ok' : 'failed',
+      })));
+      return updates;
+    };
+
+    const createNhanhPrintLinks = async (rawIds: unknown[], optionsPayload: any, actorOverride?: { id?: string | null; email?: string | null; name?: string | null }) => {
       const ids = normalizePrintOrderIds(rawIds);
       if (!ids.length) throw new Error('Thiếu ID đơn hàng hợp lệ để in qua Nhanh.');
       const options = resolveNhanhPrintOptions(optionsPayload);
@@ -1398,6 +1523,7 @@ serve(async (req) => {
       const printUrls: string[] = [];
       const printChunks: Array<{ url: string; orderIds: number[] }> = [];
       const printedIds: number[] = [];
+      const statusUpdates: any[] = [];
       const failed: Array<{ orderId: number; error: string }> = [];
       let expiresAt: number | null = null;
 
@@ -1456,6 +1582,7 @@ serve(async (req) => {
             printChunks.push({ url: signed.signedUrl, orderIds: [...chunk] });
           }
           printedIds.push(...chunk);
+          statusUpdates.push(...await markPrintedOrdersPacking(chunk, { ...options, format }, actorOverride));
           break;
         }
       }
@@ -1465,6 +1592,9 @@ serve(async (req) => {
         printUrl: printUrls[0] || null,
         orderIds: printedIds,
         failed,
+        statusUpdates,
+        packingCount: statusUpdates.filter((u) => u.ok && u.statusAfter === PRINT_PACKING_STATUS).length,
+        statusUpdateFailed: statusUpdates.filter((u) => !u.ok).length,
         expiresAt,
         customerAlerts: summarizeAlertGroups(alertCtx.groups),
         type: options.type,
@@ -1491,10 +1621,20 @@ serve(async (req) => {
             type: result.type,
             paper: result.paper,
             format: result.format,
+            packing_count: result.packingCount,
+            status_update_failed: result.statusUpdateFailed,
           },
-          result: result.failed.length ? (result.orderIds.length ? 'partial' : 'failed') : 'ok',
+          result: result.failed.length || result.statusUpdateFailed ? (result.orderIds.length ? 'partial' : 'failed') : 'ok',
         }]);
-        return json({ success: result.printUrls.length > 0, ...result, message: result.printUrls.length ? undefined : 'Không tạo được link in cho đơn nào.' }, result.printUrls.length ? 200 : 400);
+        return json({
+          success: result.printUrls.length > 0,
+          ...result,
+          message: !result.printUrls.length
+            ? 'Không tạo được link in cho đơn nào.'
+            : result.statusUpdateFailed
+              ? `Đã tạo link in nhưng ${result.statusUpdateFailed} đơn chưa đổi/ghi được trạng thái Đang đóng gói.`
+              : undefined,
+        }, result.printUrls.length ? 200 : 400);
       } catch (e: any) {
         return json({ success: false, message: e?.message || 'Không tạo được link in qua Nhanh.' }, 400);
       }
@@ -1581,6 +1721,81 @@ serve(async (req) => {
         result: 'ok',
       }]);
       return json({ success: true, data: r.data });
+    }
+
+    if (action === 'bulkStatus') {
+      const targetStatus = parseInt(String(payload.status ?? ''), 10);
+      const allowedStatuses = [54, 55, 57, 56, 42, 40, 43, 59, 60, 61, 71, 74, 72, 68, 73, 58, 63, 64];
+      if (!allowedStatuses.includes(targetStatus)) {
+        return json({ success: false, message: 'Trạng thái đích không hợp lệ.' }, 400);
+      }
+      if (orderIds.length > 500) {
+        return json({ success: false, message: 'Mỗi lần đổi trạng thái tối đa 500 đơn.' }, 400);
+      }
+      const deliveryDate = typeof payload.deliveryDate === 'string' ? payload.deliveryDate : '';
+      if ((targetStatus === 60 || targetStatus === 72) && !/^\d{4}-\d{2}-\d{2}$/.test(deliveryDate)) {
+        return json({ success: false, message: 'Chọn ngày giao/hoàn vì Nhanh yêu cầu khi đổi sang trạng thái này.' }, 400);
+      }
+      const uniqueIds = [...new Set(orderIds)];
+      const before = new Map<number, number | null>();
+      try {
+        const { data } = await supabaseAdmin.from('orders').select('id, status').in('id', uniqueIds.map(String));
+        (data || []).forEach((row: any) => before.set(Number(row.id), Number(row.status)));
+      } catch { /* Log van ghi duoc trang thai dich */ }
+      const results: any[] = uniqueIds.map((id) => ({
+        id,
+        ok: false,
+        statusBefore: before.get(id) ?? null,
+        status: targetStatus,
+        message: null as string | null,
+      }));
+      for (let i = 0; i < results.length; i += 5) {
+        await Promise.all(results.slice(i, i + 5).map(async (result) => {
+          try {
+            const body: any = { info: { id: result.id, status: targetStatus } };
+            if (targetStatus === 60 || targetStatus === 72) body.carrier = { deliveryDate };
+            const r = await callPos('/order/edit', body);
+            if (r.code !== 1) throw new Error(nhanhErr(r));
+            result.ok = true;
+          } catch (e: any) {
+            result.message = e?.message || 'Nhanh từ chối đổi trạng thái.';
+          }
+        }));
+      }
+      const okIds = results.filter((r) => r.ok).map((r) => String(r.id));
+      if (okIds.length) {
+        const { error } = await supabaseAdmin.from('orders')
+          .update({ status: targetStatus, updated_at: new Date().toISOString() })
+          .in('id', okIds);
+        if (error) {
+          results.forEach((r) => {
+            if (r.ok) {
+              r.ok = false;
+              r.message = `Nhanh đã đổi nhưng WMS chưa cập nhật: ${error.message}`;
+            }
+          });
+        }
+      }
+      await logOrderActions(results.map((r) => ({
+        action: 'bulk_status',
+        target_type: 'order',
+        target_id: String(r.id),
+        details: {
+          status_before: r.statusBefore,
+          status_after: targetStatus,
+          delivery_date: deliveryDate || null,
+          message: r.message,
+        },
+        result: r.ok ? 'ok' : 'failed',
+      })));
+      const okCount = results.filter((r) => r.ok).length;
+      return json({
+        success: okCount > 0,
+        results,
+        okCount,
+        failCount: results.length - okCount,
+        targetStatus,
+      });
     }
 
     // --- Khoa don dang dong + kiem tra trang thai that tren Nhanh ---
@@ -2641,11 +2856,15 @@ serve(async (req) => {
       }
       // Yêu cầu in qua Nhanh.vn khổ K80 bằng API order/printlabel.
       // Link PDF han 24h, khong can dang nhap Nhanh POS tren may in.
-      // API khong doi trang thai/ghi nguoi dong goi; hang doi WMS van
-      // ghi nguoi tao yeu cau va trang thai printed khi may in bam In.
+      // Tao link xong Edge chuyen don sang Dang dong goi + ghi nguoi in;
+      // hang doi WMS ghi them trang thai printed khi may in bam In.
       let nhanhPrint: any;
       try {
-        nhanhPrint = await createNhanhPrintLinks([Number(orderIdRaw)], { printSize: 'K80', format: 'pdf' });
+        nhanhPrint = await createNhanhPrintLinks(
+          [Number(orderIdRaw)],
+          { printSize: 'K80', format: 'pdf' },
+          { email: targetEmail, name: createdBy },
+        );
       } catch (e: any) {
         return json({ success: false, message: e?.message || 'Không tạo được link in K80 qua Nhanh.', count: 0, orderIds: [], failed: [{ orderId: Number(orderIdRaw), error: e?.message || null }] }, 400);
       }

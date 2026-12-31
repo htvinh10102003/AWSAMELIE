@@ -647,6 +647,12 @@ export default function OrderReport({ initialSpecialMode = false }) {
     const [cancelReasonBulk, setCancelReasonBulk] = useState('');
     const [bulkCancelRunning, setBulkCancelRunning] = useState(false);
     const [bulkCancelResult, setBulkCancelResult] = useState(null);
+    const [showBulkStatusModal, setShowBulkStatusModal] = useState(false);
+    const [bulkStatusOrderIds, setBulkStatusOrderIds] = useState([]);
+    const [bulkTargetStatus, setBulkTargetStatus] = useState('42');
+    const [bulkStatusDate, setBulkStatusDate] = useState('');
+    const [bulkStatusRunning, setBulkStatusRunning] = useState(false);
+    const [bulkStatusResult, setBulkStatusResult] = useState(null);
     
     // UI State
     const [activeTab, setActiveTab] = useState('printable');
@@ -2393,6 +2399,48 @@ export default function OrderReport({ initialSpecialMode = false }) {
         }
     };
 
+    const openBulkStatus = () => {
+        setShowActionMenu(false);
+        setBulkStatusOrderIds([...selectedOrders]);
+        setBulkTargetStatus('42');
+        setBulkStatusDate('');
+        setBulkStatusResult(null);
+        setShowBulkStatusModal(true);
+    };
+
+    const handleBulkStatus = async () => {
+        if (!bulkStatusOrderIds.length || !bulkTargetStatus) return;
+        if ((bulkTargetStatus === '60' || bulkTargetStatus === '72') && !bulkStatusDate) return;
+        setBulkStatusRunning(true);
+        try {
+            const result = await callNhanhActionRaw('bulkStatus', {
+                orderIds: bulkStatusOrderIds,
+                status: Number(bulkTargetStatus),
+                deliveryDate: bulkStatusDate || undefined,
+            });
+            setBulkStatusResult(result.results ? result : {
+                ...result,
+                okCount: 0,
+                failCount: bulkStatusOrderIds.length,
+                results: bulkStatusOrderIds.map(id => ({ id, ok: false, message: result.message || 'Không đổi được trạng thái.' })),
+            });
+            if (result.okCount > 0) {
+                setSpecialReloadToken(t => t + 1);
+                setSelectedOrders([]);
+            }
+        } catch (err) {
+            setBulkStatusResult({
+                success: false,
+                okCount: 0,
+                failCount: bulkStatusOrderIds.length,
+                results: bulkStatusOrderIds.map(id => ({ id, ok: false, message: err.message })),
+                message: `Lỗi hệ thống: ${err.message}`,
+            });
+        } finally {
+            setBulkStatusRunning(false);
+        }
+    };
+
     // Tìm JSON gốc trong một dòng orders (nếu có): duyệt các cột, cột nào
     // là object có info/carrier/products, hoặc chuỗi JSON parse ra được
     // dạng đó, thì coi là dữ liệu gốc. Trả null nếu không có.
@@ -3617,6 +3665,8 @@ export default function OrderReport({ initialSpecialMode = false }) {
                                             {(canPrintOrder ? (<button onClick={openBulkEcom} disabled={selectedMarketplaceIds.length === 0} className={`w-full text-left px-4 py-2 text-sm flex items-center gap-2 ${selectedMarketplaceIds.length > 0 ? 'text-amber-700 hover:bg-amber-50' : 'text-slate-400 cursor-not-allowed'}`}><Send size={15} /> Gửi đơn sàn{selectedMarketplaceIds.length > 0 ? ` (${selectedMarketplaceIds.length})` : ''}</button>) : (<LockedButton notice="Bạn không có quyền gửi đơn sàn (cần quyền orders.print)." className="w-full text-left px-4 py-2 text-sm text-slate-400">Gửi đơn sàn{selectedMarketplaceIds.length > 0 ? ` (${selectedMarketplaceIds.length})` : ''}</LockedButton>))}
                                             {canCancelOrder ? (<button onClick={() => { setShowActionMenu(false); setBulkCancelResult(null); setCancelReasonBulk(''); setShowBulkCancelModal(true); }} className="w-full text-left px-4 py-2 text-sm text-red-600 hover:bg-red-50 flex items-center gap-2"><XCircle size={15} /> Hủy đơn</button>) : (<LockedButton notice="Bạn không có quyền hủy đơn (cần quyền orders.cancel)." className="w-full text-left px-4 py-2 text-sm text-slate-400">Hủy đơn</LockedButton>)}
 
+                                            {canEditOrder ? (<button onClick={openBulkStatus} className="w-full text-left px-4 py-2 text-sm text-blue-700 hover:bg-blue-50 flex items-center gap-2"><RefreshCw size={15} /> Đổi trạng thái hàng loạt</button>) : (<LockedButton notice="Bạn không có quyền đổi trạng thái đơn (cần quyền orders.edit)." className="w-full text-left px-4 py-2 text-sm text-slate-400">Đổi trạng thái hàng loạt</LockedButton>)}
+
                                             <div className="px-3 py-1.5 mt-1 text-xs font-semibold text-slate-400 uppercase bg-slate-50 border-t border-slate-100">Hệ Thống</div>
                                             <button onClick={handleUpdateSelectedWebhooks} className="w-full text-left px-4 py-2 text-sm text-blue-700 hover:bg-blue-50 flex items-center gap-2"><RefreshCw size={15} /> Cập nhật lại Webhook</button>
                                         </div>
@@ -4689,6 +4739,76 @@ export default function OrderReport({ initialSpecialMode = false }) {
                                     )}
                                     {bulkCancelResult.message && <p className="text-sm text-red-600">{bulkCancelResult.message}</p>}
                                     <button onClick={() => setShowBulkCancelModal(false)} className="px-4 py-2 bg-white border border-slate-300 text-sm font-bold rounded-lg hover:bg-slate-50">Đóng</button>
+                                </>
+                            )}
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            {/* Đổi trạng thái hàng loạt: chọn đích, xác nhận, báo từng đơn */}
+            {showBulkStatusModal && (
+                <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50" onClick={() => !bulkStatusRunning && setShowBulkStatusModal(false)}>
+                    <div className="bg-white rounded-2xl shadow-xl w-full max-w-2xl overflow-hidden flex flex-col max-h-[88vh]" onClick={(e) => e.stopPropagation()}>
+                        <div className="px-6 py-4 border-b border-slate-900 flex justify-between items-center bg-slate-900">
+                            <h3 className="font-bold text-white">Đổi trạng thái {bulkStatusOrderIds.length} đơn đã chọn</h3>
+                            <button onClick={() => !bulkStatusRunning && setShowBulkStatusModal(false)} disabled={bulkStatusRunning} className="text-slate-300 hover:text-white"><XCircle size={20} /></button>
+                        </div>
+                        <div className="p-5 overflow-y-auto space-y-4">
+                            {!bulkStatusResult ? (
+                                <>
+                                    <div>
+                                        <label className="block text-xs font-bold text-slate-600 mb-2">Trạng thái đích</label>
+                                        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                                            {EDIT_STATUS_ORDER.map(code => (
+                                                <button
+                                                    key={code}
+                                                    type="button"
+                                                    onClick={() => setBulkTargetStatus(code)}
+                                                    className={`px-3 py-2 rounded-lg border text-left text-sm font-medium ${bulkTargetStatus === code ? 'border-emerald-600 bg-emerald-50 text-emerald-800' : 'border-slate-200 hover:bg-slate-50 text-slate-700'}`}
+                                                >
+                                                    <span className={`inline-block px-2 py-0.5 rounded-md text-xs font-medium ${STATUS_COLORS[code] || 'bg-slate-100 text-slate-600 border border-slate-200'}`}>{LOCAL_STATUS_NAMES[code]}</span>
+                                                </button>
+                                            ))}
+                                        </div>
+                                    </div>
+                                    {(bulkTargetStatus === '60' || bulkTargetStatus === '72') && (
+                                        <div>
+                                            <label className="block text-xs font-bold text-slate-600 mb-1">{bulkTargetStatus === '60' ? 'Ngày giao thành công' : 'Ngày hoàn hàng'} (Nhanh yêu cầu)</label>
+                                            <input type="date" value={bulkStatusDate} onChange={(e) => setBulkStatusDate(e.target.value)} className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm outline-none focus:border-slate-700" />
+                                        </div>
+                                    )}
+                                    <p className="text-sm font-medium text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
+                                        Xác nhận đổi {bulkStatusOrderIds.length} đơn sang <b>{LOCAL_STATUS_NAMES[bulkTargetStatus]}</b> trên Nhanh và WMS. Đơn Nhanh từ chối sẽ được báo riêng, các đơn còn lại vẫn chạy.
+                                    </p>
+                                    <button
+                                        onClick={handleBulkStatus}
+                                        disabled={bulkStatusRunning || !bulkTargetStatus || ((bulkTargetStatus === '60' || bulkTargetStatus === '72') && !bulkStatusDate)}
+                                        className="px-4 py-2 bg-emerald-600 text-white text-sm font-bold rounded-lg hover:bg-emerald-700 disabled:opacity-50 flex items-center gap-2"
+                                    >
+                                        {bulkStatusRunning && <RefreshCw size={14} className="animate-spin" />}
+                                        Xác nhận đổi {bulkStatusOrderIds.length} đơn
+                                    </button>
+                                </>
+                            ) : (
+                                <>
+                                    <p className="text-sm font-medium text-slate-700">
+                                        Thành công <span className="font-bold text-green-700">{bulkStatusResult.okCount || 0}</span> đơn
+                                        {(bulkStatusResult.failCount || 0) > 0 && (<> · Thất bại <span className="font-bold text-red-600">{bulkStatusResult.failCount}</span> đơn</>)}
+                                        {' '}→ <b>{LOCAL_STATUS_NAMES[String(bulkStatusResult.targetStatus || bulkTargetStatus)]}</b>.
+                                    </p>
+                                    <div className="border border-slate-200 rounded-lg divide-y divide-slate-100 max-h-80 overflow-y-auto">
+                                        {(bulkStatusResult.results || []).map(r => (
+                                            <div key={r.id} className="px-3 py-2 flex items-start justify-between gap-3 text-sm">
+                                                <span className="font-medium text-slate-700">Đơn #{r.id}</span>
+                                                {r.ok
+                                                    ? <span className="font-bold text-green-700">Thành công</span>
+                                                    : <span className="text-right text-red-600">Thất bại{r.message ? `: ${r.message}` : ''}</span>}
+                                            </div>
+                                        ))}
+                                    </div>
+                                    {bulkStatusResult.message && <p className="text-sm text-red-600">{bulkStatusResult.message}</p>}
+                                    <button onClick={() => setShowBulkStatusModal(false)} className="px-4 py-2 bg-white border border-slate-300 text-sm font-bold rounded-lg hover:bg-slate-50">Đóng</button>
                                 </>
                             )}
                         </div>

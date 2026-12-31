@@ -53,3 +53,13 @@ export function invalidPrintOrderIds(response: any): number[] {
   return normalizePrintOrderIds(Array.isArray(response?.data?.ids) ? response.data.ids : []);
 }
 
+
+export const PRINT_PACKING_STATUS = 42;
+const PRINT_TRANSITION_FROM = new Set([54, 55, 56, 57]);
+
+export function planPrintStatusTransition(status: unknown): "transition" | "already_packing" | "skip" {
+  const value = Number(status);
+  if (value === PRINT_PACKING_STATUS) return "already_packing";
+  if (PRINT_TRANSITION_FROM.has(value)) return "transition";
+  return "skip";
+}
