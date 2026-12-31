@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {
   normalizePhone, normalizeName, ruleMatchesOrder, matchPrintCustomerAlerts,
   notesByOrderId, formatPrintAlertMessage, validateAlertRuleInput,
-  alertRulePayload, findDuplicateRule, buildPageManifest,
+  alertRulePayload, findDuplicateRule, ruleReminds, ruleInsertsNote, buildPageManifest,
   manifestMatchesPageCount, resolveOverlayCfg, customerOfOrder,
 } from './printCustomerAlerts.js';
 
@@ -117,4 +117,37 @@ test('overlay cfg mặc định dải đáy, clamp trong trang', () => {
   assert.ok(custom.x + custom.width <= 297);
   assert.equal(custom.fontSize, 20);
   assert.ok(custom.yTop >= 4);
+});
+
+
+test('mẫu *cụm*: chứa/bắt đầu/kết thúc cho tên và SĐT', () => {
+  assert.equal(ruleMatchesOrder({ customer_name: '*Văn*', note: 'x' }, order()), true);
+  assert.equal(ruleMatchesOrder({ customer_name: '*nguyen*', note: 'x' }, order()), true);
+  assert.equal(ruleMatchesOrder({ customer_name: 'Nguyễn*', note: 'x' }, order()), true);
+  assert.equal(ruleMatchesOrder({ customer_name: '*Văn A', note: 'x' }, order()), true);
+  assert.equal(ruleMatchesOrder({ customer_name: '*Trần*', note: 'x' }, order()), false);
+  assert.equal(ruleMatchesOrder({ phone: '*2345*', note: 'x' }, order()), true);
+  assert.equal(ruleMatchesOrder({ phone: '0901*', note: 'x' }, order()), true);
+  assert.equal(ruleMatchesOrder({ phone: '*4567', note: 'x' }, order()), true);
+  assert.equal(ruleMatchesOrder({ phone: '*9999*', note: 'x' }, order()), false);
+  const payload = alertRulePayload({ customer_name: '*Nguyễn*', phone: '*0901*', note: 'x', action: 'note' });
+  assert.equal(payload.normalized_name, '*nguyen*');
+  assert.equal(payload.normalized_phone, '*0901*');
+  assert.equal(payload.action, 'note');
+  assert.equal(validateAlertRuleInput({ customer_name: '*Nguyễn*', note: 'x', action: 'remind' }), '');
+});
+
+test('hành động: nhắc chỉ popup, ghi chú chỉ overlay, mặc định cả hai', () => {
+  const groups = matchPrintCustomerAlerts([order()], [
+    { phone: '0901234567', note: 'Chỉ nhắc', action: 'remind' },
+    { phone: '0901234567', note: 'Chỉ ghi chú', action: 'note' },
+    { phone: '0901234567', note: 'Cả hai' },
+  ]);
+  assert.deepEqual(notesByOrderId(groups).get('1'), ['Chỉ ghi chú', 'Cả hai']);
+  const msg = formatPrintAlertMessage(groups);
+  assert.match(msg, /Chỉ nhắc/);
+  assert.doesNotMatch(msg, /Chỉ ghi chú/);
+  assert.match(msg, /Cả hai/);
+  assert.equal(ruleReminds({ action: 'note' }), false);
+  assert.equal(ruleInsertsNote({ action: 'remind' }), false);
 });

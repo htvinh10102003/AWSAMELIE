@@ -61,3 +61,15 @@ test("overlay cfg đáy nhãn + clamp", () => {
   assert.ok(cfg.yTop + cfg.boxHeight <= 420);
   assert.ok(cfg.x + cfg.width <= 297);
 });
+
+
+test("mẫu *cụm* và hành động chèn ghi chú", () => {
+  assert.equal(ruleMatchesOrder({ customer_name: "*Văn*", note: "x" }, order()), true);
+  assert.equal(ruleMatchesOrder({ phone: "*2345*", note: "x" }, order()), true);
+  const groups = matchPrintCustomerAlerts([order()], [
+    { phone: "0901234567", note: "Chỉ nhắc", action: "remind" },
+    { phone: "0901234567", note: "Chỉ ghi chú", action: "note" },
+  ]);
+  assert.deepEqual(notesByOrderId(groups).get("1"), ["Chỉ ghi chú"]);
+  assert.deepEqual(summarizeAlertGroups(groups).map((g) => g.action), ["remind", "note"]);
+});

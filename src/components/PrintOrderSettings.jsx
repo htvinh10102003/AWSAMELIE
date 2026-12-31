@@ -7,7 +7,7 @@ import { useEffect, useState } from 'react';
 import { AlertTriangle, Loader2, MapPin, Plus, Trash2 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import {
-  ALERT_CHANNELS, validateAlertRuleInput, alertRulePayload, findDuplicateRule,
+  ALERT_CHANNELS, ALERT_ACTIONS, alertActionOfRule, validateAlertRuleInput, alertRulePayload, findDuplicateRule,
 } from '../lib/printCustomerAlerts';
 import {
   DEFAULT_LOCATION_OVERLAY_CONFIG,
@@ -18,7 +18,7 @@ import {
 } from '../lib/locationOverlay';
 import LocationOverlayControls from './LocationOverlayControls';
 
-const EMPTY_FORM = { customer_name: '', phone: '', note: '', channels: ['all'], enabled: true };
+const EMPTY_FORM = { customer_name: '', phone: '', note: '', action: 'both', channels: ['all'], enabled: true };
 const inputCls = 'w-full px-3 py-2 border border-slate-200 rounded-lg text-sm outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 font-medium';
 
 export default function PrintOrderSettings({ canEdit = false, userEmail = '' }) {
@@ -147,8 +147,8 @@ export default function PrintOrderSettings({ canEdit = false, userEmail = '' }) 
           <AlertTriangle size={16} className="text-amber-600" /> Cảnh báo khách / SĐT khi in
         </h3>
         <p className="text-xs text-slate-500 mb-4">
-          Đơn khớp tên hoặc SĐT (khớp một trong hai) sẽ hiện hộp xác nhận trước khi in và in ghi chú to lên nhãn sàn/bill.
-          Tên so khớp toàn bộ sau khi bỏ dấu; SĐT so khớp toàn bộ số (+84 đổi về 0).
+          Đơn khớp tên hoặc SĐT (khớp một trong hai) sẽ chạy hành động đã chọn: nhắc nhở trước khi in, chèn ghi chú to lên nhãn sàn/bill, hoặc cả hai.
+          Không có dấu * thì khớp toàn bộ; *cụm* là chứa cụm, cụm* là bắt đầu bằng, *cụm là kết thúc bằng. Tên bỏ dấu khi so khớp; SĐT +84 đổi về 0.
           {!canEdit && ' Tài khoản của bạn chỉ xem, sửa cần quyền config.edit_sensitive.'}
         </p>
         {loadError && (
@@ -166,6 +166,9 @@ export default function PrintOrderSettings({ canEdit = false, userEmail = '' }) 
                   <span className="ml-2 text-xs font-medium text-slate-500">
                     {(Array.isArray(r.channels) ? r.channels : ['all']).map((c) => ALERT_CHANNELS.find((a) => a.id === c)?.label || c).join(', ')}
                   </span>
+                  <span className="ml-2 px-2 py-0.5 rounded-full bg-white border border-amber-300 text-[11px] font-bold text-amber-800">
+                    {ALERT_ACTIONS.find((a) => a.id === alertActionOfRule(r))?.label}
+                  </span>
                 </p>
                 <p className="text-sm text-slate-700">{r.note}</p>
                 <p className="text-xs text-slate-400">
@@ -177,7 +180,7 @@ export default function PrintOrderSettings({ canEdit = false, userEmail = '' }) 
                   <button onClick={() => handleToggleEnabled(r)} disabled={saving} className="px-3 py-1.5 bg-white border border-slate-300 text-xs font-bold rounded-lg hover:bg-slate-50 disabled:opacity-50">
                     {r.enabled ? 'Tắt' : 'Bật'}
                   </button>
-                  <button onClick={() => { setEditingId(r.id); setForm({ customer_name: r.customer_name || '', phone: r.phone || '', note: r.note || '', channels: Array.isArray(r.channels) && r.channels.length ? r.channels : ['all'], enabled: r.enabled }); setMsg(''); }} disabled={saving} className="px-3 py-1.5 bg-white border border-slate-300 text-xs font-bold rounded-lg hover:bg-slate-50 disabled:opacity-50">Sửa</button>
+                  <button onClick={() => { setEditingId(r.id); setForm({ customer_name: r.customer_name || '', phone: r.phone || '', note: r.note || '', action: alertActionOfRule(r), channels: Array.isArray(r.channels) && r.channels.length ? r.channels : ['all'], enabled: r.enabled }); setMsg(''); }} disabled={saving} className="px-3 py-1.5 bg-white border border-slate-300 text-xs font-bold rounded-lg hover:bg-slate-50 disabled:opacity-50">Sửa</button>
                   <button onClick={() => handleDelete(r)} disabled={saving} className="px-3 py-1.5 bg-white border border-red-300 text-red-600 text-xs font-bold rounded-lg hover:bg-red-50 disabled:opacity-50 flex items-center gap-1">
                     <Trash2 size={13} /> Xóa
                   </button>
@@ -191,10 +194,19 @@ export default function PrintOrderSettings({ canEdit = false, userEmail = '' }) 
           <div className="border border-slate-200 rounded-2xl p-4 space-y-3 bg-white">
             <p className="text-sm font-bold text-slate-800">{editingId ? 'Sửa rule' : 'Thêm rule'} (ít nhất tên hoặc SĐT)</p>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              <input value={form.customer_name} onChange={(e) => setForm({ ...form, customer_name: e.target.value })} placeholder="Tên khách (ví dụ Nguyễn Văn A)" className={inputCls} />
-              <input value={form.phone} onChange={(e) => setForm({ ...form, phone: e.target.value })} placeholder="SĐT (ví dụ 0901234567 hoặc +84901234567)" className={inputCls} />
+              <input value={form.customer_name} onChange={(e) => setForm({ ...form, customer_name: e.target.value })} placeholder="Tên khách hoặc *cụm tên* (ví dụ *Nguyễn*)" className={inputCls} />
+              <input value={form.phone} onChange={(e) => setForm({ ...form, phone: e.target.value })} placeholder="SĐT hoặc *cụm số* (ví dụ 0901234567, *0901*)" className={inputCls} />
             </div>
-            <textarea value={form.note} onChange={(e) => setForm({ ...form, note: e.target.value })} placeholder="Nội dung nhắc khi in (bắt buộc, tối đa 500 ký tự; nhãn in tối đa vài dòng đầu)" rows={2} className={inputCls} />
+            <textarea value={form.note} onChange={(e) => setForm({ ...form, note: e.target.value })} placeholder="Nội dung nhắc/ghi chú (bắt buộc, tối đa 500 ký tự; bill in tối đa vài dòng đầu)" rows={2} className={inputCls} />
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs font-bold text-slate-500">Hành động:</span>
+              {ALERT_ACTIONS.map((a) => (
+                <button key={a.id} type="button" onClick={() => setForm({ ...form, action: a.id })}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold border ${form.action === a.id ? 'bg-amber-600 text-white border-amber-600' : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'}`}>
+                  {a.label}
+                </button>
+              ))}
+            </div>
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-xs font-bold text-slate-500">Kênh:</span>
               {ALERT_CHANNELS.map((c) => (

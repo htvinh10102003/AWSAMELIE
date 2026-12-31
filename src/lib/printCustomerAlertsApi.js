@@ -3,7 +3,7 @@
 // thì ném lỗi — caller phải dừng in, không khẳng định an toàn.
 import { supabase } from './supabase';
 import { appAlert, appConfirm } from '../components/AppDialog';
-import { matchPrintCustomerAlerts, formatPrintAlertMessage } from './printCustomerAlerts';
+import { matchPrintCustomerAlerts, formatPrintAlertMessage, ruleReminds } from './printCustomerAlerts';
 
 const ORDER_SELECT = [
   'id', 'sale_channel', 'ecom_order_id', 'carrier_code',
@@ -17,7 +17,7 @@ const ORDER_SELECT = [
 export async function fetchEnabledAlertRules() {
   const { data, error } = await supabase
     .from('print_customer_alerts')
-    .select('id, customer_name, normalized_name, phone, normalized_phone, note, channels, enabled')
+    .select('id, customer_name, normalized_name, phone, normalized_phone, note, action, channels, enabled')
     .eq('enabled', true);
   if (error) throw new Error(`Không tải được danh sách cảnh báo khách: ${error.message}`);
   return data || [];
@@ -57,8 +57,9 @@ export async function confirmPrintCustomerAlerts(orderIds) {
     await appAlert(`Không kiểm tra được cảnh báo khách/SĐT nên chưa in để tránh sót ghi chú. ${e.message || e} Thử lại sau ít phút; nếu vẫn lỗi, báo quản trị kiểm tra bảng cảnh báo in.`);
     return false;
   }
-  if (!groups.length) return true;
-  return appConfirm(formatPrintAlertMessage(groups), {
+  const remindGroups = groups.filter((g) => ruleReminds(g.rule));
+  if (!remindGroups.length) return true;
+  return appConfirm(formatPrintAlertMessage(remindGroups), {
     title: 'Cảnh báo khách khi in',
     confirmLabel: 'Đã đọc, tiếp tục in',
     cancelLabel: 'Hủy in',

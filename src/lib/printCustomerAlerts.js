@@ -4,7 +4,8 @@
 //
 // Quy tắc đã chốt trong bản đồ logic 28/12/2026:
 // - SĐT: bỏ mọi ký tự không phải số, +84/84 -> 0, khớp TOÀN BỘ số.
-// - Tên: bỏ dấu, thường hóa, gộp khoảng trắng, khớp TOÀN BỘ tên.
+// - Tên/SĐT không có *: khớp TOÀN BỘ. Có * ở đầu/cuối: *cụm* = chứa,
+//   cụm* = bắt đầu bằng, *cụm = kết thúc bằng (tên vẫn bỏ dấu).
 // - Rule có cả tên + SĐT: khớp MỘT trong hai (OR) là cảnh báo.
 // - Kênh: rule.channels rỗng/null/'all' = mọi kênh; còn lại theo
 //   sale_channel: 1 admin, 42 shopee, 48 tiktok, 41 lazada.
@@ -16,6 +17,16 @@ export const ALERT_CHANNELS = [
   { id: 'tiktok', label: 'TikTok' },
   { id: 'lazada', label: 'Lazada' },
 ];
+
+export const ALERT_ACTIONS = [
+  { id: 'remind', label: 'Nhắc nhở' },
+  { id: 'note', label: 'Chèn ghi chú lên bill' },
+  { id: 'both', label: 'Cả hai' },
+];
+export const alertActionOfRule = (rule) =>
+  ALERT_ACTIONS.some((a) => a.id === rule?.action) ? rule.action : 'both';
+export const ruleReminds = (rule) => ['remind', 'both'].includes(alertActionOfRule(rule));
+export const ruleInsertsNote = (rule) => ['note', 'both'].includes(alertActionOfRule(rule));
 
 const SALE_CHANNEL_TO_ALERT = { '1': 'admin', '42': 'shopee', '48': 'tiktok', '41': 'lazada' };
 export const alertChannelOfOrder = (order) =>
@@ -37,6 +48,32 @@ export function normalizeName(raw) {
     .replace(/[^a-z0-9\s]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+export function normalizeNamePattern(raw) {
+  const value = String(raw ?? '').trim();
+  const lead = value.startsWith('*') ? '*' : '';
+  const trail = value.length > 1 && value.endsWith('*') ? '*' : '';
+  const core = normalizeName(value.replace(/\*/g, ' '));
+  return core ? `${lead}${core}${trail}` : '';
+}
+export function normalizePhonePattern(raw) {
+  const value = String(raw ?? '').trim();
+  const lead = value.startsWith('*') ? '*' : '';
+  const trail = value.length > 1 && value.endsWith('*') ? '*' : '';
+  const core = normalizePhone(value.replace(/\*/g, ''));
+  return core ? `${lead}${core}${trail}` : '';
+}
+function patternMatches(pattern, value) {
+  if (!pattern || !value) return false;
+  const lead = pattern.startsWith('*');
+  const trail = pattern.length > 1 && pattern.endsWith('*');
+  const core = pattern.replace(/^\*|\*$/g, '');
+  if (!core) return false;
+  if (lead && trail) return value.includes(core);
+  if (lead) return value.endsWith(core);
+  if (trail) return value.startsWith(core);
+  return value === core;
 }
 
 // Tên/SĐT khách của 1 đơn từ các nguồn đã tải: cột gọn
@@ -69,10 +106,10 @@ export function ruleMatchesOrder(rule, order) {
   if (!rule || rule.enabled === false) return false;
   if (!ruleAppliesToChannel(rule, order)) return false;
   const cust = customerOfOrder(order);
-  const rulePhone = rule.normalized_phone || normalizePhone(rule.phone);
-  const ruleName = rule.normalized_name || normalizeName(rule.customer_name);
-  const phoneHit = !!rulePhone && normalizePhone(cust.phone) === rulePhone;
-  const nameHit = !!ruleName && normalizeName(cust.name) === ruleName;
+  const rulePhone = rule.normalized_phone || normalizePhonePattern(rule.phone);
+  const ruleName = rule.normalized_name || normalizeNamePattern(rule.customer_name);
+  const phoneHit = patternMatches(rulePhone, normalizePhone(cust.phone));
+  const nameHit = patternMatches(ruleName, normalizeName(cust.name));
   return phoneHit || nameHit;
 }
 
@@ -100,6 +137,7 @@ export function matchPrintCustomerAlerts(orders, rules) {
 export function notesByOrderId(groups) {
   const map = new Map();
   for (const g of groups || []) {
+    if (!ruleInsertsNote(g.rule)) continue;
     const note = String(g.rule?.note || '').trim();
     if (!note) continue;
     for (const o of g.orders) {
@@ -121,7 +159,7 @@ const orderRef = (o) => {
 // Nội dung hộp xác nhận gộp (tối đa 20 đơn/nhóm, ghi rõ còn bao nhiêu).
 export function formatPrintAlertMessage(groups, perGroupCap = 20) {
   const lines = ['Danh sách in có khách cần lưu ý:'];
-  for (const g of groups || []) {
+  for (const g of (groups || []).filter((x) => ruleReminds(x.rule))) {
     const cust = customerOfOrder(g.orders[0]);
     const who = cust.name || g.rule.customer_name || 'khách';
     lines.push('', `• ${who} — ${String(g.rule.note || '').trim()} (${g.orders.length} đơn)`);
@@ -133,12 +171,14 @@ export function formatPrintAlertMessage(groups, perGroupCap = 20) {
 }
 
 // Validate form rule ở UI (server/DB cũng chặn bằng CHECK + unique).
-export function validateAlertRuleInput({ customer_name, phone, note, channels } = {}) {
+export function validateAlertRuleInput({ customer_name, phone, note, channels, action } = {}) {
   const name = String(customer_name || '').trim();
   const ph = String(phone || '').trim();
   const nt = String(note || '').trim();
   if (!name && !ph) return 'Nhập ít nhất tên khách hoặc SĐT.';
-  if (ph && normalizePhone(ph).length < 9) return 'SĐT chưa đúng (cần đủ số, ví dụ 0901234567).';
+  if (name && !normalizeNamePattern(name)) return 'Tên/cụm tên chưa đúng. Dùng *cụm* nếu muốn khớp chứa cụm.';
+  if (ph && normalizePhone(ph).length < (ph.includes('*') ? 3 : 9)) return ph.includes('*') ? 'Cụm SĐT cần ít nhất 3 số, ví dụ *0901*.' : 'SĐT chưa đúng (cần đủ số, ví dụ 0901234567).';
+  if (action && !ALERT_ACTIONS.some((a) => a.id === action)) return 'Hành động không hợp lệ.';
   if (!nt) return 'Nhập nội dung nhắc khi in.';
   if (nt.length > 500) return 'Nội dung nhắc tối đa 500 ký tự.';
   const chans = ruleChannels({ channels });
@@ -151,10 +191,11 @@ export function alertRulePayload(input, email) {
   const phone = String(input?.phone || '').trim();
   return {
     customer_name: name || null,
-    normalized_name: name ? normalizeName(name) : null,
+    normalized_name: name ? normalizeNamePattern(name) : null,
     phone: phone || null,
-    normalized_phone: phone ? normalizePhone(phone) : null,
+    normalized_phone: phone ? normalizePhonePattern(phone) : null,
     note: String(input?.note || '').trim(),
+    action: alertActionOfRule(input),
     channels: ruleChannels(input),
     enabled: input?.enabled !== false,
     ...(email ? { updated_by: email } : {}),
@@ -164,9 +205,10 @@ export function alertRulePayload(input, email) {
 // Trùng hệt (tên chuẩn hóa + SĐT chuẩn hóa + nội dung + kênh) -> chặn lưu.
 export function findDuplicateRule(rules, payload, excludeId = null) {
   const key = (r) => [
-    r.normalized_name || normalizeName(r.customer_name),
-    r.normalized_phone || normalizePhone(r.phone),
+    r.normalized_name || normalizeNamePattern(r.customer_name),
+    r.normalized_phone || normalizePhonePattern(r.phone),
     String(r.note || '').trim().toLowerCase(),
+    alertActionOfRule(r),
     ruleChannels(r).slice().sort().join(','),
   ].join('|');
   const target = key(payload);

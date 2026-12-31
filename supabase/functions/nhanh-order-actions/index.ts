@@ -109,6 +109,7 @@ export interface AlertRule {
   phone?: string | null;
   normalized_phone?: string | null;
   note?: string | null;
+  action?: string | null;
   channels?: string[] | null;
   enabled?: boolean | null;
 }
@@ -126,6 +127,13 @@ export interface AlertOrder {
   shippingAddress?: { name?: string; mobile?: string } | null;
   ecom_order_id?: string | null;
   carrier_code?: string | null;
+}
+
+export function alertActionOfRule(rule: AlertRule): string {
+  return ["remind", "note", "both"].includes(String(rule?.action || "")) ? String(rule.action) : "both";
+}
+export function ruleInsertsNote(rule: AlertRule): boolean {
+  return ["note", "both"].includes(alertActionOfRule(rule));
 }
 
 const SALE_CHANNEL_TO_ALERT: Record<string, string> = {
@@ -157,6 +165,32 @@ export function normalizeName(raw: unknown): string {
     .trim();
 }
 
+export function normalizeNamePattern(raw: unknown): string {
+  const value = String(raw ?? "").trim();
+  const lead = value.startsWith("*") ? "*" : "";
+  const trail = value.length > 1 && value.endsWith("*") ? "*" : "";
+  const core = normalizeName(value.replace(/\*/g, " "));
+  return core ? `${lead}${core}${trail}` : "";
+}
+export function normalizePhonePattern(raw: unknown): string {
+  const value = String(raw ?? "").trim();
+  const lead = value.startsWith("*") ? "*" : "";
+  const trail = value.length > 1 && value.endsWith("*") ? "*" : "";
+  const core = normalizePhone(value.replace(/\*/g, ""));
+  return core ? `${lead}${core}${trail}` : "";
+}
+function patternMatches(pattern: string, value: string): boolean {
+  if (!pattern || !value) return false;
+  const lead = pattern.startsWith("*");
+  const trail = pattern.length > 1 && pattern.endsWith("*");
+  const core = pattern.replace(/^\*|\*$/g, "");
+  if (!core) return false;
+  if (lead && trail) return value.includes(core);
+  if (lead) return value.endsWith(core);
+  if (trail) return value.startsWith(core);
+  return value === core;
+}
+
 export function customerOfOrder(order: AlertOrder): { name: string; phone: string } {
   let raw: any = order?.raw_data;
   if (typeof raw === "string") {
@@ -181,10 +215,10 @@ export function ruleMatchesOrder(rule: AlertRule, order: AlertOrder): boolean {
   const chans = ruleChannels(rule);
   if (!chans.includes("all") && !chans.includes(alertChannelOfOrder(order))) return false;
   const cust = customerOfOrder(order);
-  const rulePhone = rule.normalized_phone || normalizePhone(rule.phone);
-  const ruleName = rule.normalized_name || normalizeName(rule.customer_name);
-  const phoneHit = !!rulePhone && normalizePhone(cust.phone) === rulePhone;
-  const nameHit = !!ruleName && normalizeName(cust.name) === ruleName;
+  const rulePhone = rule.normalized_phone || normalizePhonePattern(rule.phone);
+  const ruleName = rule.normalized_name || normalizeNamePattern(rule.customer_name);
+  const phoneHit = patternMatches(rulePhone, normalizePhone(cust.phone));
+  const nameHit = patternMatches(ruleName, normalizeName(cust.name));
   return phoneHit || nameHit;
 }
 
@@ -217,6 +251,7 @@ export function matchPrintCustomerAlerts(
 export function notesByOrderId(groups: AlertGroup[]): Map<string, string[]> {
   const map = new Map<string, string[]>();
   for (const g of groups || []) {
+    if (!ruleInsertsNote(g.rule)) continue;
     const note = String(g.rule?.note || "").trim();
     if (!note) continue;
     for (const o of g.orders) {
@@ -234,6 +269,7 @@ export function summarizeAlertGroups(groups: AlertGroup[]) {
   return (groups || []).map((g) => ({
     customerName: customerOfOrder(g.orders[0]).name || g.rule.customer_name || null,
     note: String(g.rule.note || "").trim(),
+    action: alertActionOfRule(g.rule),
     orderIds: g.orders.map((o) => String(o.id)),
   }));
 }
@@ -841,7 +877,7 @@ const loadAlertContext = async (supabaseAdmin: any, orderIds: Array<string | num
   const ids = [...new Set((orderIds || []).map((v) => String(v)).filter(Boolean))];
   const { data: rules, error: ruleErr } = await supabaseAdmin
     .from('print_customer_alerts')
-    .select('id, customer_name, normalized_name, phone, normalized_phone, note, channels, enabled')
+    .select('id, customer_name, normalized_name, phone, normalized_phone, note, action, channels, enabled')
     .eq('enabled', true);
   if (ruleErr) {
     throw new Error(`Không kiểm tra được cảnh báo khách/SĐT (bảng print_customer_alerts): ${ruleErr.message}. Chưa tạo file in để tránh sót ghi chú.`);
