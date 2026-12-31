@@ -6,7 +6,7 @@ import BanHangHoanPanel from '../components/BanHangHoanPanel';
 // o BanHangHoanPanel.
 export default function BanHangHoan() {
   return (
-    <div className="mx-auto max-w-6xl p-4 md:p-6">
+    <div className="mx-auto w-full min-w-0 max-w-6xl p-4 md:p-6">
       <header className="relative mb-5 overflow-hidden rounded-3xl bg-slate-950 px-5 py-6 text-white shadow-xl sm:px-8 sm:py-8">
         <div className="absolute -right-10 -top-16 h-48 w-48 rounded-full bg-emerald-400/25 blur-2xl" aria-hidden="true" />
         <div className="absolute -bottom-20 left-1/3 h-44 w-44 rounded-full bg-sky-400/20 blur-2xl" aria-hidden="true" />
