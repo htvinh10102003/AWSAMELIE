@@ -11,6 +11,10 @@ export interface AlertRule {
   normalized_phone?: string | null;
   note?: string | null;
   action?: string | null;
+  bill_note_mode?: string | null;
+  bill_note_text?: string | null;
+  bill_note_marker?: string | null;
+  bill_note_template?: string | null;
   channels?: string[] | null;
   enabled?: boolean | null;
 }
@@ -26,6 +30,8 @@ export interface AlertOrder {
   raw_phone2?: string | null;
   raw_data?: unknown;
   shippingAddress?: { name?: string; mobile?: string } | null;
+  description?: string | null;
+  private_description?: string | null;
   ecom_order_id?: string | null;
   carrier_code?: string | null;
 }
@@ -35,6 +41,34 @@ export function alertActionOfRule(rule: AlertRule): string {
 }
 export function ruleInsertsNote(rule: AlertRule): boolean {
   return ["note", "both"].includes(alertActionOfRule(rule));
+}
+export function billNoteModeOfRule(rule: AlertRule): string {
+  return ["fixed", "extract"].includes(String(rule?.bill_note_mode || "")) ? String(rule.bill_note_mode) : "fixed";
+}
+const stripNoteHtml = (raw: unknown): string => String(raw ?? "")
+  .replace(/<br\s*\/?>/gi, "\n").replace(/<[^>]+>/g, " ")
+  .replace(/&nbsp;/gi, " ").replace(/&amp;/gi, "&")
+  .replace(/[ \t]+/g, " ").trim();
+export function orderNoteText(order: AlertOrder): string {
+  return [order?.description, order?.private_description].map(stripNoteHtml).filter(Boolean).join("\n");
+}
+export function extractBillNoteValue(text: unknown, marker = "#"): string {
+  const source = stripNoteHtml(text);
+  const mark = String(marker || "#").trim() || "#";
+  const at = source.indexOf(mark);
+  if (at < 0) return "";
+  const hit = source.slice(at + mark.length).trimStart().match(/^[^\s,;|]+/);
+  return hit ? hit[0].replace(/[.)\]}]+$/, "") : "";
+}
+export function resolveBillNote(rule: AlertRule, order: AlertOrder): string {
+  if (!ruleInsertsNote(rule)) return "";
+  if (billNoteModeOfRule(rule) === "extract") {
+    const value = extractBillNoteValue(orderNoteText(order), rule?.bill_note_marker || "#");
+    if (!value) return "";
+    const template = String(rule?.bill_note_template || "{value}").trim() || "{value}";
+    return template.split("{value}").join(value).trim();
+  }
+  return String(rule?.bill_note_text || rule?.note || "").trim();
 }
 
 const SALE_CHANNEL_TO_ALERT: Record<string, string> = {
@@ -153,9 +187,9 @@ export function notesByOrderId(groups: AlertGroup[]): Map<string, string[]> {
   const map = new Map<string, string[]>();
   for (const g of groups || []) {
     if (!ruleInsertsNote(g.rule)) continue;
-    const note = String(g.rule?.note || "").trim();
-    if (!note) continue;
     for (const o of g.orders) {
+      const note = resolveBillNote(g.rule, o);
+      if (!note) continue;
       const id = String(o.id);
       if (!map.has(id)) map.set(id, []);
       if (!map.get(id)!.includes(note)) map.get(id)!.push(note);

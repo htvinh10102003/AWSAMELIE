@@ -8,6 +8,8 @@ import {
   normalizePhone,
   notesByOrderId,
   resolveOverlayCfg,
+  extractBillNoteValue,
+  resolveBillNote,
   ruleMatchesOrder,
   summarizeAlertGroups,
 } from "./printAlerts.ts";
@@ -72,4 +74,18 @@ test("mẫu *cụm* và hành động chèn ghi chú", () => {
   ]);
   assert.deepEqual(notesByOrderId(groups).get("1"), ["Chỉ ghi chú"]);
   assert.deepEqual(summarizeAlertGroups(groups).map((g) => g.action), ["remind", "note"]);
+});
+
+test("chèn bill cố định/trích sau #", () => {
+  assert.equal(extractBillNoteValue("HPW #4435", "#"), "4435");
+  const groups = matchPrintCustomerAlerts([
+    order({ description: "HPW #4435" }),
+    order({ id: 2, description: "HPW" }),
+  ], [
+    { phone: "0901234567", note: "Nhắc", action: "both", bill_note_mode: "fixed", bill_note_text: "Cố định" },
+    { phone: "0901234567", note: "x", action: "note", bill_note_mode: "extract", bill_note_marker: "#", bill_note_template: "HPW #{value}" },
+  ]);
+  assert.deepEqual(notesByOrderId(groups).get("1"), ["Cố định", "HPW #4435"]);
+  assert.deepEqual(notesByOrderId(groups).get("2"), ["Cố định"]);
+  assert.equal(resolveBillNote({ action: "note", bill_note_mode: "extract", bill_note_marker: "#", bill_note_template: "{value}" }, { description: "HPW #4435" }), "4435");
 });

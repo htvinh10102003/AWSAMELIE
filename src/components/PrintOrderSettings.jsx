@@ -7,7 +7,8 @@ import { useEffect, useState } from 'react';
 import { AlertTriangle, Loader2, MapPin, Plus, Trash2 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import {
-  ALERT_CHANNELS, ALERT_ACTIONS, alertActionOfRule, validateAlertRuleInput, alertRulePayload, findDuplicateRule,
+  ALERT_CHANNELS, ALERT_ACTIONS, BILL_NOTE_MODES, alertActionOfRule, billNoteModeOfRule,
+  resolveBillNote, validateAlertRuleInput, alertRulePayload, findDuplicateRule,
 } from '../lib/printCustomerAlerts';
 import {
   DEFAULT_LOCATION_OVERLAY_CONFIG,
@@ -18,7 +19,7 @@ import {
 } from '../lib/locationOverlay';
 import LocationOverlayControls from './LocationOverlayControls';
 
-const EMPTY_FORM = { customer_name: '', phone: '', note: '', action: 'both', channels: ['all'], enabled: true };
+const EMPTY_FORM = { customer_name: '', phone: '', note: '', action: 'both', bill_note_mode: 'fixed', bill_note_text: '', bill_note_marker: '#', bill_note_template: '{value}', sample_note: 'HPW #4435', channels: ['all'], enabled: true };
 const inputCls = 'w-full px-3 py-2 border border-slate-200 rounded-lg text-sm outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 font-medium';
 
 export default function PrintOrderSettings({ canEdit = false, userEmail = '' }) {
@@ -171,6 +172,13 @@ export default function PrintOrderSettings({ canEdit = false, userEmail = '' }) 
                   </span>
                 </p>
                 <p className="text-sm text-slate-700">{r.note}</p>
+                {alertActionOfRule(r) !== 'remind' && (
+                  <p className="text-xs font-semibold text-amber-800">
+                    Chèn bill: {billNoteModeOfRule(r) === 'extract'
+                      ? `trích sau “${r.bill_note_marker || '#'}” theo mẫu “${r.bill_note_template || '{value}'}”`
+                      : `“${r.bill_note_text || r.note}”`}
+                  </p>
+                )}
                 <p className="text-xs text-slate-400">
                   {r.updated_by ? `Sửa bởi ${r.updated_by}` : ''}{r.updated_at ? ` · ${new Date(r.updated_at).toLocaleString('vi-VN')}` : ''}
                 </p>
@@ -180,7 +188,7 @@ export default function PrintOrderSettings({ canEdit = false, userEmail = '' }) 
                   <button onClick={() => handleToggleEnabled(r)} disabled={saving} className="px-3 py-1.5 bg-white border border-slate-300 text-xs font-bold rounded-lg hover:bg-slate-50 disabled:opacity-50">
                     {r.enabled ? 'Tắt' : 'Bật'}
                   </button>
-                  <button onClick={() => { setEditingId(r.id); setForm({ customer_name: r.customer_name || '', phone: r.phone || '', note: r.note || '', action: alertActionOfRule(r), channels: Array.isArray(r.channels) && r.channels.length ? r.channels : ['all'], enabled: r.enabled }); setMsg(''); }} disabled={saving} className="px-3 py-1.5 bg-white border border-slate-300 text-xs font-bold rounded-lg hover:bg-slate-50 disabled:opacity-50">Sửa</button>
+                  <button onClick={() => { setEditingId(r.id); setForm({ customer_name: r.customer_name || '', phone: r.phone || '', note: r.note || '', action: alertActionOfRule(r), bill_note_mode: billNoteModeOfRule(r), bill_note_text: r.bill_note_text || '', bill_note_marker: r.bill_note_marker || '#', bill_note_template: r.bill_note_template || '{value}', sample_note: 'HPW #4435', channels: Array.isArray(r.channels) && r.channels.length ? r.channels : ['all'], enabled: r.enabled }); setMsg(''); }} disabled={saving} className="px-3 py-1.5 bg-white border border-slate-300 text-xs font-bold rounded-lg hover:bg-slate-50 disabled:opacity-50">Sửa</button>
                   <button onClick={() => handleDelete(r)} disabled={saving} className="px-3 py-1.5 bg-white border border-red-300 text-red-600 text-xs font-bold rounded-lg hover:bg-red-50 disabled:opacity-50 flex items-center gap-1">
                     <Trash2 size={13} /> Xóa
                   </button>
@@ -197,7 +205,6 @@ export default function PrintOrderSettings({ canEdit = false, userEmail = '' }) 
               <input value={form.customer_name} onChange={(e) => setForm({ ...form, customer_name: e.target.value })} placeholder="Tên khách hoặc *cụm tên* (ví dụ *Nguyễn*)" className={inputCls} />
               <input value={form.phone} onChange={(e) => setForm({ ...form, phone: e.target.value })} placeholder="SĐT hoặc *cụm số* (ví dụ 0901234567, *0901*)" className={inputCls} />
             </div>
-            <textarea value={form.note} onChange={(e) => setForm({ ...form, note: e.target.value })} placeholder="Nội dung nhắc/ghi chú (bắt buộc, tối đa 500 ký tự; bill in tối đa vài dòng đầu)" rows={2} className={inputCls} />
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-xs font-bold text-slate-500">Hành động:</span>
               {ALERT_ACTIONS.map((a) => (
@@ -207,6 +214,53 @@ export default function PrintOrderSettings({ canEdit = false, userEmail = '' }) 
                 </button>
               ))}
             </div>
+            {form.action !== 'note' && (
+              <label className="block">
+                <span className="text-xs font-bold text-slate-500 block mb-1">Nội dung nhắc nhở trước khi in</span>
+                <textarea value={form.note} onChange={(e) => setForm({ ...form, note: e.target.value })} placeholder="Ví dụ: Kiểm tra kỹ địa chỉ quốc tế trước khi in" rows={2} className={inputCls} />
+              </label>
+            )}
+            {form.action !== 'remind' && (
+              <div className="rounded-xl border border-amber-200 bg-amber-50/60 p-3 space-y-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-xs font-bold text-slate-600">Nội dung chèn lên bill:</span>
+                  {BILL_NOTE_MODES.map((m) => (
+                    <button key={m.id} type="button" onClick={() => setForm({ ...form, bill_note_mode: m.id })}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-bold border ${form.bill_note_mode === m.id ? 'bg-amber-600 text-white border-amber-600' : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'}`}>
+                      {m.label}
+                    </button>
+                  ))}
+                </div>
+                {form.bill_note_mode === 'fixed' ? (
+                  <textarea value={form.bill_note_text} onChange={(e) => setForm({ ...form, bill_note_text: e.target.value })}
+                    placeholder="Ghi cố định lên mọi bill khớp rule, ví dụ: HPW - kiểm tra địa chỉ China" rows={2} className={inputCls} />
+                ) : (
+                  <>
+                    <div className="grid grid-cols-1 md:grid-cols-[160px_1fr] gap-3">
+                      <label className="block">
+                        <span className="text-xs font-bold text-slate-500 block mb-1">Dấu mốc</span>
+                        <input value={form.bill_note_marker} onChange={(e) => setForm({ ...form, bill_note_marker: e.target.value })} placeholder="#" className={inputCls} />
+                      </label>
+                      <label className="block">
+                        <span className="text-xs font-bold text-slate-500 block mb-1">Mẫu chèn bill</span>
+                        <input value={form.bill_note_template} onChange={(e) => setForm({ ...form, bill_note_template: e.target.value })} placeholder="{value} hoặc HPW #{value}" className={inputCls} />
+                      </label>
+                    </div>
+                    <p className="text-xs text-slate-500">Hệ thống lấy dãy đầu tiên ngay sau dấu mốc trong ghi chú đơn. Không có dấu mốc/dãy thì không chèn, không tự đoán.</p>
+                    <label className="block">
+                      <span className="text-xs font-bold text-slate-500 block mb-1">Ghi chú đơn mẫu để xem trước</span>
+                      <input value={form.sample_note} onChange={(e) => setForm({ ...form, sample_note: e.target.value })} placeholder="HPW #4435" className={inputCls} />
+                    </label>
+                  </>
+                )}
+                <div className="rounded-lg border border-dashed border-amber-300 bg-white px-3 py-2">
+                  <span className="text-[11px] font-bold uppercase tracking-wide text-slate-400">Xem trước trên bill</span>
+                  <p className="text-base font-extrabold text-slate-900 break-words">
+                    {resolveBillNote(form, { description: form.sample_note }) || 'Chưa trích được nội dung từ ghi chú mẫu'}
+                  </p>
+                </div>
+              </div>
+            )}
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-xs font-bold text-slate-500">Kênh:</span>
               {ALERT_CHANNELS.map((c) => (

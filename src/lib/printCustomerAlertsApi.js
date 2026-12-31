@@ -7,7 +7,7 @@ import { matchPrintCustomerAlerts, formatPrintAlertMessage, ruleReminds } from '
 
 const ORDER_SELECT = [
   'id', 'sale_channel', 'ecom_order_id', 'carrier_code',
-  'customer_name', 'customer_phone',
+  'customer_name', 'customer_phone', 'description', 'private_description',
   'raw_name:raw_data->data->shippingAddress->>name',
   'raw_phone:raw_data->data->shippingAddress->>mobile',
   'raw_name2:raw_data->shippingAddress->>name',
@@ -17,7 +17,7 @@ const ORDER_SELECT = [
 export async function fetchEnabledAlertRules() {
   const { data, error } = await supabase
     .from('print_customer_alerts')
-    .select('id, customer_name, normalized_name, phone, normalized_phone, note, action, channels, enabled')
+    .select('id, customer_name, normalized_name, phone, normalized_phone, note, action, bill_note_mode, bill_note_text, bill_note_marker, bill_note_template, channels, enabled')
     .eq('enabled', true);
   if (error) throw new Error(`Không tải được danh sách cảnh báo khách: ${error.message}`);
   return data || [];

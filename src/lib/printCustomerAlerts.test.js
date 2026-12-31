@@ -4,7 +4,7 @@ import {
   normalizePhone, normalizeName, ruleMatchesOrder, matchPrintCustomerAlerts,
   notesByOrderId, formatPrintAlertMessage, validateAlertRuleInput,
   alertRulePayload, findDuplicateRule, ruleReminds, ruleInsertsNote, buildPageManifest,
-  manifestMatchesPageCount, resolveOverlayCfg, customerOfOrder,
+  manifestMatchesPageCount, resolveOverlayCfg, customerOfOrder, extractBillNoteValue, resolveBillNote,
 } from './printCustomerAlerts.js';
 
 test('normalizePhone: +84/84/dấu cách/gạch về 0, khớp toàn bộ', () => {
@@ -150,4 +150,24 @@ test('hành động: nhắc chỉ popup, ghi chú chỉ overlay, mặc định c
   assert.match(msg, /Cả hai/);
   assert.equal(ruleReminds({ action: 'note' }), false);
   assert.equal(ruleInsertsNote({ action: 'remind' }), false);
+});
+
+test('chèn bill: cố định riêng, trích sau # theo mẫu, không có # thì bỏ', () => {
+  assert.equal(extractBillNoteValue('HPW #4435', '#'), '4435');
+  assert.equal(extractBillNoteValue('địa chỉ\n#4435, China', '#'), '4435');
+  assert.equal(extractBillNoteValue('HPW không mã', '#'), '');
+  const groups = matchPrintCustomerAlerts([
+    order({ description: 'HPW #4435' }),
+    order({ id: 2, description: 'HPW' }),
+  ], [
+    { phone: '0901234567', note: 'Nhắc riêng', action: 'both', bill_note_mode: 'fixed', bill_note_text: 'Cố định lên bill' },
+    { phone: '0901234567', note: 'x', action: 'note', bill_note_mode: 'extract', bill_note_marker: '#', bill_note_template: 'HPW #{value}' },
+  ]);
+  assert.deepEqual(notesByOrderId(groups).get('1'), ['Cố định lên bill', 'HPW #4435']);
+  assert.deepEqual(notesByOrderId(groups).get('2'), ['Cố định lên bill']);
+  assert.equal(resolveBillNote({ action: 'note', bill_note_mode: 'extract', bill_note_marker: '#', bill_note_template: '{value}' }, { description: 'HPW #4435' }), '4435');
+  assert.equal(validateAlertRuleInput({ phone: '0901234567', action: 'note', bill_note_mode: 'extract', bill_note_marker: '#', bill_note_template: 'HPW' }), 'Mẫu chèn bill cần chứa {value}, ví dụ HPW #{value}.');
+  const payload = alertRulePayload({ phone: '0901234567', action: 'note', bill_note_mode: 'extract', bill_note_marker: '#', bill_note_template: '{value}' });
+  assert.equal(payload.bill_note_mode, 'extract');
+  assert.match(payload.note, /Chèn bill/);
 });

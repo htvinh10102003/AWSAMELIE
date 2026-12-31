@@ -28,6 +28,45 @@ export const alertActionOfRule = (rule) =>
 export const ruleReminds = (rule) => ['remind', 'both'].includes(alertActionOfRule(rule));
 export const ruleInsertsNote = (rule) => ['note', 'both'].includes(alertActionOfRule(rule));
 
+export const BILL_NOTE_MODES = [
+  { id: 'fixed', label: 'Nội dung cố định tự viết' },
+  { id: 'extract', label: 'Trích từ ghi chú đơn' },
+];
+export const billNoteModeOfRule = (rule) =>
+  BILL_NOTE_MODES.some((m) => m.id === rule?.bill_note_mode) ? rule.bill_note_mode : 'fixed';
+
+const stripNoteHtml = (raw) => String(raw ?? '')
+  .replace(/<br\s*\/?>/gi, '\n').replace(/<[^>]+>/g, ' ')
+  .replace(/&nbsp;/gi, ' ').replace(/&amp;/gi, '&')
+  .replace(/[ \t]+/g, ' ').trim();
+
+export function orderNoteText(order) {
+  return [order?.description, order?.private_description]
+    .map(stripNoteHtml).filter(Boolean).join('\n');
+}
+
+// Lấy dãy đầu tiên ngay sau dấu mốc, ví dụ "HPW #4435" + "#" -> "4435".
+export function extractBillNoteValue(text, marker = '#') {
+  const source = stripNoteHtml(text);
+  const mark = String(marker || '#').trim() || '#';
+  const at = source.indexOf(mark);
+  if (at < 0) return '';
+  const rest = source.slice(at + mark.length).trimStart();
+  const hit = rest.match(/^[^\s,;|]+/);
+  return hit ? hit[0].replace(/[.)\]}]+$/, '') : '';
+}
+
+export function resolveBillNote(rule, order) {
+  if (!ruleInsertsNote(rule)) return '';
+  if (billNoteModeOfRule(rule) === 'extract') {
+    const value = extractBillNoteValue(orderNoteText(order), rule?.bill_note_marker || '#');
+    if (!value) return '';
+    const template = String(rule?.bill_note_template || '{value}').trim() || '{value}';
+    return template.split('{value}').join(value).trim();
+  }
+  return String(rule?.bill_note_text || rule?.note || '').trim();
+}
+
 const SALE_CHANNEL_TO_ALERT = { '1': 'admin', '42': 'shopee', '48': 'tiktok', '41': 'lazada' };
 export const alertChannelOfOrder = (order) =>
   SALE_CHANNEL_TO_ALERT[String(order?.sale_channel ?? '')] || 'other';
@@ -138,9 +177,9 @@ export function notesByOrderId(groups) {
   const map = new Map();
   for (const g of groups || []) {
     if (!ruleInsertsNote(g.rule)) continue;
-    const note = String(g.rule?.note || '').trim();
-    if (!note) continue;
     for (const o of g.orders) {
+      const note = resolveBillNote(g.rule, o);
+      if (!note) continue;
       const id = String(o.id);
       if (!map.has(id)) map.set(id, []);
       if (!map.get(id).includes(note)) map.get(id).push(note);
@@ -171,7 +210,7 @@ export function formatPrintAlertMessage(groups, perGroupCap = 20) {
 }
 
 // Validate form rule ở UI (server/DB cũng chặn bằng CHECK + unique).
-export function validateAlertRuleInput({ customer_name, phone, note, channels, action } = {}) {
+export function validateAlertRuleInput({ customer_name, phone, note, channels, action, bill_note_mode, bill_note_text, bill_note_marker, bill_note_template } = {}) {
   const name = String(customer_name || '').trim();
   const ph = String(phone || '').trim();
   const nt = String(note || '').trim();
@@ -179,8 +218,24 @@ export function validateAlertRuleInput({ customer_name, phone, note, channels, a
   if (name && !normalizeNamePattern(name)) return 'Tên/cụm tên chưa đúng. Dùng *cụm* nếu muốn khớp chứa cụm.';
   if (ph && normalizePhone(ph).length < (ph.includes('*') ? 3 : 9)) return ph.includes('*') ? 'Cụm SĐT cần ít nhất 3 số, ví dụ *0901*.' : 'SĐT chưa đúng (cần đủ số, ví dụ 0901234567).';
   if (action && !ALERT_ACTIONS.some((a) => a.id === action)) return 'Hành động không hợp lệ.';
-  if (!nt) return 'Nhập nội dung nhắc khi in.';
+  const act = alertActionOfRule({ action });
+  if (act !== 'note' && !nt) return 'Nhập nội dung nhắc khi in.';
   if (nt.length > 500) return 'Nội dung nhắc tối đa 500 ký tự.';
+  if (act !== 'remind') {
+    const mode = billNoteModeOfRule({ bill_note_mode });
+    if (bill_note_mode && !BILL_NOTE_MODES.some((m) => m.id === bill_note_mode)) return 'Loại nội dung chèn bill không hợp lệ.';
+    if (mode === 'fixed') {
+      const fixed = String(bill_note_text || nt).trim();
+      if (!fixed) return 'Nhập nội dung cố định sẽ chèn lên bill.';
+      if (fixed.length > 500) return 'Nội dung chèn bill tối đa 500 ký tự.';
+    } else {
+      const marker = String(bill_note_marker || '#').trim();
+      const template = String(bill_note_template || '{value}').trim();
+      if (!marker || marker.length > 20) return 'Nhập dấu mốc trích ghi chú (tối đa 20 ký tự), ví dụ #.';
+      if (!template.includes('{value}')) return 'Mẫu chèn bill cần chứa {value}, ví dụ HPW #{value}.';
+      if (template.length > 500) return 'Mẫu chèn bill tối đa 500 ký tự.';
+    }
+  }
   const chans = ruleChannels({ channels });
   if (chans.some((c) => !ALERT_CHANNELS.some((a) => a.id === c))) return 'Kênh áp dụng không hợp lệ.';
   return '';
@@ -194,8 +249,17 @@ export function alertRulePayload(input, email) {
     normalized_name: name ? normalizeNamePattern(name) : null,
     phone: phone || null,
     normalized_phone: phone ? normalizePhonePattern(phone) : null,
-    note: String(input?.note || '').trim(),
+    note: String(input?.note || '').trim() || (billNoteModeOfRule(input) === 'extract'
+      ? `Chèn bill: ${String(input?.bill_note_template || '{value}').trim()} (sau ${String(input?.bill_note_marker || '#').trim() || '#'})`
+      : String(input?.bill_note_text || '').trim()),
     action: alertActionOfRule(input),
+    bill_note_mode: billNoteModeOfRule(input),
+    bill_note_text: billNoteModeOfRule(input) === 'fixed'
+      ? (String(input?.bill_note_text || input?.note || '').trim() || null) : null,
+    bill_note_marker: billNoteModeOfRule(input) === 'extract'
+      ? (String(input?.bill_note_marker || '#').trim() || '#') : null,
+    bill_note_template: billNoteModeOfRule(input) === 'extract'
+      ? (String(input?.bill_note_template || '{value}').trim() || '{value}') : null,
     channels: ruleChannels(input),
     enabled: input?.enabled !== false,
     ...(email ? { updated_by: email } : {}),
@@ -209,6 +273,10 @@ export function findDuplicateRule(rules, payload, excludeId = null) {
     r.normalized_phone || normalizePhonePattern(r.phone),
     String(r.note || '').trim().toLowerCase(),
     alertActionOfRule(r),
+    billNoteModeOfRule(r),
+    String(r.bill_note_text || '').trim().toLowerCase(),
+    String(r.bill_note_marker || '').trim(),
+    String(r.bill_note_template || '').trim().toLowerCase(),
     ruleChannels(r).slice().sort().join(','),
   ].join('|');
   const target = key(payload);
