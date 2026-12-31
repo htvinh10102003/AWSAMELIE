@@ -40,8 +40,9 @@ import { SUPABASE_LIMIT_KEYS, parseSupabaseLimits, describeDbUsage } from '../li
 //   vị trí, giống bản máy tính (Cập nhật sơ đồ kho): tên có dạng "Tên - S/M/L"
 //   thì tick "size khác" sẽ cập nhật cả 3 size, còn không thì chỉ đúng sản phẩm đó.
 // - Tìm đơn: KHÔNG load trước data, chỉ tìm khi người dùng nhập hoặc quét.
-//   Người dùng chọn tìm theo Mã vận đơn (mặc định) hoặc ID đơn. Quét xong
-//   lấy mã vận đơn đó tìm thẳng cột carrier_code trong bảng orders (toàn bộ
+//   Người dùng chọn tìm theo Mã vận đơn (mặc định), ID đơn hoặc ID sàn.
+//   Quét ở chế độ ID sàn dùng nguyên văn mã quét tìm cột ecom_order_id;
+//   các chế độ còn lại giữ nguyên cách quét mã vận đơn tìm carrier_code (toàn bộ
 //   CSDL, không chỉ đơn có thể in). Kết quả gồm mã vận đơn/ID đơn, ngày tạo
 //   đơn, sản phẩm, số lượng, trạng thái.
 // - Đối soát (chỉ ngày hôm nay, đơn in trong ngày làm gốc, giống phiên đối
@@ -535,7 +536,7 @@ export default function Mobile() {
         if (!term) return;
         setDbSearching(true); setDbSearched(true); setDbSearchError('');
         try {
-            const searchCols = 'id, carrier_code, created_at, status, order_products (product_code, product_name, quantity)';
+            const searchCols = 'id, carrier_code, ecom_order_id, created_at, status, order_products (product_code, product_name, quantity)';
             let rows = null;
             if (mode === 'carrier') {
                 const exact = await supabase.from('orders').select(searchCols)
@@ -548,6 +549,13 @@ export default function Mobile() {
                     if (ci.error) throw ci.error;
                     rows = ci.data;
                 }
+            } else if (mode === 'ecom') {
+                // ID sàn là chuỗi (Shopee chữ+số, TikTok số dài): khớp chính
+                // xác nguyên văn sau trim, dùng index btree ecom_order_id.
+                const byEcom = await supabase.from('orders').select(searchCols)
+                    .eq('ecom_order_id', term).order('created_at', { ascending: false }).limit(20);
+                if (byEcom.error) throw byEcom.error;
+                rows = byEcom.data;
             } else {
                 const byId = await supabase.from('orders').select(searchCols)
                     .eq('id', term).order('created_at', { ascending: false }).limit(20);
@@ -779,10 +787,11 @@ export default function Mobile() {
                                         maxNumberOfSymbols: 1,
                                     });
                                     if (results?.length && wasmAliveRef.current) {
-                                        const q = extractCarrierCode(results[0].text);
+                                        const scanMode = searchMode === 'ecom' ? 'ecom' : 'carrier';
+                                        const q = scanMode === 'ecom' ? String(results[0].text || '').trim() : extractCarrierCode(results[0].text);
                                         stopScanner();
-                                        setSearch(q); setSearchMode('carrier'); setScanning(false);
-                                        handleDbSearch(q, 'carrier');
+                                        setSearch(q); setSearchMode(scanMode); setScanning(false);
+                                        handleDbSearch(q, scanMode);
                                         return;
                                     }
                                 }
@@ -818,9 +827,10 @@ export default function Mobile() {
                     try {
                         const codes = await detector.detect(videoRef.current);
                         if (codes?.length) {
-                            const q = extractCarrierCode(codes[0].rawValue);
-                            setSearch(q); setSearchMode('carrier'); setScanning(false);
-                            handleDbSearch(q, 'carrier');
+                            const scanMode = searchMode === 'ecom' ? 'ecom' : 'carrier';
+                            const q = scanMode === 'ecom' ? String(codes[0].rawValue || '').trim() : extractCarrierCode(codes[0].rawValue);
+                            setSearch(q); setSearchMode(scanMode); setScanning(false);
+                            handleDbSearch(q, scanMode);
                             return;
                         }
                     } catch (e) {}
@@ -1359,14 +1369,15 @@ export default function Mobile() {
                 )}
                 {activeTab === 'search' && (
                     <div className="bg-slate-100 px-3 pt-2 pb-2 space-y-2 border-b border-slate-200">
-                        <div className="grid grid-cols-2 gap-2 bg-slate-100 border border-slate-200 rounded-2xl p-1.5">
-                            <button onClick={() => { setSearchMode('carrier'); setDbSearched(false); setDbSearchResults([]); }} className={`py-3 rounded-xl text-sm font-bold ${searchMode === 'carrier' ? 'bg-emerald-600 text-white shadow-sm' : 'text-slate-500 hover:bg-white'}`}>Mã vận đơn</button>
-                            <button onClick={() => { setSearchMode('id'); setDbSearched(false); setDbSearchResults([]); }} className={`py-3 rounded-xl text-sm font-bold ${searchMode === 'id' ? 'bg-emerald-600 text-white shadow-sm' : 'text-slate-500 hover:bg-white'}`}>ID đơn</button>
+                        <div className="grid grid-cols-3 gap-1.5 bg-slate-100 border border-slate-200 rounded-2xl p-1.5">
+                            <button onClick={() => { setSearchMode('carrier'); setDbSearched(false); setDbSearchResults([]); setDbSearchError(''); }} className={`min-w-0 px-1 py-3 rounded-xl text-[13px] font-bold whitespace-nowrap ${searchMode === 'carrier' ? 'bg-emerald-600 text-white shadow-sm' : 'text-slate-500 hover:bg-white'}`}>Mã vận đơn</button>
+                            <button onClick={() => { setSearchMode('id'); setDbSearched(false); setDbSearchResults([]); setDbSearchError(''); }} className={`min-w-0 px-1 py-3 rounded-xl text-[13px] font-bold whitespace-nowrap ${searchMode === 'id' ? 'bg-emerald-600 text-white shadow-sm' : 'text-slate-500 hover:bg-white'}`}>ID đơn</button>
+                            <button onClick={() => { setSearchMode('ecom'); setDbSearched(false); setDbSearchResults([]); setDbSearchError(''); }} className={`min-w-0 px-1 py-3 rounded-xl text-[13px] font-bold whitespace-nowrap ${searchMode === 'ecom' ? 'bg-emerald-600 text-white shadow-sm' : 'text-slate-500 hover:bg-white'}`}>ID sàn</button>
                         </div>
                         <form onSubmit={(e) => { e.preventDefault(); handleDbSearch(); }} className="space-y-2">
                             <div className="flex gap-2">
                                 <div className="relative flex-1">
-                                    <input type="text" value={search} onChange={(e) => setSearch(e.target.value)} placeholder={searchMode === 'carrier' ? 'Nhập mã vận đơn...' : 'Nhập ID đơn...'} className="w-full pl-10 pr-3 py-3 text-base border border-slate-300 rounded-xl outline-none focus:border-slate-700 bg-white" />
+                                    <input type="text" value={search} onChange={(e) => setSearch(e.target.value)} placeholder={searchMode === 'carrier' ? 'Nhập mã vận đơn...' : searchMode === 'ecom' ? 'Nhập ID sàn...' : 'Nhập ID đơn...'} className="w-full pl-10 pr-3 py-3 text-base border border-slate-300 rounded-xl outline-none focus:border-slate-700 bg-white" />
                                     <Search className="absolute left-3 top-3.5 text-slate-400" size={18} />
                                 </div>
                                 <button type="button" onClick={startScanner} className="px-4 py-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-sm font-bold flex items-center gap-1.5"><ScanLine size={18} /> Quét</button>
@@ -1473,7 +1484,7 @@ export default function Mobile() {
                 {activeTab === 'search' && (
                     <div className="space-y-3">
                         {dbSearching && <div className="text-center text-sm text-slate-500 font-medium py-10">Đang tìm...</div>}
-                        {!dbSearching && !dbSearched && <div className="text-center text-sm text-slate-500 py-10">Nhập {searchMode === 'carrier' ? 'mã vận đơn' : 'ID đơn'} rồi bấm Tìm đơn, hoặc bấm Quét để quét mã trên đơn.</div>}
+                        {!dbSearching && !dbSearched && <div className="text-center text-sm text-slate-500 py-10">Nhập {searchMode === 'carrier' ? 'mã vận đơn' : searchMode === 'ecom' ? 'ID sàn' : 'ID đơn'} rồi bấm Tìm đơn, hoặc bấm Quét để quét mã trên đơn.</div>}
                         {!dbSearching && dbSearchError && <div className="bg-red-50 border border-red-200 rounded-xl p-3 text-sm font-medium text-red-700">{dbSearchError}</div>}
                         {!dbSearching && dbSearched && !dbSearchError && dbSearchResults.length === 0 && <div className="text-center text-sm text-slate-500 py-10">Không tìm thấy đơn nào.</div>}
                         {!dbSearching && dbSearchResults.map(order => (
@@ -1485,6 +1496,7 @@ export default function Mobile() {
                                     )}
                                 </div>
                                 <div className="text-sm text-slate-500 mt-1">Ngày tạo: {formatOrderDate(order.created_at)}</div>
+                                {searchMode === 'ecom' && order.ecom_order_id && <div className="text-sm mt-1"><span className="text-slate-500">ID sàn: </span><span className="font-mono font-bold text-slate-900 break-all">{order.ecom_order_id}</span></div>}
                                 <div className="mt-2 space-y-1">
                                     {(order.order_products || []).length === 0 && <div className="text-sm text-slate-400">Chưa có sản phẩm</div>}
                                     {(order.order_products || []).map((p, i) => (
