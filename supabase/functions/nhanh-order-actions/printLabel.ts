@@ -31,7 +31,10 @@ export function resolveNhanhPrintOptions(payload: any): {
     return { type: "order", paper: "a5", format: "pdf", error: "Kiểu in chỉ nhận order, k80 hoặc label." };
   }
   let paper = String(payload?.paper || "").trim().toLowerCase();
-  if (!paper) paper = type === "k80" ? "k80" : type === "label" ? "105x60" : "a5";
+  // Kho in bill thuc te o kho la A6. Nut cu ghi A4/A5 (printSize A4)
+  // tung mac dinh paper a5, in len giay A6 scale 60% van tran trang phu;
+  // map legacy A4 -> a6 de moi caller cu/bot deu ra dung 1 trang A6.
+  if (!paper) paper = type === "k80" ? "k80" : type === "label" ? "105x60" : printSize === "A5" ? "a5" : "a6";
   const validPaper = type === "order"
     ? ["a5", "a6", "a7"].includes(paper)
     : type === "k80"

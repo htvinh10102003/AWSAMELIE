@@ -31,7 +31,7 @@ export default function BillPrint() {
     setLoading(true);
     setError('');
     try {
-      const result = await createNhanhPrintLinks(ids, template === 'k80' ? 'K80' : 'A4');
+      const result = await createNhanhPrintLinks(ids, template === 'k80' ? 'K80' : 'A6');
       setLinks(result.printUrls);
       logOrderPrint(result.orderIds, template);
       window.location.href = result.printUrls[0];

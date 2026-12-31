@@ -1430,7 +1430,7 @@ export default function Layout() {
                     <div className="text-slate-600 text-[15px] font-medium leading-relaxed mb-6">
                       {printRequest.channel === 'admin'
                         ? `Có ${printRequest.count} đơn admin — bấm In ngay để mở trang in Nhanh.vn khổ K80 và in.`
-                        : `Có ${printQueue.filter((r) => !r.expired && r.channel !== 'admin').reduce((sum, r) => sum + (Number(r.count) || 0), 0)} đơn sàn đã gửi xong${printQueue.filter((r) => !r.expired && r.channel !== 'admin').length > 1 ? ` trong ${printQueue.filter((r) => !r.expired && r.channel !== 'admin').length} file chờ in — bấm In ngay để gộp tất cả thành 1 file và in 1 lượt` : ' — bấm In ngay để mở file và in'}, hoặc in qua trang Nhanh.vn khổ K80 / A4/A5.`}
+                        : `Có ${printQueue.filter((r) => !r.expired && r.channel !== 'admin').reduce((sum, r) => sum + (Number(r.count) || 0), 0)} đơn sàn đã gửi xong${printQueue.filter((r) => !r.expired && r.channel !== 'admin').length > 1 ? ` trong ${printQueue.filter((r) => !r.expired && r.channel !== 'admin').length} file chờ in — bấm In ngay để gộp tất cả thành 1 file và in 1 lượt` : ' — bấm In ngay để mở file và in'}, hoặc in qua trang Nhanh.vn khổ K80 / A6.`}
                     </div>
 
                     {printRequest.channel === 'admin' ? (
@@ -1492,10 +1492,10 @@ export default function Layout() {
                           </button>
                           <button
                             disabled={isPrintMerging}
-                            onClick={() => handlePrintViaNhanh('A4')}
+                            onClick={() => handlePrintViaNhanh('A6')}
                             className="w-full sm:w-auto px-6 py-3.5 bg-white border border-slate-300 text-slate-700 font-bold rounded-2xl shadow-sm transition-all hover:bg-slate-50 active:scale-95 flex items-center justify-center gap-2"
                           >
-                            <Printer size={18} /> In qua Nhanh A4/A5
+                            <Printer size={18} /> In qua Nhanh A6
                           </button>
                         </>
                       )}

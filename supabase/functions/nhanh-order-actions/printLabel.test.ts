@@ -17,7 +17,15 @@ test("map WMS print sizes to Nhanh printlabel", () => {
   assert.deepEqual(resolveNhanhPrintOptions({ printSize: "K80" }), {
     type: "k80", paper: "k80", format: "pdf",
   });
+  // Bill kho in giay A6: nut A6 va legacy A4/A5 deu phai ra paper a6
+  // (a5 in len A6 scale 60% tran trang phu).
+  assert.deepEqual(resolveNhanhPrintOptions({ printSize: "A6" }), {
+    type: "order", paper: "a6", format: "pdf",
+  });
   assert.deepEqual(resolveNhanhPrintOptions({ printSize: "A4" }), {
+    type: "order", paper: "a6", format: "pdf",
+  });
+  assert.deepEqual(resolveNhanhPrintOptions({ printSize: "A5" }), {
     type: "order", paper: "a5", format: "pdf",
   });
   assert.match(resolveNhanhPrintOptions({ type: "label", paper: "10x10" }).error, /Khổ giấy/);

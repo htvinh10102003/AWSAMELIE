@@ -3256,7 +3256,7 @@ export default function OrderReport({ initialSpecialMode = false }) {
     const NhanhBillButtons = ({ items, small, onDone }) => (
         <div className="flex flex-wrap items-center gap-2 pt-1">
             <span className={`${small ? 'text-xs' : 'text-sm'} font-medium text-slate-500`}>Bill Nhanh:</span>
-            <button onClick={() => { openNhanhPrint(items, 'A4'); onDone?.(); }} className={`${small ? 'px-3 py-1.5 text-xs' : 'px-4 py-2 text-sm'} bg-white border border-slate-300 font-bold rounded-lg hover:bg-slate-50 flex items-center gap-2`}><Printer size={small ? 13 : 15} /> Bill A4/A5</button>
+            <button onClick={() => { openNhanhPrint(items, 'A6'); onDone?.(); }} className={`${small ? 'px-3 py-1.5 text-xs' : 'px-4 py-2 text-sm'} bg-white border border-slate-300 font-bold rounded-lg hover:bg-slate-50 flex items-center gap-2`}><Printer size={small ? 13 : 15} /> Bill A6</button>
             <button onClick={() => { openNhanhPrint(items, 'K80'); onDone?.(); }} className={`${small ? 'px-3 py-1.5 text-xs' : 'px-4 py-2 text-sm'} bg-white border border-slate-300 font-bold rounded-lg hover:bg-slate-50 flex items-center gap-2`}><Printer size={small ? 13 : 15} /> Bill K80</button>
             {canInsertLocation ? (
                 <button onClick={() => { openBillLocationPrint(items); onDone?.(); }} className={`${small ? 'px-3 py-1.5 text-xs' : 'px-4 py-2 text-sm'} bg-white border border-slate-300 font-bold rounded-lg hover:bg-slate-50 flex items-center gap-2`}><Printer size={small ? 13 : 15} /> Bill có vị trí</button>
@@ -3673,7 +3673,7 @@ export default function OrderReport({ initialSpecialMode = false }) {
                                             ) : null}
                                             {(canPrintOrder ? (<button onClick={() => handlePrintLabels(false)} disabled={selectedPrintableEcomIds.length === 0 || printLabelsRunning} className={`w-full text-left px-4 py-2 text-sm flex items-center gap-2 ${selectedPrintableEcomIds.length > 0 ? 'text-amber-700 hover:bg-amber-50 font-bold' : 'text-slate-400 cursor-not-allowed'}`}><Printer size={15} /> In mã đơn sàn ({selectedPrintableEcomIds.length}){selectedPrintableEcomIds.length > 0 ? ' · Gợi ý' : ''}</button>) : (<LockedButton notice="Bạn không có quyền in mã đơn sàn (cần quyền orders.print)." className="w-full text-left px-4 py-2 text-sm text-slate-400">In mã đơn sàn ({selectedPrintableEcomIds.length})</LockedButton>))}
                                             {(canPrintOrder && canInsertLocation ? (<button onClick={() => handlePrintLabels(true)} disabled={selectedPrintableEcomIds.length === 0 || printLabelsRunning} className={`w-full text-left px-4 py-2 text-sm flex items-center gap-2 ${selectedPrintableEcomIds.length > 0 ? 'text-emerald-700 hover:bg-emerald-50' : 'text-slate-400 cursor-not-allowed'}`}><Printer size={15} /> In mã sàn + vị trí ({selectedPrintableEcomIds.length})</button>) : (<LockedButton notice="Cần quyền orders.print và orders.print_insert_location để in mã sàn chèn vị trí." className="w-full text-left px-4 py-2 text-sm text-slate-400">In mã sàn + vị trí ({selectedPrintableEcomIds.length})</LockedButton>))}
-                                            <button onClick={() => executePrint('A4')} className="w-full text-left px-4 py-2 text-sm text-slate-700 hover:bg-blue-50 hover:text-blue-700 flex items-center gap-2"><Printer size={15} /> Bill Nhanh A4/A5 ({selectedOrders.length})</button>
+                                            <button onClick={() => executePrint('A6')} className="w-full text-left px-4 py-2 text-sm text-slate-700 hover:bg-blue-50 hover:text-blue-700 flex items-center gap-2"><Printer size={15} /> Bill Nhanh A6 ({selectedOrders.length})</button>
                                             <button onClick={() => executePrint('K80')} className="w-full text-left px-4 py-2 text-sm text-slate-700 hover:bg-blue-50 hover:text-blue-700 flex items-center gap-2"><Printer size={15} /> Bill Nhanh K80 ({selectedOrders.length})</button>
                                             {canInsertLocation ? (<button onClick={() => executePrint('A6', { withLocation: true })} className="w-full text-left px-4 py-2 text-sm text-emerald-700 hover:bg-emerald-50 flex items-center gap-2"><Printer size={15} /> Bill có vị trí ({selectedOrders.length})</button>) : (<LockedButton notice="Bạn không có quyền in chèn vị trí (cần quyền orders.print_insert_location)." className="w-full text-left px-4 py-2 text-sm text-slate-400">Bill có vị trí ({selectedOrders.length})</LockedButton>)}
                                             </>)}
@@ -4536,7 +4536,7 @@ export default function OrderReport({ initialSpecialMode = false }) {
                             {(bulkSendResult.results || []).filter(r => r.ok).length > 0 && (
                                 <>
                                 <div className="flex gap-2 pt-2">
-                                    <button onClick={() => openNhanhPrint((bulkSendResult.results || []).filter(r => r.ok).map(r => ({ id: r.id, carrier_code: r.carrierCode || '' })), 'A4')} className="px-4 py-2 bg-emerald-600 text-white text-sm font-bold rounded-lg hover:bg-emerald-700 flex items-center gap-2"><Printer size={15} /> In đơn hàng (A4/A5)</button>
+                                    <button onClick={() => openNhanhPrint((bulkSendResult.results || []).filter(r => r.ok).map(r => ({ id: r.id, carrier_code: r.carrierCode || '' })), 'A6')} className="px-4 py-2 bg-emerald-600 text-white text-sm font-bold rounded-lg hover:bg-emerald-700 flex items-center gap-2"><Printer size={15} /> In đơn hàng (A6)</button>
                                     <button onClick={() => openNhanhPrint((bulkSendResult.results || []).filter(r => r.ok).map(r => ({ id: r.id, carrier_code: r.carrierCode || '' })), 'K80')} className="px-4 py-2 bg-white border border-slate-300 text-sm font-bold rounded-lg hover:bg-slate-50 flex items-center gap-2"><Printer size={15} /> In khổ K80</button>
                                 </div>
                                 <NhanhBillButtons items={(bulkSendResult.results || []).filter(r => r.ok).map(r => ({ id: r.id, carrier_code: r.carrierCode || '' }))} />
@@ -4881,9 +4881,9 @@ export default function OrderReport({ initialSpecialMode = false }) {
                                                 <div className="flex gap-2 pt-1">
                                                     <button
                                                         disabled={okItems.length === 0}
-                                                        onClick={() => openNhanhPrint(okItems.map(it => ({ id: it.id, carrier_code: it.carrierCode || '' })), 'A4')}
+                                                        onClick={() => openNhanhPrint(okItems.map(it => ({ id: it.id, carrier_code: it.carrierCode || '' })), 'A6')}
                                                         className="px-3 py-1.5 bg-emerald-600 text-white text-xs font-bold rounded-lg hover:bg-emerald-700 disabled:opacity-50 flex items-center gap-1"
-                                                    ><Printer size={13} /> In lại (A4/A5)</button>
+                                                    ><Printer size={13} /> In lại (A6)</button>
                                                     <button
                                                         disabled={okItems.length === 0}
                                                         onClick={() => openNhanhPrint(okItems.map(it => ({ id: it.id, carrier_code: it.carrierCode || '' })), 'K80')}
@@ -5042,7 +5042,7 @@ export default function OrderReport({ initialSpecialMode = false }) {
                                     {detailSendDone && (
                                         <div className="space-y-2 pt-1">
                                         <div className="flex gap-2">
-                                            <button onClick={() => openNhanhPrint([{ id: actionOrder.id, carrier_code: actionOrder.carrier_code || '' }], 'A4')} className="px-4 py-2 bg-white border border-slate-300 text-sm font-bold rounded-lg hover:bg-slate-50 flex items-center gap-2"><Printer size={15} /> In đơn hàng (A4/A5)</button>
+                                            <button onClick={() => openNhanhPrint([{ id: actionOrder.id, carrier_code: actionOrder.carrier_code || '' }], 'A6')} className="px-4 py-2 bg-white border border-slate-300 text-sm font-bold rounded-lg hover:bg-slate-50 flex items-center gap-2"><Printer size={15} /> In đơn hàng (A6)</button>
                                             <button onClick={() => openNhanhPrint([{ id: actionOrder.id, carrier_code: actionOrder.carrier_code || '' }], 'K80')} className="px-4 py-2 bg-white border border-slate-300 text-sm font-bold rounded-lg hover:bg-slate-50 flex items-center gap-2"><Printer size={15} /> In khổ K80</button>
                                         </div>
                                         <NhanhBillButtons items={[{ id: actionOrder.id, carrier_code: actionOrder.carrier_code || '' }]} />
@@ -5077,7 +5077,7 @@ export default function OrderReport({ initialSpecialMode = false }) {
                             <h3 className="font-bold text-white">
                                 {printList.size === 'K80'
                                     ? `List ID đơn vừa in (khổ K80) — ${printList.items.length} đơn`
-                                    : `List mã vận đơn vừa in (khổ A4/A5) — ${printList.items.length} đơn`}
+                                    : `List mã vận đơn vừa in (khổ A6) — ${printList.items.length} đơn`}
                             </h3>
                             <button onClick={() => setPrintList(null)} className="text-slate-300 hover:text-white"><XCircle size={20} /></button>
                         </div>

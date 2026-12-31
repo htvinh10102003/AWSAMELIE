@@ -13,14 +13,14 @@ export function smartPrintRecommendation(order, hasRealCarrier) {
   }
   if (marketplace) {
     return {
-      primary: 'nhanh-a5',
-      label: 'Bill Nhanh A4/A5',
+      primary: 'nhanh-a6',
+      label: 'Bill Nhanh A6',
       reason: 'Đơn sàn chưa có mã vận đơn thật nên chưa lấy được mã đơn sàn; in bill Nhanh trước hoặc gửi đơn sàn để lấy mã.',
     };
   }
   return {
-    primary: 'nhanh-a5',
-    label: 'Bill Nhanh A4/A5',
-    reason: 'Đơn Admin in bill Nhanh khổ A5; K80 dùng khi in máy nhiệt.',
+    primary: 'nhanh-a6',
+    label: 'Bill Nhanh A6',
+    reason: 'Đơn Admin in bill Nhanh khổ A6; K80 dùng khi in máy nhiệt.',
   };
 }
