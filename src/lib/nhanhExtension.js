@@ -25,7 +25,7 @@ export const NHANH_EXTENSION_ID = 'bjajfiipokleiipgklnaomkocmmlfkee';
 // Khi phat hanh Chrome Web Store (unlisted/private), dien ID Store + URL
 // vao day. WMS se ping/wake ca ID cu lan ID Store trong giai doan chuyen
 // doi; nguoi dung cai ban Store roi bam Ghep PC mot lan de thay device cu,
-// sau do Chrome tu update. Chua co ban Store thi de rong, dung ZIP chua bo cai .cmd.
+// sau do Chrome tu update. Chua co ban Store thi de rong, dung ZIP chua bo cai .exe co giao dien.
 export const NHANH_EXTENSION_STORE_ID = '';
 export const NHANH_EXTENSION_STORE_URL = '';
 export const NHANH_EXTENSION_IDS = [
@@ -34,9 +34,10 @@ export const NHANH_EXTENSION_IDS = [
 ];
 export const NHANH_EXTENSION_VERSION = '0.5.7';
 export const NHANH_EXTENSION_FILE_NAME = `Cai-WMS-Nhanh-Extension-v${NHANH_EXTENSION_VERSION}.zip`;
-// ZIP tren bucket app-downloads chua bo cai Windows .cmd: nguoi dung tai
-// ve, giai nen, chay file .cmd, lam theo huong dan roi Reload/Load unpacked
-// trong Chrome. Khong con phat hanh ZIP extension tho tren WMS.
+// ZIP tren bucket app-downloads chua bo cai Windows .exe co giao dien:
+// nguoi dung tai ve, giai nen, chay file .exe, chon dung nguoi dung Chrome;
+// bo cai tu mo chrome://extensions dung profile de Reload/Load unpacked.
+// Khong con phat hanh ZIP extension tho tren WMS.
 export const NHANH_EXTENSION_DOWNLOAD_URL =
   `https://infljrayvhidhfimksfp.supabase.co/storage/v1/object/public/app-downloads/wms/${NHANH_EXTENSION_FILE_NAME}?download=${NHANH_EXTENSION_FILE_NAME}`;
 export const NHANH_EXTENSION_UPDATE_URL = NHANH_EXTENSION_STORE_URL || NHANH_EXTENSION_DOWNLOAD_URL;
@@ -52,9 +53,9 @@ export function compareExtensionVersions(a, b) {
 export function isExtensionUpdateAvailable(currentVersion, latestVersion = NHANH_EXTENSION_VERSION) {
   return Boolean(currentVersion) && compareExtensionVersions(currentVersion, latestVersion) < 0;
 }
-// SHA-256 của đúng ZIP chứa bộ cài .cmd v0.5.7 đang phát hành trên WMS.
+// SHA-256 của đúng ZIP chứa bộ cài .exe giao diện v0.5.7 đang phát hành trên WMS.
 // ZIP v0.5.7 đã đóng gói; SHA khớp file phát hành trên WMS.
-export const NHANH_EXTENSION_SHA256 = '59588d7fe9626f5e0eb602f6d70a7c21480c57a40e1178f2070c82c0f4de81ea';
+export const NHANH_EXTENSION_SHA256 = '00ab8bb696443b38e3cc95e84df91790d2700f2a46b765b43f80d8754451b0ca';
 export const NHANH_EXTENSION_SHA256_IS_PLACEHOLDER =
   NHANH_EXTENSION_SHA256.startsWith('PENDING');
 

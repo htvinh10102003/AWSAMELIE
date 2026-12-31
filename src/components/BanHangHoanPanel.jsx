@@ -105,9 +105,9 @@ function nhanhDeviceErrorText(res) {
     return 'PC chính chủ của bạn đã ghép nhưng extension chưa sẵn sàng. Mở Chrome trên PC đó, bật extension và đăng nhập Nhanh; job sẽ chờ PC của bạn, không mượn phiên của người khác.';
   }
   if (code === 'nhanh_session_not_linked') {
-    return 'PC chính chủ của bạn chưa được ghép extension nên chưa tra cứu/tick được. Bấm Ghép lại PC để ghép PC của chính bạn trước khi bắn tiếp.';
+    return 'PC chính chủ của bạn chưa được ghép extension nên chưa tra cứu/tick được. Bấm Ghép PC để ghép PC của chính bạn trước khi bắn tiếp.';
   }
-  return 'Phiên Nhanh trên PC chính chủ của bạn đã hết hạn hoặc bị Nhanh từ chối nên chưa tra cứu/tick được. Đăng nhập lại Nhanh trên Chrome của PC đó rồi bấm Ghép lại PC.';
+  return 'Phiên Nhanh trên PC chính chủ của bạn đã hết hạn hoặc bị Nhanh từ chối nên chưa tra cứu/tick được. Đăng nhập lại Nhanh trên Chrome của PC đó rồi bấm Ghép PC.';
 }
 
 
@@ -228,7 +228,6 @@ function mergeCountedLines(verifiedLines, countedLines) {
 export default function BanHangHoanPanel({ compact = false }) {
   const [statusData, setStatusData] = useState(null);
   const [statusError, setStatusError] = useState('');
-  const [pairing, setPairing] = useState(null);
   // Ghep PC/extension 1 cham: pairBusy = dang ping/tao ma/gui,
   // pairPending = dang cho dang nhap/ready, panel poll status toi ~5 phut.
   const [pairBusy, setPairBusy] = useState(false);
@@ -643,26 +642,6 @@ export default function BanHangHoanPanel({ compact = false }) {
   }, [refreshStatus, refreshJobs]);
 
   // --- PC/extension cua toi (moi nguoi ghep PC chinh chu cua minh) --------
-  const handlePair = async () => {
-    if (pairBusy || pairPending) return;
-    const baseline = nhanhDeviceBaseline(device);
-    setBusy(true);
-    const res = await edgeCall('pair');
-    setBusy(false);
-    if (res.ok && res.pairingCode) {
-      setPairing(res);
-      // Ma thu cong nhap vao extension tren PC chinh chu; WMS poll status
-      // toi khi device ready thi tu thu gon, khong can bam lam moi.
-      startPairPoll(
-        baseline,
-        'Đã tạo mã ghép thủ công. Nhập mã vào extension trên Chrome của PC chính chủ đã đăng nhập Nhanh của bạn; WMS tự kiểm tra trạng thái PC tối đa ~5 phút.',
-        'ready',
-      );
-    } else {
-      appAlert(res.error || 'Không tạo được mã ghép.');
-    }
-  };
-
   const stopPairPoll = useCallback(() => {
     pairPollGenRef.current += 1;
     if (pairPollTimerRef.current) clearTimeout(pairPollTimerRef.current);
@@ -690,7 +669,6 @@ export default function BanHangHoanPanel({ compact = false }) {
         setStatusError('');
         if (hasReadyNhanhDevice(normalizeNhanhDevice(res), baseline)) {
           stopPairPoll();
-          setPairing(null);
           setDeviceError(null);
           // PC ready thi tu thu gon khoi ghep/extension.
           setShowDeviceManage(false);
@@ -705,7 +683,7 @@ export default function BanHangHoanPanel({ compact = false }) {
         stopPairPoll();
         setPairMessage({
           tone: 'error',
-          text: 'Hết ~5 phút chờ ghép, PC chính chủ chưa báo sẵn sàng (mã ghép có thể đã hết hạn). Kiểm tra Chrome trên PC của bạn còn mở, extension còn bật, đã đăng nhập tài khoản Nhanh của bạn và mở/tải lại trang Nhập hoàn kho trên Nhanh nếu extension yêu cầu, rồi bấm Ghép PC để tạo mã mới — hoặc dùng Tạo mã ghép thủ công.',
+          text: 'Hết ~5 phút chờ ghép, PC chính chủ chưa báo sẵn sàng (mã ghép có thể đã hết hạn). Kiểm tra Chrome trên PC của bạn còn mở, extension còn bật, đã đăng nhập tài khoản Nhanh của bạn và mở/tải lại trang Nhập hoàn kho trên Nhanh nếu extension yêu cầu, rồi bấm Ghép PC lại.',
         });
         appToast('PC chính chủ chưa sẵn sàng sau ~5 phút chờ.', 'error');
         return;
@@ -726,7 +704,6 @@ export default function BanHangHoanPanel({ compact = false }) {
     setPairMessage(null);
     setShowInstallHelp(false);
     // Ma ghep thu cong dang hien (neu co) se bi vo hieu khi tao ma moi.
-    setPairing(null);
     try {
       // Baseline device truoc khi ghep de poll nhan dien PC ready moi.
       let baseline = nhanhDeviceBaseline(device);
@@ -745,8 +722,8 @@ export default function BanHangHoanPanel({ compact = false }) {
         setPairMessage({
           tone: 'warn',
           text: compact
-            ? 'Chưa thấy extension Nhanh trên trình duyệt này. Mở WMS trên PC chính chủ của bạn bằng Chrome để tải/cài extension và bấm Ghép PC, hoặc tạo mã ghép thủ công rồi nhập vào extension trên PC đó.'
-            : 'Chưa thấy extension Nhanh trên Chrome này. Tải/cài extension theo hướng dẫn bên dưới rồi bấm Ghép PC lại — hoặc dùng Tạo mã ghép thủ công.',
+            ? 'Chưa thấy extension Nhanh trên trình duyệt này. Mở WMS trên PC chính chủ của bạn bằng Chrome để tải/cài extension và bấm Ghép PC.'
+            : 'Chưa thấy extension Nhanh trên Chrome này. Tải/cài extension theo hướng dẫn bên dưới rồi bấm Ghép PC lại.',
         });
         appToast('Chưa thấy extension Nhanh.', 'error');
         return;
@@ -779,7 +756,7 @@ export default function BanHangHoanPanel({ compact = false }) {
           setShowInstallHelp(true);
           setPairMessage({
             tone: 'error',
-            text: 'Không gửi được yêu cầu tới extension. Kiểm tra extension còn bật trên Chrome này rồi thử lại, hoặc dùng Tạo mã ghép thủ công.',
+            text: 'Không gửi được yêu cầu tới extension. Kiểm tra extension còn bật trên Chrome này rồi bấm Ghép PC lại.',
           });
           appToast('Không gửi được yêu cầu tới extension.', 'error');
         }
@@ -788,7 +765,6 @@ export default function BanHangHoanPanel({ compact = false }) {
 
       const result = classifyNhanhPairResponse(sent.response);
       if (result.kind === 'ok') {
-        setPairing(null);
         setDeviceError(null);
         // Extension bao ghep xong: doc lai status, device ready thi tu
         // thu gon; chua ready thi poll tiep toi khi PC bao ready.
@@ -820,48 +796,13 @@ export default function BanHangHoanPanel({ compact = false }) {
       } else {
         setPairMessage({
           tone: 'error',
-          text: `${result.message} Thử bấm Ghép PC lại, hoặc dùng Tạo mã ghép thủ công.`,
+          text: `${result.message} Thử bấm Ghép PC lại.`,
         });
         appToast('Ghép PC thất bại.', 'error');
       }
     } finally {
       if (mountedRef.current) setPairBusy(false);
     }
-  };
-
-  // Danh thuc extension tren PC nay (WMS_NHANH_WAKE) roi doc lai status.
-  // Tren mobile wake khong toi PC chinh chu: chi lam moi trang thai, job
-  // van cho PC do chu khong muon phien nguoi khac.
-  const handleWakeDevice = async () => {
-    setBusy(true);
-    await wakeNhanhExtension();
-    const res = await refreshStatus();
-    setBusy(false);
-    if (!mountedRef.current) return;
-    const freshDevice = res?.ok ? normalizeNhanhDevice(res) : null;
-    if (freshDevice?.paired && freshDevice.ready) {
-      setDeviceError(null);
-      setShowDeviceManage(false);
-      appToast('PC chính chủ đã sẵn sàng.', 'success');
-    } else if (freshDevice?.paired) {
-      appToast(
-        compact
-          ? 'PC chính chủ đã ghép nhưng chưa sẵn sàng. Mở Chrome trên PC đó, bật extension và đăng nhập Nhanh.'
-          : 'PC đã ghép nhưng chưa sẵn sàng. Kiểm tra extension còn bật và đã đăng nhập Nhanh trên Chrome này.',
-        'error',
-      );
-    } else {
-      appToast('PC chính chủ chưa được ghép extension.', 'error');
-    }
-  };
-
-  const handleRevoke = async () => {
-    if (!(await appConfirm('Thu hồi ghép PC chính chủ của bạn trong WMS? Extension trên PC đó sẽ không còn nhận job tick của bạn; muốn thu hồi thật phiên Nhanh cần đăng xuất/đổi mật khẩu tài khoản Nhanh của bạn. Sau khi thu hồi, bạn phải ghép lại PC mới bắn được.'))) return;
-    setBusy(true);
-    const res = await edgeCall('revoke');
-    setBusy(false);
-    appToast(res.ok ? 'Đã thu hồi ghép PC của bạn trong WMS.' : (res.error || 'Thu hồi thất bại.'), res.ok ? 'success' : 'error');
-    refreshStatus();
   };
 
   // Owner thu hoi ghep/phien cua tung nguoi neu backend tra sessions[]
@@ -2347,7 +2288,7 @@ export default function BanHangHoanPanel({ compact = false }) {
               CẦN CẬP NHẬT EXTENSION: đang v{device.extensionVersion}, bản hiện tại v{NHANH_EXTENSION_VERSION}.
               {NHANH_EXTENSION_STORE_URL
                 ? ' Bấm để kiểm tra/cài bản mới ngay.'
-                : ' Tải ZIP bộ cài, giải nén rồi chạy file .cmd, sau đó bấm Reload trên thẻ extension — không xóa extension để giữ ghép PC.'}
+                : ' Tải ZIP bộ cài, giải nén rồi chạy file .exe, chọn đúng người dùng Chrome; bộ cài tự mở trang extension để bấm Reload — không xóa extension để giữ ghép PC.'}
             </span>
             <a
               href={NHANH_EXTENSION_UPDATE_URL}
@@ -2401,38 +2342,9 @@ export default function BanHangHoanPanel({ compact = false }) {
                     : pairBusy
                       ? 'Đang ghép PC...'
                       : device.paired
-                        ? 'Ghép lại PC'
+                        ? 'Ghép PC'
                         : 'Ghép PC'}
                 </button>
-                <>
-                    <button
-                      type="button"
-                      disabled={busy || pairBusy || pairPending || !can.deviceManage}
-                      onClick={handlePair}
-                      title={can.deviceManage ? '' : 'Thiếu quyền returns.nhanh_session_manage'}
-                      className="px-3 py-2 rounded-xl bg-slate-900 text-white text-sm font-bold disabled:opacity-50"
-                    >
-                      Tạo mã ghép thủ công
-                    </button>
-                    <button
-                      type="button"
-                      disabled={busy || pairBusy || pairPending || !can.deviceManage}
-                      onClick={handleWakeDevice}
-                      title={can.deviceManage ? '' : 'Thiếu quyền returns.nhanh_session_manage'}
-                      className="px-3 py-2 rounded-xl border border-slate-300 text-sm font-bold disabled:opacity-50"
-                    >
-                      Đánh thức / kiểm tra PC
-                    </button>
-                    <button
-                      type="button"
-                      disabled={busy || pairBusy || pairPending || !device.paired || !can.deviceManage}
-                      onClick={handleRevoke}
-                      title={can.deviceManage ? '' : 'Thiếu quyền returns.nhanh_session_manage'}
-                      className="px-3 py-2 rounded-xl border border-red-300 text-red-700 text-sm font-bold disabled:opacity-50"
-                    >
-                      Thu hồi ghép PC của tôi
-                    </button>
-                </>
                 {compact && can.deviceManage && (
                   <span className="text-xs text-slate-500 font-semibold self-center">
                     Ghép cần Chrome trên PC chính chủ có extension; trên điện thoại vẫn bắn được, job chờ PC chính chủ của bạn — không mượn phiên người khác.
@@ -2442,7 +2354,7 @@ export default function BanHangHoanPanel({ compact = false }) {
             )}
             {!can.deviceManage && (
               <p className="text-xs text-red-600 font-semibold mt-2">
-                Tài khoản thiếu quyền returns.nhanh_session_manage nên chưa tự ghép/kiểm tra/thu hồi PC được. Báo quản lý cấp quyền này cho bạn.
+                Tài khoản thiếu quyền returns.nhanh_session_manage nên chưa tự ghép PC được. Báo quản lý cấp quyền này cho bạn.
               </p>
             )}
             {pairMessage && (
@@ -2461,7 +2373,7 @@ export default function BanHangHoanPanel({ compact = false }) {
                   <Download size={16} /> Tải bộ cài (ZIP)
                 </a>
                 <span className="w-full text-xs text-slate-500 font-semibold">
-                  Trên PC Windows chính chủ: tải ZIP, giải nén rồi chạy file .cmd, làm theo hướng dẫn trong cửa sổ cài đặt, đăng nhập Nhanh rồi mở WMS trên PC đó bấm Ghép PC.
+                  Trên PC Windows chính chủ: tải ZIP, giải nén rồi chạy file .exe, chọn đúng người dùng Chrome trong cửa sổ cài đặt, đăng nhập Nhanh rồi mở WMS trên PC đó bấm Ghép PC.
                   SHA-256 ZIP bộ cài: {NHANH_EXTENSION_SHA256_IS_PLACEHOLDER
                     ? <span className="font-bold">chưa có</span>
                     : <span className="font-mono break-all">{NHANH_EXTENSION_SHA256}</span>}
@@ -2481,7 +2393,7 @@ export default function BanHangHoanPanel({ compact = false }) {
                   </a>
                 </div>
                 <p className="text-xs text-slate-500 font-semibold mt-1.5">
-                  Bộ cài Windows cho PC chính chủ, đóng trong ZIP. Tải ZIP, giải nén rồi chạy file .cmd bên trong.
+                  Bộ cài Windows có giao diện cho PC chính chủ, đóng trong ZIP. Tải ZIP, giải nén rồi chạy file .exe bên trong.
                   <span className="block mt-1 break-all">
                     SHA-256 ZIP bộ cài: {NHANH_EXTENSION_SHA256_IS_PLACEHOLDER
                       ? <span className="font-bold">chưa có</span>
@@ -2489,17 +2401,10 @@ export default function BanHangHoanPanel({ compact = false }) {
                   </span>
                 </p>
                 <ol className="text-xs text-slate-600 font-semibold mt-2 space-y-1 list-decimal list-inside">
-                  <li>Tải file <span className="font-mono">Cai-WMS-Nhanh-Extension-v{NHANH_EXTENSION_VERSION}.zip</span>, giải nén rồi nhấp đúp file <span className="font-mono">Cai-WMS-Nhanh-Extension-v{NHANH_EXTENSION_VERSION}.cmd</span> bên trong để chạy; nếu Windows SmartScreen hiện cảnh báo, bấm <span className="font-bold">More info → Run anyway</span>, rồi làm theo hướng dẫn trong cửa sổ cài đặt.</li>
-                  <li>Khi Chrome mở <span className="font-mono">chrome://extensions</span>: bản mới bật Developer mode rồi Load unpacked bằng đường dẫn bộ cài đã copy; cập nhật chỉ bấm Reload trên thẻ extension, không xóa extension để giữ ghép PC.</li>
+                  <li>Tải file <span className="font-mono">Cai-WMS-Nhanh-Extension-v{NHANH_EXTENSION_VERSION}.zip</span>, giải nén rồi nhấp đúp file <span className="font-mono">Cai-WMS-Nhanh-Extension-v{NHANH_EXTENSION_VERSION}.exe</span> bên trong; nếu Windows SmartScreen hiện cảnh báo, bấm <span className="font-bold">More info → Run anyway</span>. Trong cửa sổ cài đặt, chọn đúng người dùng Chrome rồi bấm <span className="font-bold">Cài đặt / Cập nhật</span>.</li>
+                  <li>Bộ cài tự mở <span className="font-mono">chrome://extensions</span> đúng người dùng Chrome đã chọn: cài mới bật Developer mode rồi Load unpacked bằng đường dẫn bộ cài đã copy; cập nhật chỉ bấm Reload trên thẻ extension, không xóa extension để giữ ghép PC.</li>
                   <li>Đăng nhập Nhanh của bạn, quay lại WMS bấm Ghép PC.</li>
                 </ol>
-              </div>
-            )}
-            {pairing && (
-              <div className="mt-3 bg-slate-900 text-white rounded-xl p-3">
-                <div className="text-xs text-slate-300">Mã ghép của bạn (chỉ hiện một lần, hạn 5 phút) — nhập vào extension trên Chrome của PC chính chủ đã đăng nhập tài khoản Nhanh của bạn:</div>
-                <div className="text-2xl font-extrabold tracking-widest mt-1">{pairing.pairingCode}</div>
-                <div className="text-xs text-slate-300">Hết hạn: {new Date(pairing.expiresAt).toLocaleTimeString('vi-VN')}</div>
               </div>
             )}
             {/* Owner: danh sach PC/phien tung nguoi neu backend tra,
@@ -2552,7 +2457,7 @@ export default function BanHangHoanPanel({ compact = false }) {
             className="px-3 py-2 rounded-xl bg-red-600 text-white text-sm font-bold disabled:opacity-50 flex items-center gap-1.5"
           >
             {pairBusy || pairPending ? <Loader2 size={16} className="animate-spin" /> : <Link2 size={16} />}
-            Ghép lại PC
+            Ghép PC
           </button>
           {!can.deviceManage && (
             <span className="w-full text-xs">Thiếu quyền returns.nhanh_session_manage — báo quản lý cấp quyền để tự ghép lại PC.</span>
