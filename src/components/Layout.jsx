@@ -211,7 +211,14 @@ export default function Layout() {
     const p = location.pathname;
     setMenuStates(prev => ({
       ...prev,
-      dashboard: prev.dashboard || ['/', '/dashboard-', '/status-transitions'].some(m => p.includes(m)),
+      // Dashboard chi tu xo khi dang o trang con Dashboard. Vao Welcome
+      // (trang mac dinh sau dang nhap, ke ca qua '/') thi thu gon lai;
+      // nguoi dung van bam mo thu cong duoc vi effect chi chay khi doi route.
+      // Khong dung '/' lam mau khop: moi pathname deu chua '/' nen truoc
+      // day Dashboard tu xo o moi trang.
+      dashboard: ['/dashboard', '/dashboard-returns', '/dashboard-kpi', '/status-transitions'].includes(p)
+        ? true
+        : (p === '/welcome' || p === '/' ? false : prev.dashboard),
       print_orders: prev.print_orders || ['/order-report', '/order-report-special', '/printed-today', '/filter-by-zone', '/awb-locations', '/print-spx-orders'].some(m => p.includes(m)),
       packing: prev.packing || ['/packing-'].some(m => p.includes(m)),
       return_orders: prev.return_orders || ['/returns-summary', '/check-returns', '/process-returns', '/returns-refunds', '/unreceived-returns'].some(m => p.includes(m)),

@@ -9,6 +9,7 @@ import {
   Printer,
   ScanLine,
   Smartphone,
+  CircleUserRound,
   Timer,
   Undo2,
 } from 'lucide-react';
@@ -120,7 +121,7 @@ export default function Welcome() {
           <div className="min-w-0">
             <p className="text-base font-extrabold tracking-wide text-emerald-700">WMS by Vinh Studio</p>
             <h1 className="mt-1 text-3xl font-bold tracking-tight text-slate-900 sm:text-4xl">
-              Xin chào, {name}! Chúc bạn một ngày làm việc vui vẻ!
+              Xin chào, {name}!
             </h1>
             {user && (
               <div className="mt-4 flex flex-wrap items-center gap-2.5">
@@ -136,7 +137,7 @@ export default function Welcome() {
         </div>
 
         <p className="mt-7 max-w-2xl leading-relaxed text-slate-600">
-          Chọn một tab chính bên dưới để bắt đầu. Tab nào tài khoản chưa được cấp quyền sẽ không hiển thị.
+          Chúc bạn một ngày làm việc vui vẻ!
         </p>
 
         {isMobile && (
@@ -160,6 +161,18 @@ export default function Welcome() {
               <span className="mt-5 text-base leading-snug">{label}</span>
             </Link>
           ))}
+          {user && (
+            <Link
+              to="/my-account"
+              className="group flex min-h-28 flex-col justify-between rounded-2xl border border-emerald-200 bg-emerald-50 p-5 font-bold text-slate-800 transition hover:-translate-y-0.5 hover:border-emerald-300 hover:bg-emerald-100 hover:shadow-sm"
+            >
+              <span className="flex items-start justify-between gap-3">
+                <CircleUserRound size={28} className="shrink-0 text-emerald-700" />
+                <ArrowRight size={18} className="shrink-0 text-slate-400 transition group-hover:translate-x-0.5 group-hover:text-emerald-700" />
+              </span>
+              <span className="mt-5 text-base leading-snug">Tài khoản của tôi</span>
+            </Link>
+          )}
         </div>
 
         {user && tabs.length === 0 && (
