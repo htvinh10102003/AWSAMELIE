@@ -9,6 +9,7 @@ import InsertLocationPrint from '../components/InsertLocationPrint';
 import PrintOrderSettings from '../components/PrintOrderSettings';
 import PrintSettings from '../components/PrintSettings';
 import { confirmPrintCustomerAlerts } from '../lib/printCustomerAlertsApi';
+import { alertChannelOfOrder } from '../lib/printCustomerAlerts';
 import { createNhanhPrintLinks } from '../lib/nhanhPrintLabel';
 import { smartPrintRecommendation } from '../lib/smartPrint';
 import { isOwnerUser, hasPermission } from '../lib/permissions';
@@ -3106,10 +3107,11 @@ export default function OrderReport({ initialSpecialMode = false }) {
 
     const isAllSelected = paginatedOrders.length > 0 && paginatedOrders.every(o => selectedOrders.includes(o.id));
 
-    // Đơn kênh Admin mới được gửi sang hãng (mã kênh 1 trong
-    // SALE_CHANNELS); đơn Shopee (42) / Tiktok Shop (48) và các kênh
-    // khác đều bỏ qua khi gửi.
-    const isAdminChannel = (order) => String(order?.sale_channel) === '1';
+    // Đơn Admin/ngoài sàn mới được gửi sang hãng. Dùng chung phân loại
+    // với cảnh báo in: Admin (1), Website (2), API (10), Facebook (20),
+    // Instagram (21), Zalo OA (49), Zalo cá nhân (52). Trước đây chỉ
+    // nhận mã 1 nên đơn API không hiện nút Gửi đơn sang hãng.
+    const isAdminChannel = (order) => alertChannelOfOrder(order) === 'admin';
     // Đơn sàn mới gửi được qua ecom/readytoship: Shopee (42), Tiktok
     // Shop (48), Lazada (41). Đơn kênh Admin gửi bằng sendcarrier riêng.
     const isMarketplaceChannel = (order) => ['42', '48', '41'].includes(String(order?.sale_channel));
