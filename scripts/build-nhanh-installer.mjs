@@ -29,7 +29,11 @@ const dotnet = dotnetCandidates.find((candidate) => candidate === 'dotnet' || ex
 
 const staging = mkdtempSync(join(tmpdir(), 'wms-nhanh-installer-'));
 try {
-  cpSync(join(installerRoot, 'Installer.csproj'), join(staging, 'Installer.csproj'));
+  writeFileSync(
+    join(staging, 'Installer.csproj'),
+    readFileSync(join(installerRoot, 'Installer.csproj'), 'utf8')
+      .replaceAll('__VERSION__', version),
+  );
   cpSync(join(installerRoot, 'app.manifest'), join(staging, 'app.manifest'));
   cpSync(zipPath, join(staging, 'extension.zip'));
   cpSync(

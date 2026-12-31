@@ -41,6 +41,15 @@ export const NHANH_EXTENSION_FILE_NAME = `Cai-WMS-Nhanh-Extension-v${NHANH_EXTEN
 export const NHANH_EXTENSION_DOWNLOAD_URL =
   `https://infljrayvhidhfimksfp.supabase.co/storage/v1/object/public/app-downloads/wms/${NHANH_EXTENSION_FILE_NAME}?download=${NHANH_EXTENSION_FILE_NAME}`;
 export const NHANH_EXTENSION_UPDATE_URL = NHANH_EXTENSION_STORE_URL || NHANH_EXTENSION_DOWNLOAD_URL;
+// Du phong khi Chrome chan ZIP chua .exe vi tep it duoc tai xuong: ZIP nay
+// chi chua ma extension (khong .exe/.cmd), nguoi dung giai nen vao thu muc
+// co dinh roi Load unpacked/Reload thu cong trong chrome://extensions.
+export const NHANH_EXTENSION_FALLBACK_FILE_NAME =
+  `WMS-Nhanh-Extension-v${NHANH_EXTENSION_VERSION}-khong-exe.zip`;
+export const NHANH_EXTENSION_FALLBACK_DOWNLOAD_URL =
+  `https://infljrayvhidhfimksfp.supabase.co/storage/v1/object/public/app-downloads/wms/${NHANH_EXTENSION_FALLBACK_FILE_NAME}?download=${NHANH_EXTENSION_FALLBACK_FILE_NAME}`;
+export const NHANH_EXTENSION_FALLBACK_SHA256 =
+  '531b98ef7021dd3d67a3c7400a19e32392442dd8aff27e744e862490e0f099c1';
 
 export function compareExtensionVersions(a, b) {
   const pa = String(a || '').split('.').map((x) => Number.parseInt(x, 10) || 0);
@@ -55,7 +64,7 @@ export function isExtensionUpdateAvailable(currentVersion, latestVersion = NHANH
 }
 // SHA-256 của đúng ZIP chứa bộ cài .exe giao diện v0.5.7 đang phát hành trên WMS.
 // ZIP v0.5.7 đã đóng gói; SHA khớp file phát hành trên WMS.
-export const NHANH_EXTENSION_SHA256 = '00ab8bb696443b38e3cc95e84df91790d2700f2a46b765b43f80d8754451b0ca';
+export const NHANH_EXTENSION_SHA256 = '25e226590cbf619a415a40124615e7d307fe04ca0ee5ec8d298b8c04433004c0';
 export const NHANH_EXTENSION_SHA256_IS_PLACEHOLDER =
   NHANH_EXTENSION_SHA256.startsWith('PENDING');
 

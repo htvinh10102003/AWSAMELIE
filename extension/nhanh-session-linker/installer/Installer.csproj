@@ -7,6 +7,17 @@
     <RootNamespace>WmsNhanhInstaller</RootNamespace>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <Deterministic>true</Deterministic>
+    <!-- Stable publisher/product metadata helps Windows and Chrome identify
+         the installer. It is not a substitute for code signing. -->
+    <Company>Vinh Studio</Company>
+    <Product>WMS - Nhanh link</Product>
+    <Title>WMS - Nhanh link Installer</Title>
+    <Description>Bo cai extension WMS - Nhanh link cho PC chinh chu</Description>
+    <Copyright>Copyright (c) Vinh Studio</Copyright>
+    <Version>__VERSION__</Version>
+    <AssemblyVersion>__VERSION__.0</AssemblyVersion>
+    <FileVersion>__VERSION__.0</FileVersion>
+    <InformationalVersion>__VERSION__</InformationalVersion>
     <DebugType>none</DebugType>
     <DebugSymbols>false</DebugSymbols>
   </PropertyGroup>

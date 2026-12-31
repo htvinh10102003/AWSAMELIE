@@ -6,7 +6,7 @@ import {
 } from 'lucide-react';
 import { SUPABASE_ANON_KEY, SUPABASE_URL, supabase } from '../lib/supabase';
 import {
-  NHANH_EXTENSION_DOWNLOAD_URL, NHANH_EXTENSION_SHA256,
+  NHANH_EXTENSION_DOWNLOAD_URL, NHANH_EXTENSION_FALLBACK_DOWNLOAD_URL, NHANH_EXTENSION_SHA256,
   NHANH_EXTENSION_SHA256_IS_PLACEHOLDER, NHANH_EXTENSION_STORE_URL,
   NHANH_EXTENSION_UPDATE_URL, NHANH_EXTENSION_VERSION,
   NHANH_PAIR_POLL_INTERVAL_MS, NHANH_PAIR_TIMEOUT_MS,
@@ -2400,6 +2400,7 @@ export default function BanHangHoanPanel({ compact = false }) {
                 </a>
                 <span className="w-full text-xs text-slate-500 font-semibold">
                   Trên PC Windows chính chủ: tải ZIP, giải nén rồi chạy file .exe, chọn đúng người dùng Chrome trong cửa sổ cài đặt, đăng nhập Nhanh rồi mở WMS trên PC đó bấm Ghép PC.
+                  Nếu Chrome chặn vì tệp ít được tải xuống, mở Tải xuống, bấm dấu ba chấm cạnh tệp rồi chọn <span className="font-bold">Giữ lại → Giữ lại dù sao</span> (chỉ làm khi tải trực tiếp từ WMS); hoặc dùng <a href={NHANH_EXTENSION_FALLBACK_DOWNLOAD_URL} download className="font-bold underline">bản ZIP extension không chứa .exe</a> rồi Load unpacked/Reload thủ công.
                   SHA-256 ZIP bộ cài: {NHANH_EXTENSION_SHA256_IS_PLACEHOLDER
                     ? <span className="font-bold">chưa có</span>
                     : <span className="font-mono break-all">{NHANH_EXTENSION_SHA256}</span>}
@@ -2427,7 +2428,7 @@ export default function BanHangHoanPanel({ compact = false }) {
                   </span>
                 </p>
                 <ol className="text-xs text-slate-600 font-semibold mt-2 space-y-1 list-decimal list-inside">
-                  <li>Tải file <span className="font-mono">Cai-WMS-Nhanh-Extension-v{NHANH_EXTENSION_VERSION}.zip</span>, giải nén rồi nhấp đúp file <span className="font-mono">Cai-WMS-Nhanh-Extension-v{NHANH_EXTENSION_VERSION}.exe</span> bên trong; nếu Windows SmartScreen hiện cảnh báo, bấm <span className="font-bold">More info → Run anyway</span>. Trong cửa sổ cài đặt, chọn đúng người dùng Chrome rồi bấm <span className="font-bold">Cài đặt / Cập nhật</span>.</li>
+                  <li>Tải file <span className="font-mono">Cai-WMS-Nhanh-Extension-v{NHANH_EXTENSION_VERSION}.zip</span>, giải nén rồi nhấp đúp file <span className="font-mono">Cai-WMS-Nhanh-Extension-v{NHANH_EXTENSION_VERSION}.exe</span> bên trong; nếu Chrome chặn vì tệp ít được tải xuống, mở Tải xuống, bấm dấu ba chấm cạnh tệp rồi chọn <span className="font-bold">Giữ lại → Giữ lại dù sao</span> (chỉ làm khi tải trực tiếp từ WMS và SHA-256 khớp phía trên); nếu Windows SmartScreen hiện cảnh báo, bấm <span className="font-bold">More info → Run anyway</span>. Nếu vẫn không tải được bộ cài, dùng <a href={NHANH_EXTENSION_FALLBACK_DOWNLOAD_URL} download className="font-bold underline">bản ZIP extension không chứa .exe</a>: giải nén vào một thư mục cố định, mở chrome://extensions đúng người dùng Chrome, bật Developer mode rồi Load unpacked thư mục đó (cập nhật: chép đè file rồi bấm Reload, không xóa extension). Trong cửa sổ cài đặt, chọn đúng người dùng Chrome rồi bấm <span className="font-bold">Cài đặt / Cập nhật</span>.</li>
                   <li>Bộ cài tự mở <span className="font-mono">chrome://extensions</span> đúng người dùng Chrome đã chọn: cài mới bật Developer mode rồi Load unpacked bằng đường dẫn bộ cài đã copy; cập nhật chỉ bấm Reload trên thẻ extension, không xóa extension để giữ ghép PC.</li>
                   <li>Đăng nhập Nhanh của bạn, quay lại WMS bấm Ghép PC.</li>
                 </ol>

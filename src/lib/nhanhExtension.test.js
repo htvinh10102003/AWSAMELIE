@@ -2,6 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   NHANH_EXTENSION_DOWNLOAD_URL,
+  NHANH_EXTENSION_FALLBACK_DOWNLOAD_URL,
+  NHANH_EXTENSION_FALLBACK_FILE_NAME,
+  NHANH_EXTENSION_FALLBACK_SHA256,
   NHANH_EXTENSION_FILE_NAME,
   NHANH_EXTENSION_ID,
   NHANH_EXTENSION_IDS,
@@ -40,6 +43,12 @@ test('constants: fixed id, version 0.5.7, installer zip name, SHA zip, download 
   // lai SHA cua ZIP v0.4.9.
   assert.equal(NHANH_EXTENSION_SHA256_IS_PLACEHOLDER, false);
   assert.match(NHANH_EXTENSION_SHA256, /^[a-f0-9]{64}$/);
+  assert.equal(NHANH_EXTENSION_FALLBACK_FILE_NAME, 'WMS-Nhanh-Extension-v0.5.7-khong-exe.zip');
+  assert.match(NHANH_EXTENSION_FALLBACK_SHA256, /^[a-f0-9]{64}$/);
+  assert.equal(
+    NHANH_EXTENSION_FALLBACK_DOWNLOAD_URL,
+    'https://infljrayvhidhfimksfp.supabase.co/storage/v1/object/public/app-downloads/wms/WMS-Nhanh-Extension-v0.5.7-khong-exe.zip?download=WMS-Nhanh-Extension-v0.5.7-khong-exe.zip',
+  );
   assert.equal(
     NHANH_EXTENSION_DOWNLOAD_URL,
     'https://infljrayvhidhfimksfp.supabase.co/storage/v1/object/public/app-downloads/wms/Cai-WMS-Nhanh-Extension-v0.5.7.zip?download=Cai-WMS-Nhanh-Extension-v0.5.7.zip',

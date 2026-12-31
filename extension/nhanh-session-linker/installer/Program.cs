@@ -79,9 +79,12 @@ namespace WmsNhanhInstaller
         public InstallerForm()
         {
             Text = "Cài đặt WMS - Nhanh link";
-            ClientSize = new Size(780, 590);
-            MinimumSize = new Size(780, 590);
-            MaximumSize = new Size(780, 590);
+            // Keep the whole installer, including the action row, visible on
+            // 1366x768 laptops and Windows display scaling. The footer is
+            // docked separately below, so buttons can never fall off-screen.
+            ClientSize = new Size(760, 548);
+            MinimumSize = new Size(700, 520);
+            AutoScaleMode = AutoScaleMode.Dpi;
             StartPosition = FormStartPosition.CenterScreen;
             FormBorderStyle = FormBorderStyle.FixedSingle;
             MaximizeBox = false;
@@ -95,18 +98,32 @@ namespace WmsNhanhInstaller
 
         private void BuildLayout()
         {
+            var root = new TableLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                ColumnCount = 1,
+                RowCount = 3,
+                Margin = Padding.Empty,
+                Padding = Padding.Empty,
+            };
+            root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 92F));
+            root.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 68F));
+            Controls.Add(root);
+
             var header = new Panel
             {
-                Dock = DockStyle.Top,
-                Height = 112,
+                Dock = DockStyle.Fill,
                 BackColor = Navy,
+                Margin = Padding.Empty,
             };
-            Controls.Add(header);
+            root.Controls.Add(header, 0, 0);
 
             var logo = new PictureBox
             {
-                Location = new Point(32, 24),
-                Size = new Size(64, 64),
+                Location = new Point(28, 16),
+                Size = new Size(60, 60),
                 SizeMode = PictureBoxSizeMode.Zoom,
                 Image = LoadEmbeddedImage(),
                 BackColor = Color.Transparent,
@@ -116,7 +133,7 @@ namespace WmsNhanhInstaller
             header.Controls.Add(new Label
             {
                 Text = "WMS - Nhanh link",
-                Location = new Point(116, 22),
+                Location = new Point(104, 14),
                 Size = new Size(430, 38),
                 ForeColor = Color.White,
                 Font = new Font("Segoe UI", 22F, FontStyle.Bold),
@@ -124,7 +141,7 @@ namespace WmsNhanhInstaller
             header.Controls.Add(new Label
             {
                 Text = "Bộ cài extension cho PC chính chủ  •  Phiên bản " + ExtensionVersion,
-                Location = new Point(118, 66),
+                Location = new Point(106, 54),
                 Size = new Size(520, 26),
                 ForeColor = Color.FromArgb(203, 213, 225),
                 Font = new Font("Segoe UI", 10.5F),
@@ -132,7 +149,7 @@ namespace WmsNhanhInstaller
             header.Controls.Add(new Label
             {
                 Text = "Vinh Studio",
-                Location = new Point(632, 38),
+                Location = new Point(620, 30),
                 Size = new Size(112, 28),
                 TextAlign = ContentAlignment.MiddleRight,
                 ForeColor = Color.FromArgb(148, 163, 184),
@@ -142,16 +159,16 @@ namespace WmsNhanhInstaller
             var content = new Panel
             {
                 Dock = DockStyle.Fill,
-                Padding = new Padding(32, 26, 32, 24),
+                Margin = Padding.Empty,
                 BackColor = Color.White,
+                AutoScroll = true,
             };
-            Controls.Add(content);
-            content.BringToFront();
+            root.Controls.Add(content, 0, 1);
 
             content.Controls.Add(new Label
             {
                 Text = "1. Chọn đúng người dùng Chrome",
-                Location = new Point(32, 26),
+                Location = new Point(28, 18),
                 Size = new Size(520, 28),
                 ForeColor = Navy,
                 Font = new Font("Segoe UI", 13F, FontStyle.Bold),
@@ -159,36 +176,39 @@ namespace WmsNhanhInstaller
             content.Controls.Add(new Label
             {
                 Text = "Chọn profile Chrome đang đăng nhập WMS và Nhanh của bạn. Bộ cài sẽ mở trang extension đúng profile này.",
-                Location = new Point(32, 56),
-                Size = new Size(680, 42),
+                Location = new Point(28, 47),
+                Size = new Size(680, 34),
                 ForeColor = Slate,
                 Font = new Font("Segoe UI", 10F),
             });
 
             _profileBox = new ComboBox
             {
-                Location = new Point(32, 104),
-                Size = new Size(600, 36),
+                Location = new Point(28, 86),
+                Size = new Size(580, 36),
                 DropDownStyle = ComboBoxStyle.DropDownList,
                 Font = new Font("Segoe UI", 11F),
                 IntegralHeight = false,
                 DropDownHeight = 220,
             };
+            _profileBox.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
             content.Controls.Add(_profileBox);
 
             _refreshButton = MakeButton("Làm mới", false);
             _refreshButton.Location = new Point(644, 104);
             _refreshButton.Size = new Size(104, 36);
+            _refreshButton.Anchor = AnchorStyles.Top | AnchorStyles.Right;
             _refreshButton.Click += delegate { RefreshEnvironment(); };
             content.Controls.Add(_refreshButton);
 
             var steps = new Panel
             {
-                Location = new Point(32, 164),
-                Size = new Size(716, 142),
+                Location = new Point(28, 138),
+                Size = new Size(696, 128),
                 BackColor = Soft,
                 BorderStyle = BorderStyle.FixedSingle,
             };
+            steps.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
             content.Controls.Add(steps);
             steps.Controls.Add(new Label
             {
@@ -212,31 +232,34 @@ namespace WmsNhanhInstaller
 
             _installedLabel = new Label
             {
-                Location = new Point(32, 322),
-                Size = new Size(716, 26),
+                Location = new Point(28, 276),
+                Size = new Size(696, 24),
                 ForeColor = Slate,
                 Font = new Font("Segoe UI", 9.5F),
             };
+            _installedLabel.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
             content.Controls.Add(_installedLabel);
 
             _progress = new ProgressBar
             {
-                Location = new Point(32, 354),
-                Size = new Size(716, 10),
+                Location = new Point(28, 304),
+                Size = new Size(696, 8),
                 Minimum = 0,
                 Maximum = 100,
                 Value = 0,
                 Visible = false,
             };
+            _progress.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
             content.Controls.Add(_progress);
 
             _statusPanel = new Panel
             {
-                Location = new Point(32, 354),
-                Size = new Size(716, 54),
+                Location = new Point(28, 316),
+                Size = new Size(696, 48),
                 BackColor = Soft,
                 BorderStyle = BorderStyle.FixedSingle,
             };
+            _statusPanel.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
             content.Controls.Add(_statusPanel);
             _statusLabel = new Label
             {
@@ -248,23 +271,35 @@ namespace WmsNhanhInstaller
             };
             _statusPanel.Controls.Add(_statusLabel);
 
-            _openButton = MakeButton("Mở trang extension", false);
-            _openButton.Location = new Point(392, 426);
-            _openButton.Size = new Size(176, 48);
-            _openButton.Click += delegate { OpenExtensionsPage(); };
-            content.Controls.Add(_openButton);
-
-            _installButton = MakeButton("Cài đặt / Cập nhật", true);
-            _installButton.Location = new Point(580, 426);
-            _installButton.Size = new Size(168, 48);
-            _installButton.Click += async delegate { await InstallAsync(); };
-            content.Controls.Add(_installButton);
+            var footer = new Panel
+            {
+                Dock = DockStyle.Fill,
+                Margin = Padding.Empty,
+                BackColor = Color.White,
+            };
+            root.Controls.Add(footer, 0, 2);
 
             var closeButton = MakeButton("Đóng", false);
-            closeButton.Location = new Point(32, 426);
-            closeButton.Size = new Size(96, 48);
+            closeButton.Location = new Point(28, 10);
+            closeButton.Size = new Size(96, 44);
+            closeButton.Anchor = AnchorStyles.Top | AnchorStyles.Left;
             closeButton.Click += delegate { Close(); };
-            content.Controls.Add(closeButton);
+            footer.Controls.Add(closeButton);
+
+            _openButton = MakeButton("Mở trang extension", false);
+            _openButton.Location = new Point(372, 10);
+            _openButton.Size = new Size(176, 44);
+            _openButton.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            _openButton.Click += delegate { OpenExtensionsPage(); };
+            footer.Controls.Add(_openButton);
+
+            _installButton = MakeButton("Cài đặt / Cập nhật", true);
+            _installButton.Location = new Point(560, 10);
+            _installButton.Size = new Size(172, 44);
+            _installButton.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            _installButton.Click += async delegate { await InstallAsync(); };
+            footer.Controls.Add(_installButton);
+            AcceptButton = _installButton;
         }
 
         private Button MakeButton(string text, bool primary)
@@ -339,7 +374,7 @@ namespace WmsNhanhInstaller
             _installing = true;
             _progress.Value = 0;
             _progress.Visible = true;
-            _statusPanel.Top = 372;
+            _statusPanel.Top = 316;
             SetStatus("Đang cài extension v" + ExtensionVersion + " cho " + profile + "...", Soft);
             UpdateButtons();
 
@@ -369,7 +404,7 @@ namespace WmsNhanhInstaller
             {
                 _installing = false;
                 _progress.Visible = false;
-                _statusPanel.Top = 354;
+                _statusPanel.Top = 316;
                 _installedLabel.Text = "Đang có extension v" + (ReadInstalledVersion() ?? ExtensionVersion) +
                                        " tại: " + _targetDirectory;
                 UpdateButtons();
