@@ -250,9 +250,7 @@ export default function BanHangHoanPanel({ compact = false }) {
   const [tickUnknownBlocked, setTickUnknownBlocked] = useState(false);
   const [revokingUserId, setRevokingUserId] = useState(null);
   const [jobs, setJobs] = useState([]);
-  const [oldJobs, setOldJobs] = useState([]);
   const [jobsExpanded, setJobsExpanded] = useState(false);
-  const [oldJobsExpanded, setOldJobsExpanded] = useState(false);
   const [showHandovers, setShowHandovers] = useState(false);
   const [sheetPopup, setSheetPopup] = useState(null);
   const [showRestricted, setShowRestricted] = useState(false);
@@ -533,12 +531,11 @@ export default function BanHangHoanPanel({ compact = false }) {
   // jobs chi la hom nay; job cu loi/chua ro nam o unresolvedOldJobs.
   // Loc lai o frontend de Edge cu tra gop cung khong tron vao hom nay.
   const applyJobsResponse = useCallback((res, todayLimit = 50) => {
-    const { todayJobs, oldUnresolvedJobs } = splitTickJobsByDay(
+    const { todayJobs } = splitTickJobsByDay(
       [...(res.jobs || []), ...(res.unresolvedOldJobs || [])],
       res.dateKey || vnDateKey(),
     );
     setJobs(todayJobs.slice(0, todayLimit));
-    setOldJobs(oldUnresolvedJobs);
     setJobsCanRetry(Boolean(res.canRetry));
     return todayJobs;
   }, []);
@@ -1331,6 +1328,35 @@ export default function BanHangHoanPanel({ compact = false }) {
     // Override theo can.restrictedOverride (fallback field rieng cua
     // checkRestricted trong luc backend chuyen doi).
     const canOverrideRestricted = Boolean(restrictedCheck.canOverrideRestricted ?? can.restrictedOverride);
+    if (restricted) {
+      // Ngoai le phai duoc xac nhan TRUOC khi tao job doi chieu va truoc
+      // popup kiem dem/tick. Khong xac nhan hoac thieu quyen override thi
+      // dung ngay, khong mo popup va khong tick gi tren Nhanh.
+      setBusy(false);
+      if (!canOverrideRestricted) {
+        await appAlert(
+          `ĐƠN HẠN CHẾ: ${restricted.reason}${restricted.expiresAt ? `\nHạn: ${new Date(restricted.expiresAt).toLocaleString('vi-VN')}` : ''}\n\nTài khoản của bạn thiếu quyền returns.restricted_override nên chưa mở popup tick hoàn. Báo người có quyền xử lý.`,
+          { title: 'Đơn ngoại lệ — chưa mở popup', confirmLabel: 'Đã hiểu' },
+        );
+        setScanCode('');
+        setBarcode('');
+        setTimeout(() => scanRef.current?.focus(), 50);
+        return;
+      }
+      const confirmedException = await appConfirm(
+        `ĐƠN HẠN CHẾ: ${restricted.reason}${restricted.expiresAt ? `\nHạn: ${new Date(restricted.expiresAt).toLocaleString('vi-VN')}` : ''}\n\nXác nhận ngoại lệ để mở popup kiểm đếm và tick hoàn? Tự tick vẫn bị chặn; tick cuối sẽ ghi audit.`,
+        { title: 'Xác nhận ngoại lệ trước khi mở đơn', confirmLabel: 'Xác nhận, mở popup', cancelLabel: 'Hủy, không mở' },
+      );
+      if (isStale()) return;
+      if (!confirmedException) {
+        setScanCode('');
+        setBarcode('');
+        setScanMessage({ tone: 'warn', text: 'Đã hủy mở đơn ngoại lệ. Chưa tick gì trên Nhanh.' });
+        setTimeout(() => scanRef.current?.focus(), 50);
+        return;
+      }
+      setBusy(true);
+    }
 
     // Chong tick chong + lookup chay song song: ca hai job duoc tao va
     // danh thuc extension cung luc, extension claim lien tiep trong mot
@@ -1419,7 +1445,7 @@ export default function BanHangHoanPanel({ compact = false }) {
       setScanCode('');
       setScanMessage(restricted ? {
         tone: 'error',
-        text: `ĐƠN HẠN CHẾ: ${restricted.reason}. Đã chặn tự tick. Bắn barcode kiểm đếm trước trong lúc đối chiếu Nhanh; ${canOverrideRestricted ? 'đối chiếu xong xác nhận ngoại lệ bằng nút Tick.' : 'bạn thiếu quyền returns.restricted_override, báo người có quyền xử lý.'}`,
+        text: `ĐƠN HẠN CHẾ: ${restricted.reason}. Đã chặn tự tick. Bắn barcode kiểm đếm trước trong lúc đối chiếu Nhanh; ${canOverrideRestricted ? 'ngoại lệ đã xác nhận trước popup; kiểm đếm xong bấm Tick để ghi audit.' : 'bạn thiếu quyền returns.restricted_override, báo người có quyền xử lý.'}`,
       } : null);
       // Mo khoa ban barcode dem truoc (busy chi khoa o quet ma don).
       setBusy(false);
@@ -1595,7 +1621,7 @@ export default function BanHangHoanPanel({ compact = false }) {
     }
     setScanMessage(amendment ? null : restricted ? {
       tone: 'error',
-      text: `ĐƠN HẠN CHẾ: ${restricted.reason}. Đã chặn tự tick. ${canOverrideRestricted ? 'Kiểm đếm xong, xác nhận ngoại lệ bằng nút Tick.' : 'Bạn thiếu quyền returns.restricted_override; báo người có quyền xử lý, không tự tick.'}`,
+      text: `ĐƠN HẠN CHẾ: ${restricted.reason}. Đã chặn tự tick. ${canOverrideRestricted ? 'Ngoại lệ đã xác nhận trước popup; kiểm đếm xong bấm Tick để ghi audit.' : 'Bạn thiếu quyền returns.restricted_override; báo người có quyền xử lý, không tự tick.'}`,
     } : clamped ? {
       tone: 'warn',
       text: 'Đã đếm vượt SL Hoàn — tách hàng thừa ra.',
@@ -2489,20 +2515,20 @@ export default function BanHangHoanPanel({ compact = false }) {
 
       {/* Ban ma don: scan noi bat sticky 56-64px */}
       {!current && (
-        <div className="sticky top-2 z-30 bg-white rounded-2xl border-2 border-slate-900 shadow-md p-3">
+        <div className="sticky top-2 z-30 rounded-3xl border-2 border-slate-950 bg-gradient-to-r from-emerald-50 via-white to-sky-50 p-3 shadow-xl ring-4 ring-emerald-100">
           <form
             className="flex gap-2"
             onSubmit={(e) => { e.preventDefault(); void resolveCode(scanCode); }}
           >
             <div className="relative flex-1 min-w-0">
-              <ScanBarcode size={22} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-500" />
+              <ScanBarcode size={26} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-emerald-700" />
               <input
                 ref={scanRef}
                 value={scanCode}
                 onChange={(e) => setScanCode(e.target.value)}
                 placeholder="Bắn mã vận đơn trả / mã gốc"
                 aria-label="Bắn mã đơn trả hoặc mã gốc"
-                className="w-full h-14 sm:h-16 pl-11 pr-3 text-lg font-bold border border-slate-300 rounded-xl outline-none focus:border-slate-900"
+                className="w-full h-16 sm:h-[72px] pl-12 pr-3 text-xl font-extrabold border-2 border-slate-300 rounded-2xl bg-white outline-none focus:border-emerald-600 focus:ring-4 focus:ring-emerald-100"
                 autoComplete="off"
               />
             </div>
@@ -2511,7 +2537,7 @@ export default function BanHangHoanPanel({ compact = false }) {
                 <Camera size={20} /> Quét
               </button>
             )}
-            <button type="submit" disabled={busy || (statusData && !can.process)} title={statusData && !can.process ? 'Không có quyền vào trang hoàn' : ''} className="h-14 sm:h-16 px-5 rounded-xl bg-slate-900 text-white font-extrabold disabled:opacity-50">
+            <button type="submit" disabled={busy || (statusData && !can.process)} title={statusData && !can.process ? 'Không có quyền vào trang hoàn' : ''} className="h-16 sm:h-[72px] px-6 rounded-2xl bg-slate-950 text-lg text-white font-black shadow-lg disabled:opacity-50">
               {busy ? <Loader2 size={20} className="animate-spin" /> : 'Mở đơn'}
             </button>
           </form>
@@ -2668,14 +2694,14 @@ export default function BanHangHoanPanel({ compact = false }) {
             onSubmit={(e) => { e.preventDefault(); routeBarcodeInput(barcode); }}
           >
             <div className="relative flex-1 min-w-0">
-              <ScanBarcode size={22} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-500" />
+              <ScanBarcode size={26} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-emerald-700" />
               <input
                 ref={barcodeRef}
                 value={barcode}
                 onChange={(e) => setBarcode(e.target.value)}
                 placeholder={current.restricted ? 'Bắn barcode — đơn hạn chế' : 'Bắn barcode SP / mã đơn tiếp theo'}
                 aria-label="Bắn barcode sản phẩm hoặc mã đơn tiếp theo"
-                className="w-full h-14 sm:h-16 pl-11 pr-3 text-lg font-bold border border-slate-300 rounded-xl outline-none focus:border-slate-900"
+                className="w-full h-16 sm:h-[72px] pl-12 pr-3 text-xl font-extrabold border-2 border-slate-300 rounded-2xl bg-white outline-none focus:border-emerald-600 focus:ring-4 focus:ring-emerald-100"
                 autoComplete="off"
                 disabled={tickUnknownBlocked}
               />
@@ -2685,7 +2711,7 @@ export default function BanHangHoanPanel({ compact = false }) {
                 <Camera size={20} /> Quét
               </button>
             )}
-            <button type="submit" disabled={tickUnknownBlocked} className="h-14 sm:h-16 px-5 rounded-xl bg-slate-900 text-white font-extrabold disabled:opacity-50">Nhận</button>
+            <button type="submit" disabled={tickUnknownBlocked} className="h-16 sm:h-[72px] px-6 rounded-2xl bg-slate-950 text-lg text-white font-black shadow-lg disabled:opacity-50">Nhận</button>
           </form>
 
           {current.lines.some((line) => (current.amendment ? line.expectedReturn : line.quantity) > line.received) && (
@@ -2900,10 +2926,10 @@ export default function BanHangHoanPanel({ compact = false }) {
           PC thieu quyen thi khoa form kem ly do; mobile an han quan tri,
           van thay banner canh bao + chan auto-tick khi ban trung. */}
       {!compact && statusData && (
-        <div className="bg-white rounded-2xl border border-red-200 shadow-sm p-3 space-y-2 min-w-0">
+        <div className="bg-white rounded-3xl border-2 border-red-200 shadow-md p-4 space-y-2 min-w-0">
           <div className="flex flex-wrap items-center gap-2">
             <ShieldAlert size={18} className="text-red-600 shrink-0" />
-            <span className="font-bold text-slate-900 whitespace-nowrap">Đơn hạn chế</span>
+            <span className="text-lg font-black text-slate-950 whitespace-nowrap">Đơn hạn chế</span>
             <span className="text-xs font-bold px-2 py-0.5 rounded-full bg-red-100 text-red-700">
               {statusData.restrictedOrders?.length || 0} đang active
             </span>
@@ -2978,10 +3004,10 @@ export default function BanHangHoanPanel({ compact = false }) {
       {/* Bien ban map tay hom nay: khong lay tu Nhanh, nguoi dung tu map
           moi ngay theo kenh+kho+HVC; xoa/chong trung o form nay. */}
       {!compact && statusData && (
-        <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-3 space-y-2 min-w-0">
+        <div className="bg-white rounded-3xl border-2 border-slate-200 shadow-md p-4 space-y-2 min-w-0">
           <div className="flex flex-wrap items-center gap-2 min-w-0">
             <PackageSearch size={18} className="text-slate-500 shrink-0" />
-            <span className="font-bold text-slate-900">Biên bản hôm nay (map tay)</span>
+            <span className="text-lg font-black text-slate-950">Biên bản hôm nay (map tay)</span>
             <span className="text-xs font-bold text-slate-500 shrink-0">{todayMappings.length}</span>
             {!todayMappings.length && <span className="text-xs font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 shrink-0">Chưa map</span>}
             {duplicateMappingCount > 0 && <span className="text-xs font-bold px-2 py-0.5 rounded-full bg-red-100 text-red-700 shrink-0">Trùng {duplicateMappingCount}</span>}
@@ -3060,9 +3086,9 @@ export default function BanHangHoanPanel({ compact = false }) {
       </div>
 
       {/* Job tick hom nay full width (gio Viet Nam), qua ngay tu trong */}
-      <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-3 min-w-0 w-full">
+      <div className="bg-white rounded-3xl border-2 border-slate-200 shadow-md p-4 min-w-0 w-full">
         <div className="flex flex-wrap items-center gap-2 min-w-0">
-          <span className="font-bold text-slate-900 whitespace-nowrap">Job tick hôm nay</span>
+          <span className="text-lg font-black text-slate-950 whitespace-nowrap">Job tick hôm nay</span>
           <span className="text-xs font-bold text-slate-500">{jobs.length} job</span>
           {attentionJobCount > 0 && <span className="text-xs font-bold px-2 py-0.5 rounded-full bg-red-100 text-red-700">{attentionJobCount} lỗi/chưa rõ</span>}
           <button
@@ -3092,27 +3118,6 @@ export default function BanHangHoanPanel({ compact = false }) {
         )}
       </div>
 
-      {/* Job cu loi/chua ro tach rieng, thu gon mac dinh: khong tinh vao
-          Job tick hom nay nhung van mo ra xu ly/thu lai duoc. */}
-      {oldJobs.length > 0 && (
-        <div className="bg-white rounded-2xl border border-amber-200 shadow-sm p-3 min-w-0 w-full">
-          <button
-            type="button"
-            onClick={() => setOldJobsExpanded((v) => !v)}
-            className="w-full flex flex-wrap items-center gap-2 text-left"
-            aria-expanded={oldJobsExpanded}
-          >
-            <span className="font-bold text-slate-900">Lỗi/chưa rõ từ hôm trước</span>
-            <span className="text-xs font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800">{oldJobs.length} job cũ</span>
-            <span className="ml-auto text-xs font-bold text-slate-500">{oldJobsExpanded ? 'Thu gọn' : 'Xem để xử lý'}</span>
-          </button>
-          {oldJobsExpanded && (
-            <div className="space-y-1.5 mt-2">
-              {oldJobs.map(renderTickJob)}
-            </div>
-          )}
-        </div>
-      )}
       </div>
       {compact && (
         <CameraScanner

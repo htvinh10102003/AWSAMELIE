@@ -344,8 +344,7 @@ export default function Admin() {
   const [pcNewSecret, setPcNewSecret] = useState('');
   const [blockManualId, setBlockManualId] = useState('');
   const [blockedLocal, setBlockedLocal] = useState(() => new Set());
-  const [pcInterject, setPcInterject] = useState(true);
-  const [pcInterjectPerHour, setPcInterjectPerHour] = useState(3);
+  const [pcMode, setPcMode] = useState('official');
   const [zaloMsg, setZaloMsg] = useState('');
   const [zaloBusy, setZaloBusy] = useState(false);
   const [dbSizeMb, setDbSizeMb] = useState(null);
@@ -1273,7 +1272,7 @@ export default function Admin() {
       const { data, error } = await supabase.functions.invoke('zalo-notify', { body: { action: 'status' } });
       if (error) throw error;
       setZaloStatus(data); if (data?.settings) setBotCfg(data.settings);
-      if (data?.personalChannel) { setPcUserMapText(JSON.stringify(data.personalChannel.userMap || {}, null, 2)); setPcGroupMapText(JSON.stringify(data.personalChannel.groupMap || {}, null, 2)); setPcInterject(data.personalChannel.interjectEnabled !== false); setPcInterjectPerHour(data.personalChannel.interjectPerHour ?? 3); }
+      if (data?.personalChannel) { setPcUserMapText(JSON.stringify(data.personalChannel.userMap || {}, null, 2)); setPcGroupMapText(JSON.stringify(data.personalChannel.groupMap || {}, null, 2)); setPcMode(data.personalChannel.mode === 'personal' ? 'personal' : 'official'); }
     } catch { setZaloStatus({ tokenConfigured: false, groupConfigured: false }); }
   };
   const handleSetBlock = async (zaloId, blocked, name) => {
@@ -2601,7 +2600,7 @@ export default function Admin() {
                 <AlertCircle size={22} /> Danger Zone: Dọn dẹp Database
               </h2>
               <p className="text-sm text-slate-500 font-medium max-w-3xl leading-relaxed border-b border-slate-200 pb-6 mb-6">
-                Hành động này sẽ <strong className="text-red-500 font-bold">XÓA VĨNH VIỄN</strong> toàn bộ Dữ liệu giao dịch (Đơn hàng, Lịch sử, Hoàn hàng...) cũ hơn thời gian chọn để tiết kiệm dung lượng. Lần dọn này còn xóa cả <strong className="text-red-500 font-bold">log thao tác</strong> (Gửi/Sửa/Hủy/In) và <strong className="text-red-500 font-bold">bản ghi check đơn gốc 71/74</strong> (trạng thái hãng + nhận hàng) của các đơn cũ hơn mốc chọn. Master Data (SP) không bị ảnh hưởng.
+                Hành động này sẽ <strong className="text-red-500 font-bold">XÓA VĨNH VIỄN</strong> toàn bộ Dữ liệu giao dịch (Đơn hàng, Lịch sử, Hoàn hàng...) cũ hơn thời gian chọn để tiết kiệm dung lượng. Lần dọn này còn xóa cả <strong className="text-red-500 font-bold">log thao tác</strong> (Gửi/Sửa/Hủy/In), <strong className="text-red-500 font-bold">toàn bộ log xử lý đơn hoàn</strong> (job tick, job extension, lịch sử bắn mã, biên bản map tay đã hết hạn và đơn hạn chế đã hết hạn/thu hồi) cùng <strong className="text-red-500 font-bold">bản ghi check đơn gốc 71/74</strong> (trạng thái hãng + nhận hàng) cũ hơn mốc chọn. Master Data (SP) không bị ảnh hưởng.
               </p>
               
               {/* Progress Bar Storage */}
@@ -2808,11 +2807,11 @@ export default function Admin() {
 
                 <div className="max-w-3xl mt-3 p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-sm font-bold text-slate-700">Kênh acc phụ thử nghiệm (listener zca-js):</span>
+                    <span className="text-sm font-bold text-slate-700">Kênh acc phụ (listener zca-js):</span>
                     <span className={`px-2.5 py-1 rounded-lg text-xs font-bold border ${zaloStatus?.personalChannel?.enabled ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-white text-slate-500 border-slate-300'}`}>{zaloStatus?.personalChannel?.enabled ? 'Đang bật' : 'Đang tắt'}</span>
                     <span className="text-xs text-slate-500">{zaloStatus?.personalChannel?.secretConfigured ? 'Đã có khóa listener' : 'Chưa có khóa listener'}</span>
                   </div>
-                  <p className="text-xs text-slate-500 leading-relaxed">Acc phụ chỉ là tai/miệng thử nghiệm, dùng chung bộ não bot chính thức; bot cũ vẫn chạy chính. Map uid cá nhân (xem trong log listener) sang mã người của bot, threadId nhóm sang mã nhóm của bot. Chưa map thì server từ chối, không trả lời. Cần quyền bot.connect để lưu/tạo khóa.</p>
+                  <p className="text-xs text-slate-500 leading-relaxed">Acc phụ dùng chung bộ não bot, chỉ trả lời khi được tag hoặc reply tin của nó. Chế độ Acc phụ thay hẳn: báo cáo lịch và tin chủ động gửi qua acc phụ, bot chính thức ngừng gửi (hết quota). Chế độ Bot chính thức: báo cáo vẫn gửi bằng bot cũ, acc phụ chỉ trả lời hỏi đáp. Map uid cá nhân (xem trong log listener) sang mã người của bot, threadId nhóm sang mã nhóm của bot. Chưa map thì server từ chối, không trả lời. Cần quyền bot.connect để lưu/tạo khóa.</p>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                     <label className="text-xs font-bold text-slate-500">Map người: {"{ uid cá nhân: mã người bot }"}
                       <textarea value={pcUserMapText} onChange={(e)=>setPcUserMapText(e.target.value)} rows={4} spellCheck={false} className="mt-1 w-full px-3 py-2 border border-slate-300 rounded-xl outline-none focus:border-slate-900 bg-white text-slate-900 text-xs font-mono" />
@@ -2823,20 +2822,18 @@ export default function Admin() {
                   </div>
                   <div className="flex flex-wrap items-center gap-3">
                     <label className="flex items-center gap-2 text-xs font-bold text-slate-600">
-                      <input type="checkbox" checked={pcInterject} onChange={(e)=>setPcInterject(e.target.checked)} className="w-4 h-4" />
-                      Tự chen vào nhóm khi câu hỏi kho hỏi chung/không rõ hỏi ai
-                    </label>
-                    <label className="flex items-center gap-2 text-xs font-bold text-slate-600">
-                      Tối đa
-                      <input type="number" min="0" max="20" value={pcInterjectPerHour} onChange={(e)=>setPcInterjectPerHour(e.target.value)} className="w-16 px-2 py-1.5 border border-slate-300 rounded-lg outline-none focus:border-slate-900 bg-white text-slate-900 text-xs" />
-                      lần chen mỗi nhóm mỗi giờ
+                      Chế độ gửi báo cáo/tin chủ động
+                      <select value={pcMode} onChange={(e)=>setPcMode(e.target.value)} className="px-2 py-1.5 border border-slate-300 rounded-lg outline-none focus:border-slate-900 bg-white text-slate-900 text-xs font-bold">
+                        <option value="official">Bot chính thức (như hiện tại)</option>
+                        <option value="personal">Acc phụ thay hẳn (cutover)</option>
+                      </select>
                     </label>
                   </div>
-                  <p className="text-xs text-slate-500 leading-relaxed">Hỏi đích danh người khác, chat thường hoặc câu mơ hồ thì acc phụ im. Tắt ô trên chỉ tắt phần tự chen, kênh acc phụ vẫn chạy. Bấm Lưu map để áp dụng.</p>
+                  <p className="text-xs text-slate-500 leading-relaxed">Chỉ chuyển sang Acc phụ thay hẳn khi listener trên VPS đã chạy ổn và map đủ người/nhóm. Muốn quay lui: chọn lại Bot chính thức rồi bấm Lưu. Bấm Lưu map để áp dụng.</p>
                   {(zaloStatus?.users||[]).length>0 && <div className="text-xs text-slate-500">Mã người bot đã biết: {(zaloStatus.users||[]).map(u=>`${u.name} = ${u.id}`).join(' · ')}</div>}
                   <div className="flex flex-wrap gap-2">
                     {[true,false].map((en)=>(
-                      <button key={String(en)} disabled={zaloBusy} onClick={async()=>{ let userMap,groupMap; try{ userMap=JSON.parse(pcUserMapText||'{}'); groupMap=JSON.parse(pcGroupMapText||'{}'); }catch{ setZaloMsg('Lỗi: map người/nhóm chưa đúng JSON.'); return; } setZaloBusy(true); try{ const {data,error}=await supabase.functions.invoke('zalo-notify',{body:{action:'personal_channel_save',config:{enabled:en,userMap,groupMap,interjectEnabled:pcInterject,interjectPerHour:Number(pcInterjectPerHour)||0}}}); if(error)throw error; if(data?.success===false)throw new Error(data?.message||'Lưu không thành công'); setZaloMsg(data?.message||'Đã lưu kênh acc phụ.'); loadZaloStatus(); }catch(err){ setZaloMsg('Lỗi: '+(err.message||err)); }finally{ setZaloBusy(false); } }} className={`px-4 py-2 text-sm font-bold rounded-xl border disabled:opacity-50 ${en?'bg-emerald-600 text-white border-emerald-600':'bg-white text-slate-600 border-slate-300'}`}>{en?'Lưu map + Bật kênh':'Lưu map + Tắt kênh'}</button>
+                      <button key={String(en)} disabled={zaloBusy} onClick={async()=>{ let userMap,groupMap; try{ userMap=JSON.parse(pcUserMapText||'{}'); groupMap=JSON.parse(pcGroupMapText||'{}'); }catch{ setZaloMsg('Lỗi: map người/nhóm chưa đúng JSON.'); return; } setZaloBusy(true); try{ const {data,error}=await supabase.functions.invoke('zalo-notify',{body:{action:'personal_channel_save',config:{enabled:en,mode:pcMode,userMap,groupMap}}}); if(error)throw error; if(data?.success===false)throw new Error(data?.message||'Lưu không thành công'); setZaloMsg(data?.message||'Đã lưu kênh acc phụ.'); loadZaloStatus(); }catch(err){ setZaloMsg('Lỗi: '+(err.message||err)); }finally{ setZaloBusy(false); } }} className={`px-4 py-2 text-sm font-bold rounded-xl border disabled:opacity-50 ${en?'bg-emerald-600 text-white border-emerald-600':'bg-white text-slate-600 border-slate-300'}`}>{en?'Lưu map + Bật kênh':'Lưu map + Tắt kênh'}</button>
                     ))}
                     <button disabled={zaloBusy} onClick={async()=>{ setZaloBusy(true); try{ const {data,error}=await supabase.functions.invoke('zalo-notify',{body:{action:'personal_channel_rotate_secret'}}); if(error)throw error; if(data?.success===false)throw new Error(data?.message||'Tạo khóa không thành công'); setPcNewSecret(data?.secret||''); setZaloMsg(data?.message||'Đã tạo khóa listener mới.'); loadZaloStatus(); }catch(err){ setZaloMsg('Lỗi: '+(err.message||err)); }finally{ setZaloBusy(false); } }} className="px-4 py-2 bg-slate-900 text-white text-sm font-bold rounded-xl hover:bg-slate-800 disabled:opacity-50">Tạo / đổi khóa listener</button>
                   </div>
