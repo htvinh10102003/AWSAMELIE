@@ -54,8 +54,14 @@ function barcodeSvg(code) {
 }
 
 // Mo cua so in ngay trong click de trinh duyet khong chan popup.
+export function productBarcodeValue(line) {
+  // Tem ton kho in product_inventories.product_code (barcode so 2000...),
+  // khong in SKU order_products.product_code (26ATS9-...).
+  return String(line?.barcode || '').trim();
+}
+
 export function openProductBarcodePrint(line) {
-  const code = String(line?.productCode || '').trim();
+  const code = productBarcodeValue(line);
   if (!code) return { ok: false, error: 'Sản phẩm chưa có barcode để in.' };
   const printWindow = window.open('', '_blank');
   if (!printWindow) return { ok: false, error: 'Trình duyệt đang chặn cửa sổ in. Cho phép popup của WMS rồi bấm lại.' };

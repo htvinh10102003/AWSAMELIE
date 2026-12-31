@@ -17,7 +17,7 @@ import {
   pollExtensionJob, sendExtensionMessage, wakeNhanhExtension,
 } from '../lib/nhanhExtension';
 import CameraScanner from './CameraScanner';
-import { openProductBarcodePrint, productBarcodeCopies } from '../lib/productBarcodePrint';
+import { openProductBarcodePrint, productBarcodeCopies, productBarcodeValue } from '../lib/productBarcodePrint';
 import BulkLostTick from './BulkLostTick';
 import { appAlert, appConfirm, appToast } from './AppDialog';
 import {
@@ -1276,6 +1276,7 @@ export default function BanHangHoanPanel({ compact = false }) {
           orderProductId: row.order_product_id ?? null,
           productId,
           productCode,
+          barcode: inventoryRow?.product_code || '',
           name,
           image,
           quantity,
@@ -1303,10 +1304,9 @@ export default function BanHangHoanPanel({ compact = false }) {
       .eq('order_id', order.id)
       .then(async (res) => {
         const rows = res.data || [];
-        // Chi tra ton kho cho dung cac product_id thieu barcode/ten.
-        const missingIds = rows
-          .filter((row) => !row.product_code || !row.product_name)
-          .map((row) => row.product_id);
+        // Tra ton kho cho dung cac product_id cua don: can barcode so
+        // (product_inventories.product_code) cho nut In barcode, khac SKU.
+        const missingIds = rows.map((row) => row.product_id);
         const inventoryById = missingIds.length
           ? await fetchInventoryByProductIds(missingIds).catch(() => new Map())
           : new Map();
@@ -1496,8 +1496,7 @@ export default function BanHangHoanPanel({ compact = false }) {
     const codeByProduct = new Map((dbProducts || []).map((row) => [String(row.product_id), row]));
     let verifiedInventoryById = inventoryById || new Map();
     const missingVerifiedIds = (lookup.order.products || [])
-      .filter((prod) => !codeByProduct.get(String(prod.productId))?.product_code
-        && !verifiedInventoryById.get(String(prod.productId))?.product_code)
+      .filter((prod) => !verifiedInventoryById.get(String(prod.productId))?.product_code)
       .map((prod) => prod.productId);
     if (missingVerifiedIds.length) {
       const extra = await fetchInventoryByProductIds(missingVerifiedIds).catch(() => new Map());
@@ -1518,6 +1517,7 @@ export default function BanHangHoanPanel({ compact = false }) {
         orderProductId: prod.orderProductId,
         productId: prod.productId,
         productCode,
+        barcode: inventoryRow?.product_code || '',
         name: prod.name || db?.product_name || '',
         image,
         quantity,
@@ -2838,12 +2838,12 @@ export default function BanHangHoanPanel({ compact = false }) {
                       )}
                       <button
                         type="button"
-                        disabled={!line.productCode}
+                        disabled={!productBarcodeValue(line)}
                         onClick={() => {
                           const result = openProductBarcodePrint(line);
                           if (!result.ok) appAlert(result.error);
                         }}
-                        title={line.productCode ? `In ${productBarcodeCopies(line)} tem barcode ${line.productCode}` : 'Sản phẩm chưa có barcode'}
+                        title={productBarcodeValue(line) ? `In ${productBarcodeCopies(line)} tem barcode ${productBarcodeValue(line)}` : 'Sản phẩm chưa có barcode số trong tồn kho'}
                         className="px-5 py-2.5 rounded-full border border-slate-900 bg-white text-slate-900 text-sm font-extrabold disabled:opacity-40 flex items-center gap-1.5 hover:bg-slate-900 hover:text-white"
                       >
                         <Printer size={16} /> In barcode
