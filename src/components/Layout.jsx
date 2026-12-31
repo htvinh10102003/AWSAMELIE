@@ -8,6 +8,7 @@ import { getExtraGrants, isOwnerUser, isApprovedAccount, canAccessRoute, effecti
 import { sessionRevokedKey, isRevokedAfterLogin } from '../lib/session';
 import { readPermCache, writePermCache, writeGateCache, updatePermCache, clearPermCache, clearAllPermCaches, markBrowserSessionStarted, FOCUS_REVALIDATE_MS } from '../lib/permCache';
 import BootSplash from './BootSplash';
+import NotificationBell from './NotificationBell';
 import { reportPresence, recordLoginHistory } from '../lib/presence';
 import TetCountdown from './TetCountdown';
 import TetPetals from './TetPetals';
@@ -1243,6 +1244,15 @@ export default function Layout() {
             </div>
             
             <div className={`flex items-center gap-1 ${!sidebarExpanded && !isTopLayout ? 'flex-col' : ''}`}>
+              <NotificationBell
+                variant="sidebar"
+                buttonClassName={themeVars.textMuted}
+                panelClassName={isTopLayout
+                  ? 'fixed right-5 top-[72px]'
+                  : layoutPrefs.position === 'left'
+                    ? `fixed bottom-5 ${sidebarExpanded ? 'left-[312px]' : 'left-[84px]'}`
+                    : `fixed bottom-5 ${sidebarExpanded ? 'right-[312px]' : 'right-[84px]'}`}
+              />
               <div className="relative" ref={layoutSettingsRef}>
                 <button onClick={() => setShowLayoutSettings(!showLayoutSettings)} title="Cài đặt giao diện" className={`p-2 rounded-lg transition-colors ${themeVars.textMuted} hover:${themeVars.textPrimary} hover:bg-slate-100/50`}>
                   <SettingsIcon size={18} />

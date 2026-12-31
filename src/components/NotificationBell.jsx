@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Bell, CheckCheck, Printer, Send, Trash2, X } from 'lucide-react';
+import { useLocation } from 'react-router-dom';
 import { supabase, SUPABASE_URL, SUPABASE_ANON_KEY } from '../lib/supabase';
 import { getUserRole, isOwnerUser } from '../lib/roles';
 import { appAlert, appConfirm, appToast } from './AppDialog';
@@ -13,25 +14,51 @@ import {
 } from '../lib/barcodeLabelQueue';
 import { openProductBarcodeLabelsPrint } from '../lib/productBarcodePrint';
 
-// Chuong thong bao o goc: thong bao rieng tung thanh vien (bang
-// user_notifications, RLS chi nguoi nhan doc) + hang cho tem barcode
-// 3 tem/hang treo trong chuong. Quan tri gui duoc thong bao cho tung
-// thanh vien ngay trong panel chuong.
-export default function NotificationBell() {
+// Chuong thong bao canh ten nguoi dung / cai dat / dang xuat o chan
+// sidebar (variant='sidebar', Layout truyen vi tri panel theo le trai/
+// phai/tren + sidebar mo/thu). Tren /mobile khong co sidebar nen giu
+// chuong noi goc duoi (variant='floating'). Thong bao rieng tung thanh
+// vien (bang user_notifications, RLS chi nguoi nhan doc) + hang cho tem
+// barcode 3 tem/hang treo trong chuong; panel tem tu thu xuong sau vai
+// giay, badge van giu so thong bao chua doc + so tem dang cho.
+export default function NotificationBell({ variant = 'floating', panelClassName = '', buttonClassName = '' }) {
+  const location = useLocation();
+  const isSidebar = variant === 'sidebar';
   const [user, setUser] = useState(null);
   const [open, setOpen] = useState(false);
+  const [queuePreviewOpen, setQueuePreviewOpen] = useState(false);
   const [notifications, setNotifications] = useState([]);
   const [queue, setQueue] = useState(() => readBarcodeLabelQueue());
   const [members, setMembers] = useState([]);
   const [compose, setCompose] = useState({ userId: '', title: '', body: '' });
   const [sending, setSending] = useState(false);
   const panelRef = useRef(null);
+  const queuePreviewTimerRef = useRef(null);
+  const queuePreviewPausedRef = useRef(false);
+  const queueIdsRef = useRef(null);
   const userRef = useRef(null);
   useEffect(() => { userRef.current = user; }, [user]);
 
   const canSend = !!user && (isOwnerUser(user) || ['manager', 'admin', 'super_admin', 'owner'].includes(getUserRole(user)));
   const unread = useMemo(() => notifications.filter((n) => !n.read_at).length, [notifications]);
   const badge = unread + queue.length;
+
+  const clearQueuePreviewTimer = useCallback(() => {
+    if (queuePreviewTimerRef.current) window.clearTimeout(queuePreviewTimerRef.current);
+    queuePreviewTimerRef.current = null;
+  }, []);
+  const scheduleQueuePreviewHide = useCallback(() => {
+    clearQueuePreviewTimer();
+    if (queuePreviewPausedRef.current) return;
+    queuePreviewTimerRef.current = window.setTimeout(() => {
+      queuePreviewTimerRef.current = null;
+      setQueuePreviewOpen(false);
+    }, 4500);
+  }, [clearQueuePreviewTimer]);
+  const showQueuePreview = useCallback(() => {
+    setQueuePreviewOpen(true);
+    scheduleQueuePreviewHide();
+  }, [scheduleQueuePreviewHide]);
 
   const loadNotifications = useCallback(async (me) => {
     if (!me) { setNotifications([]); return; }
@@ -74,19 +101,37 @@ export default function NotificationBell() {
   }, [user?.id, loadNotifications]);
 
   // Hang cho tem: dong bo cung tab (CustomEvent) + tab khac (storage).
+  // Them tem thi panel tem hien thoang tren chuong roi tu thu xuong sau
+  // vai giay; badge van giu so tem, bam chuong mo lai panel day du.
   useEffect(() => {
-    const onQueue = (event) => setQueue(normalizeBarcodeLabelQueue(event.detail));
+    const applyQueue = (value) => {
+      const next = normalizeBarcodeLabelQueue(value);
+      const previousIds = queueIdsRef.current;
+      const nextIds = new Set(next.map((item) => item.id));
+      queueIdsRef.current = nextIds;
+      setQueue(next);
+      if (!next.length) {
+        clearQueuePreviewTimer();
+        setQueuePreviewOpen(false);
+        return;
+      }
+      const hasNewLabel = previousIds === null || next.some((item) => !previousIds.has(item.id));
+      if (hasNewLabel) showQueuePreview();
+    };
+    applyQueue(readBarcodeLabelQueue());
+    const onQueue = (event) => applyQueue(event.detail);
     const onStorage = (event) => {
       if (event.key !== BARCODE_LABEL_QUEUE_KEY) return;
-      try { setQueue(normalizeBarcodeLabelQueue(JSON.parse(event.newValue || '[]'))); } catch { /* bo qua */ }
+      try { applyQueue(JSON.parse(event.newValue || '[]')); } catch { /* bo qua */ }
     };
     window.addEventListener(BARCODE_LABEL_QUEUE_EVENT, onQueue);
     window.addEventListener('storage', onStorage);
     return () => {
       window.removeEventListener(BARCODE_LABEL_QUEUE_EVENT, onQueue);
       window.removeEventListener('storage', onStorage);
+      clearQueuePreviewTimer();
     };
-  }, []);
+  }, [clearQueuePreviewTimer, showQueuePreview]);
 
   // Thong bao he thong cho chinh minh (vd du 3 tem barcode): ghi vao
   // bang de con nam trong chuong, loi ghi thi van hien tam tren may nay.
@@ -164,7 +209,10 @@ export default function NotificationBell() {
   }, [open, canSend, members.length]);
 
   if (!user) return null;
-  if (['/login', '/tra-cuu-cuoc'].includes(window.location.pathname)) return null;
+  if (['/login', '/tra-cuu-cuoc'].includes(location.pathname)) return null;
+  // Ban noi chi dung cho /mobile (khong co sidebar); desktop chuong nam
+  // trong sidebar do Layout render, tranh hien 2 chuong cung luc.
+  if (!isSidebar && location.pathname !== '/mobile') return null;
 
   const markAllRead = async () => {
     const ids = notifications.filter((n) => !n.read_at && !String(n.id).startsWith('local-')).map((n) => n.id);
@@ -211,10 +259,70 @@ export default function NotificationBell() {
     return date.toLocaleString('vi-VN', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
   };
 
+  const panelPositionClass = isSidebar ? panelClassName : 'absolute right-0 bottom-16';
+  const queueCard = queue.length > 0 ? (
+          <div className="px-4 py-3 border-b border-slate-100 bg-amber-50/60">
+            <div className="flex items-center gap-2">
+              <Printer size={16} className="text-slate-900" />
+              <span className="font-extrabold text-slate-900 text-sm">Tem barcode đang chờ</span>
+              <span className="ml-auto text-xs font-extrabold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800">{queue.length}/3 tem</span>
+            </div>
+            <div className="flex gap-1.5 mt-2" aria-hidden="true">
+              {[0, 1, 2].map((slot) => (
+                <span key={slot} className={`h-2 flex-1 rounded-full ${slot < Math.min(3, queue.length) ? 'bg-emerald-500' : 'bg-slate-200'}`} />
+              ))}
+            </div>
+            <div className="space-y-1 mt-2 max-h-32 overflow-y-auto">
+              {queue.map((item) => (
+                <div key={item.id} className="flex items-center gap-2 text-xs bg-white border border-slate-100 rounded-lg px-2 py-1.5">
+                  <span className="min-w-0 flex-1">
+                    <span className="block font-bold text-slate-800 truncate">{item.name || 'Sản phẩm'}</span>
+                    <span className="block font-mono text-slate-500">{item.code}</span>
+                  </span>
+                  <button
+                    type="button"
+                    aria-label={`Bỏ tem ${item.name || item.code} khỏi hàng chờ`}
+                    onClick={() => writeBarcodeLabelQueue(queue.filter((entry) => entry.id !== item.id))}
+                    className="p-1 rounded-lg hover:bg-red-50 text-slate-400 hover:text-red-600 shrink-0"
+                  >
+                    <X size={14} />
+                  </button>
+                </div>
+              ))}
+            </div>
+            <p className="text-xs font-semibold text-slate-500 mt-2">Đủ 3 tem tự mở in và báo vào chuông. Chưa đủ vẫn in ngay được.</p>
+            <div className="flex gap-2 mt-2">
+              <button type="button" onClick={printQueueNow} className="flex-1 py-2.5 rounded-xl bg-slate-900 text-white text-sm font-extrabold flex items-center justify-center gap-1.5">
+                <Printer size={16} /> In ngay ({queue.length} tem)
+              </button>
+              <button
+                type="button"
+                onClick={async () => { if (await appConfirm(`Xóa ${queue.length} tem đang chờ?`)) writeBarcodeLabelQueue([]); }}
+                className="px-3 py-2.5 rounded-xl border border-slate-300 bg-white text-sm font-extrabold text-slate-600 flex items-center gap-1"
+              >
+                <Trash2 size={15} /> Xóa hết
+              </button>
+            </div>
+          </div>
+  ) : null;
+
   return (
-    <div ref={panelRef} className="no-print fixed right-3 bottom-3 sm:right-5 sm:bottom-5 z-[1200] font-sans">
+    <div ref={panelRef} className={isSidebar ? 'no-print relative shrink-0 font-sans' : 'no-print fixed right-3 bottom-3 sm:right-5 sm:bottom-5 z-[1200] font-sans'}>
+      {!open && queue.length > 0 && (
+        <div
+          aria-hidden={!queuePreviewOpen}
+          onMouseEnter={() => { queuePreviewPausedRef.current = true; clearQueuePreviewTimer(); }}
+          onMouseLeave={() => { queuePreviewPausedRef.current = false; if (queuePreviewOpen) scheduleQueuePreviewHide(); }}
+          onFocus={() => { queuePreviewPausedRef.current = true; clearQueuePreviewTimer(); }}
+          onBlur={() => { queuePreviewPausedRef.current = false; if (queuePreviewOpen) scheduleQueuePreviewHide(); }}
+          className={`${panelPositionClass} z-[1200] w-[min(92vw,360px)] overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl transition-all duration-300 ${queuePreviewOpen ? 'opacity-100 translate-y-0 scale-100 pointer-events-auto' : 'opacity-0 translate-y-3 scale-95 pointer-events-none'}`}
+        >
+          {queueCard}
+        </div>
+      )}
+
       {open && (
-        <div className="absolute right-0 bottom-16 w-[min(92vw,360px)] max-h-[min(78vh,640px)] overflow-y-auto rounded-2xl border border-slate-200 bg-white shadow-2xl">
+        <div className={`${panelPositionClass} z-[1200] w-[min(92vw,360px)] max-h-[min(78vh,640px)] overflow-y-auto rounded-2xl border border-slate-200 bg-white shadow-2xl`}>
           <div className="sticky top-0 bg-white border-b border-slate-100 px-4 py-3 flex items-center gap-2 z-10">
             <Bell size={18} className="text-slate-900" />
             <span className="font-extrabold text-slate-900">Thông báo</span>
@@ -227,51 +335,7 @@ export default function NotificationBell() {
             </button>
           </div>
 
-          {queue.length > 0 && (
-            <div className="px-4 py-3 border-b border-slate-100 bg-amber-50/60">
-              <div className="flex items-center gap-2">
-                <Printer size={16} className="text-slate-900" />
-                <span className="font-extrabold text-slate-900 text-sm">Tem barcode đang chờ</span>
-                <span className="ml-auto text-xs font-extrabold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800">{queue.length}/3 tem</span>
-              </div>
-              <div className="flex gap-1.5 mt-2" aria-hidden="true">
-                {[0, 1, 2].map((slot) => (
-                  <span key={slot} className={`h-2 flex-1 rounded-full ${slot < Math.min(3, queue.length) ? 'bg-emerald-500' : 'bg-slate-200'}`} />
-                ))}
-              </div>
-              <div className="space-y-1 mt-2 max-h-32 overflow-y-auto">
-                {queue.map((item) => (
-                  <div key={item.id} className="flex items-center gap-2 text-xs bg-white border border-slate-100 rounded-lg px-2 py-1.5">
-                    <span className="min-w-0 flex-1">
-                      <span className="block font-bold text-slate-800 truncate">{item.name || 'Sản phẩm'}</span>
-                      <span className="block font-mono text-slate-500">{item.code}</span>
-                    </span>
-                    <button
-                      type="button"
-                      aria-label={`Bỏ tem ${item.name || item.code} khỏi hàng chờ`}
-                      onClick={() => writeBarcodeLabelQueue(queue.filter((entry) => entry.id !== item.id))}
-                      className="p-1 rounded-lg hover:bg-red-50 text-slate-400 hover:text-red-600 shrink-0"
-                    >
-                      <X size={14} />
-                    </button>
-                  </div>
-                ))}
-              </div>
-              <p className="text-xs font-semibold text-slate-500 mt-2">Đủ 3 tem tự mở in và báo vào chuông. Chưa đủ vẫn in ngay được.</p>
-              <div className="flex gap-2 mt-2">
-                <button type="button" onClick={printQueueNow} className="flex-1 py-2.5 rounded-xl bg-slate-900 text-white text-sm font-extrabold flex items-center justify-center gap-1.5">
-                  <Printer size={16} /> In ngay ({queue.length} tem)
-                </button>
-                <button
-                  type="button"
-                  onClick={async () => { if (await appConfirm(`Xóa ${queue.length} tem đang chờ?`)) writeBarcodeLabelQueue([]); }}
-                  className="px-3 py-2.5 rounded-xl border border-slate-300 bg-white text-sm font-extrabold text-slate-600 flex items-center gap-1"
-                >
-                  <Trash2 size={15} /> Xóa hết
-                </button>
-              </div>
-            </div>
-          )}
+          {queueCard}
 
           <div className="divide-y divide-slate-100">
             {notifications.length === 0 && (
@@ -334,12 +398,16 @@ export default function NotificationBell() {
         type="button"
         aria-label={badge ? `Thông báo, ${unread} chưa đọc, ${queue.length} tem barcode đang chờ` : 'Thông báo'}
         title="Thông báo"
-        onClick={() => setOpen((v) => !v)}
-        className="relative w-14 h-14 rounded-full bg-slate-900 text-white shadow-2xl flex items-center justify-center hover:bg-slate-800"
+        onClick={() => { clearQueuePreviewTimer(); setQueuePreviewOpen(false); setOpen((v) => !v); }}
+        className={isSidebar
+          ? `relative p-2 rounded-lg transition-colors hover:bg-slate-100/50 ${buttonClassName}`
+          : 'relative w-14 h-14 rounded-full bg-slate-900 text-white shadow-2xl flex items-center justify-center hover:bg-slate-800'}
       >
-        <Bell size={24} />
+        <Bell size={isSidebar ? 18 : 24} />
         {badge > 0 && (
-          <span className="absolute -top-1 -right-1 min-w-6 h-6 px-1 rounded-full bg-red-600 text-white text-xs font-extrabold flex items-center justify-center border-2 border-white">
+          <span className={isSidebar
+            ? 'absolute -top-1.5 -right-1.5 min-w-5 h-5 px-1 rounded-full bg-red-600 text-white text-[10px] font-extrabold flex items-center justify-center border-2 border-white'
+            : 'absolute -top-1 -right-1 min-w-6 h-6 px-1 rounded-full bg-red-600 text-white text-xs font-extrabold flex items-center justify-center border-2 border-white'}>
             {badge > 99 ? '99+' : badge}
           </span>
         )}
