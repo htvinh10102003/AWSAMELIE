@@ -8,7 +8,8 @@ import { AlertTriangle, Loader2, MapPin, Plus, Trash2 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import {
   ALERT_CHANNELS, ALERT_ACTIONS, BILL_NOTE_MODES, alertActionOfRule, billNoteModeOfRule,
-  resolveBillNote, validateAlertRuleInput, alertRulePayload, findDuplicateRule,
+  validateAlertRuleInput, alertRulePayload, findDuplicateRule,
+  DEFAULT_BILL_NOTE_HTML, BILL_NOTE_STYLE_PRESETS, normalizeBillNoteStyle, renderBillNoteHtml,
 } from '../lib/printCustomerAlerts';
 import {
   DEFAULT_LOCATION_OVERLAY_CONFIG,
@@ -19,7 +20,7 @@ import {
 } from '../lib/locationOverlay';
 import LocationOverlayControls from './LocationOverlayControls';
 
-const EMPTY_FORM = { customer_name: '', phone: '', note: '', action: 'both', bill_note_mode: 'fixed', bill_note_text: '', bill_note_marker: '#', bill_note_template: '{value}', sample_note: 'HPW #4435', channels: ['all'], enabled: true };
+const EMPTY_FORM = { customer_name: '', phone: '', note: '', action: 'both', bill_note_mode: 'fixed', bill_note_text: '', bill_note_marker: '#', bill_note_template: '{value}', bill_note_html: DEFAULT_BILL_NOTE_HTML, bill_note_style: { ...BILL_NOTE_STYLE_PRESETS[0].style }, sample_note: 'HPW #4435', channels: ['all'], enabled: true };
 const inputCls = 'w-full px-3 py-2 border border-slate-200 rounded-lg text-sm outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 font-medium';
 
 export default function PrintOrderSettings({ canEdit = false, userEmail = '' }) {
@@ -176,7 +177,7 @@ export default function PrintOrderSettings({ canEdit = false, userEmail = '' }) 
                   <p className="text-xs font-semibold text-amber-800">
                     Chèn bill: {billNoteModeOfRule(r) === 'extract'
                       ? `trích sau “${r.bill_note_marker || '#'}” theo mẫu “${r.bill_note_template || '{value}'}”`
-                      : `“${r.bill_note_text || r.note}”`}
+                      : `“${r.bill_note_text || r.note}”`} · khung {normalizeBillNoteStyle(r.bill_note_style).icon}
                   </p>
                 )}
                 <p className="text-xs text-slate-400">
@@ -188,7 +189,7 @@ export default function PrintOrderSettings({ canEdit = false, userEmail = '' }) 
                   <button onClick={() => handleToggleEnabled(r)} disabled={saving} className="px-3 py-1.5 bg-white border border-slate-300 text-xs font-bold rounded-lg hover:bg-slate-50 disabled:opacity-50">
                     {r.enabled ? 'Tắt' : 'Bật'}
                   </button>
-                  <button onClick={() => { setEditingId(r.id); setForm({ customer_name: r.customer_name || '', phone: r.phone || '', note: r.note || '', action: alertActionOfRule(r), bill_note_mode: billNoteModeOfRule(r), bill_note_text: r.bill_note_text || '', bill_note_marker: r.bill_note_marker || '#', bill_note_template: r.bill_note_template || '{value}', sample_note: 'HPW #4435', channels: Array.isArray(r.channels) && r.channels.length ? r.channels : ['all'], enabled: r.enabled }); setMsg(''); }} disabled={saving} className="px-3 py-1.5 bg-white border border-slate-300 text-xs font-bold rounded-lg hover:bg-slate-50 disabled:opacity-50">Sửa</button>
+                  <button onClick={() => { setEditingId(r.id); setForm({ customer_name: r.customer_name || '', phone: r.phone || '', note: r.note || '', action: alertActionOfRule(r), bill_note_mode: billNoteModeOfRule(r), bill_note_text: r.bill_note_text || '', bill_note_marker: r.bill_note_marker || '#', bill_note_template: r.bill_note_template || '{value}', bill_note_html: r.bill_note_html || DEFAULT_BILL_NOTE_HTML, bill_note_style: normalizeBillNoteStyle(r.bill_note_style), sample_note: 'HPW #4435', channels: Array.isArray(r.channels) && r.channels.length ? r.channels : ['all'], enabled: r.enabled }); setMsg(''); }} disabled={saving} className="px-3 py-1.5 bg-white border border-slate-300 text-xs font-bold rounded-lg hover:bg-slate-50 disabled:opacity-50">Sửa</button>
                   <button onClick={() => handleDelete(r)} disabled={saving} className="px-3 py-1.5 bg-white border border-red-300 text-red-600 text-xs font-bold rounded-lg hover:bg-red-50 disabled:opacity-50 flex items-center gap-1">
                     <Trash2 size={13} /> Xóa
                   </button>
@@ -253,11 +254,66 @@ export default function PrintOrderSettings({ canEdit = false, userEmail = '' }) 
                     </label>
                   </>
                 )}
-                <div className="rounded-lg border border-dashed border-amber-300 bg-white px-3 py-2">
-                  <span className="text-[11px] font-bold uppercase tracking-wide text-slate-400">Xem trước trên bill</span>
-                  <p className="text-base font-extrabold text-slate-900 break-words">
-                    {resolveBillNote(form, { description: form.sample_note }) || 'Chưa trích được nội dung từ ghi chú mẫu'}
-                  </p>
+                <div className="space-y-3 rounded-xl border border-amber-300 bg-white p-3">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-xs font-bold text-slate-600">Form mẫu ghi chú:</span>
+                    {BILL_NOTE_STYLE_PRESETS.map((preset) => (
+                      <button key={preset.id} type="button"
+                        onClick={() => setForm({ ...form, bill_note_style: { ...preset.style } })}
+                        className="px-3 py-1.5 rounded-lg text-xs font-bold border bg-white border-slate-300 text-slate-700 hover:bg-slate-50">
+                        {preset.label}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+                    {[['borderColor', 'Màu viền'], ['backgroundColor', 'Màu nền'], ['textColor', 'Màu chữ']].map(([key, label]) => (
+                      <label key={key} className="block">
+                        <span className="text-xs font-bold text-slate-500 block mb-1">{label}</span>
+                        <input type="color" value={normalizeBillNoteStyle(form.bill_note_style)[key]}
+                          onChange={(e) => setForm({ ...form, bill_note_style: { ...normalizeBillNoteStyle(form.bill_note_style), [key]: e.target.value } })}
+                          className="h-10 w-full cursor-pointer rounded-lg border border-slate-200 bg-white p-1" />
+                      </label>
+                    ))}
+                    <label className="block">
+                      <span className="text-xs font-bold text-slate-500 block mb-1">Dấu nổi bật</span>
+                      <input value={normalizeBillNoteStyle(form.bill_note_style).icon} maxLength={3}
+                        onChange={(e) => setForm({ ...form, bill_note_style: { ...normalizeBillNoteStyle(form.bill_note_style), icon: e.target.value } })}
+                        className={inputCls} />
+                    </label>
+                    {[['borderWidth', 'Độ dày viền', 1, 8], ['fontSize', 'Cỡ chữ', 10, 28], ['iconSize', 'Cỡ dấu !', 18, 48]].map(([key, label, min, max]) => (
+                      <label key={key} className="block">
+                        <span className="text-xs font-bold text-slate-500 block mb-1">{label}: {normalizeBillNoteStyle(form.bill_note_style)[key]}</span>
+                        <input type="range" min={min} max={max} value={normalizeBillNoteStyle(form.bill_note_style)[key]}
+                          onChange={(e) => setForm({ ...form, bill_note_style: { ...normalizeBillNoteStyle(form.bill_note_style), [key]: Number(e.target.value) } })}
+                          className="w-full accent-amber-600" />
+                      </label>
+                    ))}
+                  </div>
+                  <label className="block">
+                    <span className="text-xs font-bold text-slate-500 block mb-1">HTML mẫu an toàn — dùng {'{note}'} cho nội dung chèn</span>
+                    <textarea value={form.bill_note_html} rows={3} spellCheck={false}
+                      onChange={(e) => setForm({ ...form, bill_note_html: e.target.value })}
+                      placeholder={DEFAULT_BILL_NOTE_HTML} className={`${inputCls} font-mono text-xs`} />
+                    <span className="text-[11px] text-slate-400">Chỉ giữ div/span/b/strong/br và style trình bày an toàn; script, link, ảnh, sự kiện onclick… tự bị loại.</span>
+                  </label>
+                  <div>
+                    <span className="text-[11px] font-bold uppercase tracking-wide text-slate-400">Xem trước trên bill</span>
+                    {(() => {
+                      const style = normalizeBillNoteStyle(form.bill_note_style);
+                      const html = renderBillNoteHtml(form, { description: form.sample_note });
+                      if (!html) return <p className="text-sm font-bold text-slate-500">Chưa trích được nội dung từ ghi chú mẫu</p>;
+                      return (
+                        <div className="mt-1 flex items-center gap-3 break-words"
+                          style={{ border: `${style.borderWidth}px solid ${style.borderColor}`, backgroundColor: style.backgroundColor, color: style.textColor, fontSize: style.fontSize, fontWeight: 800, padding: 10 }}>
+                          <span className="flex shrink-0 items-center justify-center rounded-full text-white"
+                            style={{ width: style.iconSize + 14, height: style.iconSize + 14, backgroundColor: style.borderColor, fontSize: style.iconSize, lineHeight: 1 }}>
+                            {style.icon}
+                          </span>
+                          <span dangerouslySetInnerHTML={{ __html: html }} />
+                        </div>
+                      );
+                    })()}
+                  </div>
                 </div>
               </div>
             )}

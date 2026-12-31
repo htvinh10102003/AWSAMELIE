@@ -5,6 +5,7 @@ import {
   notesByOrderId, formatPrintAlertMessage, validateAlertRuleInput,
   alertRulePayload, findDuplicateRule, ruleReminds, ruleInsertsNote, buildPageManifest,
   manifestMatchesPageCount, resolveOverlayCfg, customerOfOrder, extractBillNoteValue, resolveBillNote,
+  sanitizeBillNoteHtml, renderBillNoteHtml, normalizeBillNoteStyle, billNotesByOrderId,
 } from './printCustomerAlerts.js';
 
 test('normalizePhone: +84/84/dấu cách/gạch về 0, khớp toàn bộ', () => {
@@ -170,4 +171,22 @@ test('chèn bill: cố định riêng, trích sau # theo mẫu, không có # th�
   const payload = alertRulePayload({ phone: '0901234567', action: 'note', bill_note_mode: 'extract', bill_note_marker: '#', bill_note_template: '{value}' });
   assert.equal(payload.bill_note_mode, 'extract');
   assert.match(payload.note, /Chèn bill/);
+});
+
+
+test('HTML ghi chú an toàn + style khung !', () => {
+  const dirty = '<div onclick="x()"><script>alert(1)</script><strong style="color:#dc2626;font-size:22px;background:url(x)">!</strong><span>{note}</span><img src=x onerror=alert(1)></div>';
+  const clean = sanitizeBillNoteHtml(dirty);
+  assert.doesNotMatch(clean, /script|onclick|onerror|img|url\(/i);
+  assert.match(clean, /color:#dc2626/);
+  const rule = { action: 'note', bill_note_mode: 'extract', bill_note_marker: '#', bill_note_template: 'HPW #{value}', bill_note_html: dirty, bill_note_style: { borderColor: 'red', fontSize: 99, icon: '!!' } };
+  const html = renderBillNoteHtml(rule, { description: 'HPW #4435<' });
+  assert.match(html, /HPW #4435&lt;/);
+  assert.equal(normalizeBillNoteStyle(rule.bill_note_style).borderColor, '#dc2626');
+  assert.equal(normalizeBillNoteStyle(rule.bill_note_style).fontSize, 28);
+  const groups = matchPrintCustomerAlerts([order({ description: 'HPW #4435' })], [{ phone: '0901234567', ...rule }]);
+  assert.equal(billNotesByOrderId(groups).get('1')[0].style.icon, '!!');
+  const payload = alertRulePayload({ phone: '0901234567', ...rule });
+  assert.doesNotMatch(payload.bill_note_html, /script|onclick/i);
+  assert.equal(payload.bill_note_style.fontSize, 28);
 });

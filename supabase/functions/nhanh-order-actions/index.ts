@@ -114,6 +114,8 @@ export interface AlertRule {
   bill_note_text?: string | null;
   bill_note_marker?: string | null;
   bill_note_template?: string | null;
+  bill_note_html?: string | null;
+  bill_note_style?: unknown;
   channels?: string[] | null;
   enabled?: boolean | null;
 }
@@ -168,6 +170,74 @@ export function resolveBillNote(rule: AlertRule, order: AlertOrder): string {
     return template.split("{value}").join(value).trim();
   }
   return String(rule?.bill_note_text || rule?.note || "").trim();
+}
+
+
+export interface BillNoteStyle {
+  borderColor: string; backgroundColor: string; textColor: string;
+  borderWidth: number; fontSize: number; icon: string; iconSize: number;
+}
+export interface BillNoteItem { text: string; html: string; style: BillNoteStyle }
+export const DEFAULT_BILL_NOTE_HTML = '<div><strong>!</strong><span>{note}</span></div>';
+const safeHex = (v: unknown, fallback: string): string =>
+  /^#[0-9a-f]{6}$/i.test(String(v || "")) ? String(v).toLowerCase() : fallback;
+const clampNum = (v: unknown, fallback: number, min: number, max: number): number =>
+  Math.min(max, Math.max(min, Number(v) || fallback));
+export function normalizeBillNoteStyle(raw: unknown): BillNoteStyle {
+  const src: any = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+  return {
+    borderColor: safeHex(src.borderColor, "#dc2626"),
+    backgroundColor: safeHex(src.backgroundColor, "#fef08a"),
+    textColor: safeHex(src.textColor, "#111827"),
+    borderWidth: clampNum(src.borderWidth, 3, 1, 8),
+    fontSize: clampNum(src.fontSize, 18, 10, 28),
+    icon: String(src.icon ?? "!").trim().slice(0, 3) || "!",
+    iconSize: clampNum(src.iconSize, 34, 18, 48),
+  };
+}
+export const escapeBillNoteHtml = (raw: unknown): string => String(raw ?? "")
+  .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+  .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+export function sanitizeBillNoteHtml(raw: unknown): string {
+  let html = String(raw ?? "").slice(0, 2000);
+  html = html.replace(/<(script|style|iframe|object|embed|link|meta)[\s\S]*?(?:<\/\1\s*>|\/?>)/gi, "");
+  html = html.replace(/<!--[\s\S]*?-->/g, "");
+  html = html.replace(/<\/?([a-z][a-z0-9-]*)([^>]*)>/gi, (whole, tagRaw, attrsRaw) => {
+    const tag = String(tagRaw).toLowerCase();
+    if (!["div", "span", "b", "strong", "br"].includes(tag)) return "";
+    if (whole.startsWith("</")) return tag === "br" ? "" : `</${tag}>`;
+    if (tag === "br") return "<br>";
+    const styleHit = String(attrsRaw || "").match(/\bstyle\s*=\s*(?:"([^"]*)"|'([^']*)')/i);
+    const styleRaw = styleHit ? (styleHit[1] ?? styleHit[2] ?? "") : "";
+    const allowed = new Set(["color", "background-color", "font-size", "font-weight", "text-align", "border", "border-color", "border-width", "border-radius", "padding"]);
+    const decls: string[] = [];
+    for (const part of styleRaw.split(";")) {
+      const [propRaw, ...rest] = part.split(":");
+      const prop = String(propRaw || "").trim().toLowerCase();
+      const value = rest.join(":").trim();
+      if (!allowed.has(prop) || !value || /url\s*\(|expression|javascript:|[<>{}]/i.test(value)) continue;
+      if (/color/.test(prop) && !/^#[0-9a-f]{3,8}$|^(red|blue|green|black|white|yellow|orange)$/i.test(value)) continue;
+      if (/font-size|border-width|border-radius|padding/.test(prop) && !/^\d{1,3}(px|pt)?(\s+\d{1,3}(px|pt)?){0,3}$/i.test(value)) continue;
+      if (prop === "font-weight" && !/^(normal|bold|[1-9]00)$/i.test(value)) continue;
+      if (prop === "text-align" && !/^(left|center|right)$/i.test(value)) continue;
+      if (prop === "border" && !/^\d{1,2}px\s+(solid|dashed)\s+(#[0-9a-f]{3,8}|red|blue|green|black|white|yellow|orange)$/i.test(value)) continue;
+      decls.push(`${prop}:${value}`);
+    }
+    return decls.length ? `<${tag} style="${escapeBillNoteHtml(decls.join(";"))}">` : `<${tag}>`;
+  });
+  return html.trim() || DEFAULT_BILL_NOTE_HTML;
+}
+export function renderBillNoteHtml(rule: AlertRule, order: AlertOrder): string {
+  const note = resolveBillNote(rule, order);
+  if (!note) return "";
+  const template = sanitizeBillNoteHtml(rule?.bill_note_html || DEFAULT_BILL_NOTE_HTML);
+  const safe = escapeBillNoteHtml(note).replace(/\n/g, "<br>");
+  return template.includes("{note}") || template.includes("{value}")
+    ? template.split("{note}").join(safe).split("{value}").join(safe)
+    : `${template}<span>${safe}</span>`;
+}
+export function billNoteStyleOfRule(rule: AlertRule): BillNoteStyle {
+  return normalizeBillNoteStyle(rule?.bill_note_style);
 }
 
 const SALE_CHANNEL_TO_ALERT: Record<string, string> = {
@@ -292,6 +362,22 @@ export function notesByOrderId(groups: AlertGroup[]): Map<string, string[]> {
       const id = String(o.id);
       if (!map.has(id)) map.set(id, []);
       if (!map.get(id)!.includes(note)) map.get(id)!.push(note);
+    }
+  }
+  return map;
+}
+
+export function billNotesByOrderId(groups: AlertGroup[]): Map<string, BillNoteItem[]> {
+  const map = new Map<string, BillNoteItem[]>();
+  for (const g of groups || []) {
+    if (!ruleInsertsNote(g.rule)) continue;
+    for (const o of g.orders) {
+      const text = resolveBillNote(g.rule, o);
+      if (!text) continue;
+      const item = { text, html: renderBillNoteHtml(g.rule, o), style: billNoteStyleOfRule(g.rule) };
+      const id = String(o.id);
+      if (!map.has(id)) map.set(id, []);
+      if (!map.get(id)!.some((x) => x.text === item.text && x.html === item.html)) map.get(id)!.push(item);
     }
   }
   return map;
@@ -902,7 +988,7 @@ const ALERT_ORDER_SELECT = 'id, sale_channel, ecom_order_id, carrier_code, custo
 
 interface AlertContext {
   groups: AlertGroup[];
-  notes: Map<string, string[]>;
+  notes: Map<string, BillNoteItem[]>;
   channelByOrder: Map<string, string>;
   overlayConfig: any;
 }
@@ -911,7 +997,7 @@ const loadAlertContext = async (supabaseAdmin: any, orderIds: Array<string | num
   const ids = [...new Set((orderIds || []).map((v) => String(v)).filter(Boolean))];
   const { data: rules, error: ruleErr } = await supabaseAdmin
     .from('print_customer_alerts')
-    .select('id, customer_name, normalized_name, phone, normalized_phone, note, action, bill_note_mode, bill_note_text, bill_note_marker, bill_note_template, channels, enabled')
+    .select('id, customer_name, normalized_name, phone, normalized_phone, note, action, bill_note_mode, bill_note_text, bill_note_marker, bill_note_template, bill_note_html, bill_note_style, channels, enabled')
     .eq('enabled', true);
   if (ruleErr) {
     throw new Error(`Không kiểm tra được cảnh báo khách/SĐT (bảng print_customer_alerts): ${ruleErr.message}. Chưa tạo file in để tránh sót ghi chú.`);
@@ -943,7 +1029,7 @@ const loadAlertContext = async (supabaseAdmin: any, orderIds: Array<string | num
   const groups = matchPrintCustomerAlerts(orders, rules);
   return {
     groups,
-    notes: notesByOrderId(groups),
+    notes: billNotesByOrderId(groups),
     channelByOrder: new Map(orders.map((o) => [String(o.id), alertChannelOfOrder(o)])),
     overlayConfig,
   };
@@ -990,38 +1076,65 @@ const drawAlertOverlay = async (
     const pageW = page.getWidth();
     const pageH = page.getHeight();
     const cfg = resolveOverlayCfg(alertCtx.overlayConfig, alertCtx.channelByOrder.get(p.orderId) || 'default', pageW, pageH);
-    const text = `LƯU Ý: ${notes.join(' · ')}`;
-    const padding = 6;
-    const usable = cfg.width - padding * 2;
-    const lines: string[] = [];
-    let cur = '';
-    for (const word of text.split(/\s+/)) {
-      const next = cur ? `${cur} ${word}` : word;
-      if (font.widthOfTextAtSize(next, cfg.fontSize) <= usable || !cur) cur = next;
-      else { lines.push(cur); cur = word; }
-      if (lines.length >= cfg.maxLines) break;
-    }
-    if (lines.length < cfg.maxLines && cur) lines.push(cur);
-    const shown = lines.slice(0, cfg.maxLines);
-    // Nội dung dài hơn khung: đánh dấu cắt ở dòng cuối.
-    if (shown.join(' ').length < text.length && shown.length) {
-      let last = shown[shown.length - 1];
-      while (last.length > 1 && font.widthOfTextAtSize(`${last}…`, cfg.fontSize) > usable) {
-        last = last.slice(0, -1);
+    const hexRgb = (hex: string) => {
+      const n = parseInt(hex.slice(1), 16);
+      return rgb(((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255);
+    };
+    // Mỗi rule một khung riêng xếp chồng từ vùng overlay xuống đáy/trên
+    // theo yTop; khung to dấu ! để nhân viên chú ý ngay.
+    type Prepared = { item: BillNoteItem; lines: string[]; boxHeight: number; iconWidth: number };
+    const prepared: Prepared[] = notes.map((item) => {
+      const style = item.style;
+      const padding = 8;
+      const iconWidth = Math.min(52, Math.max(30, style.iconSize + 12));
+      const usable = Math.max(40, cfg.width - padding * 2 - iconWidth);
+      const lines: string[] = [];
+      let cur = '';
+      for (const word of item.text.split(/\s+/)) {
+        const next = cur ? `${cur} ${word}` : word;
+        if (font.widthOfTextAtSize(next, style.fontSize) <= usable || !cur) cur = next;
+        else { lines.push(cur); cur = word; }
+        if (lines.length >= cfg.maxLines) break;
       }
-      shown[shown.length - 1] = `${last}…`;
-    }
-    const lineHeight = cfg.fontSize * 1.3;
-    const boxHeight = Math.ceil(shown.length * lineHeight + padding * 2);
-    const yTop = Math.min(cfg.yTop, Math.max(4, pageH - boxHeight - 4));
-    page.drawRectangle({
-      x: cfg.x, y: pageH - yTop - boxHeight, width: cfg.width, height: boxHeight,
-      color: rgb(254 / 255, 240 / 255, 138 / 255), borderColor: rgb(0, 0, 0), borderWidth: 2,
+      if (lines.length < cfg.maxLines && cur) lines.push(cur);
+      const shown = lines.slice(0, cfg.maxLines);
+      if (shown.join(' ').length < item.text.length && shown.length) {
+        let last = shown[shown.length - 1];
+        while (last.length > 1 && font.widthOfTextAtSize(`${last}…`, style.fontSize) > usable) last = last.slice(0, -1);
+        shown[shown.length - 1] = `${last}…`;
+      }
+      const boxHeight = Math.ceil(Math.max(style.iconSize + padding * 2, shown.length * style.fontSize * 1.3 + padding * 2));
+      return { item, lines: shown, boxHeight, iconWidth };
     });
-    let textY = pageH - yTop - padding - cfg.fontSize;
-    for (const line of shown) {
-      page.drawText(line, { x: cfg.x + padding, y: textY, size: cfg.fontSize, font, color: rgb(0, 0, 0) });
-      textY -= lineHeight;
+    const totalHeight = prepared.reduce((sum, x) => sum + x.boxHeight, 0) + Math.max(0, prepared.length - 1) * 6;
+    let yTop = Math.min(cfg.yTop, Math.max(4, pageH - totalHeight - 4));
+    for (const prep of prepared) {
+      const { item, lines: shown, boxHeight, iconWidth } = prep;
+      const style = item.style;
+      const padding = 8;
+      const y = pageH - yTop - boxHeight;
+      page.drawRectangle({
+        x: cfg.x, y, width: cfg.width, height: boxHeight,
+        color: hexRgb(style.backgroundColor), borderColor: hexRgb(style.borderColor), borderWidth: style.borderWidth,
+      });
+      const iconCx = cfg.x + padding + iconWidth / 2;
+      const iconCy = y + boxHeight / 2;
+      const radius = Math.min(iconWidth / 2 - 2, boxHeight / 2 - padding);
+      page.drawCircle({ x: iconCx, y: iconCy, size: Math.max(12, radius), color: hexRgb(style.borderColor) });
+      const iconW = font.widthOfTextAtSize(style.icon, style.iconSize);
+      page.drawText(style.icon, {
+        x: iconCx - iconW / 2, y: iconCy - style.iconSize * 0.36,
+        size: style.iconSize, font, color: rgb(1, 1, 1),
+      });
+      let textY = pageH - yTop - padding - style.fontSize;
+      for (const line of shown) {
+        page.drawText(line, {
+          x: cfg.x + padding + iconWidth, y: textY,
+          size: style.fontSize, font, color: hexRgb(style.textColor),
+        });
+        textY -= style.fontSize * 1.3;
+      }
+      yTop += boxHeight + 6;
     }
   }
 };

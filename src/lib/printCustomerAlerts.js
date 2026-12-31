@@ -67,6 +67,76 @@ export function resolveBillNote(rule, order) {
   return String(rule?.bill_note_text || rule?.note || '').trim();
 }
 
+
+export const DEFAULT_BILL_NOTE_HTML = '<div><strong>!</strong><span>{note}</span></div>';
+export const BILL_NOTE_STYLE_PRESETS = [
+  { id: 'alert', label: 'Khung ! đỏ / vàng', style: { borderColor: '#dc2626', backgroundColor: '#fef08a', textColor: '#111827', borderWidth: 3, fontSize: 18, icon: '!', iconSize: 34 } },
+  { id: 'mono', label: 'Khung ! đen / trắng', style: { borderColor: '#111827', backgroundColor: '#ffffff', textColor: '#111827', borderWidth: 3, fontSize: 18, icon: '!', iconSize: 34 } },
+  { id: 'blue', label: 'Khung ! xanh', style: { borderColor: '#2563eb', backgroundColor: '#dbeafe', textColor: '#1e3a8a', borderWidth: 3, fontSize: 18, icon: '!', iconSize: 34 } },
+];
+const safeHex = (v, fallback) => /^#[0-9a-f]{6}$/i.test(String(v || '')) ? String(v).toLowerCase() : fallback;
+const clampNum = (v, fallback, min, max) => Math.min(max, Math.max(min, Number(v) || fallback));
+export function normalizeBillNoteStyle(raw) {
+  const base = BILL_NOTE_STYLE_PRESETS[0].style;
+  const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  return {
+    borderColor: safeHex(src.borderColor, base.borderColor),
+    backgroundColor: safeHex(src.backgroundColor, base.backgroundColor),
+    textColor: safeHex(src.textColor, base.textColor),
+    borderWidth: clampNum(src.borderWidth, base.borderWidth, 1, 8),
+    fontSize: clampNum(src.fontSize, base.fontSize, 10, 28),
+    icon: String(src.icon ?? base.icon).trim().slice(0, 3) || '!',
+    iconSize: clampNum(src.iconSize, base.iconSize, 18, 48),
+  };
+}
+export const escapeBillNoteHtml = (raw) => String(raw ?? '')
+  .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+  .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+// HTML an toàn: chỉ div/span/b/strong/br và style trình bày whitelist.
+// Mọi thuộc tính/sự kiện/script/link/ảnh đều bị loại; {note}/{value}
+// được thay bằng nội dung đã escape ở renderBillNoteHtml.
+export function sanitizeBillNoteHtml(raw) {
+  let html = String(raw ?? '').slice(0, 2000);
+  html = html.replace(/<(script|style|iframe|object|embed|link|meta)[\s\S]*?(?:<\/\1\s*>|\/?>)/gi, '');
+  html = html.replace(/<!--[\s\S]*?-->/g, '');
+  html = html.replace(/<\/?([a-z][a-z0-9-]*)([^>]*)>/gi, (whole, tagRaw, attrsRaw) => {
+    const tag = String(tagRaw).toLowerCase();
+    if (!['div', 'span', 'b', 'strong', 'br'].includes(tag)) return '';
+    if (whole.startsWith('</')) return tag === 'br' ? '' : `</${tag}>`;
+    if (tag === 'br') return '<br>';
+    const styleHit = String(attrsRaw || '').match(/\bstyle\s*=\s*(?:"([^"]*)"|'([^']*)')/i);
+    const styleRaw = styleHit ? (styleHit[1] ?? styleHit[2] ?? '') : '';
+    const allowed = new Set(['color', 'background-color', 'font-size', 'font-weight', 'text-align', 'border', 'border-color', 'border-width', 'border-radius', 'padding']);
+    const decls = [];
+    for (const part of styleRaw.split(';')) {
+      const [propRaw, ...rest] = part.split(':');
+      const prop = String(propRaw || '').trim().toLowerCase();
+      const value = rest.join(':').trim();
+      if (!allowed.has(prop) || !value || /url\s*\(|expression|javascript:|[<>{}]/i.test(value)) continue;
+      if (/color/.test(prop) && !/^#[0-9a-f]{3,8}$|^(red|blue|green|black|white|yellow|orange)$/i.test(value)) continue;
+      if (/font-size|border-width|border-radius|padding/.test(prop) && !/^\d{1,3}(px|pt)?(\s+\d{1,3}(px|pt)?){0,3}$/i.test(value)) continue;
+      if (prop === 'font-weight' && !/^(normal|bold|[1-9]00)$/i.test(value)) continue;
+      if (prop === 'text-align' && !/^(left|center|right)$/i.test(value)) continue;
+      if (prop === 'border' && !/^\d{1,2}px\s+(solid|dashed)\s+(#[0-9a-f]{3,8}|red|blue|green|black|white|yellow|orange)$/i.test(value)) continue;
+      decls.push(`${prop}:${value}`);
+    }
+    return decls.length ? `<${tag} style="${escapeBillNoteHtml(decls.join(';'))}">` : `<${tag}>`;
+  });
+  return html.trim() || DEFAULT_BILL_NOTE_HTML;
+}
+export function renderBillNoteHtml(rule, order) {
+  const note = resolveBillNote(rule, order);
+  if (!note) return '';
+  const template = sanitizeBillNoteHtml(rule?.bill_note_html || DEFAULT_BILL_NOTE_HTML);
+  const safe = escapeBillNoteHtml(note).replace(/\n/g, '<br>');
+  return template.includes('{note}') || template.includes('{value}')
+    ? template.split('{note}').join(safe).split('{value}').join(safe)
+    : `${template}<span>${safe}</span>`;
+}
+export function billNoteStyleOfRule(rule) {
+  return normalizeBillNoteStyle(rule?.bill_note_style);
+}
+
 const SALE_CHANNEL_TO_ALERT = { '1': 'admin', '42': 'shopee', '48': 'tiktok', '41': 'lazada' };
 export const alertChannelOfOrder = (order) =>
   SALE_CHANNEL_TO_ALERT[String(order?.sale_channel ?? '')] || 'other';
@@ -188,6 +258,22 @@ export function notesByOrderId(groups) {
   return map;
 }
 
+export function billNotesByOrderId(groups) {
+  const map = new Map();
+  for (const g of groups || []) {
+    if (!ruleInsertsNote(g.rule)) continue;
+    for (const o of g.orders) {
+      const text = resolveBillNote(g.rule, o);
+      if (!text) continue;
+      const item = { text, html: renderBillNoteHtml(g.rule, o), style: billNoteStyleOfRule(g.rule) };
+      const id = String(o.id);
+      if (!map.has(id)) map.set(id, []);
+      if (!map.get(id).some((x) => x.text === item.text && x.html === item.html)) map.get(id).push(item);
+    }
+  }
+  return map;
+}
+
 const orderRef = (o) => {
   const bits = [`#${o.id}`];
   if (o.ecom_order_id) bits.push(`mã sàn ${o.ecom_order_id}`);
@@ -210,7 +296,7 @@ export function formatPrintAlertMessage(groups, perGroupCap = 20) {
 }
 
 // Validate form rule ở UI (server/DB cũng chặn bằng CHECK + unique).
-export function validateAlertRuleInput({ customer_name, phone, note, channels, action, bill_note_mode, bill_note_text, bill_note_marker, bill_note_template } = {}) {
+export function validateAlertRuleInput({ customer_name, phone, note, channels, action, bill_note_mode, bill_note_text, bill_note_marker, bill_note_template, bill_note_html, bill_note_style } = {}) {
   const name = String(customer_name || '').trim();
   const ph = String(phone || '').trim();
   const nt = String(note || '').trim();
@@ -236,6 +322,10 @@ export function validateAlertRuleInput({ customer_name, phone, note, channels, a
       if (template.length > 500) return 'Mẫu chèn bill tối đa 500 ký tự.';
     }
   }
+  if (act !== 'remind') {
+    if (String(bill_note_html || '').length > 2000) return 'Mẫu HTML ghi chú tối đa 2000 ký tự.';
+    if (bill_note_style && (typeof bill_note_style !== 'object' || Array.isArray(bill_note_style))) return 'Kiểu khung ghi chú không hợp lệ.';
+  }
   const chans = ruleChannels({ channels });
   if (chans.some((c) => !ALERT_CHANNELS.some((a) => a.id === c))) return 'Kênh áp dụng không hợp lệ.';
   return '';
@@ -260,6 +350,10 @@ export function alertRulePayload(input, email) {
       ? (String(input?.bill_note_marker || '#').trim() || '#') : null,
     bill_note_template: billNoteModeOfRule(input) === 'extract'
       ? (String(input?.bill_note_template || '{value}').trim() || '{value}') : null,
+    bill_note_html: alertActionOfRule(input) !== 'remind'
+      ? sanitizeBillNoteHtml(input?.bill_note_html || DEFAULT_BILL_NOTE_HTML) : null,
+    bill_note_style: alertActionOfRule(input) !== 'remind'
+      ? normalizeBillNoteStyle(input?.bill_note_style) : null,
     channels: ruleChannels(input),
     enabled: input?.enabled !== false,
     ...(email ? { updated_by: email } : {}),
@@ -277,6 +371,8 @@ export function findDuplicateRule(rules, payload, excludeId = null) {
     String(r.bill_note_text || '').trim().toLowerCase(),
     String(r.bill_note_marker || '').trim(),
     String(r.bill_note_template || '').trim().toLowerCase(),
+    sanitizeBillNoteHtml(r.bill_note_html || DEFAULT_BILL_NOTE_HTML),
+    JSON.stringify(normalizeBillNoteStyle(r.bill_note_style)),
     ruleChannels(r).slice().sort().join(','),
   ].join('|');
   const target = key(payload);

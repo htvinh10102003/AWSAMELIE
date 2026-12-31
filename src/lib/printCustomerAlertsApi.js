@@ -17,7 +17,7 @@ const ORDER_SELECT = [
 export async function fetchEnabledAlertRules() {
   const { data, error } = await supabase
     .from('print_customer_alerts')
-    .select('id, customer_name, normalized_name, phone, normalized_phone, note, action, bill_note_mode, bill_note_text, bill_note_marker, bill_note_template, channels, enabled')
+    .select('id, customer_name, normalized_name, phone, normalized_phone, note, action, bill_note_mode, bill_note_text, bill_note_marker, bill_note_template, bill_note_html, bill_note_style, channels, enabled')
     .eq('enabled', true);
   if (error) throw new Error(`Không tải được danh sách cảnh báo khách: ${error.message}`);
   return data || [];

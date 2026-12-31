@@ -12,6 +12,9 @@ import {
   resolveBillNote,
   ruleMatchesOrder,
   summarizeAlertGroups,
+  sanitizeBillNoteHtml,
+  renderBillNoteHtml,
+  billNotesByOrderId,
 } from "./printAlerts.ts";
 
 const order = (over: Record<string, unknown> = {}) => ({
@@ -88,4 +91,14 @@ test("chèn bill cố định/trích sau #", () => {
   assert.deepEqual(notesByOrderId(groups).get("1"), ["Cố định", "HPW #4435"]);
   assert.deepEqual(notesByOrderId(groups).get("2"), ["Cố định"]);
   assert.equal(resolveBillNote({ action: "note", bill_note_mode: "extract", bill_note_marker: "#", bill_note_template: "{value}" }, { description: "HPW #4435" }), "4435");
+});
+
+
+test("HTML ghi chú an toàn + khung !", () => {
+  const dirty = '<div onclick="x()"><script>alert(1)</script><strong style="color:#dc2626">!</strong>{note}<img src=x onerror=alert(1)></div>';
+  assert.doesNotMatch(sanitizeBillNoteHtml(dirty), /script|onclick|onerror|img/i);
+  const rule = { phone: "0901234567", action: "note", bill_note_mode: "extract", bill_note_marker: "#", bill_note_template: "HPW #{value}", bill_note_html: dirty, bill_note_style: { fontSize: 99 } };
+  assert.match(renderBillNoteHtml(rule, order({ description: "HPW #4435<" })), /HPW #4435&lt;/);
+  const groups = matchPrintCustomerAlerts([order({ description: "HPW #4435" })], [rule]);
+  assert.equal(billNotesByOrderId(groups).get("1")?.[0].style.fontSize, 28);
 });
