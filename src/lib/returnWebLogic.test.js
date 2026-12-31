@@ -25,7 +25,7 @@ import {
   ownerSessionStatusLabel,
   formatAlreadyTickedMessage,
   buildTickJobExcelRows,
-  selectVisibleTickJobs,
+  selectVisibleTickJobs, splitTickJobsByDay,
   aggregateReturnExpectations, applyAmendmentBaseline, buildAmendmentSheetText, shouldAutoTick,
   applyMissingDisposition,
   buildShortTickConfirm,
@@ -430,6 +430,24 @@ test('job tick hom nay: thu gon toi da 5 dong ke ca loi/unknown', () => {
     [1, 2, 3, 4, 5],
   );
   assert.equal(selectVisibleTickJobs(jobs, true).length, 10);
+});
+
+test('job tick hom nay: unknown cu tach rieng, khong tinh vao hom nay', () => {
+  const jobs = [
+    // 31/12/2026 00:30 gio VN = 30/12 17:30 UTC: job hom nay.
+    { id: 1, status: 'ticked', createdAt: '2026-12-30T17:30:00Z' },
+    // 30/12/2026 23:30 gio VN: unknown cu, tach rieng.
+    { id: 2, status: 'unknown', createdAt: '2026-12-30T16:30:00Z' },
+    { id: 3, status: 'failed', createdAt: '2026-12-29T03:00:00Z' },
+    // Job cu da tick xong thi khong hien o ca hai danh sach.
+    { id: 4, status: 'ticked', createdAt: '2026-12-29T03:00:00Z' },
+    { id: 2, status: 'unknown', createdAt: '2026-12-30T16:30:00Z' },
+  ];
+  const { todayJobs, oldUnresolvedJobs } = splitTickJobsByDay(jobs, '2026-12-31');
+  assert.deepEqual(todayJobs.map((job) => job.id), [1]);
+  assert.deepEqual(oldUnresolvedJobs.map((job) => job.id), [2, 3]);
+  // Ngay moi chua tick don nao: danh sach hom nay trong du con unknown cu.
+  assert.equal(splitTickJobsByDay(jobs.slice(1), '2026-12-31').todayJobs.length, 0);
 });
 
 

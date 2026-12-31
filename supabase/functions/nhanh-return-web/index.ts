@@ -1867,7 +1867,7 @@ async function actionBulkLostPreview(admin: any, user: EdgeUser, body: any) {
           ? 'Đang có job tick xử lý, không tick chồng'
           : ['ticked','already_ticked'].includes(priorJob.status) || priorJob.nhanh_return_order_id
             ? 'Đã có job tick hoàn trước đó, không tick chồng'
-            : 'Có job tick cũ lỗi/bị chặn, xử lý ở Job tick hôm nay trước');
+            : 'Có job tick cũ lỗi/bị chặn, xử lý ở mục Lỗi/chưa rõ từ hôm trước trước');
     }
     return {
       index, ecomOrderId, eligible: reasons.length === 0, reasons,
@@ -2343,16 +2343,21 @@ async function actionListJobs(admin: any, user: EdgeUser, body: any) {
     query = query.gte('created_at', validFrom).lte('created_at', validUntil);
   }
   const { data } = await query;
-  let rows = data || [];
+  const rows = data || [];
+  // Job cu con loi/chua ro tra rieng unresolvedOldJobs: khong tron vao
+  // jobs (Job tick hom nay) de sang ngay moi danh sach hom nay trong,
+  // nhung van con duong xu ly/thu lai o muc rieng tren giao dien.
+  let unresolvedOld: any[] = [];
   if (!body?.originalOrderId) {
     const { data: unresolved } = await admin.from('nhanh_return_tick_jobs').select('*')
       .in('status', ['queued','sending','verifying','unknown','failed','blocked'])
       .lt('created_at', validFrom).order('created_at', { ascending: false }).limit(50);
-    const seen = new Set(rows.map((j: any) => j.id));
-    rows = [...rows, ...(unresolved || []).filter((j: any) => !seen.has(j.id))];
+    unresolvedOld = unresolved || [];
   }
   return json({
     ok: true, dateKey, jobs: rows.map(publicJob),
+    unresolvedOldJobs: unresolvedOld.map(publicJob),
+    unresolvedOldCount: unresolvedOld.length,
     canRetry: canRetryJob(user), canRetryJob: canRetryJob(user),
   });
 }

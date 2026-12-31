@@ -137,6 +137,30 @@ export function selectVisibleTickJobs(jobs, expanded = false, limit = 5) {
   return rows.slice(0, Math.max(0, limit));
 }
 
+export const TICK_JOB_UNRESOLVED_STATUSES = new Set([
+  'queued', 'sending', 'verifying', 'unknown', 'failed', 'blocked',
+]);
+
+// Job tick hom nay chi gom job tao trong ngay gio Viet Nam. Job cu con
+// loi/chua ro/dang xu ly tach rieng de van xu ly duoc, khong tron vao
+// danh sach hom nay (ke ca khi Edge cu tra gop trong cung mang jobs).
+export function splitTickJobsByDay(jobs, dateKey = vnDateKey()) {
+  const todayJobs = [];
+  const oldUnresolvedJobs = [];
+  const seen = new Set();
+  for (const job of Array.isArray(jobs) ? jobs : []) {
+    if (!job || (job.id != null && seen.has(String(job.id)))) continue;
+    if (job.id != null) seen.add(String(job.id));
+    const createdMs = Date.parse(String(job.createdAt || job.created_at || ''));
+    const jobDateKey = Number.isFinite(createdMs) ? vnDateKey(new Date(createdMs)) : '';
+    if (jobDateKey === dateKey) todayJobs.push(job);
+    else if (jobDateKey < dateKey && TICK_JOB_UNRESOLVED_STATUSES.has(job.status)) {
+      oldUnresolvedJobs.push(job);
+    }
+  }
+  return { todayJobs, oldUnresolvedJobs };
+}
+
 // Excel job tick hom nay: mot dong moi san pham, thong tin job lap lai de
 // loc/sap xep duoc. Ma don giu dang chuoi, khong de Excel cat so 0 dau.
 export function buildTickJobExcelRows(jobs) {

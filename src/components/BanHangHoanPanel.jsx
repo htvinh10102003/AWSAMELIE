@@ -28,7 +28,7 @@ import {
   isLikelyProductBarcode, isSameOpenOrderCode,
   normalizeBarcode, normalizeOwnerSessionRows, normalizeReturnCanFlags,
   planUnknownLookupFallback, removeTickErrorTrayEntry,
-  selectVisibleTickJobs, TICK_JOB_ATTENTION_STATUSES, undoLastReceive,
+  selectVisibleTickJobs, splitTickJobsByDay, TICK_JOB_ATTENTION_STATUSES, undoLastReceive,
   upsertTickErrorTray,
   ownerSessionStatusLabel, returnOrderBlockReason, selectHandover, shouldAutoTick, stableReturnLineImage, summarizeRefundStatus,
   stableReturnLineKey, summarizeCount, vnDateKey,
@@ -249,7 +249,9 @@ export default function BanHangHoanPanel({ compact = false }) {
   const [tickUnknownBlocked, setTickUnknownBlocked] = useState(false);
   const [revokingUserId, setRevokingUserId] = useState(null);
   const [jobs, setJobs] = useState([]);
+  const [oldJobs, setOldJobs] = useState([]);
   const [jobsExpanded, setJobsExpanded] = useState(false);
+  const [oldJobsExpanded, setOldJobsExpanded] = useState(false);
   const [showHandovers, setShowHandovers] = useState(false);
   const [sheetPopup, setSheetPopup] = useState(null);
   const [showRestricted, setShowRestricted] = useState(false);
@@ -474,23 +476,31 @@ export default function BanHangHoanPanel({ compact = false }) {
     return res;
   }, []);
 
+  // jobs chi la hom nay; job cu loi/chua ro nam o unresolvedOldJobs.
+  // Loc lai o frontend de Edge cu tra gop cung khong tron vao hom nay.
+  const applyJobsResponse = useCallback((res, todayLimit = 50) => {
+    const { todayJobs, oldUnresolvedJobs } = splitTickJobsByDay(
+      [...(res.jobs || []), ...(res.unresolvedOldJobs || [])],
+      res.dateKey || vnDateKey(),
+    );
+    setJobs(todayJobs.slice(0, todayLimit));
+    setOldJobs(oldUnresolvedJobs);
+    setJobsCanRetry(Boolean(res.canRetry));
+    return todayJobs;
+  }, []);
+
   const refreshJobs = useCallback(async () => {
     const res = await edgeCall('listJobs');
-    if (res.ok) {
-      setJobs(res.jobs || []);
-      setJobsCanRetry(Boolean(res.canRetry));
-    }
+    if (res.ok) applyJobsResponse(res);
     return res;
-  }, []);
+  }, [applyJobsResponse]);
 
   const handleExportJobsExcel = useCallback(async () => {
     setExportingJobs(true);
     try {
       const res = await edgeCall('listJobs', { limit: 1000 });
       if (!res.ok) throw new Error(res.error || 'Không đọc được job tick hôm nay.');
-      const todayJobs = res.jobs || [];
-      setJobs(todayJobs.slice(0, 50));
-      setJobsCanRetry(Boolean(res.canRetry));
+      const todayJobs = applyJobsResponse(res);
       if (!todayJobs.length) {
         appToast('Hôm nay chưa có job tick nào để xuất Excel.');
         return;
@@ -514,7 +524,7 @@ export default function BanHangHoanPanel({ compact = false }) {
     } finally {
       setExportingJobs(false);
     }
-  }, []);
+  }, [applyJobsResponse]);
 
   // Action co the chay qua extension tren PC chinh chu: neu Edge tra
   // {pending:true, extensionJobId, jobId?, message} thi gui WMS_NHANH_WAKE
@@ -2190,6 +2200,42 @@ export default function BanHangHoanPanel({ compact = false }) {
     error: 'bg-red-50 border-red-200 text-red-800',
   };
 
+  const renderTickJob = (job) => (
+    <div key={job.id} className={`text-sm border rounded-lg px-3 py-2 flex flex-wrap items-center gap-x-2 gap-y-1 ${job.status === 'failed' || job.status === 'blocked' ? 'border-red-300 bg-red-50' : job.status === 'unknown' ? 'border-amber-300 bg-amber-50' : 'border-slate-100'}`}>
+      <span className="font-bold">Đơn {job.originalOrderId}</span>
+      <span className="text-slate-500">{RETURN_CHANNELS[job.channel]?.label || job.channel} · {depotLabel(job.depotId)} · {CARRIER_LABELS[job.carrierKey] || job.carrierKey}</span>
+      <span className="text-slate-500">{job.handoverId ? `Biên bản ${job.handoverId}` : 'Không biên bản'}</span>
+      <span className={`text-xs font-bold px-2 py-0.5 rounded-full ${
+        job.status === 'ticked' ? 'bg-emerald-100 text-emerald-700'
+          : job.status === 'unknown' ? 'bg-amber-100 text-amber-800'
+            : job.status === 'failed' ? 'bg-red-100 text-red-700'
+              : 'bg-slate-100 text-slate-600'
+      }`}>
+        {job.jobKind === 'amendment' && job.status === 'ticked' ? 'Tick bổ sung' : (JOB_STATUS_LABEL[job.status] || job.status)}
+      </span>
+      {job.lastErrorMessage && <span className="text-xs text-red-600 w-full">{job.lastErrorMessage}</span>}
+      {job.jobKind === 'amendment' && job.status === 'ticked' && job.deltaManifest?.length > 0 && (
+        <button type="button" className="ml-auto px-2.5 py-1 rounded-lg border border-slate-300 text-xs font-bold" onClick={() => setSheetPopup({ orderId: job.originalOrderId, rows: buildAmendmentSheetRows(job.originalOrderId, job.deltaManifest), text: buildAmendmentSheetText(job.originalOrderId, job.deltaManifest) })}>Copy Sheet</button>
+      )}
+      {['failed', 'unknown', 'blocked'].includes(job.status) && (
+        <span className="ml-auto flex items-center gap-2">
+          {!can.jobRetry && (
+            <span className="text-xs text-red-600 font-semibold">Không có quyền vào trang hoàn</span>
+          )}
+          <button
+            type="button"
+            disabled={busy || !can.jobRetry}
+            title={can.jobRetry ? '' : 'Không có quyền vào trang hoàn'}
+            onClick={() => handleRetryJob(job)}
+            className="px-2.5 py-1 rounded-lg border border-slate-300 text-xs font-bold disabled:opacity-50"
+          >
+            Thử lại
+          </button>
+        </span>
+      )}
+    </div>
+  );
+
   return (
     <div className={`space-y-3 ${compact ? 'p-3' : ''}`}>
       {/* PC/extension cua toi: device ready thi thu gon con trang thai
@@ -3065,41 +3111,7 @@ export default function BanHangHoanPanel({ compact = false }) {
         </div>
         {jobs.length ? (
           <div className="space-y-1.5 mt-2">
-            {visibleJobs.map((job) => (
-              <div key={job.id} className={`text-sm border rounded-lg px-3 py-2 flex flex-wrap items-center gap-x-2 gap-y-1 ${job.status === 'failed' || job.status === 'blocked' ? 'border-red-300 bg-red-50' : job.status === 'unknown' ? 'border-amber-300 bg-amber-50' : 'border-slate-100'}`}>
-                <span className="font-bold">Đơn {job.originalOrderId}</span>
-                <span className="text-slate-500">{RETURN_CHANNELS[job.channel]?.label || job.channel} · {depotLabel(job.depotId)} · {CARRIER_LABELS[job.carrierKey] || job.carrierKey}</span>
-                <span className="text-slate-500">{job.handoverId ? `Biên bản ${job.handoverId}` : 'Không biên bản'}</span>
-                <span className={`text-xs font-bold px-2 py-0.5 rounded-full ${
-                  job.status === 'ticked' ? 'bg-emerald-100 text-emerald-700'
-                    : job.status === 'unknown' ? 'bg-amber-100 text-amber-800'
-                      : job.status === 'failed' ? 'bg-red-100 text-red-700'
-                        : 'bg-slate-100 text-slate-600'
-                }`}>
-                  {job.jobKind === 'amendment' && job.status === 'ticked' ? 'Tick bổ sung' : (JOB_STATUS_LABEL[job.status] || job.status)}
-                </span>
-                {job.lastErrorMessage && <span className="text-xs text-red-600 w-full">{job.lastErrorMessage}</span>}
-                {job.jobKind === 'amendment' && job.status === 'ticked' && job.deltaManifest?.length > 0 && (
-                  <button type="button" className="ml-auto px-2.5 py-1 rounded-lg border border-slate-300 text-xs font-bold" onClick={() => setSheetPopup({ orderId: job.originalOrderId, rows: buildAmendmentSheetRows(job.originalOrderId, job.deltaManifest), text: buildAmendmentSheetText(job.originalOrderId, job.deltaManifest) })}>Copy Sheet</button>
-                )}
-                {['failed', 'unknown', 'blocked'].includes(job.status) && (
-                  <span className="ml-auto flex items-center gap-2">
-                    {!can.jobRetry && (
-                      <span className="text-xs text-red-600 font-semibold">Không có quyền vào trang hoàn</span>
-                    )}
-                    <button
-                      type="button"
-                      disabled={busy || !can.jobRetry}
-                      title={can.jobRetry ? '' : 'Không có quyền vào trang hoàn'}
-                      onClick={() => handleRetryJob(job)}
-                      className="px-2.5 py-1 rounded-lg border border-slate-300 text-xs font-bold disabled:opacity-50"
-                    >
-                      Thử lại
-                    </button>
-                  </span>
-                )}
-              </div>
-            ))}
+            {visibleJobs.map(renderTickJob)}
             {jobs.length > visibleJobs.length || jobsExpanded ? (
               <button type="button" onClick={() => setJobsExpanded((v) => !v)} className="w-full py-2 rounded-lg border border-slate-300 text-sm font-bold hover:bg-slate-50">
                 {jobsExpanded ? 'Thu gọn' : `Xem thêm ${jobs.length - visibleJobs.length} job`}
@@ -3110,6 +3122,28 @@ export default function BanHangHoanPanel({ compact = false }) {
           <p className="text-sm text-slate-500 mt-2">Hôm nay chưa có job tick nào.</p>
         )}
       </div>
+
+      {/* Job cu loi/chua ro tach rieng, thu gon mac dinh: khong tinh vao
+          Job tick hom nay nhung van mo ra xu ly/thu lai duoc. */}
+      {oldJobs.length > 0 && (
+        <div className="bg-white rounded-2xl border border-amber-200 shadow-sm p-3 min-w-0 w-full">
+          <button
+            type="button"
+            onClick={() => setOldJobsExpanded((v) => !v)}
+            className="w-full flex flex-wrap items-center gap-2 text-left"
+            aria-expanded={oldJobsExpanded}
+          >
+            <span className="font-bold text-slate-900">Lỗi/chưa rõ từ hôm trước</span>
+            <span className="text-xs font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800">{oldJobs.length} job cũ</span>
+            <span className="ml-auto text-xs font-bold text-slate-500">{oldJobsExpanded ? 'Thu gọn' : 'Xem để xử lý'}</span>
+          </button>
+          {oldJobsExpanded && (
+            <div className="space-y-1.5 mt-2">
+              {oldJobs.map(renderTickJob)}
+            </div>
+          )}
+        </div>
+      )}
       </div>
       {compact && (
         <CameraScanner
