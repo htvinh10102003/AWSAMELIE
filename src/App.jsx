@@ -7,6 +7,7 @@ import MaintenanceGate from './components/MaintenanceGate';
 import DevtoolGuard from './components/DevtoolGuard';
 import { AppDialogProvider } from './components/AppDialog';
 import AndroidAppBanner from './components/AndroidAppBanner';
+import NotificationBell from './components/NotificationBell';
 
 import ChunkErrorBoundary from './components/ChunkErrorBoundary';
 const Dashboard = lazy(() => import('./pages/Dashboard'));
@@ -61,6 +62,7 @@ export default function App() {
     <AppDialogProvider>
     <BrowserRouter>
       <DevtoolGuard />
+      <NotificationBell />
       <Suspense fallback={<div className="h-screen flex items-center justify-center font-sans text-slate-500 font-semibold animate-pulse">Đang tải trang...</div>}>
       <MaintenanceGate>
       <Routes>
