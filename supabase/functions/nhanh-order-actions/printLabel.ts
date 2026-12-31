@@ -63,3 +63,36 @@ export function planPrintStatusTransition(status: unknown): "transition" | "alre
   if (PRINT_TRANSITION_FROM.has(value)) return "transition";
   return "skip";
 }
+
+export interface PrintPageEntry {
+  orderId: number;
+  pageCount: number;
+}
+
+// Bill A6 theo mẫu doanh nghiệp có thể tràn sang trang phụ (nhiều SP/ghi
+// chú dài) nên tổng số trang không nhất thiết bằng số đơn. Khi lệch,
+// chia đôi lô và tải lại để xác định đúng số trang của từng đơn thay vì
+// đoán trang i thuộc đơn i.
+export function shouldSplitPrintChunk(pageCount: number, orderCount: number): boolean {
+  return orderCount > 1 && pageCount !== orderCount;
+}
+
+export function splitPrintChunk(ids: number[]): [number[], number[]] {
+  const mid = Math.ceil(ids.length / 2);
+  return [ids.slice(0, mid), ids.slice(mid)];
+}
+
+export function buildPrintPageManifest(entries: PrintPageEntry[]) {
+  const pages: Array<{ orderId: string; pageIndex: number; firstPage: boolean }> = [];
+  const orderIds: string[] = [];
+  for (const entry of entries || []) {
+    const orderId = String(entry.orderId);
+    const pageCount = Math.max(0, Math.floor(Number(entry.pageCount) || 0));
+    if (!orderId || pageCount < 1) continue;
+    orderIds.push(orderId);
+    for (let i = 0; i < pageCount; i += 1) {
+      pages.push({ orderId, pageIndex: pages.length, firstPage: i === 0 });
+    }
+  }
+  return { pages, orderIds, totalPages: pages.length };
+}

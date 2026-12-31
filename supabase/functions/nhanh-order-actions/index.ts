@@ -1,7 +1,7 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { nhanhOrderListByIdBody, pickExactNhanhOrder } from "./orderMatch.ts";
-import { chunkPrintOrderIds, invalidPrintOrderIds, normalizePrintOrderIds, planPrintStatusTransition, PRINT_PACKING_STATUS, resolveNhanhPrintOptions } from "./printLabel.ts";
+import { buildPrintPageManifest, chunkPrintOrderIds, invalidPrintOrderIds, normalizePrintOrderIds, planPrintStatusTransition, PRINT_PACKING_STATUS, resolveNhanhPrintOptions, shouldSplitPrintChunk, splitPrintChunk } from "./printLabel.ts";
 import { PDFDocument, rgb } from 'https://esm.sh/pdf-lib@1.17.1';
 import fontkit from 'https://esm.sh/@pdf-lib/fontkit@1.1.1';
 
@@ -246,7 +246,7 @@ export interface ManifestEntry {
 }
 
 export interface PageManifest {
-  pages: Array<{ orderId: string; pageIndex: number }>;
+  pages: Array<{ orderId: string; pageIndex: number; firstPage?: boolean }>;
   totalPages: number;
   failures: Array<{ orderId: string; error: string }>;
   orderIds: string[];
@@ -264,7 +264,7 @@ export function buildPageManifest(entries: ManifestEntry[]): PageManifest {
       continue;
     }
     orderIds.push(orderId);
-    for (let i = 0; i < pageCount; i += 1) pages.push({ orderId, pageIndex: pages.length });
+    for (let i = 0; i < pageCount; i += 1) pages.push({ orderId, pageIndex: pages.length, firstPage: i === 0 });
   }
   return { pages, totalPages: pages.length, failures, orderIds };
 }
@@ -908,11 +908,12 @@ const drawAlertOverlay = async (
   if (!manifestMatchesPageCount(manifest, pages.length)) {
     throw new Error('Manifest trang nhãn lệch số trang thật nên dừng overlay để tránh in ghi chú sang đơn khác.');
   }
-  const needsOverlay = manifest.pages.some((p) => (alertCtx.notes.get(p.orderId) || []).length > 0);
+  const needsOverlay = manifest.pages.some((p) => p.firstPage !== false && (alertCtx.notes.get(p.orderId) || []).length > 0);
   if (!needsOverlay) return;
   merged.registerFontkit(fontkit);
   const font = await merged.embedFont(await loadOverlayFontBytes(supabaseAdmin));
   for (const p of manifest.pages) {
+    if (p.firstPage === false) continue;
     const notes = alertCtx.notes.get(p.orderId) || [];
     if (!notes.length) continue;
     const page = pages[p.pageIndex];
@@ -1521,14 +1522,19 @@ serve(async (req) => {
       const hasAlertNotes = [...alertCtx.notes.values()].some((notes) => notes.length > 0);
       const format = hasAlertNotes || locationPreview ? 'pdf' : options.format;
       const printUrls: string[] = [];
-      const printChunks: Array<{ url: string; orderIds: number[] }> = [];
+      const printChunks: Array<{
+        url: string;
+        orderIds: number[];
+        pageCount?: number;
+        pages?: Array<{ orderId: string; pageIndex: number; firstPage: boolean }>;
+      }> = [];
       const printedIds: number[] = [];
       const statusUpdates: any[] = [];
       const failed: Array<{ orderId: number; error: string }> = [];
       let expiresAt: number | null = null;
 
-      for (const initialChunk of chunkPrintOrderIds(ids)) {
-        let chunk = [...initialChunk];
+      const requestPrintLink = async (requestedIds: number[]) => {
+        let chunk = [...requestedIds];
         while (chunk.length) {
           const r = await callPos('/order/printlabel', {
             ids: chunk,
@@ -1553,38 +1559,85 @@ serve(async (req) => {
             if (r.errorCode) throw new Error(`Nhanh printlabel ${r.errorCode}: ${message}`);
             throw new Error(message);
           }
-          const printLink = String(r.data.printLink);
           const chunkExpiresAt = Number(r.data.expiredAt) || null;
           if (chunkExpiresAt) expiresAt = expiresAt === null ? chunkExpiresAt : Math.min(expiresAt, chunkExpiresAt);
-          if (!hasAlertNotes && !locationPreview) {
-            printUrls.push(printLink);
-            printChunks.push({ url: printLink, orderIds: [...chunk] });
-          } else {
-            const res = await fetchWithRetry(printLink, { method: 'GET' });
-            const contentType = res.headers.get('content-type') || '';
-            if (!res.ok || !contentType.toLowerCase().includes('application/pdf')) {
-              throw new Error('Nhanh không trả PDF in đơn để gắn ghi chú/xem trước vị trí. Chưa in để tránh sót thông tin.');
-            }
-            const pdf = await PDFDocument.load(await res.arrayBuffer());
-            if (pdf.getPageCount() !== chunk.length) {
-              throw new Error('PDF in qua Nhanh lệch số trang so với số đơn nên dừng overlay để tránh ghi chú sang đơn khác.');
-            }
-            const manifest = buildPageManifest(chunk.map((orderId) => ({ orderId, ok: true, pageCount: 1 })));
-            await drawAlertOverlay(pdf, manifest, alertCtx, supabaseAdmin);
-            const path = `printlabel/${crypto.randomUUID()}.pdf`;
-            const { error: uploadErr } = await supabaseAdmin.storage.from('print-jobs')
-              .upload(path, await pdf.save(), { contentType: 'application/pdf', upsert: false });
-            if (uploadErr) throw new Error(`Không lưu được PDF in có ghi chú: ${uploadErr.message}`);
-            const { data: signed, error: signErr } = await supabaseAdmin.storage.from('print-jobs')
-              .createSignedUrl(path, 24 * 3600);
-            if (signErr || !signed?.signedUrl) throw new Error('Không tạo được liên kết PDF in có ghi chú.');
-            printUrls.push(signed.signedUrl);
-            printChunks.push({ url: signed.signedUrl, orderIds: [...chunk] });
-          }
+          return { ids: chunk, printLink: String(r.data.printLink) };
+        }
+        return { ids: [] as number[], printLink: '' };
+      };
+
+      // Mẫu bill doanh nghiệp có thể tràn trang phụ nên PDF 15 đơn có
+      // thể hơn 15 trang. Lệch trang thì chia đôi lô, tải lại từng nửa
+      // (tới từng đơn nếu cần) để biết chính xác đơn nào có bao nhiêu
+      // trang; không còn đoán trang i là đơn i và không dừng cả lô.
+      const fetchPrintPdf = async (requestedIds: number[]): Promise<{
+        pdf: any;
+        entries: Array<{ orderId: number; pageCount: number }>;
+      }> => {
+        const { ids: validIds, printLink } = await requestPrintLink(requestedIds);
+        if (!validIds.length) {
+          return { pdf: await PDFDocument.create(), entries: [] };
+        }
+        const res = await fetchWithRetry(printLink, { method: 'GET' });
+        const contentType = res.headers.get('content-type') || '';
+        if (!res.ok || !contentType.toLowerCase().includes('application/pdf')) {
+          throw new Error('Nhanh không trả PDF in đơn để gắn ghi chú/xem trước vị trí. Chưa in để tránh sót thông tin.');
+        }
+        const pdf = await PDFDocument.load(await res.arrayBuffer());
+        const pageCount = pdf.getPageCount();
+        if (!shouldSplitPrintChunk(pageCount, validIds.length)) {
+          return {
+            pdf,
+            entries: validIds.length === 1
+              ? [{ orderId: validIds[0], pageCount }]
+              : validIds.map((orderId) => ({ orderId, pageCount: 1 })),
+          };
+        }
+        const [leftIds, rightIds] = splitPrintChunk(validIds);
+        const left = await fetchPrintPdf(leftIds);
+        const right = await fetchPrintPdf(rightIds);
+        const merged = await PDFDocument.create();
+        for (const part of [left.pdf, right.pdf]) {
+          const pages = await merged.copyPages(part, part.getPageIndices());
+          pages.forEach((page: any) => merged.addPage(page));
+        }
+        return { pdf: merged, entries: [...left.entries, ...right.entries] };
+      };
+
+      for (const initialChunk of chunkPrintOrderIds(ids)) {
+        if (!hasAlertNotes && !locationPreview) {
+          const { ids: chunk, printLink } = await requestPrintLink(initialChunk);
+          if (!chunk.length) continue;
+          printUrls.push(printLink);
+          printChunks.push({ url: printLink, orderIds: [...chunk] });
           printedIds.push(...chunk);
           statusUpdates.push(...await markPrintedOrdersPacking(chunk, { ...options, format }, actorOverride));
-          break;
+          continue;
         }
+        const { pdf, entries } = await fetchPrintPdf(initialChunk);
+        if (!entries.length) continue;
+        const manifest = buildPrintPageManifest(entries);
+        if (manifest.totalPages !== pdf.getPageCount()) {
+          throw new Error(`Không map được trang PDF bill Nhanh (${pdf.getPageCount()} trang/${entries.length} đơn) nên dừng để tránh chèn nhầm đơn.`);
+        }
+        await drawAlertOverlay(pdf, manifest, alertCtx, supabaseAdmin);
+        const path = `printlabel/${crypto.randomUUID()}.pdf`;
+        const { error: uploadErr } = await supabaseAdmin.storage.from('print-jobs')
+          .upload(path, await pdf.save(), { contentType: 'application/pdf', upsert: false });
+        if (uploadErr) throw new Error(`Không lưu được PDF in có ghi chú: ${uploadErr.message}`);
+        const { data: signed, error: signErr } = await supabaseAdmin.storage.from('print-jobs')
+          .createSignedUrl(path, 24 * 3600);
+        if (signErr || !signed?.signedUrl) throw new Error('Không tạo được liên kết PDF in có ghi chú.');
+        const chunk = entries.map((entry) => entry.orderId);
+        printUrls.push(signed.signedUrl);
+        printChunks.push({
+          url: signed.signedUrl,
+          orderIds: chunk,
+          pageCount: manifest.totalPages,
+          pages: manifest.pages,
+        });
+        printedIds.push(...chunk);
+        statusUpdates.push(...await markPrintedOrdersPacking(chunk, { ...options, format }, actorOverride));
       }
       return {
         printUrls,

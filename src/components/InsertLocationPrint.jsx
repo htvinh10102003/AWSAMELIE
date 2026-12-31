@@ -38,23 +38,34 @@ async function fetchMergedEcomPdf(labelUrls, orderIds) {
 }
 
 async function mergePdfChunks(chunks) {
-  // chunks: [{ url, orderIds }] — mỗi chunk một lô printlabel (≤100 đơn),
-  // mỗi đơn đúng 1 trang. Lệch trang thì dừng, không chèn nhầm đơn.
+  // chunks: [{ url, orderIds, pages }] — bill một đơn có thể tràn trang
+  // phụ. Edge trả manifest từng trang thuộc đơn nào (trang đầu mới
+  // chèn vị trí); thiếu manifest thì chỉ nhận khi trang = số đơn.
   const { PDFDocument } = await import('pdf-lib');
   const merged = await PDFDocument.create();
   const orderIds = [];
+  const sourcePages = [];
   for (const chunk of chunks) {
     const res = await fetch(chunk.url);
     if (!res.ok) throw new Error('Không tải được PDF bill Nhanh để xem trước.');
     const doc = await PDFDocument.load(await res.arrayBuffer());
-    if (doc.getPageCount() !== chunk.orderIds.length) {
-      throw new Error(`PDF bill Nhanh lệch số trang (${doc.getPageCount()}) so với số đơn (${chunk.orderIds.length}) nên dừng để tránh chèn nhầm đơn.`);
+    const chunkPages = Array.isArray(chunk.pages) && chunk.pages.length
+      ? chunk.pages.map((page) => ({
+        orderId: String(page.orderId),
+        firstPage: page.firstPage !== false,
+      }))
+      : chunk.orderIds.map((orderId) => ({ orderId: String(orderId), firstPage: true }));
+    if (doc.getPageCount() !== chunkPages.length) {
+      throw new Error(`Không map được trang PDF bill Nhanh (${doc.getPageCount()} trang/${chunk.orderIds.length} đơn) nên dừng để tránh chèn nhầm đơn.`);
     }
     const pages = await merged.copyPages(doc, doc.getPageIndices());
     pages.forEach((page) => merged.addPage(page));
-    orderIds.push(...chunk.orderIds);
+    sourcePages.push(...chunkPages);
+    chunk.orderIds.forEach((orderId) => {
+      if (!orderIds.includes(String(orderId))) orderIds.push(String(orderId));
+    });
   }
-  return { buffer: await merged.save(), orderIds };
+  return { buffer: await merged.save(), orderIds, sourcePages };
 }
 
 export default function InsertLocationPrint({
@@ -71,6 +82,7 @@ export default function InsertLocationPrint({
   const [error, setError] = useState('');
   const [warning, setWarning] = useState('');
   const [sourceOrderIds, setSourceOrderIds] = useState([]);
+  const [sourcePages, setSourcePages] = useState([]);
   const [ordersById, setOrdersById] = useState({});
   const [channels, setChannels] = useState([]);
   const [activeChannel, setActiveChannel] = useState('');
@@ -108,6 +120,7 @@ export default function InsertLocationPrint({
           const merged = await mergePdfChunks(chunks);
           sourceBufferRef.current = merged.buffer;
           orderIds = merged.orderIds.map(String);
+          if (!cancelled) setSourcePages(merged.sourcePages);
           if (!cancelled && result.failed?.length) {
             setWarning(`${result.failed.length} đơn không tải được bill: ${result.failed.map((f) => f.orderId).join(', ')}`);
           }
@@ -117,6 +130,9 @@ export default function InsertLocationPrint({
             results.map((r) => r.labelUrl),
             results.map((r) => r.orderId),
           );
+          if (!cancelled) {
+            setSourcePages(orderIds.map((orderId) => ({ orderId: String(orderId), firstPage: true })));
+          }
         }
         if (cancelled) return;
         setSourceOrderIds(orderIds);
@@ -200,14 +216,14 @@ export default function InsertLocationPrint({
       setPreview(null);
       setPreviewLoading(true);
       try {
-        const pageIndex = Math.max(0, sourceOrderIds.findIndex(
-          (id) => ordersById[id]?.channel === activeChannel,
+        const pageIndex = Math.max(0, sourcePages.findIndex(
+          (page) => page.firstPage && ordersById[page.orderId]?.channel === activeChannel,
         ));
         const pdfjsLib = await import('pdfjs-dist');
         pdfjsLib.GlobalWorkerOptions.workerSrc = `https://unpkg.com/pdfjs-dist@${pdfjsLib.version}/build/pdf.worker.min.mjs`;
         const doc = await pdfjsLib.getDocument({ data: sourceBufferRef.current.slice(0) }).promise;
-        if (doc.numPages !== sourceOrderIds.length) {
-          throw new Error(`Số trang PDF (${doc.numPages}) không khớp số đơn (${sourceOrderIds.length}) nên không chèn để tránh nhầm vị trí sang đơn khác.`);
+        if (doc.numPages !== sourcePages.length) {
+          throw new Error(`Số trang PDF (${doc.numPages}) không khớp manifest trang (${sourcePages.length}) nên không chèn để tránh nhầm vị trí sang đơn khác.`);
         }
         const page = await doc.getPage(pageIndex + 1);
         const viewport = page.getViewport({ scale: 1.5 });
@@ -229,7 +245,7 @@ export default function InsertLocationPrint({
       }
     })();
     return () => { cancelled = true; };
-  }, [activeChannel, ordersById, sourceOrderIds]);
+  }, [activeChannel, ordersById, sourceOrderIds, sourcePages]);
 
   const activeSurface = isBill ? 'bill' : locationOverlaySurfaceForChannel(activeChannel);
   const cfg = overlayConfig[activeSurface] || DEFAULT_LOCATION_OVERLAY_CONFIG[activeSurface];
@@ -327,11 +343,12 @@ export default function InsertLocationPrint({
       const fontBytes = await (await fetch('/Roboto-Bold.ttf')).arrayBuffer();
       const font = await doc.embedFont(fontBytes);
       const pages = doc.getPages();
-      if (pages.length !== sourceOrderIds.length) {
-        throw new Error(`Số trang PDF (${pages.length}) không khớp số đơn (${sourceOrderIds.length}) nên không chèn để tránh nhầm vị trí sang đơn khác.`);
+      if (pages.length !== sourcePages.length) {
+        throw new Error(`Số trang PDF (${pages.length}) không khớp manifest trang (${sourcePages.length}) nên không chèn để tránh nhầm vị trí sang đơn khác.`);
       }
       pages.forEach((page, i) => {
-        const info = ordersById[sourceOrderIds[i]];
+        if (!sourcePages[i]?.firstPage) return;
+        const info = ordersById[sourcePages[i].orderId];
         if (!info || info.lines.length === 0) return;
         const surface = isBill ? 'bill' : locationOverlaySurfaceForChannel(info.channel);
         const layout = resolveLocationOverlayLayout({

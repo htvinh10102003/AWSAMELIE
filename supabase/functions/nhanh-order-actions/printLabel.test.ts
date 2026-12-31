@@ -36,3 +36,29 @@ test("after print link, only pre-packing orders move to packing", () => {
     assert.equal(planPrintStatusTransition(status), "skip");
   }
 });
+
+import { buildPrintPageManifest, shouldSplitPrintChunk, splitPrintChunk } from "./printLabel.ts";
+
+test("multi-page bill manifest maps every page to its order", () => {
+  assert.equal(shouldSplitPrintChunk(16, 15), true);
+  assert.equal(shouldSplitPrintChunk(15, 15), false);
+  assert.equal(shouldSplitPrintChunk(2, 1), false);
+  assert.deepEqual(splitPrintChunk([1, 2, 3, 4, 5]), [[1, 2, 3], [4, 5]]);
+  assert.deepEqual(
+    buildPrintPageManifest([
+      { orderId: 101, pageCount: 1 },
+      { orderId: 102, pageCount: 2 },
+      { orderId: 103, pageCount: 1 },
+    ]),
+    {
+      orderIds: ["101", "102", "103"],
+      totalPages: 4,
+      pages: [
+        { orderId: "101", pageIndex: 0, firstPage: true },
+        { orderId: "102", pageIndex: 1, firstPage: true },
+        { orderId: "102", pageIndex: 2, firstPage: false },
+        { orderId: "103", pageIndex: 3, firstPage: true },
+      ],
+    },
+  );
+});
