@@ -70,3 +70,62 @@ test("multi-page bill manifest maps every page to its order", () => {
     },
   );
 });
+
+import { estimatePdfContentBox, K80_WIDTH_PT, planK80PageNormalization } from "./printLabel.ts";
+
+test("K80 content box ignores full-page background and clip", () => {
+  const content = `
+    q 1 1 1 rg 0 0 420 595 re f Q
+    q 0 0 420 595 re W n
+    BT /F1 12 Tf 1 0 0 1 110 540 Tm <0041006D0065006C00690065> Tj ET
+    q 0 0 0 rg 120 430 180 36 re f Q
+    q 1 0 0 1 110 300 cm 180 0 0 40 0 0 cm /Im1 Do Q
+    BT /F1 11 Tf 1 0 0 1 110 250 Tm (Tong tien) Tj ET
+  `;
+  const box = estimatePdfContentBox(content, {
+    pageBox: { minX: 0, minY: 0, maxX: 420, maxY: 595 },
+  });
+  assert.ok(box);
+  assert.equal(Math.round(box.minX), 110);
+  assert.equal(Math.round(box.maxX), 300);
+  assert.ok(box.minY > 240 && box.minY < 250);
+  assert.ok(box.maxY > 545 && box.maxY < 555);
+});
+
+test("K80 page normalization crops blank height and scales to 80mm", () => {
+  const plan = planK80PageNormalization(
+    { minX: 0, minY: 0, maxX: 420, maxY: 595 },
+    { minX: 110, minY: 245, maxX: 300, maxY: 550 },
+  );
+  assert.equal(plan.outputWidth, K80_WIDTH_PT);
+  assert.equal(Math.round(plan.cropWidth), 210);
+  assert.equal(Math.round(plan.cropHeight), 325);
+  assert.ok(plan.scale > 1.07 && plan.scale < 1.09);
+  assert.ok(plan.outputHeight < 360);
+});
+
+test("K80 narrow content on an 80mm-wide tall page fills the width", () => {
+  const plan = planK80PageNormalization(
+    { minX: 0, minY: 0, maxX: K80_WIDTH_PT, maxY: 595 },
+    { minX: 28, minY: 180, maxX: 198, maxY: 560 },
+  );
+  assert.equal(plan.outputWidth, K80_WIDTH_PT);
+  assert.equal(Math.round(plan.cropWidth), 190);
+  assert.ok(plan.scale > 1.18 && plan.scale < 1.21);
+  assert.ok(plan.outputHeight < 480);
+});
+
+test("K80 page without measurable content still becomes 80mm wide", () => {
+  const wide = planK80PageNormalization(
+    { minX: 0, minY: 0, maxX: 420, maxY: 595 },
+    null,
+  );
+  assert.equal(wide.outputWidth, K80_WIDTH_PT);
+  assert.equal(Math.round(wide.cropX), 97);
+  const narrow = planK80PageNormalization(
+    { minX: 0, minY: 0, maxX: 170, maxY: 400 },
+    null,
+  );
+  assert.equal(narrow.outputWidth, K80_WIDTH_PT);
+  assert.ok(narrow.scale > 1.33 && narrow.scale < 1.34);
+});

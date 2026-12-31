@@ -1,8 +1,8 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { nhanhOrderListByIdBody, pickExactNhanhOrder } from "./orderMatch.ts";
-import { buildPrintPageManifest, chunkPrintOrderIds, invalidPrintOrderIds, normalizePrintOrderIds, planPrintStatusTransition, PRINT_PACKING_STATUS, resolveNhanhPrintOptions, shouldSplitPrintChunk, splitPrintChunk } from "./printLabel.ts";
-import { PDFDocument, rgb } from 'https://esm.sh/pdf-lib@1.17.1';
+import { buildPrintPageManifest, chunkPrintOrderIds, estimatePdfContentBox, invalidPrintOrderIds, normalizePrintOrderIds, planK80PageNormalization, planPrintStatusTransition, PRINT_PACKING_STATUS, resolveNhanhPrintOptions, shouldSplitPrintChunk, splitPrintChunk } from "./printLabel.ts";
+import { decodePDFRawStream, PDFArray, PDFDocument, PDFName, rgb } from 'https://esm.sh/pdf-lib@1.17.1';
 import fontkit from 'https://esm.sh/@pdf-lib/fontkit@1.1.1';
 
 // === BEGIN PRINT FILTERS (copied from supabase/functions/nhanh-order-actions/printFilters.ts — keep in sync, do not hand-edit) ===
@@ -1776,6 +1776,112 @@ serve(async (req) => {
       return updates;
     };
 
+    // PDF K80 của Nhanh có thể nằm trên trang cao/rộng hơn khổ 80mm,
+    // in "Vừa với giấy" bị thu hẹp ngang. Đo hộp nội dung từng trang,
+    // cắt trắng thừa và scale về đúng rộng 80mm trước khi overlay ghi
+    // chú. Lỗi đo/cắt từng trang thì giữ nguyên trang đó, không làm
+    // hỏng cả lô in.
+    const normalizeK80Pdf = (pdf: any) => {
+      const pageSizes: Array<Record<string, number | boolean>> = [];
+      const decodeStreamText = (stream: any): string => {
+        try {
+          return new TextDecoder('latin1').decode(decodePDFRawStream(stream).decode());
+        } catch {
+          return '';
+        }
+      };
+      const streamText = (contents: any): string => {
+        const obj = pdf.context.lookup(contents);
+        if (!obj) return '';
+        if (obj instanceof PDFArray) {
+          const parts: string[] = [];
+          for (let i = 0; i < obj.size(); i += 1) parts.push(streamText(obj.get(i)));
+          return parts.join('\n');
+        }
+        return decodeStreamText(obj);
+      };
+      const contentBoxOf = (page: any, pageBox: any) => {
+        const visitForm = (resources: any, name: string, matrix: any, depth: number): any => {
+          if (depth > 4 || !resources) return null;
+          try {
+            const xobjects = pdf.context.lookup(resources.lookup(PDFName.of('XObject')));
+            const ref = xobjects?.get?.(PDFName.of(name));
+            const stream = ref ? pdf.context.lookup(ref) : null;
+            if (!stream?.dict) return null;
+            const subtype = stream.dict.lookup(PDFName.of('Subtype'))?.toString?.() || '';
+            if (!subtype.includes('Form')) return null;
+            const matrixArr = stream.dict.lookup(PDFName.of('Matrix'));
+            const formMatrix = matrixArr instanceof PDFArray && matrixArr.size() === 6
+              ? Array.from({ length: 6 }, (_, i) => Number(matrixArr.lookup(i)?.asNumber?.() ?? 0))
+              : [1, 0, 0, 1, 0, 0];
+            const [a, b, c, d, e, f] = matrix;
+            const [g, h, i2, j, k, l] = formMatrix;
+            const initialMatrix = [
+              a * g + c * h, b * g + d * h,
+              a * i2 + c * j, b * i2 + d * j,
+              a * k + c * l + e, b * k + d * l + f,
+            ];
+            const formResources = stream.dict.lookup(PDFName.of('Resources')) || resources;
+            return estimatePdfContentBox(decodeStreamText(stream), {
+              initialMatrix: initialMatrix as any,
+              pageBox,
+              onXObject: (childName: string, childMatrix: any) =>
+                visitForm(formResources, childName, childMatrix, depth + 1),
+            });
+          } catch {
+            return null;
+          }
+        };
+        try {
+          const resources = page.node.Resources();
+          return estimatePdfContentBox(streamText(page.node.Contents()), {
+            pageBox,
+            onXObject: (name: string, matrix: any) => visitForm(resources, name, matrix, 0),
+          });
+        } catch {
+          return null;
+        }
+      };
+
+      for (const page of pdf.getPages()) {
+        const cropBox = page.getCropBox();
+        const pageBox = {
+          minX: cropBox.x,
+          minY: cropBox.y,
+          maxX: cropBox.x + cropBox.width,
+          maxY: cropBox.y + cropBox.height,
+        };
+        const rotation = page.getRotation?.().angle || 0;
+        if (rotation % 360 !== 0) {
+          pageSizes.push({ width: cropBox.width, height: cropBox.height, normalized: false });
+          continue;
+        }
+        try {
+          const contentBox = contentBoxOf(page, pageBox);
+          const plan = planK80PageNormalization(pageBox, contentBox);
+          page.translateContent(-plan.cropX, -plan.cropY);
+          page.scaleContent(plan.scale, plan.scale);
+          page.setMediaBox(0, 0, plan.outputWidth, plan.outputHeight);
+          page.setCropBox(0, 0, plan.outputWidth, plan.outputHeight);
+          page.setBleedBox(0, 0, plan.outputWidth, plan.outputHeight);
+          page.setTrimBox(0, 0, plan.outputWidth, plan.outputHeight);
+          page.setArtBox(0, 0, plan.outputWidth, plan.outputHeight);
+          pageSizes.push({
+            sourceWidth: Math.round(cropBox.width * 10) / 10,
+            sourceHeight: Math.round(cropBox.height * 10) / 10,
+            width: Math.round(plan.outputWidth * 10) / 10,
+            height: Math.round(plan.outputHeight * 10) / 10,
+            scale: Math.round(plan.scale * 1000) / 1000,
+            measured: !!plan.contentBox,
+            normalized: true,
+          });
+        } catch {
+          pageSizes.push({ width: cropBox.width, height: cropBox.height, normalized: false });
+        }
+      }
+      return pageSizes;
+    };
+
     const createNhanhPrintLinks = async (rawIds: unknown[], optionsPayload: any, actorOverride?: { id?: string | null; email?: string | null; name?: string | null }) => {
       const ids = normalizePrintOrderIds(rawIds);
       if (!ids.length) throw new Error('Thiếu ID đơn hàng hợp lệ để in qua Nhanh.');
@@ -1787,14 +1893,19 @@ serve(async (req) => {
       const locationPreview = optionsPayload?.locationPreview === true;
       const alertCtx = await loadAlertContext(supabaseAdmin, ids);
       const hasAlertNotes = [...alertCtx.notes.values()].some((notes) => notes.length > 0);
-      const format = hasAlertNotes || locationPreview ? 'pdf' : options.format;
+      // K80 luôn tải PDF về chuẩn hoá đúng khổ 80mm (cắt trắng thừa),
+      // không mở thẳng link Nhanh nữa.
+      const normalizeK80 = options.type === 'k80';
+      const format = hasAlertNotes || locationPreview || normalizeK80 ? 'pdf' : options.format;
       const printUrls: string[] = [];
       const printChunks: Array<{
         url: string;
         orderIds: number[];
         pageCount?: number;
         pages?: Array<{ orderId: string; pageIndex: number; firstPage: boolean }>;
+        pageSizes?: Array<Record<string, number | boolean>>;
       }> = [];
+      const allPageSizes: Array<Record<string, number | boolean>> = [];
       const printedIds: number[] = [];
       const statusUpdates: any[] = [];
       const failed: Array<{ orderId: number; error: string }> = [];
@@ -1872,7 +1983,7 @@ serve(async (req) => {
       };
 
       for (const initialChunk of chunkPrintOrderIds(ids)) {
-        if (!hasAlertNotes && !locationPreview) {
+        if (!hasAlertNotes && !locationPreview && !normalizeK80) {
           const { ids: chunk, printLink } = await requestPrintLink(initialChunk);
           if (!chunk.length) continue;
           printUrls.push(printLink);
@@ -1887,6 +1998,8 @@ serve(async (req) => {
         if (manifest.totalPages !== pdf.getPageCount()) {
           throw new Error(`Không map được trang PDF bill Nhanh (${pdf.getPageCount()} trang/${entries.length} đơn) nên dừng để tránh chèn nhầm đơn.`);
         }
+        const pageSizes = normalizeK80 ? normalizeK80Pdf(pdf) : undefined;
+        if (pageSizes) allPageSizes.push(...pageSizes);
         await drawAlertOverlay(pdf, manifest, alertCtx, supabaseAdmin, options.type === 'k80' ? 'k80' : 'bill');
         const path = `printlabel/${crypto.randomUUID()}.pdf`;
         const { error: uploadErr } = await supabaseAdmin.storage.from('print-jobs')
@@ -1902,6 +2015,7 @@ serve(async (req) => {
           orderIds: chunk,
           pageCount: manifest.totalPages,
           pages: manifest.pages,
+          pageSizes,
         });
         printedIds.push(...chunk);
         statusUpdates.push(...await markPrintedOrdersPacking(chunk, { ...options, format }, actorOverride));
@@ -1921,6 +2035,7 @@ serve(async (req) => {
         paper: options.paper,
         format,
         locationPreview,
+        pageSizes: allPageSizes.length ? allPageSizes : undefined,
       };
     };
 
@@ -1943,6 +2058,7 @@ serve(async (req) => {
             format: result.format,
             packing_count: result.packingCount,
             status_update_failed: result.statusUpdateFailed,
+            page_sizes: result.pageSizes || null,
           },
           result: result.failed.length || result.statusUpdateFailed ? (result.orderIds.length ? 'partial' : 'failed') : 'ok',
         }]);
