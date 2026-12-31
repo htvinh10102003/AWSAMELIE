@@ -1,4 +1,4 @@
-// Logic dung chung background + popup (v0.5.6 tu tick Nhanh).
+// Logic dung chung background + popup (v0.5.7 tu tick Nhanh).
 // Nap bang importScripts() trong service worker va <script> trong popup.
 // KHONG log/gui cookie/CSRF/ma ghep/deviceToken/anonKey ra ngoai Edge
 // allowlist; cookie + CSRF khong bao gio roi khoi trinh duyet/trang Nhanh.
@@ -15,7 +15,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.5.6';
+  var VERSION = '0.5.7';
   var WMS_ORIGIN = 'https://wms.vinhstudio.io.vn';
   // Allowlist cung: chi dung mot Edge Function nay, ke ca khi WMS gui
   // edgeUrl khac trong message LINK.

@@ -163,16 +163,27 @@ async function isExtensionActive() {
   activeCheckCache = { at: Date.now(), value };
   return value;
 }
+let pendingCloseManagedTabs = false;
 async function setManualEnabled(enabled) {
   const value = enabled !== false;
   await localSet(KEY_MANUAL_ENABLED, value);
   manualEnabledCache = { at: Date.now(), value };
   activeCheckCache = { at: 0, value: false };
-  // Tat giua job: khong kill ngang. Job da claim chay not + gui ket qua;
-  // runCycle ke tiep bi isExtensionActive chan nen khong claim/heartbeat moi.
-  if (!value) await setBadge('OFF', '#64748b');
-  else if (!cycleInFlight) await setBadge('', null);
-  if (value) reconnectNow('manual-on', { force: true }).catch(() => {});
+  if (!value) {
+    await setBadge('OFF', '#64748b');
+    // Tat: dong nhom tab WMS - Nhanh. Giua job thi khong kill ngang:
+    // job da claim chay not + gui ket qua, runCycle xong moi dong tab.
+    if (cycleInFlight) pendingCloseManagedTabs = true;
+    else closeManagedTabGroup().catch(() => {});
+  } else {
+    pendingCloseManagedTabs = false;
+    if (!cycleInFlight) await setBadge('', null);
+    // Bat: tab Nhanh co san thi reload, kenh nao chua co thi mo luon,
+    // xong moi reconnect/prewarm de bat CSRF moi cho nhanh.
+    refreshChannelTabsOnManualOn()
+      .then(() => reconnectNow('manual-on', { force: true, forceReady: true }))
+      .catch(() => {});
+  }
   return value;
 }
 async function setBadge(text, color) {
@@ -617,6 +628,52 @@ function groupManagedTabs() {
   groupManagedTabsChain = run.catch(() => {});
   return run;
 }
+// Tat extension: dong toan bo nhom tab "WMS - Nhanh" (tab extension
+// quan ly + tab nam trong nhom do). Tab Nhanh nguoi dung tu mo ngoai
+// nhom khong bi dong.
+async function closeManagedTabGroup() {
+  const [tabs, managed] = await Promise.all([queryNhanhTabs(), getManagedTabs()]);
+  const ids = new Set(Object.values(managed).flat().map((r) => r.tabId));
+  if (chrome.tabGroups?.query) {
+    try {
+      const groups = await chrome.tabGroups.query({ title: 'WMS - Nhanh' });
+      const groupIds = new Set((groups || []).map((g) => g.id));
+      for (const tab of tabs) if (groupIds.has(tab.groupId)) ids.add(tab.id);
+    } catch (e) { /* khong ho tro query nhom */ }
+  }
+  const alive = tabs.filter((t) => ids.has(t.id)).map((t) => t.id);
+  for (const tabId of alive) forgetResponsiveTab(tabId);
+  await Promise.all(alive.map((tabId) =>
+    chrome.tabs.remove(tabId).catch(() => { /* tab vua dong */ })));
+  await sessionSet(KEY_MANAGED_TABS, {});
+  return alive.length;
+}
+
+// Bat extension: moi kenh co tab addreturn san thi reload chinh tab do
+// (uu tien tab extension quan ly), chua co thi mo tab nen moi. Ca 3
+// kenh song song, xong gom nhom + prewarm bat CSRF.
+async function refreshChannelTabsOnManualOn() {
+  const [tabs, managed] = await Promise.all([queryNhanhTabs(), getManagedTabs()]);
+  const managedIds = new Set(Object.values(managed).flat().map((r) => r.tabId));
+  await Promise.allSettled(S.CHANNEL_APP_IDS.map(async (appId) => {
+    const candidates = tabs.filter((t) =>
+      isAddReturnTab(t) && S.refererAppIdFromUrl(t.url) === appId);
+    const existing = candidates.find((t) => managedIds.has(t.id))
+      || candidates.find((t) => t.active) || candidates[0];
+    if (existing) {
+      await registerManagedTab(appId, existing.id);
+      forgetResponsiveTab(existing.id);
+      await chrome.tabs.reload(existing.id, { bypassCache: true });
+      await waitForResponsiveTab(existing.id, appId);
+    } else {
+      await openAddReturnTab(appId);
+    }
+  }));
+  await groupManagedTabs().catch(() => {});
+  // Khong cho prewarm/CSRF o day: reconnectNow chay prewarm song song
+  // voi claim de bat lai la nhan job ngay.
+}
+
 async function forgetManagedTab(tabId) {
   await mutateManagedTabs((managed) => {
     for (const key of Object.keys(managed)) {
@@ -1309,6 +1366,10 @@ async function prewarmAllChannels(force) {
     S.CHANNEL_APP_IDS.map((appId) => prewarmChannel(appId, force, snapshot))
   );
   await groupManagedTabs().catch(() => {});
+  // Tat giua luc prewarm: dong tab vua mo de khong con nhom tab treo.
+  if (!(await isManualEnabled()) && !cycleInFlight) {
+    await closeManagedTabGroup().catch(() => {});
+  }
   return settled.map((x, i) => x.status === 'fulfilled'
     ? x.value
     : { appId: S.CHANNEL_APP_IDS[i], ready: false, code: 'prewarm_failed' });
@@ -1920,6 +1981,13 @@ async function runCycle(opts) {
     return { ok: true, ran };
   } finally {
     cycleInFlight = false;
+    if (pendingCloseManagedTabs) {
+      pendingCloseManagedTabs = false;
+      // Job xong moi dong nhom tab; bat lai trong luc cho thi giu tab.
+      isManualEnabled()
+        .then((enabled) => (enabled ? null : closeManagedTabGroup()))
+        .catch(() => {});
+    }
     if (cycleQueued) {
       const urgent = cycleQueuedUrgent;
       const reconnect = cycleQueuedReconnect;

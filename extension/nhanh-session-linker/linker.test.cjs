@@ -21,7 +21,7 @@ function loadShared() {
 
 test('shared: version + extract/sanitize capture', () => {
   const S = loadShared();
-  assert.equal(S.VERSION, '0.5.6');
+  assert.equal(S.VERSION, '0.5.7');
   assert.deepEqual(
     JSON.parse(
       JSON.stringify(
@@ -603,7 +603,7 @@ test('background: pair sinh deviceToken, khong gui cookie/CSRF, alarm 30s', asyn
   const pairCall = bg.edgeCalls.find((c) => c.body.action === 'devicePair');
   assert.equal(pairCall.body.deviceToken, token);
   assert.equal(pairCall.body.deviceName, 'Chrome kho test');
-  assert.equal(pairCall.body.extensionVersion, '0.5.6');
+  assert.equal(pairCall.body.extensionVersion, '0.5.7');
   assert.equal(pairCall.body.pairingCode, 'ABCDEFGHIJKLMNOP');
   const edgeJson = JSON.stringify(bg.edgeCalls);
   assert.doesNotMatch(edgeJson, /csrf-captured-secret|cookie/i);
@@ -742,9 +742,9 @@ test('background: webRequest chi bat khi da kich hoat o Xu ly don hoan', async (
   assert.equal(status.hasCapturedCsrf, true);
 });
 
-test('manifest/popup: WMS - Nhanh link v0.5.6, popup chi trang thai truc quan, tu ket noi lai', () => {
+test('manifest/popup: WMS - Nhanh link v0.5.7, popup chi trang thai truc quan, tu ket noi lai', () => {
   const manifest = JSON.parse(read('manifest.json'));
-  assert.equal(manifest.version, '0.5.6');
+  assert.equal(manifest.version, '0.5.7');
   assert.equal(manifest.name, 'WMS - Nhanh link');
   assert.equal(manifest.action.default_title, 'WMS - Nhanh link');
   assert.ok(!manifest.permissions.includes('cookies'));
@@ -777,7 +777,7 @@ test('manifest/popup: WMS - Nhanh link v0.5.6, popup chi trang thai truc quan, t
 });
 
 
-test('background v0.5.6: popup khong tu reconnect, alarm chi retry khi trang hoan con mo', async () => {
+test('background v0.5.7: popup khong tu reconnect, alarm chi retry khi trang hoan con mo', async () => {
   const bg = loadBackground();
   bg.script.edgeFailActions.add('devicePair');
   const waiting = await bg.callExternal({
@@ -799,7 +799,7 @@ test('background v0.5.6: popup khong tu reconnect, alarm chi retry khi trang hoa
 });
 
 
-test('background v0.5.6: nut bat/tat chan claim moi, bat lai thi chay tiep', async () => {
+test('background v0.5.7: nut bat/tat chan claim moi, bat lai thi chay tiep', async () => {
   const bg = loadBackground();
   const pair = await bg.callExternal({
     type: 'WMS_PAIR_NHANH_DEVICE', pairingCode: 'ABCD-EFGH-IJKL-MNOP',
@@ -853,7 +853,7 @@ test('background v0.4.8: tab cu khong ping duoc thi chua ready, heartbeat ngay k
   assert.equal(status.ready, true);
 });
 
-test('background v0.5.6: ghep xong prewarm song song 3 kenh va bat CSRF', async () => {
+test('background v0.5.7: ghep xong prewarm song song 3 kenh va bat CSRF', async () => {
   const bg = loadBackground({
     tabs: [{ id: 7, windowId: 1, active: true, status: 'complete',
       url: 'https://nhanh.vn/ecommerce/manage/order?businessId=176023&appId=8855' }],
@@ -1633,4 +1633,26 @@ test('background v0.5.0: lookup sentinel qua allowlist, loi not_found ro rang', 
   assert.equal(result.body.status, 'failed');
   assert.equal(result.body.error.code, 'ecom_suggest_type_not_found');
   assert.match(result.body.error.messages[0], /loại mã đơn sàn\/TMĐT/);
+});
+
+test('background: tat dong nhom tab, bat reload tab san co + mo kenh thieu', async () => {
+  const tabs = [
+    { id: 1, windowId: 1, active: true, status: 'complete', url: 'https://wms.vinhstudio.io.vn/process-returns' },
+    { id: 7, windowId: 1, active: false, status: 'complete', url: 'https://nhanh.vn/ecommerce/manage/addreturn?businessId=176023&appId=8195' },
+    { id: 8, windowId: 1, active: false, status: 'complete', url: 'https://nhanh.vn/ecommerce/manage/addreturn?businessId=176023&appId=8855' },
+    { id: 9, windowId: 1, active: false, status: 'complete', url: 'https://nhanh.vn/order/manage' },
+  ];
+  const managedTabs = { 8195: [{ tabId: 7 }], 8855: [{ tabId: 8 }] };
+  const bg = loadBackground({ tabs, responsiveTabIds: [7, 8], managedTabs });
+  await bg.callInternal({ type: 'POPUP_SET_ENABLED', enabled: false });
+  await sleep(50);
+  assert.deepEqual([...bg.script.removeCalls].sort(), [7, 8]);
+  assert.ok(bg.script.tabs.some((t) => t.id === 9), 'tab Nhanh ngoai nhom khong bi dong');
+
+  const bg2 = loadBackground({ tabs, responsiveTabIds: [7, 8], managedTabs });
+  await bg2.callInternal({ type: 'POPUP_SET_ENABLED', enabled: true });
+  await sleep(300);
+  assert.deepEqual([...bg2.script.reloadCalls].sort(), [7, 8]);
+  assert.equal(bg2.script.createCalls.length, 1);
+  assert.match(bg2.script.createCalls[0].url, /appId=8142/);
 });
