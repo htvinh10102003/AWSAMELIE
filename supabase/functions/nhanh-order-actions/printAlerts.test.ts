@@ -117,3 +117,13 @@ test("vị trí khung ghi chú theo rule từng mặt in", () => {
   assert.deepEqual(k80.k80, { x: 8, yTop: 300, width: 211 });
   assert.deepEqual(resolveBillNotePosition(k80, "k80", 227, 900), { x: 8, yTop: 300, width: 211 });
 });
+
+test("HPW kênh API thuộc Admin/ngoài sàn, rule \"HPW\" chứa cụm", () => {
+  const hpw = order({ id: "910179956", sale_channel: 10, customer_name: "HPW - Nước Ngoài", customer_phone: "0919001656", description: "Zen\n#4422" });
+  const groups = matchPrintCustomerAlerts([hpw], [
+    { customer_name: '"HPW"', normalized_name: "hpw", channels: ["admin"], action: "note", bill_note_mode: "extract", bill_note_marker: "#", bill_note_template: "{value}" },
+    { customer_name: "*nước ngoài*", channels: ["admin"], action: "note", bill_note_mode: "fixed", bill_note_text: "ĐƠN NƯỚC NGOÀI" },
+  ]);
+  assert.equal(groups.length, 2);
+  assert.deepEqual(notesByOrderId(groups).get("910179956"), ["4422", "ĐƠN NƯỚC NGOÀI"]);
+});

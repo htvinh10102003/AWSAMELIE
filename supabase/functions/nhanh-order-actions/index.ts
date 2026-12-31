@@ -303,10 +303,12 @@ export function resolveBillNotePosition(
 }
 
 const SALE_CHANNEL_TO_ALERT: Record<string, string> = {
-  "1": "admin",
-  "42": "shopee",
-  "48": "tiktok",
-  "41": "lazada",
+  // Admin/ngoài sàn: 1 Admin, 2 Website, 10 API (đơn HPW/Shopify),
+  // 20 Facebook, 21 Instagram, 49 Zalo OA, 52 Zalo cá nhân.
+  "1": "admin", "2": "admin", "10": "admin", "20": "admin",
+  "21": "admin", "49": "admin", "52": "admin",
+  "42": "shopee", "50": "shopee", "48": "tiktok",
+  "41": "lazada", "51": "lazada",
 };
 
 export function alertChannelOfOrder(order: AlertOrder): string {
@@ -333,8 +335,10 @@ export function normalizeName(raw: unknown): string {
 
 export function normalizeNamePattern(raw: unknown): string {
   const value = String(raw ?? "").trim();
-  const lead = value.startsWith("*") ? "*" : "";
-  const trail = value.length > 1 && value.endsWith("*") ? "*" : "";
+  // "HPW" (bọc ngoặc kép) hiểu là chứa cụm HPW, tương đương *HPW*.
+  const quoted = value.length > 1 && value.startsWith('"') && value.endsWith('"');
+  const lead = quoted || value.startsWith("*") ? "*" : "";
+  const trail = quoted || (value.length > 1 && value.endsWith("*")) ? "*" : "";
   const core = normalizeName(value.replace(/\*/g, " "));
   return core ? `${lead}${core}${trail}` : "";
 }
@@ -381,8 +385,8 @@ export function ruleMatchesOrder(rule: AlertRule, order: AlertOrder): boolean {
   const chans = ruleChannels(rule);
   if (!chans.includes("all") && !chans.includes(alertChannelOfOrder(order))) return false;
   const cust = customerOfOrder(order);
-  const rulePhone = rule.normalized_phone || normalizePhonePattern(rule.phone);
-  const ruleName = rule.normalized_name || normalizeNamePattern(rule.customer_name);
+  const rulePhone = rule.phone ? normalizePhonePattern(rule.phone) : rule.normalized_phone;
+  const ruleName = rule.customer_name ? normalizeNamePattern(rule.customer_name) : rule.normalized_name;
   const phoneHit = patternMatches(rulePhone, normalizePhone(cust.phone));
   const nameHit = patternMatches(ruleName, normalizeName(cust.name));
   return phoneHit || nameHit;

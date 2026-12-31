@@ -8,11 +8,14 @@
 //   cụm* = bắt đầu bằng, *cụm = kết thúc bằng (tên vẫn bỏ dấu).
 // - Rule có cả tên + SĐT: khớp MỘT trong hai (OR) là cảnh báo.
 // - Kênh: rule.channels rỗng/null/'all' = mọi kênh; còn lại theo
-//   sale_channel: 1 admin, 42 shopee, 48 tiktok, 41 lazada.
+//   sale_channel: Admin/ngoài sàn gồm 1 Admin, 2 Website, 10 API,
+//   20 Facebook, 21 Instagram, 49 Zalo OA, 52 Zalo cá nhân;
+//   42/50 Shopee, 48 TikTok, 41/51 Lazada. Đơn HPW từ Shopify là
+//   sale_channel=10 (API) nên phải thuộc nhóm Admin/ngoài sàn.
 
 export const ALERT_CHANNELS = [
   { id: 'all', label: 'Tất cả kênh' },
-  { id: 'admin', label: 'Admin' },
+  { id: 'admin', label: 'Admin / ngoài sàn' },
   { id: 'shopee', label: 'Shopee' },
   { id: 'tiktok', label: 'TikTok' },
   { id: 'lazada', label: 'Lazada' },
@@ -194,7 +197,10 @@ export function resolveBillNotePosition(rule, surface, pageWidth, pageHeight) {
   };
 }
 
-const SALE_CHANNEL_TO_ALERT = { '1': 'admin', '42': 'shopee', '48': 'tiktok', '41': 'lazada' };
+const SALE_CHANNEL_TO_ALERT = {
+  '1': 'admin', '2': 'admin', '10': 'admin', '20': 'admin', '21': 'admin', '49': 'admin', '52': 'admin',
+  '42': 'shopee', '50': 'shopee', '48': 'tiktok', '41': 'lazada', '51': 'lazada',
+};
 export const alertChannelOfOrder = (order) =>
   SALE_CHANNEL_TO_ALERT[String(order?.sale_channel ?? '')] || 'other';
 
@@ -218,8 +224,10 @@ export function normalizeName(raw) {
 
 export function normalizeNamePattern(raw) {
   const value = String(raw ?? '').trim();
-  const lead = value.startsWith('*') ? '*' : '';
-  const trail = value.length > 1 && value.endsWith('*') ? '*' : '';
+  // "HPW" (bọc ngoặc kép) hiểu là chứa cụm HPW, tương đương *HPW*.
+  const quoted = value.length > 1 && value.startsWith('"') && value.endsWith('"');
+  const lead = quoted || value.startsWith('*') ? '*' : '';
+  const trail = quoted || (value.length > 1 && value.endsWith('*')) ? '*' : '';
   const core = normalizeName(value.replace(/\*/g, ' '));
   return core ? `${lead}${core}${trail}` : '';
 }
@@ -272,8 +280,8 @@ export function ruleMatchesOrder(rule, order) {
   if (!rule || rule.enabled === false) return false;
   if (!ruleAppliesToChannel(rule, order)) return false;
   const cust = customerOfOrder(order);
-  const rulePhone = rule.normalized_phone || normalizePhonePattern(rule.phone);
-  const ruleName = rule.normalized_name || normalizeNamePattern(rule.customer_name);
+  const rulePhone = rule.phone ? normalizePhonePattern(rule.phone) : rule.normalized_phone;
+  const ruleName = rule.customer_name ? normalizeNamePattern(rule.customer_name) : rule.normalized_name;
   const phoneHit = patternMatches(rulePhone, normalizePhone(cust.phone));
   const nameHit = patternMatches(ruleName, normalizeName(cust.name));
   return phoneHit || nameHit;
