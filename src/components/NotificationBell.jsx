@@ -24,6 +24,11 @@ import { openProductBarcodeLabelsPrint } from '../lib/productBarcodePrint';
 export default function NotificationBell({ variant = 'floating', panelClassName = '', buttonClassName = '' }) {
   const location = useLocation();
   const isSidebar = variant === 'sidebar';
+  // App luon mount ban floating, Layout mount ban sidebar tren desktop.
+  // Chi ban dang hien thi moi duoc chay effect: hai ban cung dang ky
+  // mot kenh realtime trung ten se nem loi "cannot add postgres_changes
+  // callbacks after subscribe()" va lam sap ca trang (31/12/2026).
+  const isActiveBell = isSidebar || location.pathname === '/mobile';
   const [user, setUser] = useState(null);
   const [open, setOpen] = useState(false);
   const [queuePreviewOpen, setQueuePreviewOpen] = useState(false);
@@ -89,21 +94,22 @@ export default function NotificationBell({ variant = 'floating', panelClassName 
 
   // Realtime: thong bao moi gui cho minh hien ngay, khong can tai lai trang.
   useEffect(() => {
-    if (!user?.id) return undefined;
+    if (!isActiveBell || !user?.id) return undefined;
     const channel = supabase
-      .channel(`user-notifications-${user.id}`)
+      .channel(`user-notifications-${variant}-${user.id}`)
       .on('postgres_changes', {
         event: '*', schema: 'public', table: 'user_notifications', filter: `user_id=eq.${user.id}`,
       }, () => loadNotifications(userRef.current))
       .subscribe();
     const poll = setInterval(() => loadNotifications(userRef.current), 60000);
     return () => { supabase.removeChannel(channel); clearInterval(poll); };
-  }, [user?.id, loadNotifications]);
+  }, [isActiveBell, variant, user?.id, loadNotifications]);
 
   // Hang cho tem: dong bo cung tab (CustomEvent) + tab khac (storage).
   // Them tem thi panel tem hien thoang tren chuong roi tu thu xuong sau
   // vai giay; badge van giu so tem, bam chuong mo lai panel day du.
   useEffect(() => {
+    if (!isActiveBell) return undefined;
     const applyQueue = (value) => {
       const next = normalizeBarcodeLabelQueue(value);
       const previousIds = queueIdsRef.current;
@@ -131,11 +137,12 @@ export default function NotificationBell({ variant = 'floating', panelClassName 
       window.removeEventListener('storage', onStorage);
       clearQueuePreviewTimer();
     };
-  }, [clearQueuePreviewTimer, showQueuePreview]);
+  }, [isActiveBell, clearQueuePreviewTimer, showQueuePreview]);
 
   // Thong bao he thong cho chinh minh (vd du 3 tem barcode): ghi vao
   // bang de con nam trong chuong, loi ghi thi van hien tam tren may nay.
   useEffect(() => {
+    if (!isActiveBell) return undefined;
     const onNotify = async (event) => {
       const detail = event.detail || {};
       const me = userRef.current;
@@ -165,7 +172,7 @@ export default function NotificationBell({ variant = 'floating', panelClassName 
     };
     window.addEventListener(USER_NOTIFICATION_EVENT, onNotify);
     return () => window.removeEventListener(USER_NOTIFICATION_EVENT, onNotify);
-  }, []);
+  }, [isActiveBell]);
 
   useEffect(() => {
     if (!open) return undefined;
@@ -212,7 +219,7 @@ export default function NotificationBell({ variant = 'floating', panelClassName 
   if (['/login', '/tra-cuu-cuoc'].includes(location.pathname)) return null;
   // Ban noi chi dung cho /mobile (khong co sidebar); desktop chuong nam
   // trong sidebar do Layout render, tranh hien 2 chuong cung luc.
-  if (!isSidebar && location.pathname !== '/mobile') return null;
+  if (!isActiveBell) return null;
 
   const markAllRead = async () => {
     const ids = notifications.filter((n) => !n.read_at && !String(n.id).startsWith('local-')).map((n) => n.id);
