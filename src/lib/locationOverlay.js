@@ -5,6 +5,9 @@ export const LOCATION_OVERLAY_CONFIG_KEY = 'print_location_overlay_config';
 
 export const LOCATION_OVERLAY_SURFACES = [
   { id: 'bill', label: 'Bill Nhanh A6', pageWidth: 297, pageHeight: 420 },
+  // K80 rộng 80mm, dài theo nội dung: preview 200mm, Y giữ tuyệt đối
+  // từ trên khi bill thật dài/ngắn khác preview.
+  { id: 'k80', label: 'Bill K80', pageWidth: 227, pageHeight: 567, variableHeight: true },
   { id: 'shopee', label: 'Nhãn Shopee', pageWidth: 283, pageHeight: 425 },
   { id: 'tiktok', label: 'Nhãn TikTok', pageWidth: 283, pageHeight: 425 },
   { id: 'lazada', label: 'Nhãn Lazada', pageWidth: 283, pageHeight: 425 },
@@ -13,6 +16,7 @@ export const LOCATION_OVERLAY_SURFACES = [
 export const DEFAULT_LOCATION_OVERLAY_CONFIG = {
   // Bill: đặt ở vùng bảng sản phẩm giữa bill, tránh barcode/địa chỉ/COD.
   bill: { x: 8, yTop: 190, width: 230, fontSize: 8.5 },
+  k80: { x: 8, yTop: 300, width: 211, fontSize: 8.5 },
   // Nhãn sàn: đặt ở vùng nội dung hàng bên trái, tránh barcode trên,
   // địa chỉ, QR bên phải và chỉ dẫn giao hàng phía dưới.
   shopee: { x: 8, yTop: 218, width: 156, fontSize: 8 },
@@ -101,7 +105,7 @@ export function resolveLocationOverlayLayout({
   const meta = LOCATION_OVERLAY_SURFACES.find((s) => s.id === surface) || LOCATION_OVERLAY_SURFACES[0];
   const cfg = normalized[meta.id];
   const scaleX = pageWidth / meta.pageWidth;
-  const scaleY = pageHeight / meta.pageHeight;
+  const scaleY = meta.variableHeight ? 1 : pageHeight / meta.pageHeight;
   const fontSize = clamp(cfg.fontSize * Math.min(scaleX, scaleY), 7, 14, cfg.fontSize);
   const padding = 4;
   const lineHeight = fontSize * 1.22;

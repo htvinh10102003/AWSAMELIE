@@ -1952,8 +1952,10 @@ export default function OrderReport({ initialSpecialMode = false }) {
         if (okRows.length === 0) return;
         const sortedIds = await sortIdsByProduct(okRows.map((r) => String(r.orderId)));
         const urlById = new Map(okRows.map((r) => [String(r.orderId), r.labelUrl]));
-        const urls = sortedIds.map((id) => urlById.get(String(id))).filter(Boolean);
-        await downloadMergedLabels(urls, sortedIds.filter((id) => urlById.has(String(id))));
+        const sortedResults = sortedIds
+            .filter((id) => urlById.has(String(id)))
+            .map((id) => ({ orderId: id, labelUrl: urlById.get(String(id)), ok: true }));
+        await openPostSendEcomPrint(sortedResults);
     };
     // Lấy lại URL nhãn PDF của 1 đơn sàn đã gửi xong (edge tự vá
     // labelUrl vào dòng send_history gần nhất chứa đơn đó).
@@ -2067,7 +2069,7 @@ export default function OrderReport({ initialSpecialMode = false }) {
             );
         }
         return (
-            <p key={oid} className="text-sm text-slate-600">Đơn #{oid}: mã vận đơn <span className="font-mono font-bold text-slate-800">{r.trackingNumber || 'chưa có'}</span>{r.existed ? ' (đã gửi từ trước)' : ''}{r.labelUrl ? (<> · <button onClick={() => downloadMergedLabels([r.labelUrl], [oid]).catch(() => {})} className="font-bold text-blue-700 hover:underline">In phiếu</button></>) : (<> · <span className="text-slate-400">không lấy được nhãn</span> · <button onClick={() => onRelabel?.(oid)} disabled={loading} className="font-bold text-blue-700 hover:underline disabled:opacity-50">{loading ? 'Đang lấy nhãn...' : 'Kéo lại nhãn'}</button></>)}{r.labelError ? (<span className="text-red-600"> · {r.labelError}</span>) : null}</p>
+            <p key={oid} className="text-sm text-slate-600">Đơn #{oid}: mã vận đơn <span className="font-mono font-bold text-slate-800">{r.trackingNumber || 'chưa có'}</span>{r.existed ? ' (đã gửi từ trước)' : ''}{r.labelUrl ? (<> · <button onClick={() => openPostSendEcomPrint([{ orderId: oid, labelUrl: r.labelUrl, ok: true }]).catch(() => {})} className="font-bold text-blue-700 hover:underline">In phiếu</button></>) : (<> · <span className="text-slate-400">không lấy được nhãn</span> · <button onClick={() => onRelabel?.(oid)} disabled={loading} className="font-bold text-blue-700 hover:underline disabled:opacity-50">{loading ? 'Đang lấy nhãn...' : 'Kéo lại nhãn'}</button></>)}{r.labelError ? (<span className="text-red-600"> · {r.labelError}</span>) : null}</p>
         );
     };
     // Lịch sử gửi: dòng gọn cho 1 đơn sàn — chỉ ID + nút in lại (hoặc
@@ -2088,7 +2090,7 @@ export default function OrderReport({ initialSpecialMode = false }) {
             <div key={oid} className="flex items-center justify-between gap-2 py-0.5">
                 <span className="text-sm font-mono font-bold text-slate-800">#{oid}</span>
                 {r.labelUrl ? (
-                    <button onClick={() => downloadMergedLabels([r.labelUrl], [oid]).catch(() => {})} className="px-2.5 py-1 bg-emerald-600 text-white text-xs font-bold rounded-lg hover:bg-emerald-700 flex items-center gap-1 shrink-0"><Printer size={12} /> In lại</button>
+                    <button onClick={() => openPostSendEcomPrint([{ orderId: oid, labelUrl: r.labelUrl, ok: true }]).catch(() => {})} className="px-2.5 py-1 bg-emerald-600 text-white text-xs font-bold rounded-lg hover:bg-emerald-700 flex items-center gap-1 shrink-0"><Printer size={12} /> In lại</button>
                 ) : (
                     <button onClick={() => onRelabel?.(oid)} disabled={loading} className="px-2.5 py-1 bg-white border border-slate-300 text-xs font-bold rounded-lg hover:bg-slate-50 disabled:opacity-50 flex items-center gap-1 shrink-0"><RefreshCw size={12} className={loading ? 'animate-spin' : ''} /> {loading ? 'Đang lấy nhãn...' : 'Kéo lại nhãn'}</button>
                 )}
@@ -3251,13 +3253,55 @@ export default function OrderReport({ initialSpecialMode = false }) {
         if (!(await confirmPrintCustomerAlerts(okResults.map(r => r.orderId)))) return;
         setInsertLocationJob({ mode: 'ecom', results: okResults });
     };
+    // In ngay sau gửi sàn/hãng: không mở PDF gốc. Luôn qua cổng cảnh
+    // báo khách, Edge chèn ghi chú rule + chuẩn khổ giấy, rồi tự chèn
+    // khung sản phẩm/vị trí theo cấu hình đã lưu. Thiếu quyền chèn vị
+    // trí thì vẫn in qua Edge để giữ cảnh báo/ghi chú/khổ giấy.
+    const openPostSendEcomPrint = async (results) => {
+        const okResults = (results || [])
+            .filter(r => r?.ok !== false && r?.labelUrl && (r.orderId ?? r.id))
+            .map(r => ({ orderId: r.orderId ?? r.id, labelUrl: r.labelUrl }));
+        if (okResults.length === 0) return;
+        if (!canInsertLocation) {
+            await downloadMergedLabels(okResults.map(r => r.labelUrl), okResults.map(r => r.orderId));
+            return;
+        }
+        const printTab = window.open('', '_blank');
+        if (!(await confirmPrintCustomerAlerts(okResults.map(r => r.orderId)))) {
+            if (printTab) { try { printTab.close(); } catch { /* bỏ qua */ } }
+            return;
+        }
+        setInsertLocationJob({ mode: 'ecom', results: okResults, autoPrint: true, autoPrintTab: printTab });
+    };
+    const openPostSendBillPrint = async (items, printSize) => {
+        if (!items?.length) return;
+        if (!canInsertLocation) {
+            await openNhanhPrint(items, printSize);
+            return;
+        }
+        const orderIds = items.map(item => typeof item === 'object' ? item.id : item);
+        const printTab = window.open('', '_blank');
+        if (!(await confirmPrintCustomerAlerts(orderIds))) {
+            if (printTab) { try { printTab.close(); } catch { /* bỏ qua */ } }
+            return;
+        }
+        setInsertLocationJob({
+            mode: 'bill',
+            items: items.map(item => typeof item === 'object'
+                ? { id: item.id, carrier_code: item.carrier_code || '' }
+                : { id: item, carrier_code: '' }),
+            billSize: printSize,
+            autoPrint: true,
+            autoPrintTab: printTab,
+        });
+    };
     // Bill Nhanh qua API printlabel. Bill có vị trí mở popup preview
     // dùng chung ở trên, không chèn thẳng ở Edge nữa.
-    const NhanhBillButtons = ({ items, small, onDone }) => (
+    const NhanhBillButtons = ({ items, small, onDone, presetPrint = false }) => (
         <div className="flex flex-wrap items-center gap-2 pt-1">
             <span className={`${small ? 'text-xs' : 'text-sm'} font-medium text-slate-500`}>Bill Nhanh:</span>
-            <button onClick={() => { openNhanhPrint(items, 'A6'); onDone?.(); }} className={`${small ? 'px-3 py-1.5 text-xs' : 'px-4 py-2 text-sm'} bg-white border border-slate-300 font-bold rounded-lg hover:bg-slate-50 flex items-center gap-2`}><Printer size={small ? 13 : 15} /> Bill A6</button>
-            <button onClick={() => { openNhanhPrint(items, 'K80'); onDone?.(); }} className={`${small ? 'px-3 py-1.5 text-xs' : 'px-4 py-2 text-sm'} bg-white border border-slate-300 font-bold rounded-lg hover:bg-slate-50 flex items-center gap-2`}><Printer size={small ? 13 : 15} /> Bill K80</button>
+            <button onClick={() => { (presetPrint ? openPostSendBillPrint : openNhanhPrint)(items, 'A6'); onDone?.(); }} className={`${small ? 'px-3 py-1.5 text-xs' : 'px-4 py-2 text-sm'} bg-white border border-slate-300 font-bold rounded-lg hover:bg-slate-50 flex items-center gap-2`}><Printer size={small ? 13 : 15} /> Bill A6</button>
+            <button onClick={() => { (presetPrint ? openPostSendBillPrint : openNhanhPrint)(items, 'K80'); onDone?.(); }} className={`${small ? 'px-3 py-1.5 text-xs' : 'px-4 py-2 text-sm'} bg-white border border-slate-300 font-bold rounded-lg hover:bg-slate-50 flex items-center gap-2`}><Printer size={small ? 13 : 15} /> Bill K80</button>
             {canInsertLocation ? (
                 <button onClick={() => { openBillLocationPrint(items); onDone?.(); }} className={`${small ? 'px-3 py-1.5 text-xs' : 'px-4 py-2 text-sm'} bg-white border border-slate-300 font-bold rounded-lg hover:bg-slate-50 flex items-center gap-2`}><Printer size={small ? 13 : 15} /> Bill có vị trí</button>
             ) : (
@@ -4337,7 +4381,7 @@ export default function OrderReport({ initialSpecialMode = false }) {
                                                             {ecomSending && <RefreshCw size={14} className="animate-spin" />} Gửi đơn sàn
                                                         </button>) : (<LockedButton notice="Bạn không có quyền gửi đơn sàn (cần quyền orders.print)." className="px-4 py-2 bg-slate-100 text-slate-400 text-sm font-bold rounded-lg">Gửi đơn sàn</LockedButton>)}
                                                         {ecomLabelUrl && (
-                                                            <button onClick={() => window.open(ecomLabelUrl, '_blank')} className="px-4 py-2 bg-white border border-slate-300 text-sm font-bold rounded-lg hover:bg-slate-50 flex items-center gap-2"><Printer size={15} /> In phiếu gửi (PDF)</button>
+                                                            <button onClick={() => openPostSendEcomPrint([{ orderId: detailOrder.id, labelUrl: ecomLabelUrl, ok: true }])} className="px-4 py-2 bg-white border border-slate-300 text-sm font-bold rounded-lg hover:bg-slate-50 flex items-center gap-2"><Printer size={15} /> In phiếu gửi (PDF)</button>
                                                         )}
                                                         {ecomLabelUrl && (canPrintOrder && canInsertLocation ? (
                                                             <button onClick={() => openEcomResultsLocationPrint([{ orderId: detailOrder.id, labelUrl: ecomLabelUrl, ok: true }])} className="px-4 py-2 bg-emerald-600 text-white text-sm font-bold rounded-lg hover:bg-emerald-700 flex items-center gap-2"><Printer size={15} /> In bill sàn + vị trí</button>
@@ -4536,10 +4580,10 @@ export default function OrderReport({ initialSpecialMode = false }) {
                             {(bulkSendResult.results || []).filter(r => r.ok).length > 0 && (
                                 <>
                                 <div className="flex gap-2 pt-2">
-                                    <button onClick={() => openNhanhPrint((bulkSendResult.results || []).filter(r => r.ok).map(r => ({ id: r.id, carrier_code: r.carrierCode || '' })), 'A6')} className="px-4 py-2 bg-emerald-600 text-white text-sm font-bold rounded-lg hover:bg-emerald-700 flex items-center gap-2"><Printer size={15} /> In đơn hàng (A6)</button>
-                                    <button onClick={() => openNhanhPrint((bulkSendResult.results || []).filter(r => r.ok).map(r => ({ id: r.id, carrier_code: r.carrierCode || '' })), 'K80')} className="px-4 py-2 bg-white border border-slate-300 text-sm font-bold rounded-lg hover:bg-slate-50 flex items-center gap-2"><Printer size={15} /> In khổ K80</button>
+                                    <button onClick={() => openPostSendBillPrint((bulkSendResult.results || []).filter(r => r.ok).map(r => ({ id: r.id, carrier_code: r.carrierCode || '' })), 'A6')} className="px-4 py-2 bg-emerald-600 text-white text-sm font-bold rounded-lg hover:bg-emerald-700 flex items-center gap-2"><Printer size={15} /> In đơn hàng (A6)</button>
+                                    <button onClick={() => openPostSendBillPrint((bulkSendResult.results || []).filter(r => r.ok).map(r => ({ id: r.id, carrier_code: r.carrierCode || '' })), 'K80')} className="px-4 py-2 bg-white border border-slate-300 text-sm font-bold rounded-lg hover:bg-slate-50 flex items-center gap-2"><Printer size={15} /> In khổ K80</button>
                                 </div>
-                                <NhanhBillButtons items={(bulkSendResult.results || []).filter(r => r.ok).map(r => ({ id: r.id, carrier_code: r.carrierCode || '' }))} />
+                                <NhanhBillButtons presetPrint items={(bulkSendResult.results || []).filter(r => r.ok).map(r => ({ id: r.id, carrier_code: r.carrierCode || '' }))} />
                                 </>
                             )}
                             {(bulkSendResult.results || []).filter(r => r.ok).length > 0 && (
@@ -4625,7 +4669,7 @@ export default function OrderReport({ initialSpecialMode = false }) {
                             {bulkEcomResult?.message && <p className="text-sm text-red-600">{bulkEcomResult.message}</p>}
                             {bulkEcomDisplayLabelUrls.length >= 1 && (
                                 <div className="flex flex-wrap gap-2">
-                                    <button onClick={() => downloadMergedLabels(bulkEcomDisplayLabelUrls, bulkEcomDisplayResults.filter(r => r.ok && r.labelUrl).map(r => r.orderId ?? r.id)).catch(() => {})} disabled={mergingLabels || bulkEcomRunning} className="px-4 py-2 bg-emerald-600 text-white text-sm font-bold rounded-lg hover:bg-emerald-700 disabled:opacity-50 flex items-center gap-2">
+                                    <button onClick={() => openPostSendEcomPrint(bulkEcomDisplayResults).catch(() => {})} disabled={mergingLabels || bulkEcomRunning} className="px-4 py-2 bg-emerald-600 text-white text-sm font-bold rounded-lg hover:bg-emerald-700 disabled:opacity-50 flex items-center gap-2">
                                         {mergingLabels && <RefreshCw size={14} className="animate-spin" />} In tất cả phiếu (1 file PDF)
                                     </button>
                                     {canSortPrint && bulkEcomDisplayLabelUrls.length >= 2 && (
@@ -4881,22 +4925,22 @@ export default function OrderReport({ initialSpecialMode = false }) {
                                                 <div className="flex gap-2 pt-1">
                                                     <button
                                                         disabled={okItems.length === 0}
-                                                        onClick={() => openNhanhPrint(okItems.map(it => ({ id: it.id, carrier_code: it.carrierCode || '' })), 'A6')}
+                                                        onClick={() => openPostSendBillPrint(okItems.map(it => ({ id: it.id, carrier_code: it.carrierCode || '' })), 'A6')}
                                                         className="px-3 py-1.5 bg-emerald-600 text-white text-xs font-bold rounded-lg hover:bg-emerald-700 disabled:opacity-50 flex items-center gap-1"
                                                     ><Printer size={13} /> In lại (A6)</button>
                                                     <button
                                                         disabled={okItems.length === 0}
-                                                        onClick={() => openNhanhPrint(okItems.map(it => ({ id: it.id, carrier_code: it.carrierCode || '' })), 'K80')}
+                                                        onClick={() => openPostSendBillPrint(okItems.map(it => ({ id: it.id, carrier_code: it.carrierCode || '' })), 'K80')}
                                                         className="px-3 py-1.5 bg-white border border-slate-300 text-xs font-bold rounded-lg hover:bg-slate-50 disabled:opacity-50 flex items-center gap-1"
                                                     ><Printer size={13} /> In lại (K80)</button>
                                                 </div>
-                                                {okItems.length > 0 && <NhanhBillButtons small items={okItems.map(it => ({ id: it.id, carrier_code: it.carrierCode || '' }))} />}
+                                                {okItems.length > 0 && <NhanhBillButtons presetPrint small items={okItems.map(it => ({ id: it.id, carrier_code: it.carrierCode || '' }))} />}
                                             </>
                                         )}
                                         {isEcomEntry && ecomLabelUrls.length >= 1 && (
                                             <div className="flex flex-wrap gap-2 pt-1">
                                                 {ecomLabelUrls.length >= 2 && (
-                                                    <button onClick={() => downloadMergedLabels(ecomLabelUrls, items.filter(it => it.ok && it.labelUrl).map(it => it.orderId ?? it.id)).catch(() => {})} disabled={mergingLabels} className="px-3 py-1.5 bg-emerald-600 text-white text-xs font-bold rounded-lg hover:bg-emerald-700 disabled:opacity-50 flex items-center gap-1">
+                                                    <button onClick={() => openPostSendEcomPrint(items).catch(() => {})} disabled={mergingLabels} className="px-3 py-1.5 bg-emerald-600 text-white text-xs font-bold rounded-lg hover:bg-emerald-700 disabled:opacity-50 flex items-center gap-1">
                                                         {mergingLabels && <RefreshCw size={13} className="animate-spin" />} In tất cả phiếu (1 file PDF)
                                                     </button>
                                                 )}
@@ -4924,14 +4968,17 @@ export default function OrderReport({ initialSpecialMode = false }) {
                     mode={insertLocationJob.mode}
                     results={insertLocationJob.results || []}
                     billOrderIds={(insertLocationJob.items || []).map(item => item.id)}
+                    billSize={insertLocationJob.billSize || 'A6'}
+                    autoPrint={insertLocationJob.autoPrint === true}
+                    autoPrintTab={insertLocationJob.autoPrintTab || null}
                     canEditConfig={hasPermission(currentUser, 'config.edit_sensitive')}
                     onClose={() => setInsertLocationJob(null)}
                     onPrinted={(printedIds) => {
-                        logOrderPrint(printedIds, insertLocationJob.mode === 'bill' ? 'nhanh-location' : 'ecom-location');
+                        logOrderPrint(printedIds, insertLocationJob.mode === 'bill' ? `nhanh-${String(insertLocationJob.billSize || 'A6').toLowerCase()}-location` : 'ecom-location');
                         if (insertLocationJob.mode === 'bill') {
                             const printedSet = new Set(printedIds.map(String));
                             setPrintList({
-                                size: 'A6',
+                                size: insertLocationJob.billSize || 'A6',
                                 items: (insertLocationJob.items || []).filter(item => printedSet.has(String(item.id))),
                             });
                             setPrintCopied(false);
@@ -5042,10 +5089,10 @@ export default function OrderReport({ initialSpecialMode = false }) {
                                     {detailSendDone && (
                                         <div className="space-y-2 pt-1">
                                         <div className="flex gap-2">
-                                            <button onClick={() => openNhanhPrint([{ id: actionOrder.id, carrier_code: actionOrder.carrier_code || '' }], 'A6')} className="px-4 py-2 bg-white border border-slate-300 text-sm font-bold rounded-lg hover:bg-slate-50 flex items-center gap-2"><Printer size={15} /> In đơn hàng (A6)</button>
-                                            <button onClick={() => openNhanhPrint([{ id: actionOrder.id, carrier_code: actionOrder.carrier_code || '' }], 'K80')} className="px-4 py-2 bg-white border border-slate-300 text-sm font-bold rounded-lg hover:bg-slate-50 flex items-center gap-2"><Printer size={15} /> In khổ K80</button>
+                                            <button onClick={() => openPostSendBillPrint([{ id: actionOrder.id, carrier_code: actionOrder.carrier_code || '' }], 'A6')} className="px-4 py-2 bg-white border border-slate-300 text-sm font-bold rounded-lg hover:bg-slate-50 flex items-center gap-2"><Printer size={15} /> In đơn hàng (A6)</button>
+                                            <button onClick={() => openPostSendBillPrint([{ id: actionOrder.id, carrier_code: actionOrder.carrier_code || '' }], 'K80')} className="px-4 py-2 bg-white border border-slate-300 text-sm font-bold rounded-lg hover:bg-slate-50 flex items-center gap-2"><Printer size={15} /> In khổ K80</button>
                                         </div>
-                                        <NhanhBillButtons items={[{ id: actionOrder.id, carrier_code: actionOrder.carrier_code || '' }]} />
+                                        <NhanhBillButtons presetPrint items={[{ id: actionOrder.id, carrier_code: actionOrder.carrier_code || '' }]} />
                                         </div>
                                     )}
                                 </div>

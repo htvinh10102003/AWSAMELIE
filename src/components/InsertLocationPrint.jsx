@@ -20,7 +20,7 @@ import {
 // bấm In; overlay chạy một lần tại đây cho cả hai loại, không còn
 // đường Edge chèn thẳng bỏ qua preview.
 
-const CHANNEL_NAMES = { bill: 'Bill Nhanh A6', '41': 'Lazada', '42': 'Shopee', '48': 'TikTok' };
+const CHANNEL_NAMES = { bill: 'Bill Nhanh A6', k80: 'Bill K80', '41': 'Lazada', '42': 'Shopee', '48': 'TikTok' };
 
 async function fetchMergedEcomPdf(labelUrls, orderIds) {
   const { data: { session } } = await supabase.auth.getSession();
@@ -72,11 +72,16 @@ export default function InsertLocationPrint({
   mode = 'ecom',
   results = [],
   billOrderIds = [],
+  billSize = 'A6',
+  autoPrint = false,
+  autoPrintTab = null,
   onClose,
   onPrinted,
   canEditConfig = false,
 }) {
   const isBill = mode === 'bill';
+  const isK80 = isBill && String(billSize).toUpperCase() === 'K80';
+  const billSurface = isK80 ? 'k80' : 'bill';
   const [loading, setLoading] = useState(true);
   const [loadingText, setLoadingText] = useState(isBill ? 'Đang tải bill Nhanh...' : 'Đang tải nhãn sàn...');
   const [error, setError] = useState('');
@@ -96,6 +101,8 @@ export default function InsertLocationPrint({
   const previewCacheRef = useRef({});
   const previewWrapRef = useRef(null);
   const dragRef = useRef(null);
+  const autoPrintStartedRef = useRef(false);
+  const autoPrintTabRef = useRef(autoPrintTab);
 
   const requestedIds = useMemo(
     () => (isBill ? billOrderIds.map(String) : results.map((r) => String(r.orderId))),
@@ -110,10 +117,10 @@ export default function InsertLocationPrint({
       try {
         let orderIds = requestedIds;
         if (isBill) {
-          setLoadingText('Đang tải bill Nhanh A6...');
-          const result = await createNhanhPrintLinks(requestedIds, 'A6', {
-            type: 'order', paper: 'a6', locationPreview: true,
-          });
+          setLoadingText(isK80 ? 'Đang tải bill Nhanh K80...' : 'Đang tải bill Nhanh A6...');
+          const result = await createNhanhPrintLinks(requestedIds, isK80 ? 'K80' : 'A6', isK80
+            ? { type: 'k80', locationPreview: true }
+            : { type: 'order', paper: 'a6', locationPreview: true });
           const chunks = result.printChunks?.length
             ? result.printChunks
             : result.printUrls.map((url) => ({ url, orderIds: result.orderIds }));
@@ -177,7 +184,7 @@ export default function InsertLocationPrint({
         const byId = {};
         rows.forEach((o) => {
           byId[String(o.id)] = {
-            channel: isBill ? 'bill' : String(o.sale_channel || ''),
+            channel: isBill ? billSurface : String(o.sale_channel || ''),
             lines: (o.order_products || []).map((p) => ({
               name: p.product_name || p.product_code || '',
               quantity: p.quantity || 1,
@@ -190,7 +197,7 @@ export default function InsertLocationPrint({
         });
         setOrdersById(byId);
         const chans = isBill
-          ? ['bill']
+          ? [billSurface]
           : [...new Set(orderIds.map((id) => byId[id]?.channel).filter(Boolean))];
         setChannels(chans);
         setActiveChannel(chans[0] || '');
@@ -247,7 +254,7 @@ export default function InsertLocationPrint({
     return () => { cancelled = true; };
   }, [activeChannel, ordersById, sourceOrderIds, sourcePages]);
 
-  const activeSurface = isBill ? 'bill' : locationOverlaySurfaceForChannel(activeChannel);
+  const activeSurface = isBill ? billSurface : locationOverlaySurfaceForChannel(activeChannel);
   const cfg = overlayConfig[activeSurface] || DEFAULT_LOCATION_OVERLAY_CONFIG[activeSurface];
   const updateCfg = (patch) => {
     setConfigMsg('');
@@ -332,7 +339,7 @@ export default function InsertLocationPrint({
 
   const handlePrint = async () => {
     if (printing || !sourceBufferRef.current) return;
-    const printTab = window.open('', '_blank');
+    const printTab = autoPrintTabRef.current && !autoPrintTabRef.current.closed ? autoPrintTabRef.current : window.open('', '_blank');
     setPrinting(true);
     setError('');
     try {
@@ -350,7 +357,7 @@ export default function InsertLocationPrint({
         if (!sourcePages[i]?.firstPage) return;
         const info = ordersById[sourcePages[i].orderId];
         if (!info || info.lines.length === 0) return;
-        const surface = isBill ? 'bill' : locationOverlaySurfaceForChannel(info.channel);
+        const surface = isBill ? billSurface : locationOverlaySurfaceForChannel(info.channel);
         const layout = resolveLocationOverlayLayout({
           config: overlayConfig,
           surface,
@@ -378,7 +385,7 @@ export default function InsertLocationPrint({
       } else {
         const a = document.createElement('a');
         a.href = url;
-        a.download = isBill ? 'bill-nhanh-chen-vi-tri.pdf' : 'phieu-gui-chen-vi-tri.pdf';
+        a.download = isBill ? `bill-nhanh-${isK80 ? 'k80' : 'a6'}-chen-vi-tri.pdf` : 'phieu-gui-chen-vi-tri.pdf';
         document.body.appendChild(a);
         a.click();
         a.remove();
@@ -393,6 +400,24 @@ export default function InsertLocationPrint({
     }
   };
 
+  // In ngay sau gửi đơn: nguồn PDF đã qua Edge (cảnh báo/ghi chú/khổ
+  // giấy), khung vị trí lấy đúng cấu hình đã lưu rồi tự mở bản in,
+  // không bắt người dùng kéo/chỉnh lại trong popup preview.
+  useEffect(() => {
+    if (!autoPrint || loading || printing || autoPrintStartedRef.current) return;
+    if (error) {
+      autoPrintStartedRef.current = true;
+      if (autoPrintTabRef.current && !autoPrintTabRef.current.closed) {
+        try { autoPrintTabRef.current.close(); } catch { /* bỏ qua */ }
+      }
+      return;
+    }
+    if (!sourceBufferRef.current || sourceOrderIds.length === 0 || channels.length === 0) return;
+    autoPrintStartedRef.current = true;
+    handlePrint();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoPrint, loading, error, sourceOrderIds, channels]);
+
   const boxLeftPct = preview ? (cfg.x / preview.width) * 100 : 0;
   const boxTopPct = preview ? (cfg.yTop / preview.height) * 100 : 0;
   const boxWidthPct = preview ? (cfg.width / preview.width) * 100 : 0;
@@ -403,7 +428,7 @@ export default function InsertLocationPrint({
       <div className="bg-white rounded-2xl shadow-xl w-full max-w-4xl overflow-hidden flex flex-col max-h-[92vh]" onClick={(e) => e.stopPropagation()}>
         <div className="px-6 py-4 bg-slate-900 flex justify-between items-center">
           <h3 className="font-bold text-white flex items-center gap-2">
-            <MapPin size={18} /> {isBill ? 'Bill Nhanh có vị trí' : 'Mã đơn sàn có vị trí'} ({totalCount} đơn)
+            <MapPin size={18} /> {isBill ? `Bill Nhanh ${isK80 ? 'K80' : 'A6'} có vị trí` : 'Mã đơn sàn có vị trí'} ({totalCount} đơn)
           </h3>
           <button onClick={onClose} className="text-slate-300 hover:text-white"><XCircle size={20} /></button>
         </div>

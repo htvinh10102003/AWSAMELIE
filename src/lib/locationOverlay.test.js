@@ -59,3 +59,18 @@ test('layout stays inside a smaller page', () => {
   assert.ok(layout.x + layout.width <= 200 - 6);
   assert.ok(layout.yTop + layout.boxHeight <= 300 - 4);
 });
+
+
+test('K80 location preset keeps absolute Y on variable-height bill', () => {
+  const layout = resolveLocationOverlayLayout({
+    surface: 'k80',
+    pageWidth: 227,
+    pageHeight: 430,
+    lines: [{ name: 'LEDA 554 - Trắng - M', quantity: 1, location: 'K-4' }],
+    measure,
+  });
+  assert.equal(layout.x, 8);
+  assert.equal(layout.yTop, 300);
+  assert.equal(layout.width, 211);
+  assert.deepEqual(normalizeLocationOverlayConfig(null).k80, DEFAULT_LOCATION_OVERLAY_CONFIG.k80);
+});
