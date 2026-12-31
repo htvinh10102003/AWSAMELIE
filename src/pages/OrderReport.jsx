@@ -657,6 +657,9 @@ export default function OrderReport({ initialSpecialMode = false }) {
     // UI State
     const [activeTab, setActiveTab] = useState('printable');
     const [showActionMenu, setShowActionMenu] = useState(false);
+    const [showPrintMenu, setShowPrintMenu] = useState(false);
+    const [actionMenuUp, setActionMenuUp] = useState(false);
+    const [actionMenuMaxH, setActionMenuMaxH] = useState(620);
     const [showCopyMenu, setShowCopyMenu] = useState(false);
     const [showMissedModal, setShowMissedModal] = useState(false);
     const [showColSettings, setShowColSettings] = useState(false);
@@ -3115,6 +3118,17 @@ export default function OrderReport({ initialSpecialMode = false }) {
         const row = effectiveFiltered.find(o => String(o.id) === String(id));
         return row && isMarketplaceChannel(row);
     });
+    const selectedAdminIds = selectedOrders.filter(id => {
+        const row = effectiveFiltered.find(o => String(o.id) === String(id));
+        return row && isAdminChannel(row);
+    });
+    // Menu vận chuyển chỉ hiện đúng một luồng khi toàn bộ đơn đã tick
+    // cùng loại. Chọn lẫn Admin + sàn, có kênh khác hoặc chưa xác định
+    // được kênh của một đơn đã tick thì ẩn cả hai nút gửi để tránh gửi nhầm.
+    const selectedAllMarketplace = selectedOrders.length > 0
+        && selectedMarketplaceIds.length === selectedOrders.length;
+    const selectedAllAdmin = selectedOrders.length > 0
+        && selectedAdminIds.length === selectedOrders.length;
     // Đơn sàn đã có mã vận đơn thật trong list đã tick (để in mã đơn sàn /
     // phiếu gửi sàn hàng loạt). Đơn không phải đơn sàn hoặc chưa có mã thật
     // thì bỏ qua (không chặn nút, chỉ in những đơn đủ điều kiện).
@@ -3637,14 +3651,15 @@ export default function OrderReport({ initialSpecialMode = false }) {
                             )}
 
                             {/* Actions Dropdown */}
-                            <div className="relative" onMouseLeave={() => setShowActionMenu(false)}>
-                                <button onClick={() => setShowActionMenu(!showActionMenu)} disabled={selectedOrders.length === 0 || sendingOrder || updatingSelected} className={`px-4 py-2.5 rounded-xl text-sm font-bold flex items-center gap-2 transition-all shadow-sm ${selectedOrders.length > 0 ? 'bg-emerald-600 text-white hover:bg-emerald-700' : 'bg-slate-100 text-slate-400 cursor-not-allowed border border-slate-200'}`}>
+                            <div className="relative" onMouseLeave={() => { setShowActionMenu(false); setShowPrintMenu(false); }}>
+                                <button onClick={(e) => { const r = e.currentTarget.getBoundingClientRect(); const below = window.innerHeight - r.bottom - 16; const up = below < 620 && r.top - 16 > below; setActionMenuUp(up); setActionMenuMaxH(Math.max(240, up ? r.top - 16 : below)); setShowPrintMenu(false); setShowActionMenu(!showActionMenu); }} disabled={selectedOrders.length === 0 || sendingOrder || updatingSelected} className={`px-4 py-2.5 rounded-xl text-sm font-bold flex items-center gap-2 transition-all shadow-sm ${selectedOrders.length > 0 ? 'bg-emerald-600 text-white hover:bg-emerald-700' : 'bg-slate-100 text-slate-400 cursor-not-allowed border border-slate-200'}`}>
                                     {sendingOrder || updatingSelected ? <RefreshCw size={16} className="animate-spin" /> : "Thao tác"} ({selectedOrders.length}) <ChevronDown size={14} />
                                 </button>
                                 {showActionMenu && selectedOrders.length > 0 && (
-                                    <div className="absolute right-0 top-full pt-2 w-72 z-50">
-                                        <div className="bg-white border border-slate-200 rounded-lg shadow-xl overflow-hidden py-1">
-                                            <div className="px-3 py-1.5 text-xs font-semibold text-slate-400 uppercase bg-slate-50">In thông minh</div>
+                                    <div className={`absolute right-0 w-72 z-50 ${actionMenuUp ? 'bottom-full pb-2' : 'top-full pt-2'}`}>
+                                        <div className="bg-white border border-slate-200 rounded-lg shadow-xl overflow-y-auto overscroll-contain py-1" style={{ maxHeight: actionMenuMaxH }}>
+                                            <button onClick={() => setShowPrintMenu(!showPrintMenu)} className="w-full text-left px-4 py-2.5 text-sm font-bold text-slate-800 hover:bg-blue-50 flex items-center gap-2"><Printer size={15} /> In bill ({selectedOrders.length}) <ChevronDown size={14} className={`ml-auto transition-transform ${showPrintMenu ? 'rotate-180' : ''}`} /></button>
+                                            {showPrintMenu && (<>
                                             <div className="px-4 py-2 text-xs text-emerald-800 bg-emerald-50 border-b border-emerald-100">
                                                 Gợi ý: <b>{selectedPrintableEcomIds.length} mã đơn sàn</b> · <b>{selectedBillSuggestedCount} bill Nhanh</b>
                                             </div>
@@ -3659,10 +3674,11 @@ export default function OrderReport({ initialSpecialMode = false }) {
                                             <button onClick={() => executePrint('A4')} className="w-full text-left px-4 py-2 text-sm text-slate-700 hover:bg-blue-50 hover:text-blue-700 flex items-center gap-2"><Printer size={15} /> Bill Nhanh A4/A5 ({selectedOrders.length})</button>
                                             <button onClick={() => executePrint('K80')} className="w-full text-left px-4 py-2 text-sm text-slate-700 hover:bg-blue-50 hover:text-blue-700 flex items-center gap-2"><Printer size={15} /> Bill Nhanh K80 ({selectedOrders.length})</button>
                                             {canInsertLocation ? (<button onClick={() => executePrint('A6', { withLocation: true })} className="w-full text-left px-4 py-2 text-sm text-emerald-700 hover:bg-emerald-50 flex items-center gap-2"><Printer size={15} /> Bill có vị trí ({selectedOrders.length})</button>) : (<LockedButton notice="Bạn không có quyền in chèn vị trí (cần quyền orders.print_insert_location)." className="w-full text-left px-4 py-2 text-sm text-slate-400">Bill có vị trí ({selectedOrders.length})</LockedButton>)}
-                                            
+                                            </>)}
+
                                             <div className="px-3 py-1.5 mt-1 text-xs font-semibold text-slate-400 uppercase bg-slate-50 border-t border-slate-100">Vận Chuyển</div>
-                                            {canSendOrder ? (<button onClick={handleBulkSend} className="w-full text-left px-4 py-2 text-sm text-amber-700 hover:bg-amber-50 flex items-center gap-2"><Send size={15} /> Gửi đơn sang hãng</button>) : (<LockedButton notice="Bạn không có quyền gửi đơn (cần quyền orders.send)." className="w-full text-left px-4 py-2 text-sm text-slate-400">Gửi đơn sang hãng</LockedButton>)}
-                                            {(canPrintOrder ? (<button onClick={openBulkEcom} disabled={selectedMarketplaceIds.length === 0} className={`w-full text-left px-4 py-2 text-sm flex items-center gap-2 ${selectedMarketplaceIds.length > 0 ? 'text-amber-700 hover:bg-amber-50' : 'text-slate-400 cursor-not-allowed'}`}><Send size={15} /> Gửi đơn sàn{selectedMarketplaceIds.length > 0 ? ` (${selectedMarketplaceIds.length})` : ''}</button>) : (<LockedButton notice="Bạn không có quyền gửi đơn sàn (cần quyền orders.print)." className="w-full text-left px-4 py-2 text-sm text-slate-400">Gửi đơn sàn{selectedMarketplaceIds.length > 0 ? ` (${selectedMarketplaceIds.length})` : ''}</LockedButton>))}
+                                            {selectedAllAdmin && (canSendOrder ? (<button onClick={handleBulkSend} className="w-full text-left px-4 py-2 text-sm text-amber-700 hover:bg-amber-50 flex items-center gap-2"><Send size={15} /> Gửi đơn sang hãng</button>) : (<LockedButton notice="Bạn không có quyền gửi đơn (cần quyền orders.send)." className="w-full text-left px-4 py-2 text-sm text-slate-400">Gửi đơn sang hãng</LockedButton>))}
+                                            {selectedAllMarketplace && (canPrintOrder ? (<button onClick={openBulkEcom} className="w-full text-left px-4 py-2 text-sm text-amber-700 hover:bg-amber-50 flex items-center gap-2"><Send size={15} /> Gửi đơn sàn ({selectedMarketplaceIds.length})</button>) : (<LockedButton notice="Bạn không có quyền gửi đơn sàn (cần quyền orders.print)." className="w-full text-left px-4 py-2 text-sm text-slate-400">Gửi đơn sàn ({selectedMarketplaceIds.length})</LockedButton>))}
                                             {canCancelOrder ? (<button onClick={() => { setShowActionMenu(false); setBulkCancelResult(null); setCancelReasonBulk(''); setShowBulkCancelModal(true); }} className="w-full text-left px-4 py-2 text-sm text-red-600 hover:bg-red-50 flex items-center gap-2"><XCircle size={15} /> Hủy đơn</button>) : (<LockedButton notice="Bạn không có quyền hủy đơn (cần quyền orders.cancel)." className="w-full text-left px-4 py-2 text-sm text-slate-400">Hủy đơn</LockedButton>)}
 
                                             {canEditOrder ? (<button onClick={openBulkStatus} className="w-full text-left px-4 py-2 text-sm text-blue-700 hover:bg-blue-50 flex items-center gap-2"><RefreshCw size={15} /> Đổi trạng thái hàng loạt</button>) : (<LockedButton notice="Bạn không có quyền đổi trạng thái đơn (cần quyền orders.edit)." className="w-full text-left px-4 py-2 text-sm text-slate-400">Đổi trạng thái hàng loạt</LockedButton>)}
