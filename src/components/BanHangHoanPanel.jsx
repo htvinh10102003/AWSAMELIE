@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   AlertTriangle, CheckCircle2, Download, Link2, Loader2, PackageSearch, RefreshCw,
-  Camera, ChevronLeft, ChevronRight, ScanBarcode, ShieldAlert, Undo2, X,
+  Camera, ChevronLeft, ChevronRight, Printer, ScanBarcode, ShieldAlert, Undo2, X,
 } from 'lucide-react';
 import { SUPABASE_ANON_KEY, SUPABASE_URL, supabase } from '../lib/supabase';
 import {
@@ -17,6 +17,7 @@ import {
   pollExtensionJob, sendExtensionMessage, wakeNhanhExtension,
 } from '../lib/nhanhExtension';
 import CameraScanner from './CameraScanner';
+import { openProductBarcodePrint, productBarcodeCopies } from '../lib/productBarcodePrint';
 import BulkLostTick from './BulkLostTick';
 import { appAlert, appConfirm, appToast } from './AppDialog';
 import {
@@ -2803,9 +2804,8 @@ export default function BanHangHoanPanel({ compact = false }) {
                       </div>
                     </div>
                   </div>
-                  {missing > 0 && (
-                    <div className={`flex flex-wrap items-center gap-2 mt-3 ${actionOffsetClass}`}>
-                      {expectedMissing > 0 && (
+                  <div className={`flex flex-wrap items-center gap-2 mt-3 ${actionOffsetClass}`}>
+                      {missing > 0 && expectedMissing > 0 && (
                         <button
                           type="button"
                           disabled={tickUnknownBlocked}
@@ -2816,6 +2816,7 @@ export default function BanHangHoanPanel({ compact = false }) {
                           Nhận tay
                         </button>
                       )}
+                      {missing > 0 && (
                       <div className="inline-flex rounded-full border border-slate-300 p-0.5 bg-slate-50" role="group" aria-label={`Phân loại phần thiếu ${line.name}`}>
                         <button
                           type="button"
@@ -2834,8 +2835,20 @@ export default function BanHangHoanPanel({ compact = false }) {
                           Khách giữ
                         </button>
                       </div>
-                    </div>
-                  )}
+                      )}
+                      <button
+                        type="button"
+                        disabled={!line.productCode}
+                        onClick={() => {
+                          const result = openProductBarcodePrint(line);
+                          if (!result.ok) appAlert(result.error);
+                        }}
+                        title={line.productCode ? `In ${productBarcodeCopies(line)} tem barcode ${line.productCode}` : 'Sản phẩm chưa có barcode'}
+                        className="px-5 py-2.5 rounded-full border border-slate-900 bg-white text-slate-900 text-sm font-extrabold disabled:opacity-40 flex items-center gap-1.5 hover:bg-slate-900 hover:text-white"
+                      >
+                        <Printer size={16} /> In barcode
+                      </button>
+                  </div>
                 </div>
               );
             })}
