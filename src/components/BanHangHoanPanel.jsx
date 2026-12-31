@@ -17,7 +17,7 @@ import {
   pollExtensionJob, sendExtensionMessage, wakeNhanhExtension,
 } from '../lib/nhanhExtension';
 import CameraScanner from './CameraScanner';
-import { openProductBarcodePrint, productBarcodeCopies, productBarcodeValue } from '../lib/productBarcodePrint';
+import { openProductBarcodeLabelsPrint, productBarcodeCopies, productBarcodeValue, splitBarcodeLabelQueue } from '../lib/productBarcodePrint';
 import BulkLostTick from './BulkLostTick';
 import { appAlert, appConfirm, appToast } from './AppDialog';
 import {
@@ -280,6 +280,61 @@ export default function BanHangHoanPanel({ compact = false }) {
   const [pipelineTick, setPipelineTick] = useState(null); // {orderId, startedAt}
   const [receiveHistory, setReceiveHistory] = useState([]); // stack nhan cuoi de hoan tac
   const [activeLineIndex, setActiveLineIndex] = useState(0);
+  // Hang cho tem barcode 3 tem/hang (105x22): bam In barcode chi them tem
+  // vao cho treo (luu localStorage tren may nay, ai bam tiep cung duoc),
+  // du 3 tem tu mo hop thoai in hang day, phan le treo lai. Chua du van
+  // bam In ngay trong panel treo de in luon (tem trong con lai bo trong).
+  const [barcodeLabelQueue, setBarcodeLabelQueue] = useState(() => {
+    try {
+      const saved = JSON.parse(window.localStorage.getItem('wms-return-barcode-label-queue-v1') || '[]');
+      return Array.isArray(saved) ? saved.filter((item) => item?.code).slice(0, 99) : [];
+    } catch { return []; }
+  });
+  useEffect(() => {
+    try { window.localStorage.setItem('wms-return-barcode-label-queue-v1', JSON.stringify(barcodeLabelQueue)); } catch { /* bo qua */ }
+  }, [barcodeLabelQueue]);
+  useEffect(() => {
+    const onStorage = (event) => {
+      if (event.key !== 'wms-return-barcode-label-queue-v1') return;
+      try {
+        const saved = JSON.parse(event.newValue || '[]');
+        if (Array.isArray(saved)) setBarcodeLabelQueue(saved.filter((item) => item?.code).slice(0, 99));
+      } catch { /* bo qua */ }
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, []);
+  const handleQueueBarcodeLabel = (line) => {
+    const code = productBarcodeValue(line);
+    if (!code) { appAlert('Sản phẩm chưa có barcode số trong tồn kho.'); return; }
+    const copies = productBarcodeCopies(line);
+    const additions = Array.from({ length: copies }, (_, index) => ({
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}-${index}`,
+      name: line?.name || '', code,
+    }));
+    const next = [...barcodeLabelQueue, ...additions].slice(0, 99);
+    const { ready, waiting } = splitBarcodeLabelQueue(next);
+    if (ready.length) {
+      const result = openProductBarcodeLabelsPrint(ready);
+      if (!result.ok) { setBarcodeLabelQueue(next); appAlert(result.error); return; }
+      setBarcodeLabelQueue(waiting);
+      appToast(`Đủ ${ready.length} tem — đang mở in barcode`, 'success', {
+        detail: waiting.length ? `Còn ${waiting.length}/3 tem treo chờ lượt sau.` : 'Hàng chờ tem đã trống.',
+      });
+      return;
+    }
+    setBarcodeLabelQueue(next);
+    appToast(`Đã thêm ${copies} tem vào hàng chờ (${next.length}/3)`, 'info', {
+      detail: 'Đủ 3 tem tự mở in, hoặc bấm In ngay ở panel tem đang chờ.',
+    });
+  };
+  const handlePrintBarcodeQueueNow = () => {
+    if (!barcodeLabelQueue.length) return;
+    const result = openProductBarcodeLabelsPrint(barcodeLabelQueue);
+    if (!result.ok) { appAlert(result.error); return; }
+    setBarcodeLabelQueue([]);
+    appToast(`Đang mở in ${result.copies} tem barcode`, 'success');
+  };
   const [carouselOrderId, setCarouselOrderId] = useState(null);
   const productCarouselRef = useRef(null);
   const carouselScrollLockRef = useRef(false);
@@ -2839,14 +2894,11 @@ export default function BanHangHoanPanel({ compact = false }) {
                       <button
                         type="button"
                         disabled={!productBarcodeValue(line)}
-                        onClick={() => {
-                          const result = openProductBarcodePrint(line);
-                          if (!result.ok) appAlert(result.error);
-                        }}
-                        title={productBarcodeValue(line) ? `In ${productBarcodeCopies(line)} tem barcode ${productBarcodeValue(line)}` : 'Sản phẩm chưa có barcode số trong tồn kho'}
+                        onClick={() => handleQueueBarcodeLabel(line)}
+                        title={productBarcodeValue(line) ? `Thêm ${productBarcodeCopies(line)} tem barcode ${productBarcodeValue(line)} vào hàng chờ (đủ 3 tem tự in)` : 'Sản phẩm chưa có barcode số trong tồn kho'}
                         className="px-5 py-2.5 rounded-full border border-slate-900 bg-white text-slate-900 text-sm font-extrabold disabled:opacity-40 flex items-center gap-1.5 hover:bg-slate-900 hover:text-white"
                       >
-                        <Printer size={16} /> In barcode
+                        <Printer size={16} /> In barcode{barcodeLabelQueue.length ? ` · chờ ${barcodeLabelQueue.length}/3` : ''}
                       </button>
                   </div>
                 </div>
@@ -3158,6 +3210,60 @@ export default function BanHangHoanPanel({ compact = false }) {
         </div>
       )}
       </div>
+      {barcodeLabelQueue.length > 0 && createPortal((
+        <div
+          className={`fixed ${compact ? 'bottom-24' : 'bottom-3'} z-[1100] w-[min(92vw,340px)] rounded-2xl border-2 border-slate-900 bg-white shadow-2xl p-3 space-y-2`}
+          style={{ left: 'calc(var(--wms-content-left, 0px) + 12px)' }}
+          role="status"
+          aria-label={`Hàng chờ tem barcode ${barcodeLabelQueue.length} trên 3 tem`}
+        >
+          <div className="flex items-center gap-2">
+            <Printer size={18} className="text-slate-900 shrink-0" />
+            <span className="font-extrabold text-slate-900">Tem barcode đang chờ</span>
+            <span className="ml-auto text-sm font-extrabold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800">{barcodeLabelQueue.length}/3 tem</span>
+          </div>
+          <div className="flex gap-1.5" aria-hidden="true">
+            {[0, 1, 2].map((slot) => (
+              <span key={slot} className={`h-2 flex-1 rounded-full ${slot < Math.min(3, barcodeLabelQueue.length) ? 'bg-emerald-500' : 'bg-slate-200'}`} />
+            ))}
+          </div>
+          <div className="space-y-1 max-h-32 overflow-y-auto">
+            {barcodeLabelQueue.map((item) => (
+              <div key={item.id || `${item.code}-${item.name}`} className="flex items-center gap-2 text-xs border border-slate-100 rounded-lg px-2 py-1.5">
+                <span className="min-w-0 flex-1">
+                  <span className="block font-bold text-slate-800 truncate">{item.name || 'Sản phẩm'}</span>
+                  <span className="block font-mono text-slate-500">{item.code}</span>
+                </span>
+                <button
+                  type="button"
+                  aria-label={`Bỏ tem ${item.name || item.code} khỏi hàng chờ`}
+                  onClick={() => setBarcodeLabelQueue((queue) => queue.filter((entry) => entry !== item))}
+                  className="p-1 rounded-lg hover:bg-red-50 text-slate-400 hover:text-red-600 shrink-0"
+                >
+                  <X size={14} />
+                </button>
+              </div>
+            ))}
+          </div>
+          <p className="text-xs font-semibold text-slate-500">Đủ 3 tem tự mở in. Chưa đủ vẫn in ngay được.</p>
+          <div className="flex gap-2">
+            <button
+              type="button"
+              onClick={handlePrintBarcodeQueueNow}
+              className="flex-1 py-2.5 rounded-xl bg-slate-900 text-white text-sm font-extrabold flex items-center justify-center gap-1.5"
+            >
+              <Printer size={16} /> In ngay ({barcodeLabelQueue.length} tem)
+            </button>
+            <button
+              type="button"
+              onClick={async () => { if (await appConfirm(`Xóa ${barcodeLabelQueue.length} tem đang chờ?`)) setBarcodeLabelQueue([]); }}
+              className="px-3 py-2.5 rounded-xl border border-slate-300 text-sm font-extrabold text-slate-600"
+            >
+              Xóa hết
+            </button>
+          </div>
+        </div>
+      ), document.body)}
       {compact && (
         <CameraScanner
           open={cameraOpen}
