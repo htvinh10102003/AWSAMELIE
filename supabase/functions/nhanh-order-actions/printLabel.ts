@@ -112,6 +112,14 @@ export function buildPrintPageManifest(entries: PrintPageEntry[]) {
 // ---------------------------------------------------------------------------
 
 export const K80_WIDTH_PT = 226.77; // 80mm
+// Bill K80 thật của Nhanh cao ~184mm nên in "Vừa với giấy" lên tem
+// 4x6 bị chiều cao ép, nội dung hẹp/dọc hơn bản HTML trên web Nhanh
+// (HTML tự reflow tràn ngang). Chuẩn hoá vì vậy kéo ngang thêm 20%
+// và nén dọc 6%: trang ra rộng ~96mm, nội dung tràn ngang rõ rệt mà
+// chữ/mã vạch chỉ biến dạng nhẹ, vẫn quét/đọc tốt.
+export const K80_STRETCH_X = 1.2;
+export const K80_COMPRESS_Y = 0.94;
+export const K80_OUTPUT_WIDTH_PT = K80_WIDTH_PT * K80_STRETCH_X;
 
 export interface PdfContentBox {
   minX: number;
@@ -487,17 +495,19 @@ export interface K80PagePlan {
   cropWidth: number;
   cropHeight: number;
   scale: number;
+  scaleX: number;
+  scaleY: number;
   outputWidth: number;
   outputHeight: number;
   contentBox: PdfContentBox | null;
 }
 
-// Lập kế hoạch cắt/scale 1 trang K80 về đúng rộng 80mm:
-// - Có hộp nội dung: cắt sát nội dung + biên 10pt mỗi phía (không
-//   phóng quá 1.35 lần), rồi scale phần cắt về đúng 226.77pt để
-//   nội dung tràn ngang hết khổ 80mm.
+// Lập kế hoạch cắt/scale 1 trang K80 cho nội dung tràn ngang:
+// - Có hộp nội dung: cắt sát nội dung + biên 6pt mỗi phía (không
+//   phóng quá 1.5 lần), rồi kéo ngang 1.2 lần so với khổ 80mm và
+//   nén dọc 0.94 để bill bớt dọc/hẹp khi in vừa tem 4x6.
 // - Không đo được nội dung: trang rộng hơn 80mm thì cắt giữa 80mm,
-//   trang hẹp hơn thì scale lên 80mm, chiều cao giữ nguyên.
+//   trang hẹp hơn thì scale lên, vẫn áp kéo ngang/nén dọc như trên.
 export function planK80PageNormalization(
   pageBox: PdfContentBox,
   contentBox: PdfContentBox | null,
@@ -518,12 +528,12 @@ export function planK80PageNormalization(
   }]) : null;
 
   if (box && box.maxX - box.minX > 20 && box.maxY - box.minY > 20) {
-    const margin = 10;
-    // Cắt sát nội dung để nội dung tràn ngang hết khổ 80mm sau scale,
-    // nhưng không phóng quá 1.35 lần (phòng khi đo thiếu hộp nội dung).
+    const margin = 6;
+    // Cắt sát nội dung để nội dung tràn ngang hết khổ sau scale,
+    // nhưng không phóng quá 1.5 lần (phòng khi đo thiếu hộp nội dung).
     cropWidth = Math.min(
       pageW,
-      Math.max(box.maxX - box.minX + margin * 2, Math.min(pageW, K80_WIDTH_PT / 1.35)),
+      Math.max(box.maxX - box.minX + margin * 2, Math.min(pageW, K80_WIDTH_PT / 1.5)),
     );
     cropHeight = Math.min(pageH, box.maxY - box.minY + margin * 2);
     const centerX = (box.minX + box.maxX) / 2;
@@ -541,15 +551,18 @@ export function planK80PageNormalization(
     cropY = pageBox.minY;
   }
 
-  const scale = K80_WIDTH_PT / cropWidth;
+  const scaleY = (K80_WIDTH_PT / cropWidth) * K80_COMPRESS_Y;
+  const scaleX = (K80_WIDTH_PT / cropWidth) * K80_STRETCH_X;
   return {
     cropX,
     cropY,
     cropWidth,
     cropHeight,
-    scale,
-    outputWidth: K80_WIDTH_PT,
-    outputHeight: Math.max(36, cropHeight * scale),
+    scale: scaleY,
+    scaleX,
+    scaleY,
+    outputWidth: K80_OUTPUT_WIDTH_PT,
+    outputHeight: Math.max(36, cropHeight * scaleY),
     contentBox: box,
   };
 }

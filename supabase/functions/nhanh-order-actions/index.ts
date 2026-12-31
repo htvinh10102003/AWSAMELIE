@@ -1860,7 +1860,9 @@ serve(async (req) => {
           const contentBox = contentBoxOf(page, pageBox);
           const plan = planK80PageNormalization(pageBox, contentBox);
           page.translateContent(-plan.cropX, -plan.cropY);
-          page.scaleContent(plan.scale, plan.scale);
+          // Kéo ngang/nén dọc nhẹ: bill K80 gốc cao ~184mm, in vừa tem
+          // 4x6 bị ép hẹp/dọc; tràn ngang hơn giống bản HTML Nhanh.
+          page.scaleContent(plan.scaleX, plan.scaleY);
           page.setMediaBox(0, 0, plan.outputWidth, plan.outputHeight);
           page.setCropBox(0, 0, plan.outputWidth, plan.outputHeight);
           page.setBleedBox(0, 0, plan.outputWidth, plan.outputHeight);
@@ -1872,6 +1874,8 @@ serve(async (req) => {
             width: Math.round(plan.outputWidth * 10) / 10,
             height: Math.round(plan.outputHeight * 10) / 10,
             scale: Math.round(plan.scale * 1000) / 1000,
+            scaleX: Math.round(plan.scaleX * 1000) / 1000,
+            scaleY: Math.round(plan.scaleY * 1000) / 1000,
             measured: !!plan.contentBox,
             normalized: true,
           });
