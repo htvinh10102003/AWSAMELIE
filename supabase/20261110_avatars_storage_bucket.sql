@@ -55,18 +55,27 @@ create policy "Avatars: tu xoa anh cua minh"
     and (storage.foldername(name))[1] = auth.uid()::text
   );
 
--- Ghi: Owner (user_metadata.is_owner = true) duoc tai/cap nhat/xoa anh cua
--- bat ky user nao — phuc vu Owner doi avatar cho nhan vien tu Admin.
+-- Ghi: Owner (app_metadata.role = 'owner' hoac email Super Owner) duoc
+-- tai/cap nhat/xoa anh cua bat ky user nao. KHONG dung
+-- user_metadata.is_owner: user tu sua duoc truong do. Manager/Admin sua
+-- avatar cap duoi qua Edge manage-users signed upload URL sau khi Edge
+-- kiem quyen + cap bac.
 drop policy if exists "Avatars: Owner quan ly moi anh" on storage.objects;
 create policy "Avatars: Owner quan ly moi anh"
   on storage.objects for all
   using (
     bucket_id = 'avatars'
     and auth.role() = 'authenticated'
-    and ((auth.jwt() -> 'user_metadata' ->> 'is_owner')::boolean is true)
+    and (
+      (auth.jwt() -> 'app_metadata' ->> 'role') = 'owner'
+      or lower(coalesce(auth.jwt() ->> 'email', '')) = 'contact.hotavinh@gmail.com'
+    )
   )
   with check (
     bucket_id = 'avatars'
     and auth.role() = 'authenticated'
-    and ((auth.jwt() -> 'user_metadata' ->> 'is_owner')::boolean is true)
+    and (
+      (auth.jwt() -> 'app_metadata' ->> 'role') = 'owner'
+      or lower(coalesce(auth.jwt() ->> 'email', '')) = 'contact.hotavinh@gmail.com'
+    )
   );

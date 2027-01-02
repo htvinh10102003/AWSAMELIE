@@ -7,9 +7,10 @@
 // metadata di kem trong JWT access token o moi request, anh base64 du nho
 // cung lam token phong to va de vuot gioi han header cua server.
 //
-// Bucket + policy tao bang file migration
-// supabase/20261110_avatars_storage_bucket.sql (chi tao, CHUA chay).
-// Den khi migration chua chay thi upload se bao loi "Bucket not found".
+// Bucket + policy tao bang supabase/20261110_avatars_storage_bucket.sql,
+// policy Owner duoc va lai bang supabase/20270102_avatars_storage_owner_policy.sql.
+// Ghi truc tiep chi chinh chu/Owner; Admin sua avatar cap duoi qua signed
+// upload URL do Edge manage-users cap sau khi kiem quyen + cap bac.
 
 export const AVATAR_BUCKET = 'avatars';
 export const AVATAR_METADATA_KEY = 'avatar_url';

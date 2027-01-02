@@ -25,11 +25,11 @@ import UnpackedReasonCatalogSettings from '../components/UnpackedReasonCatalogSe
 import ProfileAvatarSection from '../components/ProfileAvatarSection';
 import UserAvatar from '../components/UserAvatar';
 import AvatarUploader from '../components/AvatarUploader';
-import { uploadAvatarBlob } from '../lib/avatar';
 import QRCode from 'qrcode';
 import { appAlert, appConfirm, appDanger, appToast } from '../components/AppDialog';
 import { ADMIN_GROUPS, normalizeAdminLocation } from '../lib/adminTaxonomy';
 import { SUPABASE_LIMIT_KEYS, parseSupabaseLimits, describeDbUsage } from '../lib/supabaseLimits';
+import { actorRoleRank, canPerformUserManageAction, USER_ROLE_RANK } from '../lib/userHierarchy';
 import { NHANH_OAUTH_CALLBACK_URL, buildNhanhAuthLink } from '../lib/nhanhOAuth';
 
 // --- UTILS ---
@@ -98,6 +98,7 @@ export default function Admin() {
   // hien thi (full_name).
   const [currentUserAppMeta, setCurrentUserAppMeta] = useState({});
   const [currentUserEmail, setCurrentUserEmail] = useState('');
+  const [currentUserId, setCurrentUserId] = useState('');
   
   // --- CUSTOM DIALOG STATE ---
 
@@ -146,6 +147,32 @@ export default function Admin() {
   const [copyDstId, setCopyDstId] = useState('');
   const [copySaving, setCopySaving] = useState(false);
   const [copyMsg, setCopyMsg] = useState('');
+
+  // Cấp bậc quản lý tài khoản: UI khóa nút theo cùng logic backend.
+  // Tự sửa hồ sơ được; quản trị người khác chỉ khi có quyền tương ứng và
+  // target cấp thấp hơn. Super Owner không bị tài khoản khác thao tác.
+  const currentActor = { id: currentUserId, email: currentUserEmail, app_metadata: currentUserAppMeta };
+  const canEditUserTarget = (target) => Boolean(target) && (
+    target.id === currentUserId ||
+    (hasPermission(currentActor, 'users.manage_accounts') && canPerformUserManageAction(currentActor, target, 'update_info'))
+  );
+  const canAdministerUserTarget = (target) => Boolean(target) &&
+    hasPermission(currentActor, 'users.manage_accounts') &&
+    canPerformUserManageAction(currentActor, target, 'delete');
+  const canViewUserDetail = (target) => Boolean(target) && (
+    target.id === currentUserId ||
+    (hasPermission(currentActor, 'users.manage_accounts') && canPerformUserManageAction(currentActor, target, 'detail'))
+  );
+  const canResendUserInvite = (target) => Boolean(target) &&
+    hasPermission(currentActor, 'users.create') &&
+    canPerformUserManageAction(currentActor, target, 'resend_invite');
+  const createRoleOptions = [
+    ['user', 'Staff'],
+    ['admin', 'Admin'],
+    ['super_admin', 'Super Admin (Admin + Nhanh / Sheet / Giao diện)'],
+    ['manager', 'Manager (Gần full, trừ 3 việc chỉ Owner)'],
+  ].filter(([role]) => USER_ROLE_RANK[role] < actorRoleRank(currentActor));
+  const hierarchyLockTitle = 'Chỉ quản lý được tài khoản cấp thấp hơn mình';
 
   // --- CONFIGS API ---
   const [apiConfigs, setApiConfigs] = useState(() => ({ nhanh_app_id: '', nhanh_business_id: '', nhanh_access_code: '', nhanh_verify_code: loadStoredVerifyCode() }));
@@ -410,7 +437,13 @@ export default function Admin() {
   // --- ENV CONSTANTS ---
   const projectUrl = SUPABASE_URL;
   const anonKey = SUPABASE_ANON_KEY;
-  const SUPER_OWNER_EMAIL = "contact.hotavinh@gmail.com";
+
+  useEffect(() => {
+    if (currentUserId && createRoleOptions.length && !createRoleOptions.some(([role]) => role === userForm.role)) {
+      setUserForm((prev) => ({ ...prev, role: createRoleOptions[0][0] }));
+    }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentUserId, currentUserEmail, currentUserAppMeta]);
 
   useEffect(() => {
     loadCurrentUserData();
@@ -435,6 +468,7 @@ export default function Admin() {
     setIsAuthLoading(true);
     const { data: { user } } = await supabase.auth.getUser();
     if (user) {
+      setCurrentUserId(user.id || '');
       setCurrentUserEmail(user.email || '');
       setCurrentUserMeta(user.user_metadata || {});
       setCurrentUserAppMeta(user.app_metadata || {});
@@ -607,6 +641,7 @@ export default function Admin() {
   };
 
   const fetchUserDetail = async (u) => {
+    if (!canViewUserDetail(u)) { appToast(hierarchyLockTitle, 'error'); return; }
     setDetailUser(u); setDetailData(null); setDetailMsg(''); setDetailLoading(true);
     try {
       const data = await callUserManagementApi({ action: 'detail', userId: u.id });
@@ -617,6 +652,7 @@ export default function Admin() {
   };
 
   const handleKickUser = async (u) => {
+    if (!canAdministerUserTarget(u)) { appToast(hierarchyLockTitle, 'error'); return; }
     const ok = await showCustomDialog('confirm', 'Đá tài khoản ra khỏi hệ thống?', `${u.email} sẽ bị đăng xuất ngay trên mọi thiết bị đang mở app. Tài khoản vẫn đăng nhập lại được sau đó (muốn cấm hẳn thì dùng Khóa tài khoản).`);
     if (!ok) return;
     setActionLoadingId(u.id);
@@ -629,7 +665,8 @@ export default function Admin() {
   };
 
   const handleBanUser = async (u, ban) => {
-    const ok = await showCustomDialog('confirm', ban ? 'Khóa tài khoản?' : 'Mở khóa tài khoản?', ban ? `${u.email} sẽ không đăng nhập được nữa cho đến khi Owner mở khóa.` : `${u.email} sẽ đăng nhập lại được bình thường.`);
+    if (!canAdministerUserTarget(u)) { appToast(hierarchyLockTitle, 'error'); return; }
+    const ok = await showCustomDialog('confirm', ban ? 'Khóa tài khoản?' : 'Mở khóa tài khoản?', ban ? `${u.email} sẽ không đăng nhập được nữa cho đến khi quản trị cấp cao hơn mở khóa.` : `${u.email} sẽ đăng nhập lại được bình thường.`);
     if (!ok) return;
     setActionLoadingId(u.id);
     try {
@@ -729,6 +766,7 @@ export default function Admin() {
   };
 
   const handleResendInvite = async (targetUser) => {
+    if (!canResendUserInvite(targetUser)) { appToast(hierarchyLockTitle, 'error'); return; }
     setActionLoadingId(targetUser.id); setUserMessage('');
     try {
       await callUserManagementApi({ action: 'resend_invite', userId: targetUser.id });
@@ -738,6 +776,7 @@ export default function Admin() {
   };
 
   const handleOpenEditModal = (targetUser) => {
+    if (!canEditUserTarget(targetUser)) { appToast(hierarchyLockTitle, 'error'); return; }
     setEditingUser(targetUser);
     setEditForm({ fullName: targetUser.user_metadata?.full_name || '', role: getUserRole(targetUser) });
     setEditAvatarUrl(targetUser.user_metadata?.avatar_url || null);
@@ -751,6 +790,10 @@ export default function Admin() {
       await showCustomDialog('alert', 'Cảnh báo', 'Họ và tên không được để trống!');
       return; 
     }
+    if (!canEditUserTarget(editingUser)) {
+      await showCustomDialog('alert', 'Không có quyền', hierarchyLockTitle);
+      return;
+    }
     setLoading(true);
     try {
       let avatarUrl;
@@ -758,7 +801,14 @@ export default function Admin() {
       if (editAvatarRemoved) {
         removeAvatar = true;
       } else if (editAvatarBlob) {
-        avatarUrl = await uploadAvatarBlob(supabase, editingUser.id, editAvatarBlob);
+        // Không ghi trực tiếp vào thư mục Storage của người khác. Edge
+        // kiểm quyền/cấp bậc rồi cấp signed URL đúng path avatar target.
+        const signed = await callUserManagementApi({ action: 'avatar_upload_url', userId: editingUser.id });
+        const { error: uploadError } = await supabase.storage
+          .from('avatars')
+          .uploadToSignedUrl(signed.path, signed.token, editAvatarBlob, { upsert: true, contentType: 'image/jpeg' });
+        if (uploadError) throw uploadError;
+        avatarUrl = `${signed.publicUrl}?v=${Date.now()}`;
       }
       // Chi doi ten + anh. Vai tro/quyen KHONG doi o day nua: edge
       // update_info da cam role (400 neu gui role/is_owner); doi vai tro
@@ -840,9 +890,9 @@ export default function Admin() {
   };
 
   const handleDeleteUser = async (targetUser) => {
-    if (targetUser.email === SUPER_OWNER_EMAIL) { 
-      await showCustomDialog('alert', 'Từ chối', 'Không thể xóa tài khoản Super Owner!');
-      return; 
+    if (!canAdministerUserTarget(targetUser)) {
+      await showCustomDialog('alert', 'Từ chối', hierarchyLockTitle);
+      return;
     }
     const confirmed = await showCustomDialog('confirm', 'Xác nhận vô hiệu hóa', ` XÓA VĨNH VIỄN tài khoản [${targetUser.user_metadata?.full_name || targetUser.email}]? Dữ liệu không thể phục hồi.`);
     if (!confirmed) return;
@@ -3091,10 +3141,9 @@ export default function Admin() {
                 <div>
                   <label className="block mb-1.5 text-xs font-bold text-slate-500 uppercase tracking-wider">Cấp bậc ban đầu</label>
                   <select value={userForm.role} onChange={e => setUserForm({...userForm, role: e.target.value})} className="w-full px-4 py-3 border border-slate-200 rounded-xl outline-none focus:ring-2 focus:ring-slate-500/20 bg-slate-50 text-sm font-bold cursor-pointer transition focus:bg-white">
-                    <option value="user">Staff</option>
-                    <option value="admin">Admin</option>
-                    <option value="super_admin">Super Admin (Admin + Nhanh / Sheet / Giao diện)</option>
-                    <option value="manager">Manager (Gần full, trừ 3 việc chỉ Owner)</option>
+                    {createRoleOptions.map(([role, label]) => (
+                      <option key={role} value={role}>{label}</option>
+                    ))}
                   </select>
                 </div>
                 <button type="submit" disabled={loading} className="w-full py-3.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl shadow-sm transition cursor-pointer mt-2 flex items-center justify-center gap-2 disabled:opacity-50 text-sm">
@@ -3136,7 +3185,11 @@ export default function Admin() {
                       const uRole = getUserRole(u);
                       const uName = u.user_metadata?.full_name || 'Chưa cập nhật';
                       const isTargetOwner = isOwnerUser(u);
-                      const isMe = u.email === currentUserEmail;
+                      const isMe = u.id === currentUserId;
+                      const canEditTarget = canEditUserTarget(u);
+                      const canAdministerTarget = canAdministerUserTarget(u);
+                      const canViewTarget = canViewUserDetail(u);
+                      const canResendTarget = canResendUserInvite(u);
 
                       return (
                         <tr key={u.id} className="hover:bg-slate-50 transition-colors group rounded-xl">
@@ -3144,7 +3197,7 @@ export default function Admin() {
                             <div className="flex items-center gap-3">
                               <UserAvatar avatarUrl={u.user_metadata?.avatar_url || null} name={uName} email={u.email} size={36} />
                               <div className="min-w-0">
-                                <div className={`font-bold text-slate-800 flex items-center gap-2 ${canManageAccounts ? 'cursor-pointer hover:text-slate-900' : ''}`} onClick={() => canManageAccounts && fetchUserDetail(u)} title={canManageAccounts ? 'Bấm để xem chi tiết tài khoản' : ''}>
+                                <div className={`font-bold text-slate-800 flex items-center gap-2 ${canViewTarget ? 'cursor-pointer hover:text-slate-900' : ''}`} onClick={() => canViewTarget && fetchUserDetail(u)} title={canViewTarget ? 'Bấm để xem chi tiết tài khoản' : hierarchyLockTitle}>
                                   {uName} {isMe && <span className="text-xs bg-emerald-100 text-emerald-700 px-1.5 py-0.5 rounded font-bold uppercase tracking-widest">(Bạn)</span>}
                                 </div>
                                 <div className="text-xs text-slate-500 font-medium">{u.email}</div>
@@ -3163,18 +3216,18 @@ export default function Admin() {
                               {canManageAccounts ? (
                                 <>
                                   {!u.email_confirmed_at && canCreateUsers && (
-                                    <button onClick={() => handleResendInvite(u)} disabled={actionLoadingId === u.id} className="px-2.5 py-1.5 rounded-lg text-xs font-bold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 cursor-pointer disabled:opacity-50" title="Gửi lại email đặt mật khẩu">Gửi lại mời</button>
+                                    <button onClick={() => handleResendInvite(u)} disabled={actionLoadingId === u.id || !canResendTarget} className="px-2.5 py-1.5 rounded-lg text-xs font-bold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed" title={canResendTarget ? 'Gửi lại email đặt mật khẩu' : hierarchyLockTitle}>Gửi lại mời</button>
                                   )}
-                                  <button onClick={() => handleOpenEditModal(u)} disabled={actionLoadingId === u.id || (isTargetOwner && u.email !== SUPER_OWNER_EMAIL && currentUserEmail !== SUPER_OWNER_EMAIL)} className={`p-2 rounded-lg transition text-slate-400 hover:text-slate-900 hover:bg-slate-100 cursor-pointer disabled:opacity-30`} title="Chỉnh sửa">
+                                  <button onClick={() => handleOpenEditModal(u)} disabled={actionLoadingId === u.id || !canEditTarget} className={`p-2 rounded-lg transition cursor-pointer disabled:cursor-not-allowed ${canEditTarget ? 'text-slate-400 hover:text-slate-900 hover:bg-slate-100' : 'text-slate-200'}`} title={canEditTarget ? 'Chỉnh sửa' : hierarchyLockTitle}>
                                     <Pencil size={16} />
                                   </button>
-                                  <button onClick={() => handleDeleteUser(u)} disabled={actionLoadingId === u.id || u.email === SUPER_OWNER_EMAIL || isMe} className={`p-2 rounded-lg transition cursor-pointer ${u.email === SUPER_OWNER_EMAIL || isMe ? 'text-slate-200' : 'text-slate-400 hover:text-red-600 hover:bg-red-50'}`} title="Xóa tài khoản">
+                                  <button onClick={() => handleDeleteUser(u)} disabled={actionLoadingId === u.id || !canAdministerTarget} className={`p-2 rounded-lg transition cursor-pointer disabled:cursor-not-allowed ${canAdministerTarget ? 'text-slate-400 hover:text-red-600 hover:bg-red-50' : 'text-slate-200'}`} title={canAdministerTarget ? 'Xóa tài khoản' : hierarchyLockTitle}>
                                     {actionLoadingId === u.id ? <Loader2 size={16} className="animate-spin" /> : <Trash2 size={16} />}
                                   </button>
-                                  <button onClick={() => handleKickUser(u)} disabled={actionLoadingId === u.id || u.email === SUPER_OWNER_EMAIL || isMe} className={`p-2 rounded-lg transition cursor-pointer ${u.email === SUPER_OWNER_EMAIL || isMe ? 'text-slate-200' : 'text-slate-400 hover:text-amber-600 hover:bg-amber-50'}`} title="Đá ra khỏi hệ thống">
+                                  <button onClick={() => handleKickUser(u)} disabled={actionLoadingId === u.id || !canAdministerTarget} className={`p-2 rounded-lg transition cursor-pointer disabled:cursor-not-allowed ${canAdministerTarget ? 'text-slate-400 hover:text-amber-600 hover:bg-amber-50' : 'text-slate-200'}`} title={canAdministerTarget ? 'Đá ra khỏi hệ thống' : hierarchyLockTitle}>
                                     <LogOut size={16} />
                                   </button>
-                                  <button onClick={() => handleBanUser(u, !isUserBanned(u))} disabled={actionLoadingId === u.id || u.email === SUPER_OWNER_EMAIL || isMe} className={`p-2 rounded-lg transition cursor-pointer ${u.email === SUPER_OWNER_EMAIL || isMe ? 'text-slate-200' : 'text-slate-400 hover:text-red-600 hover:bg-red-50'}`} title={isUserBanned(u) ? 'Mở khóa tài khoản' : 'Khóa tài khoản'}>
+                                  <button onClick={() => handleBanUser(u, !isUserBanned(u))} disabled={actionLoadingId === u.id || !canAdministerTarget} className={`p-2 rounded-lg transition cursor-pointer disabled:cursor-not-allowed ${canAdministerTarget ? 'text-slate-400 hover:text-red-600 hover:bg-red-50' : 'text-slate-200'}`} title={canAdministerTarget ? (isUserBanned(u) ? 'Mở khóa tài khoản' : 'Khóa tài khoản') : hierarchyLockTitle}>
                                     <Ban size={16} />
                                   </button>
                                 </>
@@ -3363,11 +3416,11 @@ export default function Admin() {
               {detailData && (
                 <>
                   <div className="flex flex-wrap gap-2">
-                    <button onClick={() => handleKickUser(detailUser)} disabled={actionLoadingId === detailUser.id} className="px-4 py-2 bg-amber-600 text-white text-sm font-bold rounded-lg hover:bg-amber-700 disabled:opacity-50 flex items-center gap-2"><LogOut size={15} /> Đá ra khỏi hệ thống</button>
+                    <button onClick={() => handleKickUser(detailUser)} disabled={actionLoadingId === detailUser.id || !canAdministerUserTarget(detailUser)} title={canAdministerUserTarget(detailUser) ? 'Đá ra khỏi hệ thống' : hierarchyLockTitle} className="px-4 py-2 bg-amber-600 text-white text-sm font-bold rounded-lg hover:bg-amber-700 disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-2"><LogOut size={15} /> Đá ra khỏi hệ thống</button>
                     {isUserBanned(detailData.user) ? (
-                      <button onClick={() => handleBanUser(detailUser, false)} disabled={actionLoadingId === detailUser.id} className="px-4 py-2 bg-emerald-600 text-white text-sm font-bold rounded-lg hover:bg-emerald-700 disabled:opacity-50">Mở khóa tài khoản</button>
+                      <button onClick={() => handleBanUser(detailUser, false)} disabled={actionLoadingId === detailUser.id || !canAdministerUserTarget(detailUser)} title={canAdministerUserTarget(detailUser) ? 'Mở khóa tài khoản' : hierarchyLockTitle} className="px-4 py-2 bg-emerald-600 text-white text-sm font-bold rounded-lg hover:bg-emerald-700 disabled:opacity-40 disabled:cursor-not-allowed">Mở khóa tài khoản</button>
                     ) : (
-                      <button onClick={() => handleBanUser(detailUser, true)} disabled={actionLoadingId === detailUser.id} className="px-4 py-2 bg-red-600 text-white text-sm font-bold rounded-lg hover:bg-red-700 disabled:opacity-50 flex items-center gap-2"><Ban size={15} /> Khóa tài khoản</button>
+                      <button onClick={() => handleBanUser(detailUser, true)} disabled={actionLoadingId === detailUser.id || !canAdministerUserTarget(detailUser)} title={canAdministerUserTarget(detailUser) ? 'Khóa tài khoản' : hierarchyLockTitle} className="px-4 py-2 bg-red-600 text-white text-sm font-bold rounded-lg hover:bg-red-700 disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-2"><Ban size={15} /> Khóa tài khoản</button>
                     )}
                   </div>
                   <section>
@@ -3687,7 +3740,7 @@ export default function Admin() {
                     value={editForm.fullName} 
                     onChange={e => setEditForm({...editForm, fullName: e.target.value})}
                     className="w-full px-4 py-3 border border-slate-200 rounded-xl outline-none focus:ring-2 focus:ring-slate-500/20 focus:border-slate-700 transition font-medium" 
-                    disabled={editingUser.email === SUPER_OWNER_EMAIL && currentUserEmail !== SUPER_OWNER_EMAIL}
+                    disabled={!canEditUserTarget(editingUser)}
                   />
                 </div>
 
@@ -3696,12 +3749,18 @@ export default function Admin() {
                   <AvatarUploader
                     currentUrl={editAvatarRemoved ? null : editAvatarUrl}
                     name={editForm.fullName || editingUser.email}
-                    disabled={loading}
+                    disabled={loading || !canEditUserTarget(editingUser)}
                     onSelect={({ blob }) => { setEditAvatarBlob(blob); setEditAvatarRemoved(false); }}
                     onRemove={() => { setEditAvatarBlob(null); setEditAvatarRemoved(true); }}
                   />
                   <p className="text-xs text-slate-500 font-medium mt-2">Ảnh chỉ được tải lên khi bấm “Lưu”.</p>
                 </div>
+
+                {!canEditUserTarget(editingUser) && (
+                  <div className="p-4 rounded-xl bg-red-50 border border-red-200 text-sm font-bold text-red-700">
+                    {hierarchyLockTitle}. Tài khoản Owner chỉ Owner tự sửa được.
+                  </div>
+                )}
 
                 <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 text-sm font-medium text-slate-600">
                   Vai trò hiện tại: <span className="font-bold text-slate-800">{isOwnerUser(editingUser) ? 'Owner' : roleLabel(getUserRole(editingUser))}</span>
@@ -3713,7 +3772,7 @@ export default function Admin() {
             
             <div className="bg-slate-50 p-6 flex justify-end gap-3 border-t border-slate-100">
               <button type="button" onClick={() => setEditingUser(null)} className="px-5 py-2.5 rounded-xl bg-white border border-slate-200 hover:bg-slate-100 text-slate-600 text-sm font-bold transition cursor-pointer">Hủy</button>
-              <button type="button" onClick={handleSaveEditedInfo} disabled={loading} className="px-6 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-bold transition shadow-sm cursor-pointer flex items-center gap-2 disabled:opacity-50">
+              <button type="button" onClick={handleSaveEditedInfo} disabled={loading || !canEditUserTarget(editingUser)} title={canEditUserTarget(editingUser) ? 'Lưu' : hierarchyLockTitle} className="px-6 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-bold transition shadow-sm cursor-pointer flex items-center gap-2 disabled:opacity-40 disabled:cursor-not-allowed">
                 {loading ? <Loader2 size={16} className="animate-spin" /> : <SaveIcon/>} Lưu
               </button>
             </div>

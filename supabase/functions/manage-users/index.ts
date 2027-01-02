@@ -1,5 +1,12 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import {
+  actorRoleRank,
+  canPerformUserManageAction,
+  isSuperOwnerUser,
+  requiredPermissionForUserManageAction,
+  userRoleRank,
+} from "./hierarchy.ts";
 
 // === BEGIN SHARED AUTH (copied from supabase/functions/_shared/auth.ts + permissions.ts — keep in sync, do not hand-edit) ===
 // ============================================================================
@@ -466,14 +473,98 @@ serve(async (req) => {
 
     const { action, email, password, fullName, role, permissions, revoked_permissions, isOwner, userId, avatarUrl, removeAvatar, filterUserId, filterAction, filterOrderId, logLimit, logOffset, webhookId, sourceUserId, targetUserId } = await req.json();
 
-    // Anh dai dien: chi chap nhan URL public cua bucket Storage `avatars`
-    // (xem supabase/20261110_avatars_storage_bucket.sql + src/lib/avatar.js).
-    // Khong nhan data URL base64: metadata di kem trong JWT moi request.
-    const isValidAvatarUrl = (url: unknown): url is string => {
-      if (typeof url !== 'string') return false;
-      if (url.length === 0 || url.length > 500) return false;
-      if (!url.startsWith('https://')) return false;
-      return url.includes('/storage/v1/object/public/avatars/');
+    const jsonResponse = (body: unknown, status = 200) => new Response(JSON.stringify(body), {
+      status,
+      headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+    });
+
+    // Chỉ trả các field UI quản trị thật sự cần. Không trả nguyên auth user
+    // (identities, metadata lạ, trạng thái xác thực chi tiết...) cho mọi
+    // Admin/Manager qua action list/detail.
+    const publicUser = (u: any) => ({
+      id: u?.id,
+      email: u?.email || null,
+      created_at: u?.created_at || null,
+      last_sign_in_at: u?.last_sign_in_at || null,
+      email_confirmed_at: u?.email_confirmed_at || null,
+      banned_until: u?.banned_until || null,
+      app_metadata: {
+        role: u?.app_metadata?.role || null,
+        permissions: Array.isArray(u?.app_metadata?.permissions) ? u.app_metadata.permissions : [],
+        revoked_permissions: Array.isArray(u?.app_metadata?.revoked_permissions) ? u.app_metadata.revoked_permissions : [],
+        account_status: u?.app_metadata?.account_status || null,
+      },
+      user_metadata: {
+        full_name: u?.user_metadata?.full_name || null,
+        avatar_url: u?.user_metadata?.avatar_url || null,
+      },
+    });
+
+    // Ảnh đại diện: chỉ chấp nhận đúng file của chính target trong bucket
+    // public `avatars`, không nhận URL avatar của người khác hay data URL.
+    const avatarPathForUser = (targetId: string) => `${targetId}/avatar.jpg`;
+    const isValidAvatarUrlForUser = (url: unknown, targetId: string): url is string => {
+      if (typeof url !== 'string' || !targetId) return false;
+      const base = `${Deno.env.get('SUPABASE_URL') ?? ''}/storage/v1/object/public/avatars/${avatarPathForUser(targetId)}`;
+      return url === base || new RegExp(`^${base.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\?v=\\d+$`).test(url);
+    };
+
+    const denyManageAction = async (manageAction: string, target: any, message: string) => {
+      await logDenied(supabaseAdmin, {
+        user: reqUser,
+        action: 'user_manage_denied',
+        ip: getClientIp(req),
+        detail: [
+          `action=${manageAction}`,
+          `actor_role=${reqRole || 'unknown'}`,
+          `actor_rank=${actorRoleRank(reqUser)}`,
+          `target_id=${target?.id || userId || ''}`,
+          `target_email=${target?.email || ''}`,
+          `target_role=${target ? (getRole(target as any) || 'unknown') : 'unknown'}`,
+          `target_rank=${target ? userRoleRank(target as any) : ''}`,
+          `reason=${message}`,
+        ].join('; '),
+      });
+      return jsonResponse({ error: message }, 403);
+    };
+
+    // Chốt cấp bậc dùng chung cho mọi action lên một target. Backend luôn
+    // tải target thật từ Auth, không tin role/email client gửi lên.
+    const authorizeManageTarget = async (
+      manageAction: string,
+      options: { allowSelfWithoutPermission?: boolean } = {},
+    ): Promise<{ target: any } | { response: Response }> => {
+      if (!userId || typeof userId !== 'string') {
+        return { response: jsonResponse({ error: 'Thiếu ID tài khoản!' }, 400) };
+      }
+      const isSelf = userId === reqUser.id;
+      const requiredPermission = requiredPermissionForUserManageAction(manageAction);
+      if (
+        requiredPermission &&
+        !(isSelf && options.allowSelfWithoutPermission) &&
+        !hasPermission(reqUser, requiredPermission)
+      ) {
+        return {
+          response: await denyManageAction(
+            manageAction,
+            null,
+            `Bạn không có quyền quản lý tài khoản này (cần quyền ${requiredPermission})!`,
+          ),
+        };
+      }
+      const { data: { user: target }, error: targetErr } = await supabaseAdmin.auth.admin.getUserById(userId);
+      if (targetErr || !target) {
+        return { response: jsonResponse({ error: 'Không tìm thấy tài khoản!' }, 404) };
+      }
+      if (!canPerformUserManageAction(reqUser as any, target as any, manageAction)) {
+        const message = isSelf
+          ? 'Không thể dùng màn quản trị để thao tác này lên chính tài khoản của mình!'
+          : isSuperOwnerUser(target as any)
+            ? 'Không thể thao tác lên tài khoản Chủ sở hữu!'
+            : 'Chỉ được quản lý tài khoản có cấp bậc thấp hơn mình!';
+        return { response: await denyManageAction(manageAction, target, message) };
+      }
+      return { target };
     };
 
     // 0. TU KHOA TAI KHOAN (DevTools guard): bat ky tai khoan dang dang nhap nao
@@ -502,11 +593,12 @@ serve(async (req) => {
 
     // 1. LẤY DANH SÁCH THÀNH VIÊN
     if (action === 'list') {
-      const { data: { users }, error } = await supabaseAdmin.auth.admin.listUsers();
+      if (!isReqOwner && !hasPermission(reqUser, 'users.view') && !canManageAccounts && !hasPermission(reqUser, 'users.create')) {
+        return await denyManageAction('list', null, 'Bạn không có quyền xem danh sách tài khoản!');
+      }
+      const { data: { users }, error } = await supabaseAdmin.auth.admin.listUsers({ page: 1, perPage: 1000 });
       if (error) throw error;
-      return new Response(JSON.stringify({ users }), { 
-        headers: { ...corsHeaders, 'Content-Type': 'application/json' } 
-      });
+      return jsonResponse({ users: (users || []).map(publicUser) });
     }
 
     // 2. MỜI TÀI KHOẢN MỚI BẰNG EMAIL (Admin trở lên — xem gate ở trên).
@@ -516,17 +608,18 @@ serve(async (req) => {
     // role thấp hơn mình và không bao giờ tạo 'owner'.
     if (action === 'create' || action === 'invite' || action === 'resend_invite') {
       const ROLE_RANK: Record<string, number> = { owner: 5, manager: 4, super_admin: 3, admin: 2, user: 1 };
-      const creatorRank = isReqOwner ? 5 : (ROLE_RANK[reqRole || ''] ?? 1);
+      const creatorRank = actorRoleRank(reqUser);
       const setPasswordUrl = 'https://wms.vinhstudio.io.vn/auth/set-password?mode=invite';
 
+      if (!hasPermission(reqUser, 'users.create')) {
+        return await denyManageAction(action, null, 'Bạn không có quyền tạo/gửi lại lời mời tài khoản (cần quyền users.create)!');
+      }
+
       if (action === 'resend_invite') {
-        if (!userId) return new Response(JSON.stringify({ error: 'Thiếu ID tài khoản!' }), { status: 400, headers: corsHeaders });
-        const { data: { user: target }, error: targetErr } = await supabaseAdmin.auth.admin.getUserById(userId);
-        if (targetErr || !target?.email) return new Response(JSON.stringify({ error: 'Không tìm thấy tài khoản!' }), { status: 404, headers: corsHeaders });
-        const targetRank = ROLE_RANK[getRole(target as any) || ''] ?? 99;
-        if (targetRank >= creatorRank || isOwnerUser(target as any)) {
-          return new Response(JSON.stringify({ error: 'Chỉ được gửi lại lời mời cho tài khoản cấp thấp hơn mình!' }), { status: 403, headers: corsHeaders });
-        }
+        const authorized = await authorizeManageTarget('resend_invite');
+        if ('response' in authorized) return authorized.response;
+        const target = authorized.target;
+        if (!target?.email) return jsonResponse({ error: 'Không tìm thấy tài khoản!' }, 404);
         if ((target as any).email_confirmed_at) {
           return new Response(JSON.stringify({ error: 'Tài khoản đã kích hoạt; hãy dùng Quên mật khẩu nếu cần đặt lại.' }), { status: 409, headers: corsHeaders });
         }
@@ -537,8 +630,8 @@ serve(async (req) => {
         return new Response(JSON.stringify({ success: true, resent: true }), { headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
       }
 
-      if (avatarUrl !== undefined && !isValidAvatarUrl(avatarUrl)) {
-        return new Response(JSON.stringify({ error: 'Đường dẫn ảnh đại diện không hợp lệ!' }), { status: 400, headers: corsHeaders });
+      if (avatarUrl !== undefined) {
+        return jsonResponse({ error: 'Không đặt ảnh đại diện khi mời tài khoản; nhân viên tự đặt sau khi kích hoạt.' }, 400);
       }
       const cleanEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
       const cleanName = typeof fullName === 'string' ? fullName.trim() : '';
@@ -571,71 +664,89 @@ serve(async (req) => {
       // để lại tài khoản không vai trò có thể đăng nhập.
       const { data: { user: updated }, error: metaErr } = await supabaseAdmin.auth.admin.updateUserById(user.id, {
         app_metadata: { role: newRole, permissions: [], revoked_permissions: [], account_status: 'approved' },
-        user_metadata: { full_name: cleanName, ...(avatarUrl !== undefined ? { avatar_url: avatarUrl } : {}) },
+        user_metadata: { full_name: cleanName },
       });
       if (metaErr) {
         await supabaseAdmin.auth.admin.deleteUser(user.id).catch(() => {});
         throw metaErr;
       }
-      return new Response(JSON.stringify({ success: true, invited: true, user: updated || user }), {
-        headers: { ...corsHeaders, 'Content-Type': 'application/json' }
+      return jsonResponse({ success: true, invited: true, user: publicUser(updated || user) });
+    }
+
+    // 3a. URL TẢI AVATAR CÓ CHỮ KÝ. Frontend không ghi trực tiếp vào thư
+    // mục Storage của người khác nữa: Edge kiểm quyền + cấp bậc trước,
+    // rồi mới cấp signed upload URL đúng một path `<targetId>/avatar.jpg`.
+    if (action === 'avatar_upload_url') {
+      const authorized = await authorizeManageTarget('avatar_upload_url', { allowSelfWithoutPermission: true });
+      if ('response' in authorized) return authorized.response;
+      const path = avatarPathForUser(userId);
+      const { data, error } = await supabaseAdmin.storage.from('avatars').createSignedUploadUrl(path, { upsert: true });
+      if (error) throw error;
+      const { data: publicData } = supabaseAdmin.storage.from('avatars').getPublicUrl(path);
+      return jsonResponse({
+        success: true,
+        path,
+        token: data.token,
+        signedUrl: data.signedUrl,
+        publicUrl: publicData.publicUrl,
       });
     }
 
     // 3. CẬP NHẬT THÔNG TIN THÀNH VIÊN (tên + ảnh). DOI VAI TRO BI CAM
     // O DAY: role/is_owner trong body -> 400. Doi vai tro/quyen le chi
     // qua action 'set_role_permissions' (chi Owner, xem ben duoi).
+    // Cấp bậc: tự sửa mình hoặc sửa tài khoản cấp thấp hơn; Super Owner
+    // chỉ tự sửa mình. Đây là chốt backend cho lỗi Manager sửa Owner.
     if (action === 'update_info') {
       if (role !== undefined || isOwner !== undefined) {
-        return new Response(JSON.stringify({ error: 'Đổi vai trò chỉ qua mục Phân quyền tài khoản (set_role_permissions), không đổi ở đây!' }), { status: 400, headers: corsHeaders });
+        return jsonResponse({ error: 'Đổi vai trò chỉ qua mục Phân quyền tài khoản (set_role_permissions), không đổi ở đây!' }, 400);
       }
-      const updateData: any = { user_metadata: {} };
-      if (fullName) updateData.user_metadata.full_name = fullName.trim();
+      const authorized = await authorizeManageTarget('update_info', { allowSelfWithoutPermission: true });
+      if ('response' in authorized) return authorized.response;
 
-      // Anh dai dien cho nguoi khac: chi CHU. (Doi anh cua chinh minh thi
-      // dung supabase.auth.updateUser truc tiep, khong qua edge nay.)
-      // updateUserById gop (merge) user_metadata nen full_name cu van duoc
-      // giu nguyen; role/is_owner khong nam o day nua (xem app_metadata).
-      if (avatarUrl !== undefined || removeAvatar === true) {
-        if (!canManageAccounts) {
-          return new Response(JSON.stringify({ error: 'Bạn không có quyền đổi ảnh đại diện cho người khác (cần quyền users.manage_accounts)!' }), { status: 403, headers: corsHeaders });
+      const updateData: any = { user_metadata: {} };
+      if (fullName !== undefined) {
+        if (typeof fullName !== 'string' || !fullName.trim() || fullName.trim().length > 120) {
+          return jsonResponse({ error: 'Họ và tên không hợp lệ!' }, 400);
         }
-        if (removeAvatar === true) {
-          updateData.user_metadata.avatar_url = null;
-        } else if (!isValidAvatarUrl(avatarUrl)) {
-          return new Response(JSON.stringify({ error: 'Đường dẫn ảnh đại diện không hợp lệ!' }), { status: 400, headers: corsHeaders });
-        } else {
-          updateData.user_metadata.avatar_url = avatarUrl;
+        updateData.user_metadata.full_name = fullName.trim();
+      }
+
+      if (removeAvatar === true) {
+        updateData.user_metadata.avatar_url = null;
+      } else if (avatarUrl !== undefined) {
+        if (!isValidAvatarUrlForUser(avatarUrl, userId)) {
+          return jsonResponse({ error: 'Đường dẫn ảnh đại diện không hợp lệ!' }, 400);
         }
+        updateData.user_metadata.avatar_url = avatarUrl;
+      }
+
+      if (Object.keys(updateData.user_metadata).length === 0) {
+        return jsonResponse({ error: 'Không có thông tin nào để cập nhật!' }, 400);
       }
 
       const { data: { user }, error } = await supabaseAdmin.auth.admin.updateUserById(userId, updateData);
       if (error) throw error;
-      return new Response(JSON.stringify({ success: true, user }), { 
-        headers: { ...corsHeaders, 'Content-Type': 'application/json' } 
-      });
+
+      // Xóa cả file sau khi metadata đã về null. Dùng service role phía
+      // Edge vì Storage policy chỉ cho chính chủ/Owner ghi trực tiếp;
+      // Manager sửa cấp dưới đã qua guard cấp bậc ở trên.
+      if (removeAvatar === true) {
+        const { error: removeErr } = await supabaseAdmin.storage.from('avatars').remove([avatarPathForUser(userId)]);
+        if (removeErr) console.error('update_info: không xóa được file avatar:', removeErr.message);
+      }
+
+      return jsonResponse({ success: true, user: publicUser(user) });
     }
 
-    // 4. XÓA TÀI KHOẢN KHỎI HỆ THỐNG (🚨 TUYỆT ĐỐI ÉP CỨNG QUYỀN CHỦ)
+    // 4. XÓA TÀI KHOẢN: cần users.manage_accounts và target cấp thấp hơn;
+    // Owner xóa được Owner khác nhưng không ai xóa Super Owner/chính mình.
     if (action === 'delete') {
-      if (!canManageAccounts) {
-        return new Response(JSON.stringify({ error: 'Từ chối! Bạn không có quyền xóa thành viên (cần quyền users.manage_accounts)!' }), { status: 403, headers: corsHeaders });
-      }
-      if (!userId || userId === reqUser.id) {
-        return new Response(JSON.stringify({ error: 'Không thể xóa chính tài khoản của mình!' }), { status: 400, headers: corsHeaders });
-      }
-      const { data: { user: deleteTarget } } = await supabaseAdmin.auth.admin.getUserById(userId);
-      if (!deleteTarget) {
-        return new Response(JSON.stringify({ error: 'Không tìm thấy tài khoản!' }), { status: 404, headers: corsHeaders });
-      }
-      if (isOwnerUser(deleteTarget)) {
-        return new Response(JSON.stringify({ error: 'Không thể xóa tài khoản Chủ sở hữu!' }), { status: 403, headers: corsHeaders });
-      }
+      const authorized = await authorizeManageTarget('delete');
+      if ('response' in authorized) return authorized.response;
       const { error } = await supabaseAdmin.auth.admin.deleteUser(userId);
       if (error) throw error;
-      return new Response(JSON.stringify({ success: true }), { 
-        headers: { ...corsHeaders, 'Content-Type': 'application/json' } 
-      });
+      return jsonResponse({ success: true });
     }
 
     const SUPER_OWNER_EMAIL = 'contact.hotavinh@gmail.com';
@@ -713,9 +824,7 @@ serve(async (req) => {
         result: 'ok',
       });
       if (logErr) console.error('set_role_permissions: khong ghi duoc admin_action_logs:', logErr.message);
-      return new Response(JSON.stringify({ success: true, user: updated, saved: { role, permissions: finalPerms, revoked_permissions: cleanRevoked } }), {
-        headers: { ...corsHeaders, 'Content-Type': 'application/json' }
-      });
+      return jsonResponse({ success: true, user: publicUser(updated), saved: { role, permissions: finalPerms, revoked_permissions: cleanRevoked } });
     }
 
     // 4c. SAO CHEP QUYEN A -> B (chi Owner qua users.manage_roles):
@@ -768,86 +877,49 @@ serve(async (req) => {
       });
     }
 
-    // 5. CHI TIET TAI KHOAN + KICK + KHOA/MO KHOA + NHAT KY CHUNG.
-    // Tat ca chi Owner (app_metadata.role === 'owner' hoac email super
-    // owner) — admin/super_admin khong duoc dung, khac voi list/create o
-    // tren. Cac guard cu (list/create/delete) giu nguyen, khong sua.
+    // 5. CHI TIẾT + KICK + KHÓA/MỞ KHÓA: cùng chốt quyền
+    // users.manage_accounts + cấp bậc như update/delete. Detail cho phép
+    // xem chính mình; kick/ban/unban không thao tác lên chính mình,
+    // cấp ngang/cao hơn hoặc Super Owner.
     const requireOwner = () => {
       if (!isReqOwner) {
-        return new Response(JSON.stringify({ error: 'Chỉ có Tài khoản Chủ mới được dùng chức năng này!' }), { status: 403, headers: corsHeaders });
+        return jsonResponse({ error: 'Chỉ có Tài khoản Chủ mới được dùng chức năng này!' }, 403);
       }
-      return null;
-    };
-    const requireManageAccounts = () => {
-      if (!canManageAccounts) {
-        return new Response(JSON.stringify({ error: 'Bạn không có quyền quản lý tài khoản (cần quyền users.manage_accounts)!' }), { status: 403, headers: corsHeaders });
-      }
-      return null;
-    };
-    // Chan thao tac len chinh minh va len tai khoan Chu so huu.
-    const guardTarget = async () => {
-      if (!userId) return 'Thiếu ID tài khoản!';
-      if (userId === reqUser.id) return 'Không thể thao tác lên chính tài khoản của mình!';
-      const { data: { user: target } } = await supabaseAdmin.auth.admin.getUserById(userId);
-      if (!target) return 'Không tìm thấy tài khoản!';
-      if (target.email === SUPER_OWNER_EMAIL) return 'Không thể thao tác lên tài khoản Chủ sở hữu!';
       return null;
     };
 
     if (action === 'detail') {
-      const denied = requireManageAccounts();
-      if (denied) return denied;
-      const { data: { user: target }, error: uErr } = await supabaseAdmin.auth.admin.getUserById(userId);
-      if (uErr || !target) {
-        return new Response(JSON.stringify({ error: 'Không tìm thấy tài khoản!' }), { status: 404, headers: corsHeaders });
-      }
+      const authorized = await authorizeManageTarget('detail', { allowSelfWithoutPermission: true });
+      if ('response' in authorized) return authorized.response;
+      const target = authorized.target;
       const { data: logins } = await supabaseAdmin.from('user_login_history').select('id, signed_in_at, user_email, user_agent').eq('user_id', userId).order('signed_in_at', { ascending: false }).limit(20);
       const { data: devices } = await supabaseAdmin.from('user_presence').select('user_id, device_id, user_email, user_agent, last_seen_at').eq('user_id', userId).order('last_seen_at', { ascending: false }).limit(20);
       const { data: actions } = await supabaseAdmin.from('admin_action_logs').select('id, created_at, action, target_type, target_id, details, result').eq('user_id', userId).order('created_at', { ascending: false }).limit(20);
-      return new Response(JSON.stringify({ success: true, user: target, logins: logins || [], devices: devices || [], actions: actions || [] }), {
-        headers: { ...corsHeaders, 'Content-Type': 'application/json' }
-      });
+      return jsonResponse({ success: true, user: publicUser(target), logins: logins || [], devices: devices || [], actions: actions || [] });
     }
 
     if (action === 'kick') {
-      const denied = requireManageAccounts();
-      if (denied) return denied;
-      const blocked = await guardTarget();
-      if (blocked) {
-        return new Response(JSON.stringify({ error: blocked }), { status: 400, headers: corsHeaders });
-      }
-      // Dung co che session_revoked san co: Layout (desktop) va Mobile
-      // kiem tra key nay roi tu dang xuat tai khoan bi kick.
+      const authorized = await authorizeManageTarget('kick');
+      if ('response' in authorized) return authorized.response;
       const { error } = await supabaseAdmin.from('system_configs').upsert({ key: `session_revoked_${userId}`, value: new Date().toISOString() }, { onConflict: 'key' });
       if (error) throw error;
-      return new Response(JSON.stringify({ success: true }), {
-        headers: { ...corsHeaders, 'Content-Type': 'application/json' }
-      });
+      return jsonResponse({ success: true });
     }
 
     if (action === 'ban') {
-      const denied = requireManageAccounts();
-      if (denied) return denied;
-      const blocked = await guardTarget();
-      if (blocked) {
-        return new Response(JSON.stringify({ error: blocked }), { status: 400, headers: corsHeaders });
-      }
-      // Khoa dang nhap 10 nam; mo khoa bang action 'unban'.
+      const authorized = await authorizeManageTarget('ban');
+      if ('response' in authorized) return authorized.response;
       const { error } = await supabaseAdmin.auth.admin.updateUserById(userId, { ban_duration: '87600h' });
       if (error) throw error;
-      return new Response(JSON.stringify({ success: true }), {
-        headers: { ...corsHeaders, 'Content-Type': 'application/json' }
-      });
+      return jsonResponse({ success: true });
     }
 
     if (action === 'unban') {
-      const denied = requireManageAccounts();
-      if (denied) return denied;
+      const authorized = await authorizeManageTarget('unban');
+      if ('response' in authorized) return authorized.response;
       const { error } = await supabaseAdmin.auth.admin.updateUserById(userId, { ban_duration: 'none' });
       if (error) throw error;
-      return new Response(JSON.stringify({ success: true }), {
-        headers: { ...corsHeaders, 'Content-Type': 'application/json' }
-      });
+      return jsonResponse({ success: true });
     }
 
     if (action === 'action_logs') {
