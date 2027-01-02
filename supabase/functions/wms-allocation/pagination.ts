@@ -20,6 +20,9 @@ export type FetchAllPagedOptions = {
   // Tên hiển thị trong thông báo lỗi, vd "tồn kho", "đơn hàng".
   label: string;
   pageSize?: number;
+  // Số trang kéo song song sau trang đầu (trang đầu phải xong trước để
+  // biết count exact). Mặc định 8 để không mở quá nhiều request cùng lúc.
+  concurrency?: number;
   // Lọc thêm (vd .in('status', ...)); áp cho mọi trang kể cả trang đếm.
   applyFilters?: (query: any) => any;
 };
@@ -48,10 +51,20 @@ async function fetchAllPagedAttempt(
   // expected null (không lấy được count exact) thì không kiểm chứng
   // được độ đủ — coi như lệch để vòng ngoài thử lại rồi báo lỗi.
   const total = expected ?? byKey.size;
-  for (let from = pageSize; from < total; from += pageSize) {
-    const page = await build(false).range(from, from + pageSize - 1);
-    if (page.error) throw page.error;
-    for (const row of page.data || []) byKey.set(String(row[opts.key]), row);
+  const offsets: number[] = [];
+  for (let from = pageSize; from < total; from += pageSize) offsets.push(from);
+  const concurrency = Math.max(1, Math.min(32, opts.concurrency ?? 8));
+  // Kéo các trang còn lại song song theo lô, nhưng vẫn gộp theo đúng thứ
+  // tự offset để thứ tự dòng cuối cùng không đổi so với kéo tuần tự.
+  for (let i = 0; i < offsets.length; i += concurrency) {
+    const batch = offsets.slice(i, i + concurrency);
+    const pages = await Promise.all(
+      batch.map((from) => build(false).range(from, from + pageSize - 1)),
+    );
+    for (const page of pages) {
+      if (page.error) throw page.error;
+      for (const row of page.data || []) byKey.set(String(row[opts.key]), row);
+    }
   }
   return { rows: [...byKey.values()], expected };
 }

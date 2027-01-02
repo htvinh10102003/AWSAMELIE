@@ -153,8 +153,54 @@ test("lỗi truy vấn ở bất kỳ trang nào cũng throw ngay", async () => 
   );
 });
 
-test("index.ts: mọi vòng kéo qua fetchAllPaged đúng khóa chính, không còn .range trần", () => {
-  const src = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
+test("các trang sau trang đầu kéo song song nhưng giữ thứ tự dòng", async () => {
+  const all = rows(4500);
+  let active = 0;
+  let maxActive = 0;
+  const sb = {
+    from() {
+      const call: any = {};
+      const builder: any = {
+        select(_sel: string, opts?: any) {
+          call.withCount = opts?.count === "exact";
+          return builder;
+        },
+        order() {
+          return builder;
+        },
+        async range(from: number, to: number) {
+          active++;
+          maxActive = Math.max(maxActive, active);
+          // Trang sau trả nhanh hơn trang trước để chứng minh gộp theo
+          // offset, không theo thứ tự hoàn thành.
+          await new Promise((resolve) => setTimeout(resolve, Math.max(0, 20 - from / 1000)));
+          active--;
+          return {
+            data: all.slice(from, to + 1),
+            count: call.withCount ? all.length : null,
+            error: null,
+          };
+        },
+      };
+      return builder;
+    },
+  };
+
+  const got = await fetchAllPaged(sb, {
+    table: "orders",
+    select: "id",
+    key: "id",
+    label: "đơn hàng",
+  });
+
+  assert.ok(maxActive > 1, "phải có nhiều trang chạy đồng thời");
+  assert.deepEqual(got.map((r: any) => r.id), all.map((r) => r.id));
+});
+
+test("index/data: mọi vòng kéo qua fetchAllPaged đúng khóa, không select * hay .range trần", () => {
+  const indexSrc = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
+  const dataSrc = readFileSync(new URL("./data.ts", import.meta.url), "utf8");
+  const src = `${indexSrc}\n${dataSrc}`;
   const expected: Array<[string, string]> = [
     ["system_configs", "key"],
     ["product_inventories", "product_id"],
@@ -165,9 +211,12 @@ test("index.ts: mọi vòng kéo qua fetchAllPaged đúng khóa chính, không c
   for (const [table, key] of expected) {
     assert.match(
       src,
-      new RegExp(`fetchAllPaged\\(supabase, \\{[^}]*table: '${table}'[^}]*key: '${key}'`),
+      new RegExp(`table: ["']${table}["'][\\s\\S]{0,240}?key: ["']${key}["']`),
       `${table} phải kéo qua fetchAllPaged với key ${key}`,
     );
   }
-  assert.doesNotMatch(src, /\.range\(/, "không còn phân trang .range trần ngoài helper");
+  assert.doesNotMatch(src, /select:\s*["']\*["']/, "không còn select *");
+  assert.doesNotMatch(src, /order_products!order_id\(\*\)/, "không còn kéo mọi cột sản phẩm");
+  assert.doesNotMatch(indexSrc, /\.range\(/, "không còn phân trang .range trần ngoài helper");
+  assert.doesNotMatch(dataSrc, /\.range\(/, "không còn phân trang .range trần ngoài helper");
 });

@@ -18,6 +18,7 @@ import {
 import { createNhanhPrintLinks } from '../lib/nhanhPrintLabel';
 import { PRINT_ROUTE, dispatchPrintRoute, plainBillPrintOptions } from '../lib/printRouting';
 import { smartPrintRecommendation } from '../lib/smartPrint';
+import { normalizeAllocationResponse } from '../lib/allocationResponse';
 import { isOwnerUser, hasPermission } from '../lib/permissions';
 import { Search, CheckCircle, AlertTriangle, XCircle, RefreshCw, MessageSquare, Lock, User, ChevronDown, Printer, ChevronLeft, ChevronRight, Copy, Send, Settings2, PackageSearch, Pencil, Save, Download, Plus } from 'lucide-react';
 import { appAlert, appConfirm } from '../components/AppDialog';
@@ -747,10 +748,11 @@ export default function OrderReport({ initialSpecialMode = false }) {
                 // cao kia khi user khong co quyen xem bao cao cua loi
                 // vao (vd mo bookmark cu). Khong tu bat dac biet chi vi
                 // co quyen dac biet nua — muc menu da tach rieng.
-                setSpecialMode(resolveInitialSpecialMode(authData?.user, initialSpecialMode));
+                const resolvedSpecialMode = resolveInitialSpecialMode(authData?.user, initialSpecialMode);
+                setSpecialMode(resolvedSpecialMode);
 
                 const dict = await fetchSystemData(email);
-                await fetchAllocation(dict);
+                await fetchAllocation(dict, resolvedSpecialMode);
             } catch (err) {
                 console.error('Init error:', err);
                 setLoading(false);
@@ -838,13 +840,18 @@ export default function OrderReport({ initialSpecialMode = false }) {
         }
     };
 
-    const fetchAllocation = async (statusDict) => {
+    const fetchAllocation = async (statusDict, useCompact = specialMode) => {
         setLoading(true);
         try {
-            const { data, error } = await supabase.functions.invoke('wms-allocation');
+            // Báo cáo đặc biệt chỉ cần map tình trạng kho gọn; báo cáo cũ
+            // vẫn dùng response full như trước.
+            const { data: rawData, error } = await supabase.functions.invoke('wms-allocation', {
+                body: { mode: useCompact ? 'compact' : 'full' },
+            });
             if (error) throw error;
+            const data = normalizeAllocationResponse(rawData);
 
-            setData(data || { printable: [], holding: [], outOfStock: [], invalidCount: 0 });
+            setData(data);
 
             const allOrders = [...(data.printable || []), ...(data.holding || []), ...(data.outOfStock || [])];
             

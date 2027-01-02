@@ -1,6 +1,19 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts"
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
 import { fetchAllPaged } from './pagination.ts'
+import {
+  allocateOrders,
+  buildCompactAllocation,
+  computePrintableDateChanges,
+} from './allocation.ts'
+import {
+  COMPACT_ORDER_SELECT,
+  FULL_ORDER_SELECT,
+  fetchConfigMap,
+  fetchInventoryCandidates,
+  fetchInventoryTotal,
+  fetchRowsByIds,
+} from './data.ts'
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -411,25 +424,6 @@ export async function requirePermission(
 // === END SHARED AUTH ===
 
 
-const cleanStr = (str: any) => {
-  if (!str) return '';
-  return String(str).toLowerCase().replace(/[\s\-_]+/g, '').trim();
-};
-
-// Tính thay đổi cho bảng orders_printabledate sau mỗi đợt phân bổ:
-// - insertIds: đơn lần đầu vào nhóm đủ hàng (chưa có dòng ngày).
-// - deleteIds: đơn đã có dòng ngày nhưng rớt khỏi nhóm đủ hàng (sang
-//   Tạm giữ/Hết hàng) — xóa để lần vào lại đủ hàng ghi ngày mới, badge
-//   "X ngày" tính từ lần đủ hàng gần nhất, không phải lần đầu tiên.
-// Đơn không còn trong đợt phân bổ này (đã in/đã xóa) không đụng tới.
-// Hàm thuần (module-level) để test Node trích xuất được.
-const computePrintableDateChanges = (printable: any[], holding: any[], outOfStock: any[], printableDateMap: Record<string, any>) => {
-  const hasRow = (o: any) => Boolean(printableDateMap[String(o.id)]);
-  const insertIds = printable.filter(o => !hasRow(o)).map(o => String(o.id));
-  const deleteIds = [...holding, ...outOfStock].filter(o => hasRow(o)).map(o => String(o.id));
-  return { insertIds, deleteIds };
-};
-
 serve(async (req) => {
   if (req.method === 'OPTIONS') {
     return new Response('ok', { headers: corsHeaders })
@@ -455,147 +449,109 @@ serve(async (req) => {
       if (auth instanceof Response) return withCors(auth);
     }
 
+    // Mode mặc định là full để giữ contract cho caller cũ (báo cáo cũ,
+    // Mobile, Check hàng giục về, bot/MCP, nhanh-order-actions). Chỉ
+    // trang Đơn hàng đặc biệt gửi { mode: 'compact' } để nhận map gọn.
+    const payload = await req.json().catch(() => ({}));
+    const mode = payload?.mode === 'compact' ? 'compact' : 'full';
+    const startedAt = Date.now();
+    const timings: Record<string, number> = {};
+    const timed = async <T>(label: string, fn: () => Promise<T>): Promise<T> => {
+      const t0 = Date.now();
+      try {
+        return await fn();
+      } finally {
+        timings[label] = Date.now() - t0;
+      }
+    };
+
     // Mọi vòng kéo dữ liệu qua fetchAllPaged (pagination.ts): sắp xếp
     // theo khóa chính + count exact + khử trùng, thiếu dòng thì kéo lại
     // một lần rồi throw — không phân bổ trên dữ liệu thiếu (vá phân
-    // trang không sắp xếp 22/12/2026).
+    // trang không sắp xếp 22/12/2026). Các trang/chunk độc lập kéo
+    // song song có giới hạn, thứ tự dòng vẫn giữ như kéo tuần tự.
 
-    // 1. Kéo Configs
-    const configData = await fetchAllPaged(supabase, { table: 'system_configs', select: '*', key: 'key', label: 'cấu hình hệ thống' })
-    const configMap: Record<string, string> = {}
-    configData.forEach(c => configMap[c.key] = c.value)
+    // 1. Chỉ 2 config cần thiết; tổng tồn kho chỉ đếm head để giữ
+    // total_products như contract cũ, không kéo toàn bộ inventory.
+    const [configMap, totalProducts] = await Promise.all([
+      timed('config_ms', () => fetchConfigMap(supabase)),
+      timed('inventory_total_ms', () => fetchInventoryTotal(supabase)),
+    ]);
 
     const allowedStatuses = (configMap['print_allowed_statuses'] || '54,55,56,42,40').split(',')
     const priorityRules = (configMap['print_priority_mode'] || '').split(',').filter(Boolean)
 
-    // 2. Kéo Tồn kho
-    const rawInventory: any[] = await fetchAllPaged(supabase, { table: 'product_inventories', select: '*', key: 'product_id', label: 'tồn kho' });
-
-    // Kéo Đơn hàng
-    let rawOrders: any[] = await fetchAllPaged(supabase, {
+    // 2. Kéo đơn thuộc trạng thái phân bổ, chỉ cột caller cần.
+    let rawOrders: any[] = await timed('orders_ms', () => fetchAllPaged(supabase, {
       table: 'orders',
-      select: '*, order_products!order_id(*)',
+      select: mode === 'compact' ? COMPACT_ORDER_SELECT : FULL_ORDER_SELECT,
       key: 'id',
       label: 'đơn hàng',
       applyFilters: (q: any) => q.in('status', allowedStatuses),
-    });
+    }));
 
-    // Đơn đã xóa trên Nhanh: loại khỏi phân bổ để không chiếm tồn kho
-    // của đơn khác (đọc từ bảng deleted_orders do action syncDeleted
-    // của nhanh-order-actions đồng bộ). Đọc thiếu/lỗi thì fetchAllPaged
-    // throw và hàm báo lỗi thay vì phân bổ tiếp (đơn đã xóa sót lại sẽ
-    // chiếm hàng của đơn thật). Lọc ở đây, TRƯỚC khi sắp xếp/phân bổ,
-    // nên đơn đã xóa cũng không được ghi printable_date.
-    const deletedRows = await fetchAllPaged(supabase, { table: 'deleted_orders', select: 'order_id', key: 'order_id', label: 'đơn đã xóa' });
+    // 3. Chỉ kiểm tra deleted_orders cho các đơn đang xét. Đơn đã xóa
+    // loại khỏi phân bổ trước khi tính tồn và ghi printable_date.
+    const orderIds = rawOrders.map((order) => String(order.id));
+    const deletedRows = await timed('deleted_ms', () => fetchRowsByIds(supabase, {
+      table: 'deleted_orders',
+      select: 'order_id',
+      key: 'order_id',
+      label: 'đơn đã xóa',
+      ids: orderIds,
+    }));
     const deletedOrderIds = new Set<string>();
-    deletedRows.forEach(r => { if (r.order_id) deletedOrderIds.add(String(r.order_id)); });
+    deletedRows.forEach((row) => { if (row.order_id) deletedOrderIds.add(String(row.order_id)); });
     if (deletedOrderIds.size > 0) {
-      rawOrders = rawOrders.filter(o => !deletedOrderIds.has(String(o.id)));
+      rawOrders = rawOrders.filter((order) => !deletedOrderIds.has(String(order.id)));
     }
-
-    // Ngày đủ hàng: đọc từ bảng orders_printabledate (order_id -> printable_date).
-    // Bảng này lưu ngày bắt đầu đợt đủ hàng HIỆN TẠI của đơn: ghi khi đơn
-    // lần đầu vào nhóm đủ hàng, xóa khi đơn rớt khỏi nhóm (để vào lại thì
-    // ghi ngày mới). Giao diện đọc order.printable_date từ dữ liệu hàm
-    // này trả về để hiện badge "X ngày" và lọc đơn tồn >= 2 ngày. Đọc
-    // thiếu/lỗi thì fetchAllPaged throw và hàm báo lỗi: map thiếu dòng
-    // sẽ ghi trùng ngày (lỗi khóa chính cả lô) và xóa sót dòng cũ.
-    const printableDateRows = await fetchAllPaged(supabase, { table: 'orders_printabledate', select: 'order_id, printable_date', key: 'order_id', label: 'ngày đủ hàng' });
-    const printableDateMap: Record<string, any> = {};
-    printableDateRows.forEach(r => { if (r.order_id) printableDateMap[String(r.order_id)] = r.printable_date; });
 
     if (!rawOrders || rawOrders.length === 0) {
-      return new Response(JSON.stringify({ printable: [], holding: [], outOfStock: [], invalidCount: 0 }), { headers: { ...corsHeaders, 'Content-Type': 'application/json' } })
+      const emptyBody = mode === 'compact'
+        ? { mode: 'compact', allocation: {}, invalidCount: 0, total_orders: 0, total_products: totalProducts }
+        : { printable: [], holding: [], outOfStock: [], invalidCount: 0 };
+      const emptyJson = JSON.stringify(emptyBody);
+      console.log(JSON.stringify({
+        event: 'wms_allocation',
+        mode,
+        orders: 0,
+        inventory_candidates: 0,
+        printable_dates: 0,
+        payload_bytes: new TextEncoder().encode(emptyJson).length,
+        timings,
+        total_ms: Date.now() - startedAt,
+      }));
+      return new Response(emptyJson, { headers: { ...corsHeaders, 'Content-Type': 'application/json' } })
     }
 
-    // 3. Map Tồn kho
-    const inventoryMap: Record<string, any> = {};
-    rawInventory.forEach(inv => {
-      const pId = String(inv.product_id).trim();
-      const pCode = cleanStr(inv.product_code);
-      const pName = cleanStr(inv.product_name);
-      const stockItem = { on_hand: Number(inv.on_hand || 0), original: Number(inv.on_hand || 0) };
-      if (pId && pId !== 'undefined') inventoryMap[`id_${pId}`] = stockItem;
-      if (pCode) inventoryMap[`code_${pCode}`] = stockItem;
-      if (pName) inventoryMap[`name_${pName}`] = stockItem;
+    // 4. Song song: inventory candidate của sản phẩm trong đơn và ngày
+    // đủ hàng của đúng các đơn đang phân bổ (không kéo lịch sử toàn bộ).
+    const activeOrderIds = rawOrders.map((order) => String(order.id));
+    const [rawInventory, printableDateRows] = await Promise.all([
+      timed('inventory_ms', () => fetchInventoryCandidates(supabase, rawOrders)),
+      timed('printable_dates_ms', () => fetchRowsByIds(supabase, {
+        table: 'orders_printabledate',
+        select: 'order_id, printable_date',
+        key: 'order_id',
+        label: 'ngày đủ hàng',
+        ids: activeOrderIds,
+      })),
+    ]);
+    const printableDateMap: Record<string, any> = {};
+    printableDateRows.forEach((row) => {
+      if (row.order_id) printableDateMap[String(row.order_id)] = row.printable_date;
     });
 
-    // 4. Sắp xếp Đơn theo Luật Kéo Thả
-    let sortedOrders = [...rawOrders].sort((a, b) => {
-      for (let rule of priorityRules) {
-        if (rule.startsWith('STATUS_')) {
-          const code = Number(rule.replace('STATUS_', ''));
-          const aStat = Number(a.status); const bStat = Number(b.status);
-          if (aStat === code && bStat !== code) return -1;
-          if (bStat === code && aStat !== code) return 1;
-        }
-        if (rule === 'DATE_ASC') {
-          const timeDiff = new Date(a.created_at).getTime() - new Date(b.created_at).getTime();
-          if (timeDiff !== 0) return timeDiff;
-        }
-        if (rule === 'DATE_DESC') {
-          const timeDiff = new Date(b.created_at).getTime() - new Date(a.created_at).getTime();
-          if (timeDiff !== 0) return timeDiff;
-        }
-      }
-      return 0;
-    });
+    // 5. Phân bổ greedy giữ nguyên semantics cũ (allocation.ts).
+    const allocateStartedAt = Date.now();
+    const { printable, holding, outOfStock, invalidCount } =
+      allocateOrders(rawOrders, rawInventory, priorityRules);
+    timings.allocate_ms = Date.now() - allocateStartedAt;
 
-    // 5. Tính toán Phân bổ Tham lam
-    const printable: any[] = []; const holding: any[] = []; const outOfStock: any[] = [];
-    let invalidCount = 0;
-    sortedOrders.forEach(order => {
-      // SỬA Ở ĐÂY: Đơn không có sản phẩm là đơn lỗi
-      if (!order.order_products || order.order_products.length === 0) {
-        invalidCount++;
-        outOfStock.push(order);
-        return;
-      }
-      // Chỉ mã 42 (Đã đóng gói) mới được tự động coi là đủ hàng
-      // Mã 40 (Đang đóng gói) sẽ bị tính toán tồn kho như các đơn bình thường
-      const isPacked = ['40'].includes(String(order.status));
-      let totalItemsNeeded = 0; let itemsAllocated = 0;
-      const shortItems: any[] = [];
-      order.order_products.forEach((prod: any) => {
-        const reqQty = Number(prod.quantity); totalItemsNeeded += reqQty;
-        const pId = String(prod.product_id).trim();
-        const pCode = cleanStr(prod.product_code); const pName = cleanStr(prod.product_name);
-
-        let stockData = inventoryMap[`id_${pId}`] || inventoryMap[`code_${pCode}`] || inventoryMap[`name_${pName}`];
-        if (!stockData) stockData = { on_hand: 0, original: 0 };
-
-        let allocated = 0;
-        if (isPacked) { allocated = reqQty; stockData.on_hand -= reqQty; }
-        else {
-          if (stockData.on_hand > 0) {
-            allocated = Math.min(reqQty, stockData.on_hand);
-            stockData.on_hand -= allocated;
-          }
-        }
-        itemsAllocated += allocated;
-
-        if (!isPacked && allocated < reqQty) {
-          shortItems.push({
-            name: prod.product_name || `Mã: ${pId}`,
-            req: reqQty, allocated: allocated, missing: reqQty - allocated,
-            original: stockData.original, remaining: stockData.on_hand
-          });
-        }
-      });
-      order.debug_shortItems = shortItems;
-      if (isPacked || itemsAllocated === totalItemsNeeded) printable.push(order);
-      else if (itemsAllocated > 0) holding.push(order);
-      else outOfStock.push(order);
-    });
-
-    // Gắn ngày đủ hàng vào từng đơn trả về + ghi/xóa dòng ngày:
-    // - Đơn lần đầu vào nhóm đủ hàng thì ghi ngày hôm nay.
-    // - Đơn đã có ngày mà rớt khỏi nhóm đủ hàng (Tạm giữ/Hết hàng) thì
-    //   xóa dòng ngày, để lần vào lại đủ hàng ghi ngày mới — badge
-    //   "X ngày" tính từ lần đủ hàng gần nhất. Bảng ngày đã đọc đủ ở
-    //   trên (thiếu là đã throw) nên ghi/xóa không sợ trùng/nhầm.
-    //   Lỗi ghi/xóa chỉ log, không làm hỏng kết quả phân bổ. Xóa
-    //   theo cụm 500 để câu lệnh không quá dài ở lần chạy đầu sau deploy.
+    // Gắn ngày đủ hàng + ghi/xóa dòng ngày như cũ: vào đủ hàng lần đầu
+    // thì ghi ngày hôm nay; rớt khỏi đủ hàng thì xóa để vào lại ghi ngày
+    // mới. Đơn ngoài đợt phân bổ không bị đụng. Lỗi ghi/xóa chỉ log,
+    // không làm hỏng kết quả phân bổ.
     const nowIso = new Date().toISOString();
     const { insertIds, deleteIds } = computePrintableDateChanges(printable, holding, outOfStock, printableDateMap);
     if (insertIds.length > 0) {
@@ -613,7 +569,38 @@ serve(async (req) => {
       list.forEach(o => { o.printable_date = printableDateMap[String(o.id)] || null; });
     });
 
-    return new Response(JSON.stringify({ printable, holding, outOfStock, invalidCount, total_orders: rawOrders.length, total_products: rawInventory.length }), { headers: { ...corsHeaders, 'Content-Type': 'application/json' } })
+    const responseBody = mode === 'compact'
+      ? buildCompactAllocation(
+          { printable, holding, outOfStock, invalidCount },
+          rawOrders.length,
+          totalProducts,
+        )
+      : {
+          printable,
+          holding,
+          outOfStock,
+          invalidCount,
+          total_orders: rawOrders.length,
+          total_products: totalProducts,
+        };
+    const responseJson = JSON.stringify(responseBody);
+    // Log metrics an toàn để đo trước/sau: chỉ số lượng, thời gian và
+    // kích thước payload, không log dữ liệu khách/đơn.
+    console.log(JSON.stringify({
+      event: 'wms_allocation',
+      mode,
+      orders: rawOrders.length,
+      order_lines: rawOrders.reduce(
+        (sum, order) => sum + (Array.isArray(order.order_products) ? order.order_products.length : 0),
+        0,
+      ),
+      inventory_candidates: rawInventory.length,
+      printable_dates: printableDateRows.length,
+      payload_bytes: new TextEncoder().encode(responseJson).length,
+      timings,
+      total_ms: Date.now() - startedAt,
+    }));
+    return new Response(responseJson, { headers: { ...corsHeaders, 'Content-Type': 'application/json' } })
   } catch (error) {
     return new Response(JSON.stringify({ error: error.message }), { status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' } })
   }
