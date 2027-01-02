@@ -11,6 +11,11 @@ import {
   normalizeLocationOverlayConfig,
   resolveLocationOverlayLayout,
 } from '../lib/locationOverlay';
+import {
+  decodeEcomLabelManifestHeader,
+  formatEcomLabelManifestFailures,
+  manifestMatchesActualPageCount,
+} from '../lib/ecomLabelManifest';
 
 // Popup preview chèn vị trí dùng chung cho:
 // - Bill Nhanh A6: tải PDF bill thật qua printlabel (locationPreview,
@@ -34,7 +39,14 @@ async function fetchMergedEcomPdf(labelUrls, orderIds) {
     try { const j = await res.json(); if (j?.message) msg = j.message; } catch { /* giữ mặc định */ }
     throw new Error(msg);
   }
-  return res.arrayBuffer();
+  const manifest = decodeEcomLabelManifestHeader(
+    res.headers.get('X-Print-Page-Manifest'),
+    orderIds,
+  );
+  if (manifest.failures.length) {
+    throw new Error(`Chưa in vì có nhãn lỗi: ${formatEcomLabelManifestFailures(manifest)}`);
+  }
+  return { buffer: await res.arrayBuffer(), manifest };
 }
 
 async function mergePdfChunks(chunks) {
@@ -98,6 +110,7 @@ export default function InsertLocationPrint({
   const [previewLoading, setPreviewLoading] = useState(false);
   const [printing, setPrinting] = useState(false);
   const sourceBufferRef = useRef(null);
+  const sourceManifestRef = useRef(null);
   const previewCacheRef = useRef({});
   const previewWrapRef = useRef(null);
   const dragRef = useRef(null);
@@ -133,12 +146,18 @@ export default function InsertLocationPrint({
           }
         } else {
           setLoadingText('Đang tải hết nhãn sàn...');
-          sourceBufferRef.current = await fetchMergedEcomPdf(
+          const merged = await fetchMergedEcomPdf(
             results.map((r) => r.labelUrl),
             results.map((r) => r.orderId),
           );
+          sourceBufferRef.current = merged.buffer;
+          sourceManifestRef.current = merged.manifest;
+          orderIds = merged.manifest.orderIds.map(String);
           if (!cancelled) {
-            setSourcePages(orderIds.map((orderId) => ({ orderId: String(orderId), firstPage: true })));
+            setSourcePages(merged.manifest.pages);
+            if (merged.manifest.totalPages > merged.manifest.orderIds.length) {
+              setWarning(`PDF có ${merged.manifest.totalPages} trang cho ${merged.manifest.orderIds.length} đơn; khung vị trí chỉ chèn trang đầu từng đơn, trang phụ giữ nguyên.`);
+            }
           }
         }
         if (cancelled) return;
@@ -229,7 +248,10 @@ export default function InsertLocationPrint({
         const pdfjsLib = await import('pdfjs-dist');
         pdfjsLib.GlobalWorkerOptions.workerSrc = `https://unpkg.com/pdfjs-dist@${pdfjsLib.version}/build/pdf.worker.min.mjs`;
         const doc = await pdfjsLib.getDocument({ data: sourceBufferRef.current.slice(0) }).promise;
-        if (doc.numPages !== sourcePages.length) {
+        const manifestOk = sourceManifestRef.current
+          ? manifestMatchesActualPageCount(sourceManifestRef.current, doc.numPages)
+          : doc.numPages === sourcePages.length;
+        if (!manifestOk) {
           throw new Error(`Số trang PDF (${doc.numPages}) không khớp manifest trang (${sourcePages.length}) nên không chèn để tránh nhầm vị trí sang đơn khác.`);
         }
         const page = await doc.getPage(pageIndex + 1);
@@ -350,7 +372,10 @@ export default function InsertLocationPrint({
       const fontBytes = await (await fetch('/Roboto-Bold.ttf')).arrayBuffer();
       const font = await doc.embedFont(fontBytes);
       const pages = doc.getPages();
-      if (pages.length !== sourcePages.length) {
+      const manifestOk = sourceManifestRef.current
+        ? manifestMatchesActualPageCount(sourceManifestRef.current, pages.length)
+        : pages.length === sourcePages.length;
+      if (!manifestOk) {
         throw new Error(`Số trang PDF (${pages.length}) không khớp manifest trang (${sourcePages.length}) nên không chèn để tránh nhầm vị trí sang đơn khác.`);
       }
       pages.forEach((page, i) => {

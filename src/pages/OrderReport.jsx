@@ -10,6 +10,11 @@ import PrintOrderSettings from '../components/PrintOrderSettings';
 import PrintSettings from '../components/PrintSettings';
 import { confirmPrintCustomerAlerts } from '../lib/printCustomerAlertsApi';
 import { alertChannelOfOrder } from '../lib/printCustomerAlerts';
+import {
+    decodeEcomLabelManifestHeader,
+    formatEcomLabelManifestFailures,
+    manifestMatchesActualPageCount,
+} from '../lib/ecomLabelManifest';
 import { createNhanhPrintLinks } from '../lib/nhanhPrintLabel';
 import { smartPrintRecommendation } from '../lib/smartPrint';
 import { isOwnerUser, hasPermission } from '../lib/permissions';
@@ -1906,13 +1911,20 @@ export default function OrderReport({ initialSpecialMode = false }) {
                 try { const j = await res.json(); if (j?.message) msg = j.message; } catch (e) { /* giữ msg mặc định */ }
                 throw new Error(msg);
             }
-            const labelFailures = Number(res.headers.get('X-Print-Label-Failures') || 0);
-            if (labelFailures > 0) {
-                const msg = `Có ${labelFailures} đơn không lấy/gộp được nhãn nên không nằm trong file in. Kiểm tra lại các đơn đó trước khi đóng gói.`;
-                setMergeLabelsMsg(msg);
-                appAlert(msg);
+            const manifest = decodeEcomLabelManifestHeader(
+                res.headers.get('X-Print-Page-Manifest'),
+                orderIds?.length === urls.length ? orderIds : undefined,
+            );
+            if (manifest.failures.length > 0) {
+                throw new Error(`Chưa in vì có nhãn lỗi: ${formatEcomLabelManifestFailures(manifest)}`);
             }
-            const blob = await res.blob();
+            const pdfBuffer = await res.arrayBuffer();
+            const { PDFDocument } = await import('pdf-lib');
+            const mergedDoc = await PDFDocument.load(pdfBuffer.slice(0));
+            if (!manifestMatchesActualPageCount(manifest, mergedDoc.getPageCount())) {
+                throw new Error(`Số trang PDF (${mergedDoc.getPageCount()}) không khớp manifest trang (${manifest.totalPages}) nên dừng in để tránh nhầm đơn.`);
+            }
+            const blob = new Blob([pdfBuffer], { type: 'application/pdf' });
             const url = URL.createObjectURL(blob);
             if (printTab) {
                 printTab.location.href = url;

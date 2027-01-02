@@ -2,6 +2,7 @@ import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { nhanhOrderListByIdBody, pickExactNhanhOrder } from "./orderMatch.ts";
 import { buildPrintPageManifest, chunkPrintOrderIds, estimatePdfContentBox, invalidPrintOrderIds, normalizePrintOrderIds, planK80PageNormalization, planPrintStatusTransition, PRINT_PACKING_STATUS, resolveNhanhPrintOptions, shouldSplitPrintChunk, splitPrintChunk } from "./printLabel.ts";
+import { buildEcomLabelManifest, encodeEcomLabelManifestHeader, formatEcomLabelManifestFailures, manifestMatchesActualPageCount } from "./labelManifest.ts";
 import { decodePDFRawStream, PDFArray, PDFDocument, PDFName, rgb } from 'https://esm.sh/pdf-lib@1.17.1';
 import fontkit from 'https://esm.sh/@pdf-lib/fontkit@1.1.1';
 
@@ -1227,15 +1228,15 @@ const drawAlertOverlay = async (
 // tải/parse nằm trong manifest.failures (không âm thầm bỏ qua làm lệch
 // trang), đơn thường giữ nguyên trang gốc, đơn khớp rule được overlay.
 const mergeLabelEntries = async (
-  entries: Array<{ orderId: string | number; labelUrl: string }>,
+  entries: Array<{ orderId: string | number; labelUrl: string; error?: string }>,
   alertCtx: AlertContext | null,
   supabaseAdmin: any,
-): Promise<{ bytes: Uint8Array; manifest: PageManifest }> => {
+): Promise<{ bytes: Uint8Array; manifest: ReturnType<typeof buildEcomLabelManifest> }> => {
   if (!Array.isArray(entries) || entries.length < 1 || entries.length > 200) {
     throw new Error('Danh sách nhãn phải gồm 1 đến 200 nhãn PDF.');
   }
-  const hasBad = entries.some((e) => typeof e?.labelUrl !== 'string'
-    || (!e.labelUrl.startsWith('http://') && !e.labelUrl.startsWith('https://')));
+  const hasBad = entries.some((e) => !e?.error && (typeof e?.labelUrl !== 'string'
+    || (!e.labelUrl.startsWith('http://') && !e.labelUrl.startsWith('https://'))));
   if (hasBad) {
     throw new Error('Mỗi URL nhãn phải bắt đầu bằng http:// hoặc https://.');
   }
@@ -1243,6 +1244,7 @@ const mergeLabelEntries = async (
   for (let start = 0; start < entries.length; start += 10) {
     const batch = entries.slice(start, start + 10);
     const fetched = await Promise.all(batch.map(async (e) => {
+      if (e.error) return null;
       try {
         const res = await fetch(e.labelUrl);
         if (!res.ok) return null;
@@ -1256,7 +1258,7 @@ const mergeLabelEntries = async (
   for (let i = 0; i < entries.length; i += 1) {
     const bytes = pdfBytesList[i];
     if (!bytes) {
-      manifestEntries.push({ orderId: entries[i].orderId, ok: false, error: 'Không tải được nhãn PDF từ URL.' });
+      manifestEntries.push({ orderId: entries[i].orderId, ok: false, error: entries[i].error || 'Không tải được nhãn PDF từ URL.' });
       continue;
     }
     try {
@@ -1269,9 +1271,12 @@ const mergeLabelEntries = async (
       manifestEntries.push({ orderId: entries[i].orderId, ok: false, error: 'Nhãn PDF lỗi, không đọc được.' });
     }
   }
-  const manifest = buildPageManifest(manifestEntries);
+  const manifest = buildEcomLabelManifest(manifestEntries);
   if (manifest.orderIds.length === 0) {
-    throw new Error('Không tải được nhãn PDF nào từ các URL đã cho.');
+    throw new Error(`Không tải/gộp được nhãn PDF nào. ${formatEcomLabelManifestFailures(manifest)}`);
+  }
+  if (!manifestMatchesActualPageCount(manifest, merged.getPageCount())) {
+    throw new Error(`Manifest trang nhãn (${manifest.totalPages}) lệch PDF đã gộp (${merged.getPageCount()}) nên dừng để tránh in nhầm đơn.`);
   }
   if (alertCtx) await drawAlertOverlay(merged, manifest, alertCtx, supabaseAdmin);
   return { bytes: await merged.save(), manifest };
@@ -1279,14 +1284,13 @@ const mergeLabelEntries = async (
 
 // Đường cũ chỉ có labelUrls (không biết đơn nào): gộp thường, không
 // overlay. Caller mới phải truyền orderIds để có cảnh báo + overlay.
-const mergeLabelPdfs = async (labelUrls: string[]): Promise<Uint8Array> => {
+const mergeLabelPdfs = async (labelUrls: string[]) => {
   if (!Array.isArray(labelUrls) || labelUrls.length < 1 || labelUrls.length > 200) {
     throw new Error('labelUrls phải là mảng gồm 1 đến 200 URL nhãn PDF.');
   }
-  const { bytes } = await mergeLabelEntries(
+  return mergeLabelEntries(
     labelUrls.map((u, i) => ({ orderId: String(i), labelUrl: u })), null, null,
   );
-  return bytes;
 };
 
 // Kiểm tra tham số kênh + giới hạn cho 2 action yêu cầu in.
@@ -2873,6 +2877,7 @@ serve(async (req) => {
       // Nhãn lỗi nằm trong header X-Print-Label-Failures; tất cả lỗi
       // hoặc lỗi kiểm tra cảnh báo (fail-closed) thì trả 400.
       let pdfBytes: Uint8Array;
+      let labelManifest: ReturnType<typeof buildEcomLabelManifest>;
       let labelFailures: Array<{ orderId: string; error: string }> = [];
       let alertOrderCount = 0;
       try {
@@ -2884,7 +2889,7 @@ serve(async (req) => {
             : null;
           const alertCtx = await loadAlertContext(supabaseAdmin, orderIds);
           alertOrderCount = alertCtx.notes.size;
-          let entries: Array<{ orderId: number; labelUrl: string }>;
+          let entries: Array<{ orderId: number; labelUrl: string; error?: string }>;
           if (pairedUrls) {
             entries = orderIds.map((id, i) => ({ orderId: id, labelUrl: pairedUrls[i] }));
           } else {
@@ -2897,20 +2902,23 @@ serve(async (req) => {
             for (const id of orderIds) {
               const appIdForOrder = ECOM_APP_IDS[channelById.get(String(id)) ?? -1];
               if (!appIdForOrder) {
-                labelFailures.push({ orderId: String(id), error: 'Không tìm thấy đơn hoặc kênh không phải Shopee/TikTok/Lazada.' });
+                entries.push({ orderId: id, labelUrl: '', error: 'Không tìm thấy đơn hoặc kênh không phải Shopee/TikTok/Lazada.' });
                 continue;
               }
               const lr = await callPos('/ecom/getprintlabel', { appId: appIdForOrder, orderId: Number(id) });
               if (lr.code === 1 && lr.data?.url) entries.push({ orderId: id, labelUrl: lr.data.url });
-              else labelFailures.push({ orderId: String(id), error: nhanhErr(lr) || 'Nhanh.vn không trả về URL nhãn.' });
+              else entries.push({ orderId: id, labelUrl: '', error: nhanhErr(lr) || 'Nhanh.vn không trả về URL nhãn.' });
             }
-            if (entries.length === 0) throw new Error('Không lấy được nhãn PDF nào từ Nhanh.vn.');
           }
           const mergedResult = await mergeLabelEntries(entries, alertCtx, supabaseAdmin);
           pdfBytes = mergedResult.bytes;
-          labelFailures = [...labelFailures, ...mergedResult.manifest.failures];
+          labelManifest = mergedResult.manifest;
+          labelFailures = mergedResult.manifest.failures;
         } else {
-          pdfBytes = await mergeLabelPdfs(payload.labelUrls);
+          const mergedResult = await mergeLabelPdfs(payload.labelUrls);
+          pdfBytes = mergedResult.bytes;
+          labelManifest = mergedResult.manifest;
+          labelFailures = mergedResult.manifest.failures;
         }
       } catch (e: any) {
         return json({ success: false, message: e?.message || 'Không gộp được nhãn PDF.' }, 400);
@@ -2926,7 +2934,9 @@ serve(async (req) => {
           'Content-Disposition': `attachment; filename="phieu-gui-san-${stamp}.pdf"`,
           'X-Print-Label-Failures': String(labelFailures.length),
           'X-Print-Alert-Orders': String(alertOrderCount),
-          'Access-Control-Expose-Headers': 'X-Print-Label-Failures, X-Print-Alert-Orders',
+          'X-Print-Page-Manifest': encodeEcomLabelManifestHeader(labelManifest),
+          'X-Print-Total-Pages': String(labelManifest.totalPages),
+          'Access-Control-Expose-Headers': 'X-Print-Label-Failures, X-Print-Alert-Orders, X-Print-Page-Manifest, X-Print-Total-Pages',
         },
       });
     }
