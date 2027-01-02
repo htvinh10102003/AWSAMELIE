@@ -16,19 +16,20 @@ import { openProductBarcodeLabelsPrint } from '../lib/productBarcodePrint';
 
 // Chuong thong bao canh ten nguoi dung / cai dat / dang xuat o chan
 // sidebar (variant='sidebar', Layout truyen vi tri panel theo le trai/
-// phai/tren + sidebar mo/thu). Tren /mobile khong co sidebar nen giu
-// chuong noi goc duoi (variant='floating'). Thong bao rieng tung thanh
+// phai/tren + sidebar mo/thu). Tren /mobile chuong nam trong header
+// (variant='mobile-header') de khong che bottom nav/Cai dat. Thong bao rieng tung thanh
 // vien (bang user_notifications, RLS chi nguoi nhan doc) + hang cho tem
 // barcode 3 tem/hang treo trong chuong; panel tem tu thu xuong sau vai
 // giay, badge van giu so thong bao chua doc + so tem dang cho.
-export default function NotificationBell({ variant = 'floating', panelClassName = '', buttonClassName = '' }) {
+export default function NotificationBell({ variant = 'sidebar', panelClassName = '', buttonClassName = '' }) {
   const location = useLocation();
   const isSidebar = variant === 'sidebar';
-  // App luon mount ban floating, Layout mount ban sidebar tren desktop.
+  const isMobileHeader = variant === 'mobile-header';
+  // Moi shell chi mount mot chuong: desktop o sidebar, mobile o header.
   // Chi ban dang hien thi moi duoc chay effect: hai ban cung dang ky
   // mot kenh realtime trung ten se nem loi "cannot add postgres_changes
   // callbacks after subscribe()" va lam sap ca trang (31/12/2026).
-  const isActiveBell = isSidebar || location.pathname === '/mobile';
+  const isActiveBell = isSidebar || (isMobileHeader && location.pathname === '/mobile');
   const [user, setUser] = useState(null);
   const [open, setOpen] = useState(false);
   const [queuePreviewOpen, setQueuePreviewOpen] = useState(false);
@@ -217,8 +218,8 @@ export default function NotificationBell({ variant = 'floating', panelClassName 
 
   if (!user) return null;
   if (['/login', '/tra-cuu-cuoc'].includes(location.pathname)) return null;
-  // Ban noi chi dung cho /mobile (khong co sidebar); desktop chuong nam
-  // trong sidebar do Layout render, tranh hien 2 chuong cung luc.
+  // Desktop chuong nam trong sidebar, mobile nam trong header; khong
+  // render ban noi de tranh che bottom nav va tranh 2 chuong cung luc.
   if (!isActiveBell) return null;
 
   const markAllRead = async () => {
@@ -266,7 +267,7 @@ export default function NotificationBell({ variant = 'floating', panelClassName 
     return date.toLocaleString('vi-VN', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
   };
 
-  const panelPositionClass = isSidebar ? panelClassName : 'absolute right-0 bottom-16';
+  const panelPositionClass = isSidebar ? panelClassName : 'absolute right-0 top-[calc(100%+8px)]';
   const queueCard = queue.length > 0 ? (
           <div className="px-4 py-3 border-b border-slate-100 bg-amber-50/60">
             <div className="flex items-center gap-2">
@@ -314,7 +315,7 @@ export default function NotificationBell({ variant = 'floating', panelClassName 
   ) : null;
 
   return (
-    <div ref={panelRef} className={isSidebar ? 'no-print relative shrink-0 font-sans' : 'no-print fixed right-3 bottom-3 sm:right-5 sm:bottom-5 z-[1200] font-sans'}>
+    <div ref={panelRef} className='no-print relative shrink-0 font-sans'>
       {!open && queue.length > 0 && (
         <div
           aria-hidden={!queuePreviewOpen}
@@ -322,14 +323,14 @@ export default function NotificationBell({ variant = 'floating', panelClassName 
           onMouseLeave={() => { queuePreviewPausedRef.current = false; if (queuePreviewOpen) scheduleQueuePreviewHide(); }}
           onFocus={() => { queuePreviewPausedRef.current = true; clearQueuePreviewTimer(); }}
           onBlur={() => { queuePreviewPausedRef.current = false; if (queuePreviewOpen) scheduleQueuePreviewHide(); }}
-          className={`${panelPositionClass} z-[1200] w-[min(92vw,360px)] overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl transition-all duration-300 ${queuePreviewOpen ? 'opacity-100 translate-y-0 scale-100 pointer-events-auto' : 'opacity-0 translate-y-3 scale-95 pointer-events-none'}`}
+          className={`${panelPositionClass} z-[1200] w-[min(92vw,360px)] overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl transition-all duration-300 ${queuePreviewOpen ? 'opacity-100 translate-y-0 scale-100 pointer-events-auto' : `opacity-0 ${isMobileHeader ? '-translate-y-2' : 'translate-y-3'} scale-95 pointer-events-none`}`}
         >
           {queueCard}
         </div>
       )}
 
       {open && (
-        <div className={`${panelPositionClass} z-[1200] w-[min(92vw,360px)] max-h-[min(78vh,640px)] overflow-y-auto rounded-2xl border border-slate-200 bg-white shadow-2xl`}>
+        <div className={`${panelPositionClass} z-[1200] w-[min(92vw,360px)] max-h-[min(78dvh,640px)] overflow-y-auto rounded-2xl border border-slate-200 bg-white shadow-2xl`}>
           <div className="sticky top-0 bg-white border-b border-slate-100 px-4 py-3 flex items-center gap-2 z-10">
             <Bell size={18} className="text-slate-900" />
             <span className="font-extrabold text-slate-900">Thông báo</span>
@@ -408,13 +409,13 @@ export default function NotificationBell({ variant = 'floating', panelClassName 
         onClick={() => { clearQueuePreviewTimer(); setQueuePreviewOpen(false); setOpen((v) => !v); }}
         className={isSidebar
           ? `relative p-2 rounded-lg transition-colors hover:bg-slate-100/50 ${buttonClassName}`
-          : 'relative w-14 h-14 rounded-full bg-slate-900 text-white shadow-2xl flex items-center justify-center hover:bg-slate-800'}
+          : 'relative w-10 h-10 rounded-lg bg-white/10 text-white flex items-center justify-center hover:bg-white/20 active:bg-white/25'}
       >
-        <Bell size={isSidebar ? 18 : 24} />
+        <Bell size={isSidebar ? 18 : 20} />
         {badge > 0 && (
           <span className={isSidebar
             ? 'absolute -top-1.5 -right-1.5 min-w-5 h-5 px-1 rounded-full bg-red-600 text-white text-[10px] font-extrabold flex items-center justify-center border-2 border-white'
-            : 'absolute -top-1 -right-1 min-w-6 h-6 px-1 rounded-full bg-red-600 text-white text-xs font-extrabold flex items-center justify-center border-2 border-white'}>
+            : 'absolute -top-1.5 -right-1.5 min-w-5 h-5 px-1 rounded-full bg-red-600 text-white text-[10px] font-extrabold flex items-center justify-center border-2 border-slate-900'}>
             {badge > 99 ? '99+' : badge}
           </span>
         )}

@@ -27,6 +27,7 @@ import MobileUnpackedReasons from './MobileUnpackedReasons';
 import MobileBotSettings from './MobileBotSettings';
 import BanHangHoanPanel from '../components/BanHangHoanPanel';
 import MobileNotificationSettings from '../components/MobileNotificationSettings';
+import NotificationBell from '../components/NotificationBell';
 import { useUnpackedReasonReminder } from '../lib/unpackedReasonsData';
 import { isHandoverWarning, isHandoverWarningBlink, isHandoverWarningAny } from '../lib/overdue';
 import { appAlert, appConfirm, appToast } from '../components/AppDialog';
@@ -1216,11 +1217,14 @@ export default function Mobile() {
                         <div className="text-[10px] text-slate-400 leading-tight">Developed by Vinh Studio</div>
                         </div>
                     </div>
-                    {activeTab !== 'packing' && activeTab !== 'complaint' && activeTab !== 'return-scan' && (
-                    <button onClick={activeTab === 'reconcile' ? () => { fetchRecon(); } : fetchAllocation} disabled={loading || reconLoading} className="p-2 rounded-lg bg-white/10 hover:bg-white/20 disabled:opacity-50" aria-label="Làm mới">
-                        <RefreshCw size={18} className={(loading || reconLoading) ? 'animate-spin' : ''} />
-                    </button>
-                    )}
+                    <div className="flex items-center gap-2 shrink-0">
+                        <NotificationBell variant="mobile-header" />
+                        {activeTab !== 'packing' && activeTab !== 'complaint' && activeTab !== 'return-scan' && (
+                        <button onClick={activeTab === 'reconcile' ? () => { fetchRecon(); } : fetchAllocation} disabled={loading || reconLoading} className="w-10 h-10 rounded-lg bg-white/10 hover:bg-white/20 disabled:opacity-50 flex items-center justify-center" aria-label="Làm mới">
+                            <RefreshCw size={18} className={(loading || reconLoading) ? 'animate-spin' : ''} />
+                        </button>
+                        )}
+                    </div>
                 </header>
                 {tetEnabled && (
                     <div
@@ -1757,7 +1761,7 @@ export default function Mobile() {
                                 aria-current={active ? 'page' : undefined}
                                 aria-label={label}
                                 title={label}
-                                className={`relative flex items-center justify-center gap-1.5 min-h-[48px] rounded-full transition-all duration-300 ${active ? 'flex-[2.2] bg-emerald-600 text-white shadow-md shadow-emerald-600/25 px-3' : 'flex-1 text-slate-500 active:bg-slate-100'}`}
+                                className={`relative min-w-0 flex items-center justify-center gap-1.5 min-h-[48px] rounded-full transition-all duration-300 ${active ? 'flex-[2.2] bg-emerald-600 text-white shadow-md shadow-emerald-600/25 px-3' : 'flex-1 text-slate-500 active:bg-slate-100'}`}
                             >
                                 <span className="relative shrink-0">
                                     <Icon size={22} strokeWidth={active ? 2.5 : 2} />
