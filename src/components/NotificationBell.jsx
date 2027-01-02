@@ -321,7 +321,7 @@ export default function NotificationBell({ variant = 'sidebar', panelClassName =
   ) : null;
 
   return (
-    <div ref={panelRef} className='no-print relative shrink-0 font-sans'>
+    <div ref={panelRef} className='no-print relative shrink-0 font-sans text-slate-900'>
       {!open && queue.length > 0 && (
         <div
           aria-hidden={!queuePreviewOpen}
@@ -329,14 +329,14 @@ export default function NotificationBell({ variant = 'sidebar', panelClassName =
           onMouseLeave={() => { queuePreviewPausedRef.current = false; if (queuePreviewOpen) scheduleQueuePreviewHide(); }}
           onFocus={() => { queuePreviewPausedRef.current = true; clearQueuePreviewTimer(); }}
           onBlur={() => { queuePreviewPausedRef.current = false; if (queuePreviewOpen) scheduleQueuePreviewHide(); }}
-          className={`${panelPositionClass} z-[1200] ${panelWidthClass} overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl transition-all duration-300 ${queuePreviewOpen ? 'opacity-100 translate-y-0 scale-100 pointer-events-auto' : `opacity-0 ${isMobileHeader ? '-translate-y-2' : 'translate-y-3'} scale-95 pointer-events-none`}`}
+          className={`${panelPositionClass} z-[1200] ${panelWidthClass} overflow-hidden rounded-2xl border border-slate-200 bg-white text-slate-900 shadow-2xl transition-all duration-300 ${queuePreviewOpen ? 'opacity-100 translate-y-0 scale-100 pointer-events-auto' : `opacity-0 ${isMobileHeader ? '-translate-y-2' : 'translate-y-3'} scale-95 pointer-events-none`}`}
         >
           {queueCard}
         </div>
       )}
 
       {open && (
-        <div className={`${panelPositionClass} z-[1200] ${panelWidthClass} max-h-[min(78dvh,640px)] overflow-y-auto rounded-2xl border border-slate-200 bg-white shadow-2xl`}>
+        <div className={`${panelPositionClass} z-[1200] ${panelWidthClass} max-h-[min(78dvh,640px)] overflow-y-auto rounded-2xl border border-slate-200 bg-white text-slate-900 shadow-2xl`}>
           <div className="sticky top-0 bg-white border-b border-slate-100 px-4 py-3 flex items-center gap-2 z-10">
             <Bell size={18} className="text-slate-900" />
             <span className="font-extrabold text-slate-900">Thông báo</span>
@@ -377,7 +377,7 @@ export default function NotificationBell({ variant = 'sidebar', panelClassName =
               <select
                 value={compose.userId}
                 onChange={(e) => setCompose((c) => ({ ...c, userId: e.target.value }))}
-                className="w-full px-3 py-2.5 rounded-xl border border-slate-300 bg-white text-sm font-semibold"
+                className="w-full px-3 py-2.5 rounded-xl border border-slate-300 bg-white text-sm font-semibold text-slate-900 placeholder:text-slate-400"
               >
                 <option value="">Chọn thành viên…</option>
                 {members.map((m) => <option key={m.id} value={m.id}>{m.name} ({m.email})</option>)}
@@ -386,14 +386,14 @@ export default function NotificationBell({ variant = 'sidebar', panelClassName =
                 value={compose.title}
                 onChange={(e) => setCompose((c) => ({ ...c, title: e.target.value }))}
                 placeholder="Tiêu đề thông báo"
-                className="w-full px-3 py-2.5 rounded-xl border border-slate-300 bg-white text-sm font-semibold"
+                className="w-full px-3 py-2.5 rounded-xl border border-slate-300 bg-white text-sm font-semibold text-slate-900 placeholder:text-slate-400"
               />
               <textarea
                 value={compose.body}
                 onChange={(e) => setCompose((c) => ({ ...c, body: e.target.value }))}
                 placeholder="Nội dung (không bắt buộc)"
                 rows={2}
-                className="w-full px-3 py-2.5 rounded-xl border border-slate-300 bg-white text-sm font-semibold resize-none"
+                className="w-full px-3 py-2.5 rounded-xl border border-slate-300 bg-white text-sm font-semibold text-slate-900 placeholder:text-slate-400 resize-none"
               />
               <button
                 type="button"
