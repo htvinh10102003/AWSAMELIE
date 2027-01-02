@@ -81,6 +81,54 @@ export function groupCarrierCounts(
     .slice(0, 10);
 }
 
+// Ghi chú đơn có trống không? Cả ghi chú thường (description) và ghi
+// chú riêng (private_description) đều phải trống; thẻ HTML, &nbsp;
+// và khoảng trắng không tính là ghi chú.
+export function isBlankOrderNote(order: any): boolean {
+  const clean = (value: unknown) =>
+    String(value ?? "")
+      .replace(/<[^>]*>/g, " ")
+      .replace(/&nbsp;|&#160;/gi, " ")
+      .trim();
+  return clean(order?.description) === "" && clean(order?.private_description) === "";
+}
+
+// Ứng viên in lịch Admin SPX không ghi chú: đúng kênh Admin (1),
+// trạng thái Đơn mới (54), ĐVVC SPX, không ghi chú, chưa in.
+// Điều kiện "đủ hàng" do caller kiểm tra bằng nhóm printable của
+// wms-allocation trước khi đưa vào đây.
+export function isAdminSpxNoNoteCandidate(order: any): boolean {
+  return String(order?.sale_channel) === "1"
+    && String(order?.status) === "54"
+    && matchCarrierName("SPX", order?.carrier_name)
+    && isBlankOrderNote(order)
+    && !order?.printed_at;
+}
+
+// Chọn đơn Admin SPX không ghi chú từ nhóm đủ hàng: lọc đúng điều
+// kiện, loại đơn đang nằm trong yêu cầu in chờ, khử trùng theo id,
+// xếp cũ trước rồi mới cắt giới hạn (limit null = tất cả).
+export function selectAdminSpxNoNoteOrders(
+  printable: any[],
+  pendingPrintOrderIds: Set<string> = new Set(),
+  limit: number | null = null,
+): any[] {
+  const seen = new Set<string>();
+  const eligible = (printable || []).filter((order: any) => {
+    const id = String(order?.id ?? "");
+    if (!id || seen.has(id) || pendingPrintOrderIds.has(id)) return false;
+    if (!isAdminSpxNoNoteCandidate(order)) return false;
+    seen.add(id);
+    return true;
+  });
+  eligible.sort((a: any, b: any) => {
+    const byDate = new Date(a?.created_at || 0).getTime()
+      - new Date(b?.created_at || 0).getTime();
+    return byDate !== 0 ? byDate : Number(a?.id || 0) - Number(b?.id || 0);
+  });
+  return limit !== null ? eligible.slice(0, limit) : eligible;
+}
+
 // Xếp đơn in: Shopee (kênh 42) trước, TikTok (kênh 48) sau; trong mỗi
 // sàn đơn cũ trước. Nhãn gộp trong 1 file PDF cũng theo thứ tự này
 // nên lúc in không lẫn sàn, đỡ nhầm đơn vị vận chuyển. Kênh lạ (nếu
@@ -1381,7 +1429,8 @@ const mergeLabelPdfs = async (labelUrls: string[]) => {
 };
 
 // Kiểm tra tham số kênh + giới hạn cho 2 action yêu cầu in.
-// channel: 'shopee' | 'tiktok' | 'both' (mặc định 'both').
+// channel: 'shopee' | 'tiktok' | 'both' (mặc định 'both') |
+// 'admin_spx_no_note' (lịch in Admin SPX không ghi chú, bill A6).
 // limit: số nguyên dương tùy chọn; null = in tất cả đơn đủ điều kiện.
 // carrier: mã ĐVVC (SPX, GHN, JT...) tùy chọn; null = không lọc hãng.
 // untilDate: ngày ISO yyyy-mm-dd tùy chọn; null = không lọc ngày tạo
@@ -1389,8 +1438,8 @@ const mergeLabelPdfs = async (labelUrls: string[]) => {
 const parseChannelLimit = (payload: any): { channel: string; limit: number | null; carrier: string | null; untilDate: string | null; error?: string } => {
   const rawChannel = typeof payload.channel === 'string' ? payload.channel.trim().toLowerCase() : 'both';
   const channel = rawChannel === '' ? 'both' : rawChannel;
-  if (channel !== 'shopee' && channel !== 'tiktok' && channel !== 'both') {
-    return { channel: 'both', limit: null, carrier: null, untilDate: null, error: "Kênh in (channel) chỉ nhận 'shopee', 'tiktok' hoặc 'both'." };
+  if (channel !== 'shopee' && channel !== 'tiktok' && channel !== 'both' && channel !== 'admin_spx_no_note') {
+    return { channel: 'both', limit: null, carrier: null, untilDate: null, error: "Kênh in (channel) chỉ nhận 'shopee', 'tiktok', 'both' hoặc 'admin_spx_no_note'." };
   }
   let limit: number | null = null;
   if (payload.limit !== undefined && payload.limit !== null && String(payload.limit).trim() !== '') {
@@ -1455,6 +1504,43 @@ const selectPrintOrders = async (supabaseAdmin: any, opts?: { channel?: string; 
   if (!allocRes.ok) throw new Error('Không gọi được wms-allocation để tính đơn đủ hàng.');
   const alloc = await allocRes.json().catch(() => ({}));
   const printable: any[] = Array.isArray(alloc.printable) ? alloc.printable : [];
+  if (channel === 'admin_spx_no_note') {
+    // Lịch in Admin SPX không ghi chú: chỉ đơn đủ hàng (printable)
+    // thỏa đúng kênh Admin + Đơn mới 54 + SPX + ghi chú trống +
+    // chưa in, và không đang nằm trong yêu cầu in chờ nào. Lỗi đọc
+    // hàng đợi thì dừng (fail-closed) để không in trùng.
+    const { data: pendingRows, error: pendingErr } = await supabaseAdmin
+      .from('print_requests')
+      .select('order_ids')
+      .eq('status', 'pending')
+      .limit(1000);
+    if (pendingErr) throw new Error('Không kiểm tra được hàng đợi in để tránh in trùng.');
+    const pendingIds = new Set<string>(
+      (pendingRows || []).flatMap((row: any) => (row.order_ids || []).map(String)),
+    );
+    const eligible = selectAdminSpxNoNoteOrders(printable, pendingIds, null);
+    const selected = limit !== null ? eligible.slice(0, limit) : eligible;
+    const warnings: string[] = [];
+    try {
+      const { data: cfg } = await supabaseAdmin.from('system_configs').select('value').eq('key', 'print_allowed_statuses').maybeSingle();
+      const allowedStatuses = String(cfg?.value || '54,55,56,42,40').split(',').map((s: string) => s.trim());
+      if (!allowedStatuses.includes('54')) {
+        warnings.push('Trạng thái 54 chưa nằm trong print_allowed_statuses (Admin > Lọc & Ưu tiên) nên đơn Admin Đơn mới chưa được tính đủ hàng.');
+      }
+    } catch { /* Không đọc được cấu hình thì bỏ qua cảnh báo */ }
+    const countOf = (rows: any[]) => ({ shopee: 0, tiktok: 0, admin: rows.length, total: rows.length });
+    return {
+      selected,
+      counts: countOf(selected),
+      eligibleCounts: countOf(eligible),
+      warnings,
+      filteredOutCount: 0,
+      filterOn: false,
+      carrier: 'SPX',
+      untilDate,
+      availableCarriers: [],
+    };
+  }
   const inChannel = (o: any) => {
     const ch = String(o.sale_channel);
     const st = String(o.status);
@@ -1491,6 +1577,7 @@ const selectPrintOrders = async (supabaseAdmin: any, opts?: { channel?: string; 
   const countOf = (rows: any[]) => ({
     shopee: rows.filter((o: any) => String(o.sale_channel) === '42').length,
     tiktok: rows.filter((o: any) => String(o.sale_channel) === '48').length,
+    admin: rows.filter((o: any) => String(o.sale_channel) === '1').length,
     total: rows.length,
   });
   const counts = countOf(selected);
@@ -1986,13 +2073,17 @@ serve(async (req) => {
       // nếu có) nhưng CHƯA chèn vị trí; frontend hiện popup kéo khung rồi
       // mới overlay/in. Dùng chung cho bill Nhanh, tránh hai logic chèn.
       const locationPreview = optionsPayload?.locationPreview === true;
+      // Lịch in Admin A6: luôn tải PDF về lưu Storage (link .pdf ký
+      // hạn) để hàng đợi máy in gộp chung với các file PDF đang chờ
+      // thành 1 file, thay vì link Nhanh không chắc đuôi .pdf.
+      const forceStoredPdf = optionsPayload?.forceStoredPdf === true;
       const alertCtx = await loadAlertContext(supabaseAdmin, ids);
       const hasAlertNotes = [...alertCtx.notes.values()].some((notes) => notes.length > 0);
       // K80 dựng lại từ dữ liệu đơn theo bố cục HTML Nhanh (chữ
       // thoáng 80mm, bảng SL/Giá thẳng cột); PDF API k80 của
       // Nhanh bó hẹp dọc, kéo giãn không sửa được chỗ xuống dòng.
       const normalizeK80 = options.type === 'k80';
-      const format = hasAlertNotes || locationPreview || normalizeK80 ? 'pdf' : options.format;
+      const format = hasAlertNotes || locationPreview || normalizeK80 || forceStoredPdf ? 'pdf' : options.format;
       const printUrls: string[] = [];
       const printChunks: Array<{
         url: string;
@@ -2193,7 +2284,7 @@ serve(async (req) => {
       };
 
       for (const initialChunk of chunkPrintOrderIds(ids)) {
-        if (!hasAlertNotes && !locationPreview && !normalizeK80) {
+        if (!hasAlertNotes && !locationPreview && !normalizeK80 && !forceStoredPdf) {
           const { ids: chunk, printLink } = await requestPrintLink(initialChunk);
           if (!chunk.length) continue;
           printUrls.push(printLink);
@@ -3196,7 +3287,7 @@ serve(async (req) => {
       }
 
       // 1. Chọn đơn.
-      let selection: { selected: any[]; counts: { shopee: number; tiktok: number; total: number }; eligibleCounts: { shopee: number; tiktok: number; total: number }; warnings: string[]; filteredOutCount: number; filterOn: boolean; carrier: string | null; untilDate: string | null; availableCarriers: Array<{ name: string; count: number }> };
+      let selection: { selected: any[]; counts: { shopee: number; tiktok: number; admin?: number; total: number }; eligibleCounts: { shopee: number; tiktok: number; admin?: number; total: number }; warnings: string[]; filteredOutCount: number; filterOn: boolean; carrier: string | null; untilDate: string | null; availableCarriers: Array<{ name: string; count: number }> };
       try {
         selection = await selectPrintOrders(supabaseAdmin, { channel, limit, carrier, untilDate });
       } catch (e: any) {
@@ -3204,7 +3295,9 @@ serve(async (req) => {
       }
       const { selected, warnings, filteredOutCount, filterOn } = selection;
       if (selected.length === 0) {
-        const noOrderMsg = channel === 'shopee'
+        const noOrderMsg = channel === 'admin_spx_no_note'
+          ? 'Không có đơn Admin Đơn mới, đủ hàng, ĐVVC SPX, không ghi chú nào để in.'
+          : channel === 'shopee'
           ? 'Không có đơn Shopee Đã xác nhận nào đang đủ hàng.'
           : channel === 'tiktok'
           ? 'Không có đơn TikTok Chờ khách xác nhận nào đang đủ hàng.'
@@ -3221,6 +3314,232 @@ serve(async (req) => {
         return json({ success: false, message: e?.message || 'Không kiểm tra được cảnh báo khách.', count: 0, orderIds: [], failed: [], warnings }, 500);
       }
       const customerAlerts = summarizeAlertGroups(alertCtx.groups);
+
+      // 1c. Lịch in Admin SPX không ghi chú (bill A6): kiểm tra lại
+      // dữ liệu tươi, giữ chỗ chống in trùng, gửi SPX trước, gửi
+      // thành công mới tạo bill A6 vào hàng đợi máy in mặc định.
+      if (channel === 'admin_spx_no_note') {
+        const failed: Array<{ orderId: number; error: string }> = [];
+        const selectedIds = selected.map((o: any) => Number(o.id)).filter((id: number) => Number.isFinite(id) && id > 0);
+        const { data: freshRows, error: freshErr } = await supabaseAdmin
+          .from('orders')
+          .select('id, sale_channel, status, carrier_name, description, private_description, printed_at')
+          .in('id', selectedIds.map(String));
+        if (freshErr) {
+          return json({ success: false, message: 'Không kiểm tra lại được đơn Admin trước khi in.', count: 0, orderIds: [], failed, warnings, customerAlerts }, 500);
+        }
+        const freshById = new Map((freshRows || []).map((row: any) => [Number(row.id), row]));
+        const candidateIds = selectedIds.filter((id: number) => isAdminSpxNoNoteCandidate(freshById.get(id)));
+        selectedIds.filter((id: number) => !candidateIds.includes(id)).forEach((id: number) => {
+          failed.push({ orderId: id, error: 'Đơn không còn thỏa điều kiện Admin + Đơn mới + SPX + không ghi chú + chưa in.' });
+        });
+        if (!candidateIds.length) {
+          return json({ success: false, message: 'Không còn đơn Admin SPX không ghi chú nào thỏa điều kiện để in.', count: 0, orderIds: [], failed, warnings, customerAlerts });
+        }
+
+        // Giữ chỗ nguyên tử: chỉ đơn còn Đơn mới + chưa in mới claim
+        // được. Hai lịch chạy cùng lúc thì một bên claim, bên còn lại
+        // thấy đơn đã claim và bỏ qua. Đơn lỗi ở các bước sau được
+        // trả lại printed_at trống để lịch sau xử lý tiếp.
+        const claimAt = new Date().toISOString();
+        const claimName = `Lịch in Admin SPX (${createdBy})`;
+        const { data: claimedRows, error: claimErr } = await supabaseAdmin
+          .from('orders')
+          .update({
+            printed_at: claimAt,
+            printed_by_name: claimName,
+            printed_by_email: targetEmail,
+            updated_at: claimAt,
+          })
+          .in('id', candidateIds.map(String))
+          .eq('sale_channel', 1)
+          .eq('status', 54)
+          .is('printed_at', null)
+          .select('id');
+        if (claimErr) {
+          return json({ success: false, message: 'Không giữ chỗ chống in trùng được, chưa gửi/in đơn nào.', count: 0, orderIds: [], failed, warnings, customerAlerts }, 500);
+        }
+        const claimedIds = (claimedRows || []).map((row: any) => Number(row.id));
+        candidateIds.filter((id: number) => !claimedIds.includes(id)).forEach((id: number) => {
+          failed.push({ orderId: id, error: 'Đơn vừa được in/giữ chỗ bởi thao tác khác nên bỏ qua để tránh trùng.' });
+        });
+        const rollbackClaim = async (ids: number[]) => {
+          if (!ids.length) return;
+          try {
+            await supabaseAdmin.from('orders').update({
+              printed_at: null,
+              printed_by_name: null,
+              printed_by_email: null,
+              updated_at: new Date().toISOString(),
+            }).in('id', ids.map(String)).eq('printed_at', claimAt);
+          } catch { /* Đơn vẫn ở Đơn mới, kiểm tra tay nếu cần */ }
+        };
+        if (!claimedIds.length) {
+          return json({ success: false, message: 'Các đơn Admin SPX vừa được thao tác khác giữ chỗ, không in trùng.', count: 0, orderIds: [], failed, warnings, customerAlerts });
+        }
+
+        // Dòng giữ chỗ trong hàng đợi (chưa có link in, popup ẩn):
+        // ghi TRƯỚC khi gửi/in để lỡ lỗi giữa chừng vẫn còn dấu vết
+        // các đơn đã xử lý, không mất đơn khỏi máy in. Xong xuôi mới
+        // cập nhật link PDF vào chính dòng này.
+        const requestId = crypto.randomUUID();
+        const { error: holdErr } = await supabaseAdmin.from('print_requests').insert({
+          id: requestId,
+          target_email: targetEmail,
+          order_ids: claimedIds,
+          print_url: null,
+          signed_url: null,
+          print_urls: [],
+          count: claimedIds.length,
+          shopee_count: 0,
+          tiktok_count: 0,
+          channel: 'admin',
+          created_by: createdBy,
+          created_at: new Date().toISOString(),
+          expires_at: new Date(Date.now() + 24 * 3600 * 1000).toISOString(),
+          status: 'pending',
+          page_manifest: [],
+          customer_alerts: [],
+        });
+        if (holdErr) {
+          await rollbackClaim(claimedIds);
+          return json({ success: false, message: 'Không ghi được dòng giữ chỗ hàng đợi in, chưa gửi/in đơn nào.', count: 0, orderIds: [], failed, warnings, customerAlerts }, 500);
+        }
+        const closeHoldRow = async () => {
+          try {
+            await supabaseAdmin.from('print_requests')
+              .update({ status: 'printed', print_url: null, signed_url: null, print_urls: [] })
+              .eq('id', requestId).eq('status', 'pending');
+          } catch { /* Dòng giữ chỗ hết hạn sẽ được cron dọn */ }
+        };
+
+        // Gửi từng đơn sang SPX qua Nhanh (song song cụm 6). Đơn đã
+        // gửi rồi Nhanh trả mã cũ, coi như thành công.
+        const sendResults: any[] = [];
+        for (let start = 0; start < claimedIds.length; start += 6) {
+          const chunk = claimedIds.slice(start, start + 6);
+          const sent = await Promise.all(chunk.map(async (id: number) => {
+            try {
+              const r = await callPos('/order/sendcarrier', { orderId: id });
+              if (r.code === 1) return { id, ok: true, carrierCode: r.data?.carrierCode || null };
+              if ((r.errorCode === 'ERR_ORDER_ALREADY_SENT_CARRIER' || r.errorCode === 'ERR_ORDER_EXISTED') && r.data?.carrierCode) {
+                return { id, ok: true, existed: true, carrierCode: r.data.carrierCode };
+              }
+              return { id, ok: false, message: nhanhErr(r) };
+            } catch (e: any) {
+              return { id, ok: false, message: e?.message || 'Lỗi kết nối tới Nhanh.vn khi gửi SPX.' };
+            }
+          }));
+          sendResults.push(...sent);
+        }
+        try {
+          await supabaseAdmin.from('send_history').insert({
+            created_by: createdBy,
+            source: 'print-request-admin-spx',
+            total_count: sendResults.length,
+            ok_count: sendResults.filter((r) => r.ok).length,
+            fail_count: sendResults.filter((r) => !r.ok).length,
+            skipped_count: 0,
+            items: sendResults,
+            skipped_ids: [],
+          });
+        } catch { /* Bỏ qua lỗi ghi lịch sử */ }
+        const sentOkIds = sendResults.filter((r) => r.ok).map((r) => Number(r.id));
+        const sendFailed = sendResults.filter((r) => !r.ok);
+        sendFailed.forEach((r) => failed.push({ orderId: Number(r.id), error: `Gửi SPX lỗi: ${r.message || 'Nhanh từ chối.'}` }));
+        await rollbackClaim(sendFailed.map((r) => Number(r.id)));
+        if (!sentOkIds.length) {
+          await closeHoldRow();
+          return json({ success: false, message: 'Gửi SPX lỗi tất cả các đơn, chưa tạo bill in nào.', count: 0, orderIds: [], failed, warnings, customerAlerts });
+        }
+
+        // Bill A6 thường, lưu PDF vào Storage để hàng đợi gộp chung
+        // với các file PDF đang chờ thành 1 file khi bấm In ngay.
+        // Xử lý từng lô 100: lô lỗi chỉ hỏng lô đó, các lô đã xong
+        // vẫn vào hàng đợi, không mất đơn đã chuyển Đang đóng gói.
+        const printedIds: number[] = [];
+        const printUrls: string[] = [];
+        const printChunks: any[] = [];
+        for (let start = 0; start < sentOkIds.length; start += 100) {
+          const chunkIds = sentOkIds.slice(start, start + 100);
+          try {
+            const nhanhPrint = await createNhanhPrintLinks(
+              chunkIds,
+              { printSize: 'A6', format: 'pdf', forceStoredPdf: true },
+              { email: targetEmail, name: claimName },
+            );
+            printedIds.push(...(nhanhPrint.orderIds || []).map(Number));
+            printUrls.push(...(nhanhPrint.printUrls || []));
+            printChunks.push(...(nhanhPrint.printChunks || []));
+            (Array.isArray(nhanhPrint.failed) ? nhanhPrint.failed : [])
+              .forEach((f: any) => failed.push({ orderId: Number(f.orderId), error: f.error }));
+          } catch (e: any) {
+            chunkIds.forEach((id: number) => failed.push({
+              orderId: id,
+              error: e?.message || 'Không tạo được bill A6 qua Nhanh.',
+            }));
+          }
+        }
+        await rollbackClaim(sentOkIds.filter((id: number) => !printedIds.includes(id)));
+        if (!printedIds.length || !printUrls.length) {
+          await closeHoldRow();
+          return json({ success: false, message: 'Đã gửi SPX nhưng không tạo được bill A6 cho đơn nào.', count: 0, orderIds: [], failed, warnings, customerAlerts });
+        }
+
+        const now = new Date();
+        const pageManifest = printChunks.map((chunk: any, index: number) => ({
+          file: index + 1,
+          orderIds: chunk.orderIds,
+          pages: chunk.pages || [],
+          totalPages: chunk.pageCount || (chunk.pages || []).length,
+        }));
+        const printedSet = new Set(printedIds);
+        const { error: updateErr } = await supabaseAdmin.from('print_requests').update({
+          order_ids: printedIds,
+          print_url: printUrls[0],
+          signed_url: printUrls[0],
+          print_urls: printUrls,
+          count: printedIds.length,
+          expires_at: new Date(now.getTime() + 24 * 3600 * 1000).toISOString(),
+          page_manifest: pageManifest,
+          customer_alerts: [...alertCtx.notes.entries()]
+            .filter(([id]) => printedSet.has(Number(id)))
+            .map(([orderId, notes]) => ({ orderId, notes })),
+        }).eq('id', requestId).eq('status', 'pending');
+        if (updateErr) {
+          return json({
+            success: false,
+            message: `Đã gửi SPX và tạo bill A6 nhưng không cập nhật được hàng đợi in (mã yêu cầu ${requestId}): ${updateErr.message}`,
+            count: printedIds.length,
+            orderIds: printedIds,
+            failed,
+            warnings,
+            customerAlerts,
+            printUrl: printUrls[0],
+            printUrls,
+          }, 500);
+        }
+        return json({
+          success: true,
+          requestId,
+          count: printedIds.length,
+          adminCount: printedIds.length,
+          shopeeCount: 0,
+          tiktokCount: 0,
+          channel,
+          carrier: 'SPX',
+          untilDate,
+          orderIds: printedIds,
+          failed,
+          printUrl: printUrls[0],
+          printUrls,
+          warnings,
+          filteredOutCount,
+          filterOn,
+          customerAlerts,
+          pageManifest,
+        });
+      }
 
       // 2. Gửi đơn + lấy nhãn.
       const results: any[] = [];

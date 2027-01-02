@@ -82,25 +82,28 @@ export default function ScheduledCommands({ readOnly = false, mobile = false } =
       <div className="text-sm font-bold text-slate-900 mb-1">Lịch lệnh đặt trước</div>
       <p className="text-xs text-slate-500 mb-4 max-w-3xl leading-relaxed">
         Chọn ngày giờ và lệnh có sẵn, tới giờ hệ thống tự chạy đúng một lần rồi bot Zalo báo kết quả lên nhóm.
-        Lệnh in mặc định gửi hàng tại bưu cục, file in về email máy in mặc định. Lịch lỡ quá 30 phút sẽ không chạy
+        Lệnh in sàn mặc định gửi hàng tại bưu cục; lệnh Admin SPX không ghi chú sẽ gửi SPX trước rồi tạo bill A6.
+        File in về email máy in mặc định, nhiều file PDF đang chờ sẽ gộp thành một khi bấm In ngay. Lịch lỡ quá 30 phút sẽ không chạy
         để tránh trùng với thao tác tay. Bản ghi đã xong tự xóa định kỳ (quá 7 ngày, chỉ giữ 50 bản ghi gần nhất).
       </p>
       {msg && <div className="p-4 mb-4 rounded-xl font-bold text-sm bg-slate-50 border border-slate-200 text-slate-700 whitespace-pre-line">{msg}</div>}
-      {readOnly ? <div className="p-3 mb-4 rounded-xl text-sm font-bold bg-slate-50 border border-slate-200 text-slate-600">Chỉ xem: tài khoản chưa có quyền bot.reports nên không đặt/hủy lịch lệnh được.</div> : (<div className="flex flex-wrap items-end gap-3 mb-5">
-        <div>
+      {readOnly ? <div className="p-3 mb-4 rounded-xl text-sm font-bold bg-slate-50 border border-slate-200 text-slate-600">Chỉ xem: tài khoản chưa có quyền bot.reports nên không đặt/hủy lịch lệnh được.</div> : (<div className={mobile ? "grid grid-cols-1 gap-3 mb-5" : "flex flex-wrap items-end gap-3 mb-5"}>
+        <div className={mobile ? "min-w-0" : ""}>
           <div className="text-xs font-bold text-slate-500 mb-1.5">Ngày giờ chạy</div>
           <input type="datetime-local" value={runAt} onChange={e => setRunAt(e.target.value)}
-            className="px-3 py-2.5 border border-slate-300 rounded-xl bg-white text-sm font-medium outline-none focus:border-slate-900" />
+            className={`${mobile ? "w-full min-w-0" : ""} px-3 py-2.5 border border-slate-300 rounded-xl bg-white text-sm font-medium outline-none focus:border-slate-900`} />
         </div>
-        <div className="min-w-64">
+        <div className={mobile ? "min-w-0" : "min-w-64"}>
           <div className="text-xs font-bold text-slate-500 mb-1.5">Lệnh chạy</div>
           <select value={command} onChange={e => setCommand(e.target.value)}
-            className="w-full px-3 py-2.5 border border-slate-300 rounded-xl bg-white text-sm font-bold text-slate-900 outline-none focus:border-slate-900">
+            className="w-full min-w-0 px-3 py-2.5 border border-slate-300 rounded-xl bg-white text-sm font-bold text-slate-900 outline-none focus:border-slate-900">
             {Object.entries(commands).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
           </select>
         </div>
-        <button disabled={busy} onClick={create} className="px-4 py-2.5 bg-slate-900 text-white text-sm font-bold rounded-xl disabled:opacity-50">Đặt lịch</button>
-        <button disabled={busy} onClick={load} className="px-4 py-2.5 bg-white border border-slate-300 text-slate-700 text-sm font-bold rounded-xl disabled:opacity-50">Tải lại</button>
+        <div className={mobile ? "grid grid-cols-2 gap-3" : "contents"}>
+          <button disabled={busy} onClick={create} className="px-4 py-2.5 bg-slate-900 text-white text-sm font-bold rounded-xl disabled:opacity-50">Đặt lịch</button>
+          <button disabled={busy} onClick={load} className="px-4 py-2.5 bg-white border border-slate-300 text-slate-700 text-sm font-bold rounded-xl disabled:opacity-50">Tải lại</button>
+        </div>
       </div>)}
       <div className="text-xs font-bold text-slate-500 mb-2">Sắp chạy ({upcoming.length})</div>
       <div className="space-y-3 mb-5">

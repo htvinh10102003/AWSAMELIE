@@ -70,8 +70,9 @@ grant all on table public.zalo_send_queue to service_role;
 create table if not exists public.scheduled_commands (
   id uuid primary key default gen_random_uuid(),
   command text not null check (command in (
-    'print_all','print_shopee','print_tiktok','check_printable',
-    'report_overdue','report_stale','report_summary','report_tonthang'
+    'print_all','print_shopee','print_tiktok','print_admin_spx_no_note',
+    'check_printable','report_overdue','report_stale','report_summary',
+    'report_tonthang'
   )),
   run_at timestamptz not null,
   status text not null default 'pending'

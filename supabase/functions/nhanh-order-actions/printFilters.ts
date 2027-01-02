@@ -71,6 +71,54 @@ export function groupCarrierCounts(
     .slice(0, 10);
 }
 
+// Ghi chú đơn có trống không? Cả ghi chú thường (description) và ghi
+// chú riêng (private_description) đều phải trống; thẻ HTML, &nbsp;
+// và khoảng trắng không tính là ghi chú.
+export function isBlankOrderNote(order: any): boolean {
+  const clean = (value: unknown) =>
+    String(value ?? "")
+      .replace(/<[^>]*>/g, " ")
+      .replace(/&nbsp;|&#160;/gi, " ")
+      .trim();
+  return clean(order?.description) === "" && clean(order?.private_description) === "";
+}
+
+// Ứng viên in lịch Admin SPX không ghi chú: đúng kênh Admin (1),
+// trạng thái Đơn mới (54), ĐVVC SPX, không ghi chú, chưa in.
+// Điều kiện "đủ hàng" do caller kiểm tra bằng nhóm printable của
+// wms-allocation trước khi đưa vào đây.
+export function isAdminSpxNoNoteCandidate(order: any): boolean {
+  return String(order?.sale_channel) === "1"
+    && String(order?.status) === "54"
+    && matchCarrierName("SPX", order?.carrier_name)
+    && isBlankOrderNote(order)
+    && !order?.printed_at;
+}
+
+// Chọn đơn Admin SPX không ghi chú từ nhóm đủ hàng: lọc đúng điều
+// kiện, loại đơn đang nằm trong yêu cầu in chờ, khử trùng theo id,
+// xếp cũ trước rồi mới cắt giới hạn (limit null = tất cả).
+export function selectAdminSpxNoNoteOrders(
+  printable: any[],
+  pendingPrintOrderIds: Set<string> = new Set(),
+  limit: number | null = null,
+): any[] {
+  const seen = new Set<string>();
+  const eligible = (printable || []).filter((order: any) => {
+    const id = String(order?.id ?? "");
+    if (!id || seen.has(id) || pendingPrintOrderIds.has(id)) return false;
+    if (!isAdminSpxNoNoteCandidate(order)) return false;
+    seen.add(id);
+    return true;
+  });
+  eligible.sort((a: any, b: any) => {
+    const byDate = new Date(a?.created_at || 0).getTime()
+      - new Date(b?.created_at || 0).getTime();
+    return byDate !== 0 ? byDate : Number(a?.id || 0) - Number(b?.id || 0);
+  });
+  return limit !== null ? eligible.slice(0, limit) : eligible;
+}
+
 // Xếp đơn in: Shopee (kênh 42) trước, TikTok (kênh 48) sau; trong mỗi
 // sàn đơn cũ trước. Nhãn gộp trong 1 file PDF cũng theo thứ tự này
 // nên lúc in không lẫn sàn, đỡ nhầm đơn vị vận chuyển. Kênh lạ (nếu

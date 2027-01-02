@@ -19,20 +19,27 @@ async function fetchAll(sb: any, table: string, columns: string) {
 
 async function listObjects(sb: any) {
   const objects: any[] = [];
-  for (let offset = 0; ; offset += 1000) {
-    const { data, error } = await sb.storage.from("print-jobs").list("print-requests", {
-      limit: 1000, offset, sortBy: { column: "created_at", order: "asc" },
-    });
-    if (error) throw error;
-    for (const o of data || []) {
-      if (o.id) objects.push({
-        name: `print-requests/${o.name}`,
-        created_at: o.created_at,
-        size: Number(o.metadata?.size || 0),
+  // print-requests: nhãn sàn gộp sẵn. printlabel: bill Nhanh lưu
+  // Storage (A6 Admin theo lịch, K80, xem trước vị trí) — link ký
+  // hạn 24h nên file quá 3 ngày là rác, planPrintCleanup xóa theo
+  // luật orphan.
+  for (const prefix of ["print-requests", "printlabel"]) {
+    for (let offset = 0; ; offset += 1000) {
+      const { data, error } = await sb.storage.from("print-jobs").list(prefix, {
+        limit: 1000, offset, sortBy: { column: "created_at", order: "asc" },
       });
+      if (error) throw error;
+      for (const o of data || []) {
+        if (o.id) objects.push({
+          name: `${prefix}/${o.name}`,
+          created_at: o.created_at,
+          size: Number(o.metadata?.size || 0),
+        });
+      }
+      if (!data || data.length < 1000) break;
     }
-    if (!data || data.length < 1000) return objects;
   }
+  return objects;
 }
 
 serve(async (req) => {

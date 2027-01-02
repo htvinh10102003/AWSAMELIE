@@ -1,7 +1,7 @@
 import { useEffect, useState, useRef } from 'react';
 import { Link, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { supabase } from '../lib/supabase';
-import { dropStaleDoneIds, filterPendingQueue, markPrintRequestDoneLocal, readDonePrintRequestIds, remainingQueueCount, toPrintRequestView } from '../utils/printQueue';
+import { dropStaleDoneIds, filterPendingQueue, isPdfPrintRequest, markPrintRequestDoneLocal, printQueueCounts, readDonePrintRequestIds, toPrintRequestView } from '../utils/printQueue';
 import UserAvatar from './UserAvatar';
 import { getUserRole, isAdminRole, isSuperAdminRole, roleLabel } from '../lib/roles';
 import { getExtraGrants, isOwnerUser, isApprovedAccount, canAccessRoute, effectivePermissions, getRevokedPermissions } from '../lib/permissions';
@@ -143,6 +143,8 @@ export default function Layout() {
   // trang mà chưa in thì popup hiện lại file cũ nhất còn chờ.
   const [printQueue, setPrintQueue] = useState([]);
   const printRequest = printQueue.length > 0 ? printQueue[0] : null;
+  const queueCounts = printQueueCounts(printQueue);
+  const printRequestIsPdf = isPdfPrintRequest(printRequest);
   const [isPrintClosing, setIsPrintClosing] = useState(false);
   const [isPrintMerging, setIsPrintMerging] = useState(false);
   const [dontShowAgain, setDontShowAgain] = useState(false);
@@ -575,7 +577,11 @@ export default function Layout() {
   const handlePrintNow = async () => {
     if (!printRequest || isPrintMerging) return;
     const snapshot = printQueue.filter((r) => !r.expired);
-    const pdfRequests = snapshot.filter((r) => printUrlsOf(r).some(isPdfUrl));
+    // Đầu hàng đợi không phải PDF thì chỉ in đúng yêu cầu đó, không
+    // nhảy cóc gộp các file PDF phía sau.
+    const pdfRequests = isPdfPrintRequest(printRequest)
+      ? snapshot.filter((r) => printUrlsOf(r).some(isPdfUrl))
+      : [];
     const pdfUrls = pdfRequests.flatMap((r) => printUrlsOf(r).filter(isPdfUrl));
     const alertOrderIds = [...new Set((pdfUrls.length ? pdfRequests : [printRequest])
       .flatMap((r) => r.orderIds || []))];
@@ -1433,17 +1439,17 @@ export default function Layout() {
               <div className="p-8">
                 {printRequest.expired ? (
                   <div className="text-slate-600 text-[15px] font-medium leading-relaxed mb-8">
-                    Liên kết in đã hết hạn (chỉ có hiệu lực 3 ngày). Nhờ người tạo yêu cầu in lại.
+                    Liên kết in đã hết hạn. Nhờ người tạo yêu cầu in lại.
                   </div>
                 ) : (
                   <>
                     <div className="text-slate-600 text-[15px] font-medium leading-relaxed mb-6">
-                      {printRequest.channel === 'admin'
+                      {printRequest.channel === 'admin' && !printRequestIsPdf
                         ? `Có ${printRequest.count} đơn admin — bấm In ngay để mở trang in Nhanh.vn khổ K80 và in.`
-                        : `Có ${printQueue.filter((r) => !r.expired && r.channel !== 'admin').reduce((sum, r) => sum + (Number(r.count) || 0), 0)} đơn sàn đã gửi xong${printQueue.filter((r) => !r.expired && r.channel !== 'admin').length > 1 ? ` trong ${printQueue.filter((r) => !r.expired && r.channel !== 'admin').length} file chờ in — bấm In ngay để gộp tất cả thành 1 file và in 1 lượt` : ' — bấm In ngay để mở file và in'}, hoặc in qua trang Nhanh.vn khổ K80 / A6.`}
+                        : `Có ${queueCounts.pdfTotal} đơn đã sẵn sàng in${queueCounts.pdfFiles > 1 ? ` trong ${queueCounts.pdfFiles} file PDF chờ in — bấm In ngay để gộp tất cả thành 1 file và in 1 lượt` : ' — bấm In ngay để mở file và in'}.`}
                     </div>
 
-                    {printRequest.channel === 'admin' ? (
+                    {printRequest.channel === 'admin' && !printRequestIsPdf ? (
                       <div className="flex gap-3 mb-8">
                         <div className="flex-1 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3">
                           <div className="text-xs font-bold uppercase tracking-wider text-slate-400">Loại in</div>
@@ -1454,28 +1460,33 @@ export default function Layout() {
                           <div className="text-2xl font-bold text-slate-800">{printRequest.count} đơn</div>
                         </div>
                       </div>
-                    ) : printRequest.channel === 'lazada' ? (
-                      <div className="flex gap-3 mb-8">
-                        <div className="flex-1 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3">
-                          <div className="text-xs font-bold uppercase tracking-wider text-slate-400">Lazada</div>
-                          <div className="text-2xl font-bold text-slate-800">{printRequest.count} đơn</div>
-                        </div>
-                      </div>
                     ) : (
                       <div className="flex gap-3 mb-8">
                         <div className="flex-1 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3">
                           <div className="text-xs font-bold uppercase tracking-wider text-slate-400">Shopee</div>
-                          <div className="text-2xl font-bold text-slate-800">{printQueue.filter((r) => !r.expired && r.channel !== 'admin').reduce((sum, r) => sum + (Number(r.shopeeCount) || 0), 0)} đơn</div>
+                          <div className="text-2xl font-bold text-slate-800">{queueCounts.shopee} đơn</div>
                         </div>
                         <div className="flex-1 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3">
                           <div className="text-xs font-bold uppercase tracking-wider text-slate-400">TikTok</div>
-                          <div className="text-2xl font-bold text-slate-800">{printQueue.filter((r) => !r.expired && r.channel !== 'admin').reduce((sum, r) => sum + (Number(r.tiktokCount) || 0), 0)} đơn</div>
+                          <div className="text-2xl font-bold text-slate-800">{queueCounts.tiktok} đơn</div>
                         </div>
+                        {queueCounts.lazada > 0 && (
+                          <div className="flex-1 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3">
+                            <div className="text-xs font-bold uppercase tracking-wider text-slate-400">Lazada</div>
+                            <div className="text-2xl font-bold text-slate-800">{queueCounts.lazada} đơn</div>
+                          </div>
+                        )}
+                        {queueCounts.admin > 0 && (
+                          <div className="flex-1 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3">
+                            <div className="text-xs font-bold uppercase tracking-wider text-slate-400">Admin</div>
+                            <div className="text-2xl font-bold text-slate-800">{queueCounts.admin} đơn</div>
+                          </div>
+                        )}
                       </div>
                     )}
-                    {remainingQueueCount(printQueue) > 0 && printRequest.channel !== 'admin' && (
+                    {queueCounts.pdfFiles > 1 && (
                       <div className="text-xs text-slate-400 font-medium -mt-4 mb-6">
-                        {printQueue.length} file chờ in sẽ được gộp in 1 lượt
+                        {queueCounts.pdfFiles} file PDF chờ in sẽ được gộp thành 1 file, in 1 lượt
                       </div>
                     )}
                   </>
@@ -1491,7 +1502,7 @@ export default function Layout() {
                     </button>
                   ) : (
                     <>
-                      {printRequest.channel !== 'admin' && (
+                      {printQueue.some((r) => !r.expired && r.channel !== 'admin') && (
                         <>
                           <button
                             disabled={isPrintMerging}

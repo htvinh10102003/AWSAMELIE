@@ -69,12 +69,14 @@ export function dropStaleDoneIds(rows) {
 }
 
 // Loc hang doi dang cho: chi giu status 'pending', bo file da in xong
-// (localStorage), xep cu nhat truoc.
+// (localStorage), xep cu nhat truoc. Dong giu cho dang xu ly (chua co
+// link in) thi an khoi popup, chi hien khi file in da san sang.
 export function filterPendingQueue(rows, doneIds) {
   const done = doneIds instanceof Set ? doneIds : new Set();
   return sortQueueOldestFirst(
     (rows || []).filter(
-      (r) => r && r.status === "pending" && !done.has(String(r.id)),
+      (r) => r && r.status === "pending" && !done.has(String(r.id))
+        && ((Array.isArray(r.printUrls) && r.printUrls.length > 0) || r.printUrl),
     ),
   );
 }
@@ -88,6 +90,48 @@ export function remainingQueueCount(queue) {
 export function isPrintRowExpired(row, nowMs = Date.now()) {
   if (!row?.expires_at) return false;
   return nowMs > new Date(row.expires_at).getTime();
+}
+
+// Yeu cau in co file PDF gop duoc khong (link .pdf trong printUrls/
+// printUrl). Bill A6 Admin theo lich luu PDF Storage nen gop chung
+// voi nhan san; bill K80 don le Admin la link Nhanh khong .pdf thi
+// khong gop, van o lai hang doi.
+export function isPdfPrintRequest(row) {
+  const urls = Array.isArray(row?.printUrls) && row.printUrls.length > 0
+    ? row.printUrls
+    : (row?.printUrl ? [row.printUrl] : []);
+  return urls.some((u) => /\.pdf(\?|#|$)/i.test(String(u || "")));
+}
+
+// Tong so don theo nhom trong hang doi chua het han, de popup hien
+// dung ca khi nhieu lenh in (san + Admin A6) dang cho cung luc.
+export function printQueueCounts(queue) {
+  const rows = (queue || []).filter((r) => r && !r.expired);
+  const pdfRows = rows.filter(isPdfPrintRequest);
+  const pdfUrlCount = pdfRows.reduce((sum, r) => {
+    const urls = Array.isArray(r.printUrls) && r.printUrls.length > 0
+      ? r.printUrls
+      : (r.printUrl ? [r.printUrl] : []);
+    return sum + urls.filter((u) => /\.pdf(\?|#|$)/i.test(String(u || ""))).length;
+  }, 0);
+  const adminRows = rows.filter((r) => r.channel === "admin");
+  return {
+    files: rows.length,
+    pdfFiles: pdfUrlCount,
+    total: rows.reduce((sum, r) => sum + (Number(r.count) || 0), 0),
+    pdfTotal: pdfRows.reduce((sum, r) => sum + (Number(r.count) || 0), 0),
+    shopee: pdfRows.reduce((sum, r) => sum + (Number(r.shopeeCount) || 0), 0),
+    tiktok: pdfRows.reduce((sum, r) => sum + (Number(r.tiktokCount) || 0), 0),
+    lazada: pdfRows
+      .filter((r) => r.channel === "lazada")
+      .reduce((sum, r) => sum + (Number(r.count) || 0), 0),
+    admin: adminRows.reduce((sum, r) => sum + (Number(r.count) || 0), 0),
+    // Bill A6 Admin theo lich (created_by scheduled-command:...),
+    // phan biet voi bill K80 don le Admin cung la PDF.
+    adminA6: adminRows
+      .filter((r) => String(r.createdBy || r.created_by || "").startsWith("scheduled-command:"))
+      .reduce((sum, r) => sum + (Number(r.count) || 0), 0),
+  };
 }
 
 // Map 1 dong print_requests (snake_case, tu Supabase) sang dang modal

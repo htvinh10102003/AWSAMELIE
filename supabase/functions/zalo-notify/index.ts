@@ -17,7 +17,7 @@ import { filterSizeBreakAlerts, formatSizeBreakList, pendingVariantNames, select
 import { calculateRevenue, fetchRevenueRows, selectRevenueEmployee } from "./revenue.ts";
 import { fetchAll } from "./pagination.ts";
 import { DEFAULT_CASE_MEMORY, UNCERTAINTY_PROMPT_RULE, matchedCases, normalizeCaseMemory, relevantCases } from "./case-memory.ts";
-import { buildPersonalWebhookBody, captureReplyFile, captureReplyText, classifyInterject, claimInterjectSlot, isInterjectCaptureActive, isReplyCaptureActive, runWithReplyCapture, sanitizeInterjectLedger, sanitizePersonalChannelConfig, timingSafeEqualStr } from "./personal-channel.ts";
+import { MAX_REPORT_MENTIONS, ackPersonalOutbox, buildPersonalWebhookBody, captureReplyFile, captureReplyText, claimPersonalOutbox, enqueuePersonalOutbox, isInterjectCaptureActive, isReplyCaptureActive, mentionCandidates, newOutboxId, personalThreadForChat, resolveReportMentions, runWithReplyCapture, sanitizeMentionTargets, sanitizePersonalChannelConfig, sanitizePersonalOutbox, sanitizeReportMentionIds, timingSafeEqualStr } from "./personal-channel.ts";
 import { QUEUE_CANCEL_FROM, QUEUE_RETRY_FROM, QUEUE_STATUSES, applySetBlock, blockedUsersWithNames, canCancelQueue, canRetryQueue, clampAdminLimit, mergeQaRows, parseBlockedList, queueCancelPatch, queueRetryPatch, sanitizeQueueRow } from "./mobile-bot-admin.ts";
 
 // Bot Zalo thong bao don (Vinh duyet 16/12/2026).
@@ -2241,6 +2241,8 @@ function validateReports(reports:any): string {
       if(METRIC_CATALOG[m.key].threshold && !(Number(m.thresholdDays)>0 && Number(m.thresholdDays)<=365)) return `Báo cáo "${r.name}": ngưỡng ngày của chỉ số ${METRIC_CATALOG[m.key].label} phải từ 1 đến 365`;
       METRIC_CATALOG[m.key].vars.forEach(v=>allowedVars.add(v));
     }
+    if(r.mentionUserIds!==undefined&&!Array.isArray(r.mentionUserIds)) return `Báo cáo "${r.name}": danh sách tag không hợp lệ`;
+    if(Array.isArray(r.mentionUserIds)&&sanitizeReportMentionIds(r.mentionUserIds).length!==new Set(r.mentionUserIds.map((x:any)=>String(x||"").trim()).filter(Boolean)).size) return `Báo cáo "${r.name}": tag tối đa ${MAX_REPORT_MENTIONS} người, không trùng`;
     if(!String(r.template||"").trim()||String(r.template).length>4000) return `Báo cáo "${r.name}": form báo cáo trống hoặc quá dài`;
     for(const m of String(r.template).matchAll(/\{([a-z0-9_]+)\}/g)) if(!allowedVars.has(m[1])) return `Báo cáo "${r.name}": biến {${m[1]}} không thuộc chỉ số đã chọn`;
   }
@@ -2423,7 +2425,7 @@ async function computeMetrics(sb:any, metrics:any[]){
       if(alert.matched.length)allEmpty=false;
     }
     else if(m.key==="bbbg_missing"){
-      // Cohort ngay in, cua so 7 ngay lich, lan dau chi tu hom truoc.
+      // Cohort ngay in, thieu ngay in dung ngay dong goi; cua so 7 ngay lich, lan dau chi tu hom truoc.
       // So zalo_bbbg_reported_orders o bot_kv DB-BOT; khoi tao startDate
       // ngay lan tinh dau tien ke ca khi chua co don, de ngay bat dau
       // khong troi dan va lam mat don chuyen trang thai cham.
@@ -2431,17 +2433,57 @@ async function computeMetrics(sb:any, metrics:any[]){
       const ledger=sanitizeBbbgLedger(rawLedger,today);
       if(!rawLedger) await setSecret(sb,"zalo_bbbg_reported_orders",JSON.stringify(ledger));
       const win=bbbgWindow(today,ledger);
-      const rows=await fetchAll(sb,"orders","id,ecom_order_id,carrier_code,carrier_name,status,sale_channel,printed_at,handover_ids,raw_data",(q:any)=>q
-        .gte("printed_at",`${win.from}T00:00:00+07:00`)
-        .lte("printed_at",dayEnd)
-        .in("status",[...BBBG_SHIPPED_STATUSES])
-        .or("handover_ids.is.null,handover_ids.eq.{}"),
-        ["printed_at","id"]);
-      const candidates=selectBbbgCandidates(rows,ledger,today);
+      const cols="id,ecom_order_id,carrier_code,carrier_name,status,sale_channel,printed_at,packed_at,handover_ids,raw_data";
+      const [printedRows,packedRows]=await Promise.all([
+        fetchAll(sb,"orders",cols,(q:any)=>q
+          .gte("printed_at",`${win.from}T00:00:00+07:00`)
+          .lte("printed_at",dayEnd)
+          .in("status",[...BBBG_SHIPPED_STATUSES])
+          .or("handover_ids.is.null,handover_ids.eq.{}"),
+          ["printed_at","id"]),
+        fetchAll(sb,"orders",cols,(q:any)=>q
+          .is("printed_at",null)
+          .gte("packed_at",`${win.from}T00:00:00+07:00`)
+          .lte("packed_at",dayEnd)
+          .in("status",[...BBBG_SHIPPED_STATUSES])
+          .or("handover_ids.is.null,handover_ids.eq.{}"),
+          ["packed_at","id"]),
+      ]);
+      // Don gop cung carrier_code thieu ca printed_at/packed_at: lay cohort
+      // tu don anh em in/dong trong cua so (ke ca don anh em da co BBBG),
+      // bao rieng tung don thieu BBBG; type 16/17 bi loai trong select.
+      const anchorCols="id,carrier_code,printed_at,packed_at";
+      const [printedAnchors,packedAnchors]=await Promise.all([
+        fetchAll(sb,"orders",anchorCols,(q:any)=>q
+          .gte("printed_at",`${win.from}T00:00:00+07:00`)
+          .lte("printed_at",dayEnd)
+          .not("carrier_code","is",null),
+          ["printed_at","id"]),
+        fetchAll(sb,"orders",anchorCols,(q:any)=>q
+          .is("printed_at",null)
+          .gte("packed_at",`${win.from}T00:00:00+07:00`)
+          .lte("packed_at",dayEnd)
+          .not("carrier_code","is",null),
+          ["packed_at","id"]),
+      ]);
+      const anchors=[...printedAnchors,...packedAnchors];
+      const anchorCodes=[...new Set(anchors.map((o:any)=>String(o.carrier_code||"").trim()).filter(Boolean))];
+      const groupedRows:any[]=[];
+      for(let i=0;i<anchorCodes.length;i+=100){
+        groupedRows.push(...await fetchAll(sb,"orders",cols,(q:any)=>q
+          .is("printed_at",null)
+          .is("packed_at",null)
+          .in("carrier_code",anchorCodes.slice(i,i+100))
+          .in("status",[...BBBG_SHIPPED_STATUSES])
+          .or("handover_ids.is.null,handover_ids.eq.{}"),
+          ["id"]));
+      }
+      const rows=[...printedRows,...packedRows,...groupedRows];
+      const candidates=selectBbbgCandidates(rows,ledger,today,anchors);
       vars.so_truot_bbbg=String(candidates.length);
       vars.tong_hop_truot_bbbg=bbbgBreakdown(candidates).map((x:any)=>`- ${x.label}: ${x.count}`).join("\n")||"- Không có đơn trượt BBBG mới";
       vars.danh_sach_truot_bbbg=candidates.length?candidates.map(bbbgOrderLine).join("\n"):"Không có đơn nào.";
-      vars.khoang_ngay_truot_bbbg=`Đơn in từ ${formatVnDateKey(win.from)} đến ${formatVnDateKey(win.to)}`;
+      vars.khoang_ngay_truot_bbbg=`Đơn in/đóng gói từ ${formatVnDateKey(win.from)} đến ${formatVnDateKey(win.to)}`;
       bbbgContext={ledger,candidates};
       details.push(reportDetail(m.key,"Đơn trượt BBBG","order",candidates.map((o:any)=>o.id),{from:win.from,to:win.to}));
       if(candidates.length)allEmpty=false;
@@ -2509,8 +2551,28 @@ function structuredOtherMentions(msg:any,body:any,botId:string){
 // Kenh scandal: nhom phot rieng, chua gan thi cho, KHONG roi ve nhom
 // mac dinh. Kenh warehouse: nhom thong bao kho. Het han thi expired,
 // loi gui thu lai toi da 5 lan cach nhau tang dan.
+
+// --- Kenh acc phu thay han bot chinh thuc (31/12/2026) ---
+// mode="personal" trong Admin: bao cao lich + hang doi gui xep vao
+// outbox cho listener acc phu gui, bot chinh thuc khong gui nua.
+// mode="official" (mac dinh): hanh vi cu khong doi.
+async function getPersonalCfg(sb:any){
+  return sanitizePersonalChannelConfig(await getSecret(sb,"zalo_personal_channel_config"));
+}
+async function enqueuePersonalText(sb:any, chatId:string, text:string, source:string, dedupeId="", mentions:any[]=[]){
+  const cfg=await getPersonalCfg(sb);
+  const threadId=personalThreadForChat(cfg,String(chatId));
+  if(!threadId) throw new Error("Nhom chua map sang acc phu (Admin > Cai dat Bot > Kenh acc phu)");
+  const items=sanitizePersonalOutbox(await getSecret(sb,"zalo_personal_outbox"));
+  const cleanMentions=sanitizeMentionTargets(mentions);
+  const r=enqueuePersonalOutbox(items,{id:dedupeId||newOutboxId(source),threadId,channel:"group",type:"text",text:String(text||""),...(cleanMentions.length?{mentions:cleanMentions}:{}),source});
+  await setSecret(sb,"zalo_personal_outbox",JSON.stringify(r.items));
+  return r.enqueued;
+}
 async function dispatchSendQueueFrom(sb:any,q:any){
-  const token=await getSecret(sb,"zalo_bot_token"); if(!token) return [];
+  const personalCfg=await getPersonalCfg(sb);
+  const personalMode=personalCfg.enabled&&personalCfg.mode==="personal";
+  const token=await getSecret(sb,"zalo_bot_token"); if(!token&&!personalMode) return [];
   const nowIso=new Date().toISOString();
   // Claim treo qua 10 phut (crash giua chung) thi tra ve pending.
   try{ await q.from("zalo_send_queue").update({status:"pending",claimed_at:null}).eq("status","sending").lt("claimed_at",new Date(Date.now()-10*60000).toISOString()); }catch{}
@@ -2531,7 +2593,11 @@ async function dispatchSendQueueFrom(sb:any,q:any){
     const {data:claimed}=await q.from("zalo_send_queue").update({status:"sending",claimed_at:new Date().toISOString(),attempts:(Number(r.attempts)||0)+1}).eq("id",r.id).eq("status","pending").select("id");
     if(!claimed?.length) continue;
     try{
-      const n=await sendChunked(token,chatId,String(r.text||""));
+      // Che do acc phu: chuyen giao sang outbox listener (id theo
+      // dedupe_key chong trung), khong gui bang bot chinh thuc.
+      const n=personalMode
+        ? (await enqueuePersonalText(sb,chatId,String(r.text||""),"send-queue",`queue-${r.dedupe_key}`),1)
+        : await sendChunked(token,chatId,String(r.text||""));
       await q.from("zalo_send_queue").update({status:"sent",sent_at:new Date().toISOString(),last_error:null}).eq("id",r.id).eq("status","sending");
       results.push({queue:r.dedupe_key,sent:true,messages:n});
     }catch(e){
@@ -2570,6 +2636,7 @@ function queueClients(sb:any){
 // Ban ghi xong bi don dinh ky: qua 7 ngay xoa, chi giu 50 ban ghi gan nhat.
 const SCHEDULED_COMMANDS: Record<string,string> = {
   print_all:"In tất cả (Shopee + TikTok)", print_shopee:"In Shopee", print_tiktok:"In TikTok",
+  print_admin_spx_no_note:"In đơn Admin SPX không ghi chú (A6)",
   check_printable:"Kiểm tra đơn đủ hàng để in", report_overdue:"Báo cáo đơn quá hạn",
   report_stale:"Báo cáo đơn đủ hàng quá 1 ngày", report_summary:"Báo cáo tổng kết hôm nay",
   report_tonthang:"Báo cáo đơn đủ hàng quá 1 tháng",
@@ -2582,17 +2649,18 @@ async function runScheduledCommand(sb:any, row:any): Promise<string>{
   const vnTime=new Date(new Date(row.run_at).getTime()+7*3600*1000);
   const hhmm=`${String(vnTime.getUTCHours()).padStart(2,"0")}:${String(vnTime.getUTCMinutes()).padStart(2,"0")}`;
   if(cmd.startsWith("print_")||cmd==="check_printable"){
-    const channel=cmd==="print_shopee"?"shopee":cmd==="print_tiktok"?"tiktok":"both";
+    const channel=cmd==="print_shopee"?"shopee":cmd==="print_tiktok"?"tiktok":cmd==="print_admin_spx_no_note"?"admin_spx_no_note":"both";
     const preview=await callPrintActionZalo("previewPrintRequest",{channel,limit:null,carrier:null,untilDate:null});
     if(!preview?.success) throw new Error(preview?.message||"Không kiểm tra được đơn đủ hàng (khóa in hoặc máy chủ lỗi)");
     const c=preview.counts||{};
     if(cmd==="check_printable") return `Lệnh đặt trước ${hhmm}: đơn đủ hàng để in — Shopee ${Number(c.shopee)||0}, TikTok ${Number(c.tiktok)||0}, tổng ${Number(c.total)||0} đơn.`;
-    if(!(Number(c.total)>0)) return `Lệnh in đặt trước ${hhmm} (${SCHEDULED_COMMANDS[cmd]}): không có đơn đủ hàng, không tạo lệnh in.`;
+    if(!(Number(c.total)>0)) return `Lệnh in đặt trước ${hhmm} (${SCHEDULED_COMMANDS[cmd]}): không có đơn đủ điều kiện, không tạo lệnh in.${Array.isArray(preview.warnings)&&preview.warnings.length?` Lưu ý: ${preview.warnings.join(" ")}`:""}`;
     const targetEmail=await getDefaultPrinterEmailZalo(sb);
     if(!targetEmail) throw new Error("Chưa cài email máy in mặc định (gõ setting trong nhóm để chọn)");
     const created=await callPrintActionZalo("createPrintRequest",{channel,limit:null,carrier:null,untilDate:null,targetEmail,orderPickupType:2,createdBy:`scheduled-command:${row.id}`});
     if(!created?.success) throw new Error(created?.message||"Không tạo được lệnh in");
     const failed=Array.isArray(created.failed)?created.failed.length:0;
+    if(cmd==="print_admin_spx_no_note") return `Đã đẩy lệnh in đặt trước ${hhmm} (${SCHEDULED_COMMANDS[cmd]}): đã gửi SPX và tạo bill A6 cho ${Number(created.count)||0} đơn${failed?`, lỗi ${failed} đơn`:""}. File in gửi về máy in mặc định, mọi người bấm In ngay để gộp với các file PDF đang chờ và in một lần nhé.`;
     return `Đã đẩy lệnh in đặt trước ${hhmm} (${SCHEDULED_COMMANDS[cmd]}): Shopee ${Number(created.shopeeCount)||0} đơn, TikTok ${Number(created.tiktokCount)||0} đơn, tổng ${Number(created.count)||0} đơn${failed?`, lỗi ${failed} đơn`:""}. Kiểu gửi: gửi hàng tại bưu cục. File in gửi về máy in mặc định, mọi người bấm In ngay để in gộp một lần nhé.`;
   }
   if(cmd.startsWith("report_")){
@@ -2646,8 +2714,21 @@ async function dispatchScheduledCommands(sb:any){
   return results;
 }
 
+// Tag theo cấu hình từng báo cáo: chỉ người đã map uid acc phụ mới
+// tag thật được. Chế độ bot chính thức không tag thật được nên hiện
+// "@Tên" chữ thường ở dòng đầu để người đọc vẫn thấy được nhắc.
+async function reportMentions(sb:any, personalCfg:any, r:any){
+  const ids=sanitizeReportMentionIds(r?.mentionUserIds);
+  if(!ids.length) return {mentions:[],skipped:[]};
+  let users:any={}; try{ users=JSON.parse((await getSecret(sb,"zalo_users"))||"{}"); }catch{}
+  return resolveReportMentions(personalCfg,users,ids);
+}
+const plainMentionPrefix=(mentions:any[])=>mentions.length?mentions.map((m:any)=>`@${m.name}`).join(" ")+"\n":"";
+
 async function dispatchReports(sb:any){
   const store=await getReportStore(sb);
+  const personalCfg=await getPersonalCfg(sb);
+  const personalMode=personalCfg.enabled&&personalCfg.mode==="personal";
   const token=await getSecret(sb,"zalo_bot_token"); const defaultGroup=await getSecret(sb,"zalo_group_chat_id");
   const nowVn=vnNow(); const today=vnDateStr(nowVn);
   const dow=nowVn.getUTCDay()===0?7:nowVn.getUTCDay();
@@ -2664,7 +2745,7 @@ async function dispatchReports(sb:any){
       if(diff>15){ if(diff<=60&&r.lastRunStatus!==`Lỡ mốc ${t} ${today}`){ r.lastRunStatus=`Lỡ mốc ${t} ${today}`; r.lastRunAt=new Date().toISOString(); } continue; }
       store.sent[key]=new Date().toISOString(); await saveReportStore(sb,store); // ghi dau truoc khi gui, chong trung
       try{
-        if(!token) throw new Error("Chưa cài mã bot Zalo");
+        if(!token&&!personalMode) throw new Error("Chưa cài mã bot Zalo");
         const chatId=r.groupChatId||defaultGroup;
         if(!chatId) throw new Error("Chưa gán nhóm và chưa có nhóm mặc định");
         const rendered=await renderReport(sb,r);
@@ -2673,7 +2754,10 @@ async function dispatchReports(sb:any){
         if(diff>0&&(r.metrics||[]).some((m:any)=>m.key==="return_reason_alert")) text+=`\n(Lỡ mốc ${t}.)`;
         if(r.silentWhenEmpty&&allEmpty){ r.lastRunStatus=`Đã bỏ qua ${t} ${today} (không có dữ liệu)`; results.push({id:r.id,time:t,skipped:true}); }
         else {
-          const n=await sendChunked(token,chatId,text);
+          const {mentions:reportTags}=await reportMentions(sb,personalCfg,r);
+          const n=personalMode
+            ? (await enqueuePersonalText(sb,chatId,text,"scheduled-report",`report-${key}`,reportTags),1)
+            : await sendChunked(token,chatId,plainMentionPrefix(reportTags)+text);
           await saveReportDetailContext(sb,chatId,r.id,r.name,rendered.details);
           if(rendered.returnContext) await saveReturnReportContext(sb,chatId,{...rendered.returnContext,reportId:r.id});
           let ledgerWarning="";
@@ -3209,7 +3293,9 @@ async function handleRequest(req: Request): Promise<Response> {
                 const ctxKey = `${chat.id}:${fromId}`;
                 const savedCtx = ctxAll[ctxKey];
                 const lastBot = ctxAll[`${chat.id}:lastBot`];
+                const groupHistory = String(body?.personal_context || "").trim();
                 const freshCtx = [
+                  groupHistory ? `Hội thoại gần đây trong nhóm (cũ đến mới, để hiểu "đơn này/chị ấy" và hỏi nối tiếp):\n${groupHistory.slice(-3000)}` : "",
                   quotedText ? `Tin của bot được người hỏi trích dẫn/trả lời trực tiếp: "${quotedText.slice(0, 800)}"` : "",
                   savedCtx && Date.now() - Number(savedCtx.at || 0) < 30*60*1000 ? String(savedCtx.text || "") : "",
                   !quotedText && lastBot && Date.now() - Number(lastBot.at || 0) < 30*60*1000 ? `Câu trả lời gần nhất của bot trong nhóm này: "${String(lastBot.text || "").slice(0, 800)}"` : "",
@@ -3650,7 +3736,7 @@ async function handleRequest(req: Request): Promise<Response> {
     const needView = () => (canViewBot ? null : json({ success: false, message: "Chỉ Owner hoặc tài khoản được cấp quyền xem bot (admin.zalo_bot / bot.*)" }, 403));
     if (action === "status") { const g = needView(); if (g) return g;
       const users = JSON.parse((await getSecret(sb,"zalo_users")) || "{}");
-      return json({ success: true, tokenConfigured: !!(await getSecret(sb,"zalo_bot_token")), groupConfigured: !!(await getSecret(sb,"zalo_group_chat_id")), scandalGroupConfigured: !!(await getSecret(sb,"zalo_scandal_group_chat_id")), scandalGroupName: (await getSecret(sb,"zalo_scandal_group_name")) || "", queuePending: await (async()=>{ try{ const {count}=await sb.from("zalo_send_queue").select("id",{count:"exact",head:true}).in("status",["pending","sending"]); return count||0; }catch{ return null; } })(), queueFailed: await (async()=>{ try{ const {count}=await sb.from("zalo_send_queue").select("id",{count:"exact",head:true}).eq("status","failed"); return count||0; }catch{ return null; } })(), geminiConfigured: !!(await getSecret(sb,"gemini_api_key")), groqConfigured: !!(await getSecret(sb,"groq_api_key")), deepseekConfigured: !!(await getSecret(sb,"deepseek_api_key")), swearing: (await getSecret(sb,"zalo_ai_swearing")) || "off", offTopic: (await getSecret(sb,"zalo_ai_offtopic")) || "off", ownerMode: await getOwnerMode(sb), settings: await getBotSettings(sb), users: Object.entries(users).map(([id,name])=>({id,name})), blockedUsers: blockedUsersWithNames(parseBlockedList(await getSecret(sb,"zalo_blocked")), users), telegramEnabled: (await getSecret(sb,"telegram_bot_enabled")) !== "off", personalChannel: await (async()=>{ const cfg=sanitizePersonalChannelConfig(await getSecret(sb,"zalo_personal_channel_config")); return { enabled: cfg.enabled, secretConfigured: !!(await getSecret(sb,"zalo_personal_listener_secret")), userMap: cfg.userMap, groupMap: cfg.groupMap, interjectEnabled: cfg.interjectEnabled, interjectPerHour: cfg.interjectPerHour }; })(), imageDbConfigured: (await imageDbConfig(sb)).configured, embedMissing: await (async()=>{ try{ const cfg=await imageDbConfig(sb); if(!cfg.configured) return null; const r=await imageDbFetch(cfg,`product_images?select=product_id&image_url=not.is.null&features->>embedding=is.null`,{headers:{Prefer:"count=exact",Range:"0-0"}}); return Number((r.headers.get("content-range")||"").split("/")[1])||0; }catch{ return null; } })() });
+      return json({ success: true, tokenConfigured: !!(await getSecret(sb,"zalo_bot_token")), groupConfigured: !!(await getSecret(sb,"zalo_group_chat_id")), scandalGroupConfigured: !!(await getSecret(sb,"zalo_scandal_group_chat_id")), scandalGroupName: (await getSecret(sb,"zalo_scandal_group_name")) || "", queuePending: await (async()=>{ try{ const {count}=await sb.from("zalo_send_queue").select("id",{count:"exact",head:true}).in("status",["pending","sending"]); return count||0; }catch{ return null; } })(), queueFailed: await (async()=>{ try{ const {count}=await sb.from("zalo_send_queue").select("id",{count:"exact",head:true}).eq("status","failed"); return count||0; }catch{ return null; } })(), geminiConfigured: !!(await getSecret(sb,"gemini_api_key")), groqConfigured: !!(await getSecret(sb,"groq_api_key")), deepseekConfigured: !!(await getSecret(sb,"deepseek_api_key")), swearing: (await getSecret(sb,"zalo_ai_swearing")) || "off", offTopic: (await getSecret(sb,"zalo_ai_offtopic")) || "off", ownerMode: await getOwnerMode(sb), settings: await getBotSettings(sb), users: Object.entries(users).map(([id,name])=>({id,name})), blockedUsers: blockedUsersWithNames(parseBlockedList(await getSecret(sb,"zalo_blocked")), users), telegramEnabled: (await getSecret(sb,"telegram_bot_enabled")) !== "off", personalChannel: await (async()=>{ const cfg=sanitizePersonalChannelConfig(await getSecret(sb,"zalo_personal_channel_config")); return { enabled: cfg.enabled, mode: cfg.mode, secretConfigured: !!(await getSecret(sb,"zalo_personal_listener_secret")), userMap: cfg.userMap, groupMap: cfg.groupMap, interjectEnabled: cfg.interjectEnabled, interjectPerHour: cfg.interjectPerHour }; })(), imageDbConfigured: (await imageDbConfig(sb)).configured, embedMissing: await (async()=>{ try{ const cfg=await imageDbConfig(sb); if(!cfg.configured) return null; const r=await imageDbFetch(cfg,`product_images?select=product_id&image_url=not.is.null&features->>embedding=is.null`,{headers:{Prefer:"count=exact",Range:"0-0"}}); return Number((r.headers.get("content-range")||"").split("/")[1])||0; }catch{ return null; } })() });
     }
     if (action === "list_sheet_tabs") { const g = needPerm("bot.data_sources"); if (g) return g;
       try {
@@ -3714,7 +3800,7 @@ async function handleRequest(req: Request): Promise<Response> {
       const g = needPerm("bot.connect"); if (g) return g;
       const cfg = sanitizePersonalChannelConfig(body.config || {});
       await setSecret(sb, "zalo_personal_channel_config", JSON.stringify(cfg));
-      return json({ success: true, personalChannel: { enabled: cfg.enabled, secretConfigured: !!(await getSecret(sb,"zalo_personal_listener_secret")), userMap: cfg.userMap, groupMap: cfg.groupMap, interjectEnabled: cfg.interjectEnabled, interjectPerHour: cfg.interjectPerHour }, message: cfg.enabled ? "Đã bật kênh acc phụ thử nghiệm." : "Đã tắt kênh acc phụ thử nghiệm." });
+      return json({ success: true, personalChannel: { enabled: cfg.enabled, mode: cfg.mode, secretConfigured: !!(await getSecret(sb,"zalo_personal_listener_secret")), userMap: cfg.userMap, groupMap: cfg.groupMap, interjectEnabled: cfg.interjectEnabled, interjectPerHour: cfg.interjectPerHour }, message: cfg.enabled ? (cfg.mode==="personal" ? "Đã bật kênh acc phụ và chuyển báo cáo/tin chủ động qua acc phụ (bot chính thức ngừng gửi)." : "Đã bật kênh acc phụ, báo cáo vẫn gửi bằng bot chính thức.") : "Đã tắt kênh acc phụ." });
     }
     if (action === "personal_channel_rotate_secret") {
       const g = needPerm("bot.connect"); if (g) return g;
@@ -3777,7 +3863,11 @@ async function handleRequest(req: Request): Promise<Response> {
     }
     if (action === "reports_get") { const g = needView(); if (g) return g;
       const store = await getReportStore(sb);
-      return json({ success: true, reports: store.reports, pendingAssign: store.pendingAssign, catalog: METRIC_CATALOG, sources: REPORT_SOURCES });
+      const pcCfg = await getPersonalCfg(sb);
+      let knownUsers:any={}; try{ knownUsers=JSON.parse((await getSecret(sb,"zalo_users"))||"{}"); }catch{}
+      return json({ success: true, reports: store.reports, pendingAssign: store.pendingAssign, catalog: METRIC_CATALOG, sources: REPORT_SOURCES,
+        mentionCandidates: mentionCandidates(pcCfg,knownUsers), maxReportMentions: MAX_REPORT_MENTIONS,
+        personalMode: pcCfg.enabled&&pcCfg.mode==="personal" });
     }
     if (action === "reports_save") { const g = needPerm("bot.reports"); if (g) return g;
       if(Array.isArray(body.reports)) body.reports.forEach((r:any)=>{ if(r) r.template=stripPackedNotShippedListFromTemplate(r.template); });
@@ -3786,7 +3876,7 @@ async function handleRequest(req: Request): Promise<Response> {
       if ((body.reports || []).some((r:any) => (r.metrics||[]).some((m:any)=>m.key==="revenue_today")) && userData.user.email !== OWNER) return json({ success:false, message:"Chỉ số doanh số hôm nay chỉ Owner bật được" }, 403);
       const store = await getReportStore(sb);
       const oldById: Record<string,any> = {}; store.reports.forEach((r:any)=>oldById[String(r.id)]=r);
-      store.reports = body.reports.map((r:any)=>({ ...r, groupChatId: oldById[String(r.id)]?.groupChatId ?? r.groupChatId ?? "", groupName: oldById[String(r.id)]?.groupName ?? r.groupName ?? "", lastRunAt: oldById[String(r.id)]?.lastRunAt || "", lastRunStatus: oldById[String(r.id)]?.lastRunStatus || "" }));
+      store.reports = body.reports.map((r:any)=>({ ...r, mentionUserIds: sanitizeReportMentionIds(r.mentionUserIds), groupChatId: oldById[String(r.id)]?.groupChatId ?? r.groupChatId ?? "", groupName: oldById[String(r.id)]?.groupName ?? r.groupName ?? "", lastRunAt: oldById[String(r.id)]?.lastRunAt || "", lastRunStatus: oldById[String(r.id)]?.lastRunStatus || "" }));
       await saveReportStore(sb, store);
       return json({ success: true, reports: store.reports });
     }
@@ -3806,13 +3896,17 @@ async function handleRequest(req: Request): Promise<Response> {
       const err = validateReports([r]); if (err) return json({ success:false, message:err },400);
       if ((r.metrics||[]).some((m:any)=>m.key==="revenue_today") && userData.user.email !== OWNER) return json({ success:false, message:"Chỉ số doanh số hôm nay chỉ Owner gửi thử được" }, 403);
       const token = await getSecret(sb,"zalo_bot_token"); const chatId = r.groupChatId || await getSecret(sb,"zalo_group_chat_id");
-      if (!token) return json({ success:false, message:"Chưa cài mã bot" },400);
+      const pcCfg = await getPersonalCfg(sb);
+      const personalMode = pcCfg.enabled&&pcCfg.mode==="personal";
+      if (!token&&!personalMode) return json({ success:false, message:"Chưa cài mã bot" },400);
       if (!chatId) return json({ success:false, message:"Báo cáo chưa gán nhóm và chưa có nhóm mặc định" },400);
       const rendered = await renderReport(sb, r);
-      await sendChunked(token, chatId, "[Tin thử] " + withReportExcelHint(rendered.text,rendered.details));
+      const {mentions:testTags,skipped:testSkipped}=await reportMentions(sb,pcCfg,r);
+      if(personalMode) await enqueuePersonalText(sb,chatId,"[Tin thử] "+withReportExcelHint(rendered.text,rendered.details),"scheduled-report-test",newOutboxId("report-test"),testTags);
+      else await sendChunked(token, chatId, plainMentionPrefix(testTags) + "[Tin thử] " + withReportExcelHint(rendered.text,rendered.details));
       await saveReportDetailContext(sb,chatId,r.id,r.name,rendered.details,true);
       if(rendered.returnContext) await saveReturnReportContext(sb,chatId,{...rendered.returnContext,reportId:r.id});
-      return json({ success:true, message:"Đã gửi tin thử vào nhóm của báo cáo" });
+      return json({ success:true, message:(personalMode?"Đã xếp tin thử qua acc phụ vào nhóm của báo cáo":"Đã gửi tin thử vào nhóm của báo cáo")+(testTags.length?`, tag ${testTags.length} người`:"")+(testSkipped.length?`; ${testSkipped.length} người chưa map uid acc phụ nên bị bỏ qua`:"") });
     }
     if (action === "reports_assign_start") { const g = needPerm("bot.reports"); if (g) return g;
       const ids = (body.ids||[]).map(String).filter(Boolean);
@@ -4003,30 +4097,38 @@ serve(async (req) => {
   if (req.method !== "POST") return handleRequest(req);
   let peek: any = {};
   try { peek = await req.clone().json(); } catch { return handleRequest(req); }
-  if (peek?.action !== "personal_message") return handleRequest(req);
+  const personalActions = ["personal_message", "personal_outbox_poll", "personal_outbox_ack"];
+  if (!personalActions.includes(peek?.action)) return handleRequest(req);
   try {
     const sb = await routedClient(admin());
     const cfg = sanitizePersonalChannelConfig(await getSecret(sb, "zalo_personal_channel_config"));
     const secret = await getSecret(sb, "zalo_personal_listener_secret");
     const given = req.headers.get("x-personal-listener-secret") || "";
     if (!secret || !timingSafeEqualStr(given, secret)) return json({ success: false, error: "unauthorized" }, 401);
+
+    // Hang doi gui chu dong: listener poll nhan muc, gui bang acc
+    // phu, ack lai. Chi phat khi kenh bat (mode personal moi co muc).
+    if (peek.action === "personal_outbox_poll") {
+      if (!cfg.enabled) return json({ success: true, items: [] });
+      const items = sanitizePersonalOutbox(await getSecret(sb, "zalo_personal_outbox"));
+      const { items: next, claimed } = claimPersonalOutbox(items, Number(peek.limit) || 10);
+      if (claimed.length) await setSecret(sb, "zalo_personal_outbox", JSON.stringify(next));
+      return json({ success: true, items: claimed });
+    }
+    if (peek.action === "personal_outbox_ack") {
+      const items = sanitizePersonalOutbox(await getSecret(sb, "zalo_personal_outbox"));
+      const next = ackPersonalOutbox(items, Array.isArray(peek.acks) ? peek.acks : []);
+      await setSecret(sb, "zalo_personal_outbox", JSON.stringify(next));
+      return json({ success: true });
+    }
+
     const token = await getSecret(sb, "zalo_bot_token");
     const mapped = buildPersonalWebhookBody(cfg, peek, token ? token.split(":")[0] : "");
     if (!mapped.ok) return json({ success: false, error: mapped.error }, mapped.status);
-    // Tu chen vao nhom: listener chi gui ung vien, server phan loai
-    // chat + gioi han so lan chen moi nhom moi gio. Khong du dieu
-    // kien thi im lang (replies rong, listener khong bao loi/reaction).
-    let interject = false;
+    // Luat 31/12/2026: chi tag/reply moi tra loi. Listener cu gui ung
+    // vien tu chen thi im lang, khong chen vao cuoc tro chuyen.
     if (peek?.interjectCandidate === true) {
-      const verdict = classifyInterject(cfg, peek);
-      if (!verdict.interject) return json({ success: true, replies: [], skipped: "interject_" + verdict.reason, interjected: false });
-      const chatId = String((mapped.body as any)?.message?.chat?.id || "");
-      const ledger = sanitizeInterjectLedger(await getSecret(sb, "zalo_personal_interject_ledger"));
-      const claim = claimInterjectSlot(ledger, chatId, cfg.interjectPerHour);
-      if (!claim.allowed) return json({ success: true, replies: [], skipped: "interject_rate_limited", interjected: false });
-      await setSecret(sb, "zalo_personal_interject_ledger", JSON.stringify(claim.ledger));
-      interject = true;
-      (mapped.body as any).personal_interject = true;
+      return json({ success: true, replies: [], skipped: "interject_disabled", interjected: false });
     }
     const webhookSecret = await getSecret(sb, "zalo_webhook_secret");
     const inner = new Request(req.url, {
@@ -4034,14 +4136,23 @@ serve(async (req) => {
       headers: { "Content-Type": "application/json", ...(webhookSecret ? { "x-bot-api-secret-token": webhookSecret } : {}) },
       body: JSON.stringify(mapped.body),
     });
-    const { result, replies } = await runWithReplyCapture(() => handleRequest(inner), { interject });
-    const innerBody = await result.clone().json().catch(() => ({}));
-    // Tu chen ma gap bao tri/loi thi im lang, khong chen cau bao loi
-    // vao cuoc tro chuyen cua nguoi khac.
-    if (interject && (innerBody?.maintenance === true || replies.some((r:any)=>r.type==="text" && /^(Lỗi xử lý lệnh|Server đang quá nhiều lượt)/.test(String(r.text||"").replace(/^[^,]{0,40}ơi,\s*/i,""))))) {
-      return json({ success: true, replies: [], skipped: "interject_silent_error", interjected: false });
+    // Trả lời ai trong nhóm thì tag người đó (Vinh 31/12/2026). DM
+    // không tag. Tên ưu tiên tên Zalo listener nghe được, thiếu thì
+    // lấy sổ zalo_users theo mã người đã map.
+    let askerMentions: any[] = [];
+    if (peek?.channel === "group" && peek?.personalUid) {
+      let askerName = String(peek?.senderName || "").trim();
+      if (!askerName) {
+        try { const users = JSON.parse((await getSecret(sb, "zalo_users")) || "{}"); askerName = String(users[cfg.userMap[String(peek.personalUid)]] || "").trim(); } catch {}
+      }
+      if (askerName) askerMentions = [{ uid: String(peek.personalUid), name: askerName }];
     }
-    return json({ success: true, replies, skipped: innerBody?.skipped || null, maintenance: innerBody?.maintenance === true, interjected: interject && replies.length > 0 });
+    const { result, replies } = await runWithReplyCapture(() => handleRequest(inner), {
+      mentions: askerMentions,
+      mentionChatId: String(mapped.body?.message?.chat?.id || ""),
+    });
+    const innerBody = await result.clone().json().catch(() => ({}));
+    return json({ success: true, replies, skipped: innerBody?.skipped || null, maintenance: innerBody?.maintenance === true, interjected: false });
   } catch (e) {
     return json({ success: false, error: "personal_channel_error" }, 500);
   }
