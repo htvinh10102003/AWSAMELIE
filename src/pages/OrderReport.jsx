@@ -16,6 +16,7 @@ import {
     manifestMatchesActualPageCount,
 } from '../lib/ecomLabelManifest';
 import { createNhanhPrintLinks } from '../lib/nhanhPrintLabel';
+import { PRINT_ROUTE, dispatchPrintRoute, plainBillPrintOptions } from '../lib/printRouting';
 import { smartPrintRecommendation } from '../lib/smartPrint';
 import { isOwnerUser, hasPermission } from '../lib/permissions';
 import { Search, CheckCircle, AlertTriangle, XCircle, RefreshCw, MessageSquare, Lock, User, ChevronDown, Printer, ChevronLeft, ChevronRight, Copy, Send, Settings2, PackageSearch, Pencil, Save, Download, Plus } from 'lucide-react';
@@ -1889,13 +1890,13 @@ export default function OrderReport({ initialSpecialMode = false }) {
     // nếu tab bị chặn thì dự phòng bằng cách tải file về máy.
     const downloadMergedLabels = async (labelUrls, orderIds) => {
         const urls = (labelUrls || []).filter(Boolean);
-        if (urls.length === 0) return;
+        if (urls.length === 0) return false;
         const printTab = window.open('', '_blank');
         // Cảnh báo khách: kiểm tra đúng tập đơn sắp in, hủy/lỗi thì
         // đóng tab trắng và không tạo file (fail-closed).
         if (orderIds?.length && !(await confirmPrintCustomerAlerts(orderIds))) {
             if (printTab) { try { printTab.close(); } catch (e) { /* bỏ qua */ } }
-            return;
+            return false;
         }
         setMergingLabels(true);
         setMergeLabelsMsg('');
@@ -1945,6 +1946,7 @@ export default function OrderReport({ initialSpecialMode = false }) {
                 a.remove();
                 URL.revokeObjectURL(url);
             }
+            return true;
         } catch (err) {
             // Gộp lỗi thì đóng tab trắng vừa mở (nếu có) để khỏi để tab trống.
             if (printTab) { try { printTab.close(); } catch (e) { /* bỏ qua */ } }
@@ -3194,7 +3196,10 @@ export default function OrderReport({ initialSpecialMode = false }) {
         }
         let result;
         try {
-            result = await createNhanhPrintLinks(orderIds, printSize, options);
+            result = await createNhanhPrintLinks(orderIds, printSize, {
+                ...options,
+                ...plainBillPrintOptions(printSize),
+            });
         } catch (e) {
             if (printTab) { try { printTab.close(); } catch (_) { /* bỏ qua */ } }
             appAlert(e?.message || 'Không tạo được link in qua Nhanh.');
@@ -3225,23 +3230,26 @@ export default function OrderReport({ initialSpecialMode = false }) {
         if (!(await confirmPrintCustomerAlerts([order.id]))) return;
         try {
             const labelUrl = await fetchEcomLabelWithRetry(order.id);
-            await downloadMergedLabels([labelUrl], [order.id]);
-            logOrderPrint([order.id], 'ecom-label');
+            if (await downloadMergedLabels([labelUrl], [order.id])) {
+                logOrderPrint([order.id], 'ecom-label');
+            }
         } catch (e) {
             appAlert(e?.message || 'Không lấy được mã đơn sàn.');
         }
     };
-    // Bill/mã sàn có vị trí: cùng một popup preview. Bill tải PDF A6
-    // thật trước, mã sàn tải nhãn trước; kéo khung xong mới in.
+    // Bill/mã sàn có vị trí: chỉ các nút ghi rõ "có vị trí"/"+ vị trí"
+    // mới vào route này, mở popup preview và tải sản phẩm/vị trí kệ.
     const openBillLocationPrint = async (items) => {
         if (!items?.length) return;
         const orderIds = items.map(item => typeof item === 'object' ? item.id : item);
         if (!(await confirmPrintCustomerAlerts(orderIds))) return;
-        setInsertLocationJob({
-            mode: 'bill',
-            items: items.map(item => typeof item === 'object'
-                ? { id: item.id, carrier_code: item.carrier_code || '' }
-                : { id: item, carrier_code: '' }),
+        await dispatchPrintRoute(PRINT_ROUTE.LOCATION_BILL, {
+            withLocation: () => setInsertLocationJob({
+                mode: 'bill',
+                items: items.map(item => typeof item === 'object'
+                    ? { id: item.id, carrier_code: item.carrier_code || '' }
+                    : { id: item, carrier_code: '' }),
+            }),
         });
     };
     const openEcomLocationPrint = async (order) => {
@@ -3249,7 +3257,9 @@ export default function OrderReport({ initialSpecialMode = false }) {
         if (!(await confirmPrintCustomerAlerts([order.id]))) return;
         try {
             const labelUrl = await fetchEcomLabelWithRetry(order.id);
-            setInsertLocationJob({ mode: 'ecom', results: [{ orderId: order.id, labelUrl }] });
+            await dispatchPrintRoute(PRINT_ROUTE.LOCATION_ECOM, {
+                withLocation: () => setInsertLocationJob({ mode: 'ecom', results: [{ orderId: order.id, labelUrl }] }),
+            });
         } catch (e) {
             appAlert(e?.message || 'Không lấy được mã đơn sàn.');
         }
@@ -3263,48 +3273,34 @@ export default function OrderReport({ initialSpecialMode = false }) {
             .map(r => ({ orderId: r.orderId ?? r.id, labelUrl: r.labelUrl }));
         if (okResults.length === 0) return;
         if (!(await confirmPrintCustomerAlerts(okResults.map(r => r.orderId)))) return;
-        setInsertLocationJob({ mode: 'ecom', results: okResults });
+        await dispatchPrintRoute(PRINT_ROUTE.LOCATION_ECOM, {
+            withLocation: () => setInsertLocationJob({ mode: 'ecom', results: okResults }),
+        });
     };
-    // In ngay sau gửi sàn/hãng: không mở PDF gốc. Luôn qua cổng cảnh
-    // báo khách, Edge chèn ghi chú rule + chuẩn khổ giấy, rồi tự chèn
-    // khung sản phẩm/vị trí theo cấu hình đã lưu. Thiếu quyền chèn vị
-    // trí thì vẫn in qua Edge để giữ cảnh báo/ghi chú/khổ giấy.
+    // In thường ngay sau gửi sàn/hãng: vẫn qua cổng cảnh báo khách,
+    // Edge chèn ghi chú rule mạnh nhất + chuẩn khổ giấy và ghi log/trạng
+    // thái như trước, nhưng tuyệt đối không tải vị trí kệ, không mở
+    // popup preview và không overlay khung sản phẩm/vị trí. Quyền chèn
+    // vị trí không còn quyết định route của nút in thường.
     const openPostSendEcomPrint = async (results) => {
         const okResults = (results || [])
             .filter(r => r?.ok !== false && r?.labelUrl && (r.orderId ?? r.id))
             .map(r => ({ orderId: r.orderId ?? r.id, labelUrl: r.labelUrl }));
         if (okResults.length === 0) return;
-        if (!canInsertLocation) {
-            await downloadMergedLabels(okResults.map(r => r.labelUrl), okResults.map(r => r.orderId));
-            return;
-        }
-        const printTab = window.open('', '_blank');
-        if (!(await confirmPrintCustomerAlerts(okResults.map(r => r.orderId)))) {
-            if (printTab) { try { printTab.close(); } catch { /* bỏ qua */ } }
-            return;
-        }
-        setInsertLocationJob({ mode: 'ecom', results: okResults, autoPrint: true, autoPrintTab: printTab });
+        await dispatchPrintRoute(PRINT_ROUTE.PLAIN_ECOM, {
+            plain: async () => {
+                const printed = await downloadMergedLabels(
+                    okResults.map(r => r.labelUrl),
+                    okResults.map(r => r.orderId),
+                );
+                if (printed) logOrderPrint(okResults.map(r => r.orderId), 'ecom-label');
+            },
+        });
     };
     const openPostSendBillPrint = async (items, printSize) => {
         if (!items?.length) return;
-        if (!canInsertLocation) {
-            await openNhanhPrint(items, printSize);
-            return;
-        }
-        const orderIds = items.map(item => typeof item === 'object' ? item.id : item);
-        const printTab = window.open('', '_blank');
-        if (!(await confirmPrintCustomerAlerts(orderIds))) {
-            if (printTab) { try { printTab.close(); } catch { /* bỏ qua */ } }
-            return;
-        }
-        setInsertLocationJob({
-            mode: 'bill',
-            items: items.map(item => typeof item === 'object'
-                ? { id: item.id, carrier_code: item.carrier_code || '' }
-                : { id: item, carrier_code: '' }),
-            billSize: printSize,
-            autoPrint: true,
-            autoPrintTab: printTab,
+        await dispatchPrintRoute(PRINT_ROUTE.PLAIN_BILL, {
+            plain: () => openNhanhPrint(items, printSize),
         });
     };
     // Bill Nhanh qua API printlabel. Bill có vị trí mở popup preview
@@ -4758,7 +4754,11 @@ export default function OrderReport({ initialSpecialMode = false }) {
                             {printLabelsResult?.message && <p className="text-sm text-red-600">{printLabelsResult.message}</p>}
                             {printLabelsDisplayLabelUrls.length >= 1 && (
                                 <div className="flex flex-wrap gap-2">
-                                    <button onClick={() => downloadMergedLabels(printLabelsDisplayLabelUrls, printLabelsDisplayResults.filter(r => r.ok && r.labelUrl).map(r => r.orderId ?? r.id)).catch(() => {})} disabled={mergingLabels || printLabelsRunning} className="px-4 py-2 bg-emerald-600 text-white text-sm font-bold rounded-lg hover:bg-emerald-700 disabled:opacity-50 flex items-center gap-2">
+                                    <button onClick={async () => {
+                                        const orderIds = printLabelsDisplayResults.filter(r => r.ok && r.labelUrl).map(r => r.orderId ?? r.id);
+                                        const printed = await downloadMergedLabels(printLabelsDisplayLabelUrls, orderIds).catch(() => false);
+                                        if (printed) logOrderPrint(orderIds, 'ecom-label');
+                                    }} disabled={mergingLabels || printLabelsRunning} className="px-4 py-2 bg-emerald-600 text-white text-sm font-bold rounded-lg hover:bg-emerald-700 disabled:opacity-50 flex items-center gap-2">
                                         {mergingLabels && <RefreshCw size={14} className="animate-spin" />} In tất cả phiếu (1 file PDF)
                                     </button>
                                     {canSortPrint && (
@@ -4766,11 +4766,13 @@ export default function OrderReport({ initialSpecialMode = false }) {
                                             <Printer size={14} /> In đơn sắp xếp thứ tự
                                         </button>
                                     )}
-                                    {canInsertLocation && (
+                                    {canPrintOrder && canInsertLocation ? (
                                         <button onClick={() => openEcomResultsLocationPrint(printLabelsDisplayResults)} disabled={mergingLabels || printLabelsRunning} className="px-4 py-2 bg-white border border-emerald-600 text-emerald-700 text-sm font-bold rounded-lg hover:bg-emerald-50 disabled:opacity-50 flex items-center gap-2">
                                             <Printer size={15} /> In bill sàn + vị trí
                                         </button>
-                                    )}
+                                    ) : canPrintOrder ? (
+                                        <LockedButton notice="Cần quyền orders.print_insert_location để in bill sàn chèn vị trí." className="px-4 py-2 bg-slate-100 text-slate-400 text-sm font-bold rounded-lg">In bill sàn + vị trí</LockedButton>
+                                    ) : null}
                                 </div>
                             )}
                             {mergeLabelsMsg && <p className="text-sm text-red-600">{mergeLabelsMsg}</p>}
