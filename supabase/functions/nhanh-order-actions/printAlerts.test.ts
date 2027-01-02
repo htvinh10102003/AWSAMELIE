@@ -18,6 +18,7 @@ import {
   normalizeBillNotePosition,
   billNotePositionOfRule,
   resolveBillNotePosition,
+  billNoteRuleStrength,
 } from "./printAlerts.ts";
 
 const order = (over: Record<string, unknown> = {}) => ({
@@ -91,7 +92,7 @@ test("chèn bill cố định/trích sau #", () => {
     { phone: "0901234567", note: "Nhắc", action: "both", bill_note_mode: "fixed", bill_note_text: "Cố định" },
     { phone: "0901234567", note: "x", action: "note", bill_note_mode: "extract", bill_note_marker: "#", bill_note_template: "HPW #{value}" },
   ]);
-  assert.deepEqual(notesByOrderId(groups).get("1"), ["Cố định", "HPW #4435"]);
+  assert.deepEqual(notesByOrderId(groups).get("1"), ["HPW #4435"]); // trích riêng của đơn thắng cố định
   assert.deepEqual(notesByOrderId(groups).get("2"), ["Cố định"]);
   assert.equal(resolveBillNote({ action: "note", bill_note_mode: "extract", bill_note_marker: "#", bill_note_template: "{value}" }, { description: "HPW #4435" }), "4435");
 });
@@ -108,14 +109,18 @@ test("HTML ghi chú an toàn + khung !", () => {
 
 test("vị trí khung ghi chú theo rule từng mặt in", () => {
   const pos = normalizeBillNotePosition({ bill: { x: 20, yTop: 100, width: 200 }, tiktok: { x: 10, yTop: 300, width: 150 } });
-  assert.deepEqual(pos.bill, { x: 20, yTop: 100, width: 200 });
+  assert.deepEqual(pos.bill, { x: 20, yTop: 100, width: 200, anchor: "page" });
   assert.equal(billNotePositionOfRule({}), null);
-  assert.deepEqual(resolveBillNotePosition(pos, "bill", 594, 840), { x: 40, yTop: 200, width: 400 });
+  assert.deepEqual(resolveBillNotePosition(pos, "bill", 594, 840), { x: 40, yTop: 200, width: 400, anchor: "page" });
   const groups = matchPrintCustomerAlerts([order({})], [{ phone: "0901234567", action: "note", bill_note_text: "X", bill_note_position: pos }]);
-  assert.deepEqual(billNotesByOrderId(groups).get("1")?.[0].position?.tiktok, { x: 10, yTop: 300, width: 150 });
-  const k80 = normalizeBillNotePosition({ k80: { x: 8, yTop: 300, width: 211 } });
-  assert.deepEqual(k80.k80, { x: 8, yTop: 300, width: 211 });
-  assert.deepEqual(resolveBillNotePosition(k80, "k80", 227, 900), { x: 8, yTop: 300, width: 211 });
+  assert.deepEqual(billNotesByOrderId(groups).get("1")?.[0].position?.tiktok, { x: 10, yTop: 300, width: 150, anchor: "page" });
+  // K80 neo dưới nội dung: Y là khoảng cách từ cuối bill.
+  const k80 = normalizeBillNotePosition({ k80: { x: 8, yTop: 8, width: 211, anchor: "content" } });
+  assert.deepEqual(k80.k80, { x: 8, yTop: 8, width: 211, anchor: "content" });
+  assert.deepEqual(resolveBillNotePosition(k80, "k80", 227, 460, 380), { x: 8, yTop: 388, width: 211, anchor: "content" });
+  // Vị trí cũ mặc định 499 trên preview 567pt quy về ngay dưới nội dung.
+  const legacy = normalizeBillNotePosition({ k80: { x: 8, yTop: 499, width: 211 } });
+  assert.deepEqual(legacy.k80, { x: 8, yTop: 8, width: 211, anchor: "content" });
 });
 
 test("HPW kênh API thuộc Admin/ngoài sàn, rule \"HPW\" chứa cụm", () => {
@@ -125,5 +130,17 @@ test("HPW kênh API thuộc Admin/ngoài sàn, rule \"HPW\" chứa cụm", () =>
     { customer_name: "*nước ngoài*", channels: ["admin"], action: "note", bill_note_mode: "fixed", bill_note_text: "ĐƠN NƯỚC NGOÀI" },
   ]);
   assert.equal(groups.length, 2);
-  assert.deepEqual(notesByOrderId(groups).get("910179956"), ["4422", "ĐƠN NƯỚC NGOÀI"]);
+  assert.deepEqual(notesByOrderId(groups).get("910179956"), ["4422"]); // chỉ 1 khung
+  assert.equal(billNotesByOrderId(groups).get("910179956")?.length, 1);
+});
+
+
+test("độ mạnh rule chèn bill: toàn bộ > neo đầu/cuối > chứa cụm", () => {
+  const exact = { customer_name: "Nguyễn Văn A", action: "note", bill_note_text: "exact" };
+  const anchored = { customer_name: "Nguyễn*", action: "note", bill_note_mode: "extract", bill_note_marker: "#", bill_note_template: "{value}" };
+  const contains = { customer_name: "*Văn*", action: "note", bill_note_mode: "extract", bill_note_marker: "#", bill_note_template: "{value}" };
+  const o = order({ description: "#123" });
+  assert.ok(billNoteRuleStrength(exact, o) > billNoteRuleStrength(anchored, o));
+  assert.ok(billNoteRuleStrength(anchored, o) > billNoteRuleStrength(contains, o));
+  assert.deepEqual(notesByOrderId(matchPrintCustomerAlerts([o], [contains, anchored, exact])).get("1"), ["exact"]);
 });

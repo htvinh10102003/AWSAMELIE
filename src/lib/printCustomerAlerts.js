@@ -145,15 +145,18 @@ export function billNoteStyleOfRule(rule) {
 // vùng mặc định chung print_alert_overlay_config như trước.
 export const BILL_NOTE_POSITION_SURFACES = [
   { id: 'bill', label: 'Bill Nhanh A6', pageWidth: 297, pageHeight: 420 },
-  // K80: rộng 80mm (~227pt), dài theo nội dung; preview lấy 200mm
-  // (~567pt), Y giữ tuyệt đối từ trên khi bill thật dài/ngắn khác.
-  { id: 'k80', label: 'Bill K80', pageWidth: 227, pageHeight: 567, variableHeight: true },
+  // K80: rộng 80mm (~227pt), dài theo nội dung. Preview mẫu cao
+  // 420pt, nội dung mẫu kết thúc ở 330pt; Y của K80 là khoảng cách
+  // từ cuối nội dung (anchor content), không phải từ đầu trang.
+  { id: 'k80', label: 'Bill K80', pageWidth: 227, pageHeight: 420, variableHeight: true, contentBottom: 330 },
   { id: 'shopee', label: 'Nhãn Shopee', pageWidth: 283, pageHeight: 425 },
   { id: 'tiktok', label: 'Nhãn TikTok', pageWidth: 283, pageHeight: 425 },
   { id: 'lazada', label: 'Nhãn Lazada', pageWidth: 283, pageHeight: 425 },
 ];
 export const DEFAULT_BILL_NOTE_POSITION = Object.fromEntries(
-  BILL_NOTE_POSITION_SURFACES.map((m) => [m.id, { x: 8, yTop: m.pageHeight - 68, width: m.pageWidth - 16 }]),
+  BILL_NOTE_POSITION_SURFACES.map((m) => [m.id, m.id === 'k80'
+    ? { x: 8, yTop: 8, width: m.pageWidth - 16, anchor: 'content' }
+    : { x: 8, yTop: m.pageHeight - 68, width: m.pageWidth - 16, anchor: 'page' }]),
 );
 const clampPos = (v, fallback, min, max) => {
   const n = Number(v);
@@ -168,10 +171,27 @@ export function normalizeBillNotePosition(raw) {
     const cfg = (flat ? src : src[m.id]) || {};
     const d = DEFAULT_BILL_NOTE_POSITION[m.id];
     const width = clampPos(cfg.width, d.width, 90, m.pageWidth - 8);
+    let yTop = clampPos(cfg.yTop ?? cfg.y, d.yTop, 0, m.pageHeight - 24);
+    let anchor = 'page';
+    if (m.id === 'k80') {
+      anchor = cfg.anchor === 'page' ? 'page' : 'content';
+      if (anchor === 'content') {
+        if (cfg.anchor === 'content') {
+          yTop = clampPos(cfg.yTop ?? cfg.y, d.yTop, -320, 180);
+        } else if (cfg.yTop === undefined && cfg.y === undefined) {
+          yTop = d.yTop;
+        } else {
+          const legacy = Number(cfg.yTop ?? cfg.y);
+          const offset = Number.isFinite(legacy) ? legacy - 330 : d.yTop;
+          yTop = offset > 80 ? d.yTop : clampPos(offset, d.yTop, -320, 80);
+        }
+      }
+    }
     out[m.id] = {
       x: clampPos(cfg.x, d.x, 0, Math.max(0, m.pageWidth - width)),
-      yTop: clampPos(cfg.yTop ?? cfg.y, d.yTop, 0, m.pageHeight - 24),
+      yTop,
       width,
+      anchor,
     };
   }
   return out;
@@ -182,7 +202,7 @@ export function billNotePositionOfRule(rule) {
   return normalizeBillNotePosition(raw);
 }
 // Quy đổi vị trí đã lưu sang trang thật (co theo tỉ lệ khổ, kẹp trong trang).
-export function resolveBillNotePosition(rule, surface, pageWidth, pageHeight) {
+export function resolveBillNotePosition(rule, surface, pageWidth, pageHeight, contentBottom) {
   const pos = billNotePositionOfRule(rule);
   if (!pos) return null;
   const meta = BILL_NOTE_POSITION_SURFACES.find((m) => m.id === surface) || BILL_NOTE_POSITION_SURFACES[0];
@@ -190,10 +210,14 @@ export function resolveBillNotePosition(rule, surface, pageWidth, pageHeight) {
   const sx = pageWidth / meta.pageWidth;
   const sy = meta.variableHeight ? 1 : pageHeight / meta.pageHeight;
   const width = Math.max(60, Math.min(cfg.width * sx, pageWidth - 8));
+  const anchoredY = meta.id === 'k80' && cfg.anchor !== 'page' && Number.isFinite(contentBottom)
+    ? Number(contentBottom) + cfg.yTop
+    : cfg.yTop * sy;
   return {
     x: Math.max(0, Math.min(cfg.x * sx, Math.max(0, pageWidth - width))),
-    yTop: Math.max(0, Math.min(cfg.yTop * sy, Math.max(0, pageHeight - 24))),
+    yTop: Math.max(0, Math.min(anchoredY, Math.max(0, pageHeight - 24))),
     width,
+    anchor: cfg.anchor,
   };
 }
 
@@ -288,7 +312,8 @@ export function ruleMatchesOrder(rule, order) {
 }
 
 // Gom khớp theo rule: [{ rule, orders: [...] }] — đơn trùng ID chỉ tính
-// 1 lần, 1 đơn khớp nhiều rule thì nằm trong nhiều nhóm (hiện đủ note).
+// 1 lần. Nhắc nhở vẫn hiện đủ rule khớp; riêng ghi chú chèn bill chỉ
+// lấy MỘT rule mạnh nhất cho mỗi đơn (xem billNoteRuleStrength).
 export function matchPrintCustomerAlerts(orders, rules) {
   const seen = new Set();
   const uniqueOrders = [];
@@ -307,34 +332,73 @@ export function matchPrintCustomerAlerts(orders, rules) {
   return groups;
 }
 
-// Map orderId -> [note...] cho overlay/bill (giữ thứ tự rule, bỏ trùng).
-export function notesByOrderId(groups) {
-  const map = new Map();
+// Độ mạnh của rule chèn bill cho MỘT đơn. Một đơn chỉ in một khung:
+// khớp toàn bộ > bắt đầu/kết thúc bằng > chứa cụm; SĐT mạnh hơn tên;
+// khớp cả tên+SĐT, kênh riêng, cụm dài hơn đều cộng điểm. Rule trích
+// dữ liệu riêng của đơn (ví dụ HPW #4436) mạnh hơn rule cố định cùng
+// mức khớp (ví dụ *nước ngoài* -> ĐƠN NƯỚC NGOÀI), nên mã riêng của
+// đơn không bị khung cố định chung chung che mất.
+function patternStrength(pattern, value, fieldBonus) {
+  if (!patternMatches(pattern, value)) return -1;
+  const lead = pattern.startsWith('*');
+  const trail = pattern.length > 1 && pattern.endsWith('*');
+  const core = pattern.replace(/^\*|\*$/g, '');
+  const kind = !lead && !trail ? 400 : (lead && trail ? 200 : 300);
+  return kind + fieldBonus + Math.min(core.length, 30) * 2;
+}
+
+export function billNoteRuleStrength(rule, order) {
+  if (!ruleInsertsNote(rule) || !resolveBillNote(rule, order)) return -1;
+  const cust = customerOfOrder(order);
+  const rulePhone = rule.phone ? normalizePhonePattern(rule.phone) : rule.normalized_phone;
+  const ruleName = rule.customer_name ? normalizeNamePattern(rule.customer_name) : rule.normalized_name;
+  const phoneScore = patternStrength(rulePhone, normalizePhone(cust.phone), 40);
+  const nameScore = patternStrength(ruleName, normalizeName(cust.name), 0);
+  const best = Math.max(phoneScore, nameScore);
+  if (best < 0) return -1;
+  return best
+    + (phoneScore >= 0 && nameScore >= 0 ? 25 : 0)
+    + (ruleChannels(rule).includes('all') ? 0 : 10)
+    + (billNoteModeOfRule(rule) === 'extract' ? 30 : 0);
+}
+
+// Chọn đúng một rule chèn bill mạnh nhất cho mỗi đơn. Hòa điểm thì
+// rule đứng trước trong danh sách thắng (ổn định, không đổi theo lần in).
+function strongestBillNoteByOrderId(groups) {
+  const best = new Map();
   for (const g of groups || []) {
     if (!ruleInsertsNote(g.rule)) continue;
     for (const o of g.orders) {
-      const note = resolveBillNote(g.rule, o);
-      if (!note) continue;
+      const strength = billNoteRuleStrength(g.rule, o);
+      if (strength < 0) continue;
       const id = String(o.id);
-      if (!map.has(id)) map.set(id, []);
-      if (!map.get(id).includes(note)) map.get(id).push(note);
+      if (!best.has(id) || strength > best.get(id).strength) {
+        best.set(id, { rule: g.rule, order: o, strength });
+      }
     }
+  }
+  return best;
+}
+
+// Map orderId -> [note] cho overlay/bill: tối đa MỘT ghi chú/đơn.
+export function notesByOrderId(groups) {
+  const map = new Map();
+  for (const [id, hit] of strongestBillNoteByOrderId(groups)) {
+    map.set(id, [resolveBillNote(hit.rule, hit.order)]);
   }
   return map;
 }
 
 export function billNotesByOrderId(groups) {
   const map = new Map();
-  for (const g of groups || []) {
-    if (!ruleInsertsNote(g.rule)) continue;
-    for (const o of g.orders) {
-      const text = resolveBillNote(g.rule, o);
-      if (!text) continue;
-      const item = { text, html: renderBillNoteHtml(g.rule, o), style: billNoteStyleOfRule(g.rule), position: billNotePositionOfRule(g.rule) };
-      const id = String(o.id);
-      if (!map.has(id)) map.set(id, []);
-      if (!map.get(id).some((x) => x.text === item.text && x.html === item.html)) map.get(id).push(item);
-    }
+  for (const [id, hit] of strongestBillNoteByOrderId(groups)) {
+    const text = resolveBillNote(hit.rule, hit.order);
+    map.set(id, [{
+      text,
+      html: renderBillNoteHtml(hit.rule, hit.order),
+      style: billNoteStyleOfRule(hit.rule),
+      position: billNotePositionOfRule(hit.rule),
+    }]);
   }
   return map;
 }

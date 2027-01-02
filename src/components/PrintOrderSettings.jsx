@@ -177,6 +177,7 @@ export default function PrintOrderSettings({ canEdit = false, userEmail = '' }) 
         <p className="text-xs text-slate-500 mb-4">
           Đơn khớp tên hoặc SĐT (khớp một trong hai) sẽ chạy hành động đã chọn: nhắc nhở trước khi in, chèn ghi chú to lên nhãn sàn/bill, hoặc cả hai.
           Không có dấu * thì khớp toàn bộ; *cụm* là chứa cụm, cụm* là bắt đầu bằng, *cụm là kết thúc bằng. Tên bỏ dấu khi so khớp; SĐT +84 đổi về 0.
+          Một đơn khớp nhiều rule chèn bill thì chỉ in một khung của rule mạnh nhất: khớp toàn bộ mạnh hơn bắt đầu/kết thúc bằng, mạnh hơn chứa cụm; rule trích dữ liệu riêng của đơn mạnh hơn rule cố định cùng mức khớp.
           {!canEdit && ' Tài khoản của bạn chỉ xem, sửa cần quyền config.edit_sensitive.'}
         </p>
         {loadError && (
@@ -351,13 +352,17 @@ export default function PrintOrderSettings({ canEdit = false, userEmail = '' }) 
                             <div className="absolute left-[8%] right-[8%] top-[15%] border-t border-slate-300 pt-2 text-[10px] font-bold text-slate-500">
                               {meta.id === 'bill' ? 'BILL NHANH · THÔNG TIN ĐƠN' : meta.id === 'k80' ? 'BILL K80 · THÔNG TIN ĐƠN' : 'MÃ VẬN ĐƠN · ĐỊA CHỈ · QR'}
                             </div>
-                            <div className="absolute left-[8%] right-[8%] bottom-[5%] border-t border-slate-300 pt-2 text-[10px] text-slate-400">Chỉ dẫn giao hàng / COD</div>
+                            {meta.id === 'k80' ? (
+                              <div className="absolute left-[8%] right-[8%] border-t border-dashed border-slate-400 pt-1 text-[10px] text-slate-400" style={{ top: `${(meta.contentBottom / meta.pageHeight) * 100}%` }}>Cuối nội dung bill</div>
+                            ) : (
+                              <div className="absolute left-[8%] right-[8%] bottom-[5%] border-t border-slate-300 pt-2 text-[10px] text-slate-400">Chỉ dẫn giao hàng / COD</div>
+                            )}
                             {html ? (
                               <div role="button" aria-label="Kéo để chọn vị trí khung ghi chú" title="Kéo khung để chọn vị trí"
                                 onPointerDown={onPointer('move')}
                                 className="absolute flex cursor-move items-center gap-[3cqw] break-words"
                                 style={{
-                                  left: `${(pos.x / meta.pageWidth) * 100}%`, top: `${(pos.yTop / meta.pageHeight) * 100}%`,
+                                  left: `${(pos.x / meta.pageWidth) * 100}%`, top: `${(((meta.id === 'k80' && pos.anchor !== 'page' ? meta.contentBottom + pos.yTop : pos.yTop)) / meta.pageHeight) * 100}%`,
                                   width: `${(pos.width / meta.pageWidth) * 100}%`,
                                   border: `${style.borderWidth}px solid ${style.borderColor}`, backgroundColor: style.backgroundColor,
                                   color: style.textColor, fontSize: `${(style.fontSize / meta.pageWidth) * 100}cqw`, fontWeight: 800, padding: '2.5cqw',
@@ -374,14 +379,14 @@ export default function PrintOrderSettings({ canEdit = false, userEmail = '' }) 
                           </div>
                           <div className="space-y-3">
                             <div className="grid grid-cols-3 gap-3">
-                              {[['x', 'X (pt)'], ['yTop', 'Y từ trên (pt)'], ['width', 'Chiều rộng (pt)']].map(([key, label]) => (
+                              {[['x', 'X (pt)'], ['yTop', meta.id === 'k80' ? 'Y dưới nội dung (pt)' : 'Y từ trên (pt)'], ['width', 'Chiều rộng (pt)']].map(([key, label]) => (
                                 <label key={key} className="block">
                                   <span className="text-xs font-bold text-slate-500 block mb-1">{label}</span>
                                   <input type="number" value={pos[key]} onChange={(e) => setPos({ [key]: Number(e.target.value) })} className={inputCls} />
                                 </label>
                               ))}
                             </div>
-                            <p className="text-xs text-slate-500">Kéo khung trên preview để đặt vị trí, kéo chấm cam ở góc để đổi chiều rộng. Mỗi mặt in (Bill A6/K80/Shopee/TikTok/Lazada) lưu vị trí riêng trong rule này; K80 rộng 80mm, dài theo nội dung nên Y tính tuyệt đối từ trên, trang thật khác khổ tự co ngang theo tỉ lệ.</p>
+                            <p className="text-xs text-slate-500">Kéo khung trên preview để đặt vị trí, kéo chấm cam ở góc để đổi chiều rộng. Mỗi mặt in (Bill A6/K80/Shopee/TikTok/Lazada) lưu vị trí riêng trong rule này; K80 rộng 80mm, dài theo nội dung nên Y là khoảng cách từ cuối nội dung bill (8pt là ngay dưới bill, số âm là kéo lên trên phần cuối bill); trang thật khác khổ tự co ngang theo tỉ lệ.</p>
                             <div className="flex flex-wrap gap-2">
                               <button type="button" onClick={() => setPos({ ...DEFAULT_BILL_NOTE_POSITION[meta.id] })}
                                 className="px-3 py-1.5 rounded-lg text-xs font-bold border bg-white border-slate-300 text-slate-700 hover:bg-slate-50">Mặc định mặt này</button>

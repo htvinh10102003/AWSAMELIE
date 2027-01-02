@@ -2,6 +2,7 @@ import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { nhanhOrderListByIdBody, pickExactNhanhOrder } from "./orderMatch.ts";
 import { buildPrintPageManifest, chunkPrintOrderIds, estimatePdfContentBox, invalidPrintOrderIds, normalizePrintOrderIds, planK80PageNormalization, planPrintStatusTransition, PRINT_PACKING_STATUS, resolveNhanhPrintOptions, shouldSplitPrintChunk, splitPrintChunk } from "./printLabel.ts";
+import { buildK80BillModel, code128BarWidths, layoutK80Bill } from "./k80Bill.ts";
 import { buildEcomLabelManifest, encodeEcomLabelManifestHeader, formatEcomLabelManifestFailures, manifestMatchesActualPageCount } from "./labelManifest.ts";
 import { decodePDFRawStream, PDFArray, PDFDocument, PDFName, rgb } from 'https://esm.sh/pdf-lib@1.17.1';
 import fontkit from 'https://esm.sh/@pdf-lib/fontkit@1.1.1';
@@ -179,7 +180,7 @@ export interface BillNoteStyle {
   borderColor: string; backgroundColor: string; textColor: string;
   borderWidth: number; fontSize: number; icon: string; iconSize: number;
 }
-export interface BillNotePosition { x: number; yTop: number; width: number }
+export interface BillNotePosition { x: number; yTop: number; width: number; anchor?: string }
 export type BillNotePositionMap = Record<string, BillNotePosition>;
 export interface BillNoteItem { text: string; html: string; style: BillNoteStyle; position: BillNotePositionMap | null }
 export const DEFAULT_BILL_NOTE_HTML = '<div><strong>!</strong><span>{note}</span></div>';
@@ -248,15 +249,18 @@ export function billNoteStyleOfRule(rule: AlertRule): BillNoteStyle {
 // trang mẫu). Rule cũ chưa có -> null, dùng vùng mặc định chung.
 export const BILL_NOTE_POSITION_SURFACES = [
   { id: "bill", label: "Bill Nhanh A6", pageWidth: 297, pageHeight: 420 },
-  // K80: rộng 80mm (~227pt), dài theo nội dung; preview 200mm (~567pt),
-  // Y giữ tuyệt đối từ trên khi bill thật dài/ngắn khác.
-  { id: "k80", label: "Bill K80", pageWidth: 227, pageHeight: 567, variableHeight: true },
+  // K80: rộng 80mm (~227pt), dài theo nội dung. Preview mẫu cao
+  // 420pt, nội dung mẫu kết thúc ở 330pt; Y của K80 là khoảng cách
+  // từ cuối nội dung (anchor content), không phải từ đầu trang.
+  { id: "k80", label: "Bill K80", pageWidth: 227, pageHeight: 420, variableHeight: true, contentBottom: 330 },
   { id: "shopee", label: "Nhãn Shopee", pageWidth: 283, pageHeight: 425 },
   { id: "tiktok", label: "Nhãn TikTok", pageWidth: 283, pageHeight: 425 },
   { id: "lazada", label: "Nhãn Lazada", pageWidth: 283, pageHeight: 425 },
 ];
 export const DEFAULT_BILL_NOTE_POSITION: BillNotePositionMap = Object.fromEntries(
-  BILL_NOTE_POSITION_SURFACES.map((m) => [m.id, { x: 8, yTop: m.pageHeight - 68, width: m.pageWidth - 16 }]),
+  BILL_NOTE_POSITION_SURFACES.map((m) => [m.id, m.id === "k80"
+    ? { x: 8, yTop: 8, width: m.pageWidth - 16, anchor: "content" }
+    : { x: 8, yTop: m.pageHeight - 68, width: m.pageWidth - 16, anchor: "page" }]),
 );
 const clampPos = (v: unknown, fallback: number, min: number, max: number): number => {
   const n = Number(v);
@@ -270,10 +274,30 @@ export function normalizeBillNotePosition(raw: unknown): BillNotePositionMap {
     const cfg = (flat ? src : src[m.id]) || {};
     const d = DEFAULT_BILL_NOTE_POSITION[m.id];
     const width = clampPos(cfg.width, d.width, 90, m.pageWidth - 8);
+    let yTop = clampPos(cfg.yTop ?? cfg.y, d.yTop, 0, m.pageHeight - 24);
+    let anchor = "page";
+    if (m.id === "k80") {
+      anchor = cfg.anchor === "page" ? "page" : "content";
+      if (anchor === "content") {
+        if (cfg.anchor === "content") {
+          yTop = clampPos(cfg.yTop ?? cfg.y, d.yTop, -320, 180);
+        } else if (cfg.yTop === undefined && cfg.y === undefined) {
+          yTop = d.yTop;
+        } else {
+          // Vị trí cũ lưu Y tuyệt đối trên preview 567pt (mặc định
+          // 499). Quy về khoảng cách dưới nội dung mẫu 330pt; vị trí
+          // mặc định/ở quá xa dưới nội dung thì về ngay dưới nội dung.
+          const legacy = Number(cfg.yTop ?? cfg.y);
+          const offset = Number.isFinite(legacy) ? legacy - 330 : d.yTop;
+          yTop = offset > 80 ? d.yTop : clampPos(offset, d.yTop, -320, 80);
+        }
+      }
+    }
     out[m.id] = {
       x: clampPos(cfg.x, d.x, 0, Math.max(0, m.pageWidth - width)),
-      yTop: clampPos(cfg.yTop ?? cfg.y, d.yTop, 0, m.pageHeight - 24),
+      yTop,
       width,
+      anchor,
     };
   }
   return out;
@@ -288,6 +312,7 @@ export function resolveBillNotePosition(
   surface: string,
   pageWidth: number,
   pageHeight: number,
+  contentBottom?: number,
 ): BillNotePosition | null {
   if (!position) return null;
   const meta = BILL_NOTE_POSITION_SURFACES.find((m) => m.id === surface) || BILL_NOTE_POSITION_SURFACES[0];
@@ -296,10 +321,14 @@ export function resolveBillNotePosition(
   const sx = pageWidth / meta.pageWidth;
   const sy = (meta as any).variableHeight ? 1 : pageHeight / meta.pageHeight;
   const width = Math.max(60, Math.min(cfg.width * sx, pageWidth - 8));
+  const anchoredY = meta.id === "k80" && cfg.anchor !== "page" && Number.isFinite(contentBottom)
+    ? Number(contentBottom) + cfg.yTop
+    : cfg.yTop * sy;
   return {
     x: Math.max(0, Math.min(cfg.x * sx, Math.max(0, pageWidth - width))),
-    yTop: Math.max(0, Math.min(cfg.yTop * sy, Math.max(0, pageHeight - 24))),
+    yTop: Math.max(0, Math.min(anchoredY, Math.max(0, pageHeight - 24))),
     width,
+    anchor: cfg.anchor,
   };
 }
 
@@ -419,33 +448,73 @@ export function matchPrintCustomerAlerts(
   return groups;
 }
 
-export function notesByOrderId(groups: AlertGroup[]): Map<string, string[]> {
-  const map = new Map<string, string[]>();
+// Độ mạnh của rule chèn bill cho MỘT đơn. Một đơn chỉ in một khung:
+// khớp toàn bộ > bắt đầu/kết thúc bằng > chứa cụm; SĐT mạnh hơn tên;
+// khớp cả tên+SĐT, kênh riêng, cụm dài hơn đều cộng điểm. Rule trích
+// dữ liệu riêng của đơn (ví dụ HPW #4436) mạnh hơn rule cố định cùng
+// mức khớp (ví dụ *nước ngoài* -> ĐƠN NƯỚC NGOÀI), nên mã riêng của
+// đơn không bị khung cố định chung chung che mất.
+function patternStrength(pattern: string, value: string, fieldBonus: number): number {
+  if (!patternMatches(pattern, value)) return -1;
+  const lead = pattern.startsWith("*");
+  const trail = pattern.length > 1 && pattern.endsWith("*");
+  const core = pattern.replace(/^\*|\*$/g, "");
+  const kind = !lead && !trail ? 400 : (lead && trail ? 200 : 300);
+  return kind + fieldBonus + Math.min(core.length, 30) * 2;
+}
+
+export function billNoteRuleStrength(rule: AlertRule, order: AlertOrder): number {
+  if (!ruleInsertsNote(rule) || !resolveBillNote(rule, order)) return -1;
+  const cust = customerOfOrder(order);
+  const rulePhone = rule.phone ? normalizePhonePattern(rule.phone) : rule.normalized_phone;
+  const ruleName = rule.customer_name ? normalizeNamePattern(rule.customer_name) : rule.normalized_name;
+  const phoneScore = patternStrength(rulePhone, normalizePhone(cust.phone), 40);
+  const nameScore = patternStrength(ruleName, normalizeName(cust.name), 0);
+  const best = Math.max(phoneScore, nameScore);
+  if (best < 0) return -1;
+  return best
+    + (phoneScore >= 0 && nameScore >= 0 ? 25 : 0)
+    + (ruleChannels(rule).includes("all") ? 0 : 10)
+    + (billNoteModeOfRule(rule) === "extract" ? 30 : 0);
+}
+
+// Chọn đúng một rule chèn bill mạnh nhất cho mỗi đơn. Hòa điểm thì
+// rule đứng trước trong danh sách thắng (ổn định, không đổi theo lần in).
+function strongestBillNoteByOrderId(groups: AlertGroup[]) {
+  const best = new Map<string, { rule: AlertRule; order: AlertOrder; strength: number }>();
   for (const g of groups || []) {
     if (!ruleInsertsNote(g.rule)) continue;
     for (const o of g.orders) {
-      const note = resolveBillNote(g.rule, o);
-      if (!note) continue;
+      const strength = billNoteRuleStrength(g.rule, o);
+      if (strength < 0) continue;
       const id = String(o.id);
-      if (!map.has(id)) map.set(id, []);
-      if (!map.get(id)!.includes(note)) map.get(id)!.push(note);
+      if (!best.has(id) || strength > best.get(id)!.strength) {
+        best.set(id, { rule: g.rule, order: o, strength });
+      }
     }
+  }
+  return best;
+}
+
+// Map orderId -> [note] cho overlay/bill: tối đa MỘT ghi chú/đơn.
+export function notesByOrderId(groups: AlertGroup[]): Map<string, string[]> {
+  const map = new Map<string, string[]>();
+  for (const [id, hit] of strongestBillNoteByOrderId(groups)) {
+    map.set(id, [resolveBillNote(hit.rule, hit.order)]);
   }
   return map;
 }
 
 export function billNotesByOrderId(groups: AlertGroup[]): Map<string, BillNoteItem[]> {
   const map = new Map<string, BillNoteItem[]>();
-  for (const g of groups || []) {
-    if (!ruleInsertsNote(g.rule)) continue;
-    for (const o of g.orders) {
-      const text = resolveBillNote(g.rule, o);
-      if (!text) continue;
-      const item = { text, html: renderBillNoteHtml(g.rule, o), style: billNoteStyleOfRule(g.rule), position: billNotePositionOfRule(g.rule) };
-      const id = String(o.id);
-      if (!map.has(id)) map.set(id, []);
-      if (!map.get(id)!.some((x) => x.text === item.text && x.html === item.html)) map.get(id)!.push(item);
-    }
+  for (const [id, hit] of strongestBillNoteByOrderId(groups)) {
+    const text = resolveBillNote(hit.rule, hit.order);
+    map.set(id, [{
+      text,
+      html: renderBillNoteHtml(hit.rule, hit.order),
+      style: billNoteStyleOfRule(hit.rule),
+      position: billNotePositionOfRule(hit.rule),
+    }]);
   }
   return map;
 }
@@ -469,7 +538,7 @@ export interface ManifestEntry {
 }
 
 export interface PageManifest {
-  pages: Array<{ orderId: string; pageIndex: number; firstPage?: boolean }>;
+  pages: Array<{ orderId: string; pageIndex: number }>;
   totalPages: number;
   failures: Array<{ orderId: string; error: string }>;
   orderIds: string[];
@@ -487,7 +556,7 @@ export function buildPageManifest(entries: ManifestEntry[]): PageManifest {
       continue;
     }
     orderIds.push(orderId);
-    for (let i = 0; i < pageCount; i += 1) pages.push({ orderId, pageIndex: pages.length, firstPage: i === 0 });
+    for (let i = 0; i < pageCount; i += 1) pages.push({ orderId, pageIndex: pages.length });
   }
   return { pages, totalPages: pages.length, failures, orderIds };
 }
@@ -1121,12 +1190,34 @@ const loadOverlayFontBytes = async (supabaseAdmin: any): Promise<ArrayBuffer> =>
   return cachedOverlayFontBytes;
 };
 
+// Font Roboto thường cho Bill K80 dựng lại (chữ thoáng như
+// HTML Nhanh); tải không được thì caller dùng Roboto-Bold thay thế.
+let cachedRegularFontBytes: ArrayBuffer | null = null;
+const loadRegularFontBytes = async (): Promise<ArrayBuffer | null> => {
+  if (cachedRegularFontBytes) return cachedRegularFontBytes;
+  for (const url of [
+    'https://wms.vinhstudio.io.vn/Roboto-Regular.ttf',
+    'https://raw.githubusercontent.com/openmaptiles/fonts/master/roboto/Roboto-Regular.ttf',
+  ]) {
+    try {
+      const res = await fetch(url);
+      if (!res.ok) continue;
+      const bytes = await res.arrayBuffer();
+      if (bytes.byteLength < 10000) continue;
+      cachedRegularFontBytes = bytes;
+      return bytes;
+    } catch { /* thử nguồn tiếp theo */ }
+  }
+  return null;
+};
+
 const drawAlertOverlay = async (
   merged: any,
   manifest: PageManifest,
   alertCtx: AlertContext,
   supabaseAdmin: any,
   docSurface: 'bill' | 'k80' | 'label' = 'label',
+  contentBottomByOrder: Map<string, number> | null = null,
 ) => {
   const pages = merged.getPages();
   if (!manifestMatchesPageCount(manifest, pages.length)) {
@@ -1150,14 +1241,20 @@ const drawAlertOverlay = async (
       const n = parseInt(hex.slice(1), 16);
       return rgb(((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255);
     };
-    // Mỗi rule một khung riêng xếp chồng từ vùng overlay xuống đáy/trên
-    // theo yTop; khung to dấu ! để nhân viên chú ý ngay.
+    // Mỗi đơn chỉ một khung của rule mạnh nhất (billNotesByOrderId đã
+    // chọn); khung to dấu ! để nhân viên chú ý ngay.
     type Prepared = { item: BillNoteItem; lines: string[]; boxHeight: number; iconWidth: number; x: number; yTop: number; width: number };
     const prepared: Prepared[] = notes.map((item) => {
       // Vị trí riêng của rule thắng vùng mặc định chung; rule cũ chưa
       // lưu vị trí thì giữ nguyên hành vi cũ.
-      const own = resolveBillNotePosition(item.position, surface, pageW, pageH);
-      const itemCfg = own ? { ...cfg, ...own } : cfg;
+      const contentBottom = contentBottomByOrder?.get(String(p.orderId));
+      const own = resolveBillNotePosition(item.position, surface, pageW, pageH, contentBottom);
+      // K80 rule cũ chưa lưu vị trí: neo ngay dưới nội dung bill,
+      // không neo đáy trang như nhãn sàn.
+      const k80Default = surface === 'k80' && Number.isFinite(contentBottom)
+        ? { ...cfg, x: 8, yTop: Number(contentBottom) + 8, width: pageW - 16 }
+        : cfg;
+      const itemCfg = own ? { ...cfg, ...own } : k80Default;
       const style = item.style;
       const padding = 8;
       const iconWidth = Math.min(52, Math.max(30, style.iconSize + 12));
@@ -1180,18 +1277,8 @@ const drawAlertOverlay = async (
       const boxHeight = Math.ceil(Math.max(style.iconSize + padding * 2, shown.length * style.fontSize * 1.3 + padding * 2));
       return { item, lines: shown, boxHeight, iconWidth, x: itemCfg.x, yTop: itemCfg.yTop, width: itemCfg.width };
     });
-    // Nhiều rule cùng đơn: giữ vị trí từng rule, khung sau chồng khung
-    // trước thì tự đẩy xuống dưới để không che nhau.
-    const placed: Array<{ x: number; yTop: number; width: number; boxHeight: number }> = [];
     for (const prep of prepared) {
-      let yTop = Math.min(prep.yTop, Math.max(4, pageH - prep.boxHeight - 4));
-      for (const prev of placed) {
-        const overlapX = prep.x < prev.x + prev.width && prev.x < prep.x + prep.width;
-        const overlapY = yTop < prev.yTop + prev.boxHeight && prev.yTop < yTop + prep.boxHeight;
-        if (overlapX && overlapY) yTop = Math.min(prev.yTop + prev.boxHeight + 6, Math.max(4, pageH - prep.boxHeight - 4));
-      }
-      prep.yTop = yTop;
-      placed.push({ x: prep.x, yTop, width: prep.width, boxHeight: prep.boxHeight });
+      prep.yTop = Math.min(prep.yTop, Math.max(4, pageH - prep.boxHeight - 4));
     }
     for (const prep of prepared) {
       const { item, lines: shown, boxHeight, iconWidth } = prep;
@@ -1901,8 +1988,9 @@ serve(async (req) => {
       const locationPreview = optionsPayload?.locationPreview === true;
       const alertCtx = await loadAlertContext(supabaseAdmin, ids);
       const hasAlertNotes = [...alertCtx.notes.values()].some((notes) => notes.length > 0);
-      // K80 luôn tải PDF về chuẩn hoá đúng khổ 80mm (cắt trắng thừa),
-      // không mở thẳng link Nhanh nữa.
+      // K80 dựng lại từ dữ liệu đơn theo bố cục HTML Nhanh (chữ
+      // thoáng 80mm, bảng SL/Giá thẳng cột); PDF API k80 của
+      // Nhanh bó hẹp dọc, kéo giãn không sửa được chỗ xuống dòng.
       const normalizeK80 = options.type === 'k80';
       const format = hasAlertNotes || locationPreview || normalizeK80 ? 'pdf' : options.format;
       const printUrls: string[] = [];
@@ -1990,6 +2078,120 @@ serve(async (req) => {
         return { pdf: merged, entries: [...left.entries, ...right.entries] };
       };
 
+      // Dựng PDF K80 từng đơn 1 trang đúng khổ 80mm từ dữ liệu tươi
+      // order/list của Nhanh (fallback raw_data WMS khi lỗi mạng).
+      const buildK80Pdf = async (requestedIds: number[]) => {
+        const freshById = new Map<number, any>();
+        let freshOk = false;
+        try {
+          const r = await callPos('/order/list', {
+            filters: { ids: requestedIds },
+            paginator: { size: requestedIds.length },
+          });
+          if (r.code === 1 && Array.isArray(r.data)) {
+            freshOk = true;
+            for (const row of r.data) {
+              const id = Number(row?.info?.id ?? row?.id);
+              if (requestedIds.includes(id) && !freshById.has(id)) freshById.set(id, row);
+            }
+          }
+        } catch { /* fallback DB bên dưới */ }
+        const fallbackById = new Map<string, any>();
+        try {
+          const { data } = await supabaseAdmin.from('orders')
+            .select('id, depot_id, customer_name, customer_phone, customer_address, description, cod_amount, raw_data, order_products (product_name, quantity, price)')
+            .in('id', requestedIds.map(String));
+          for (const row of data || []) fallbackById.set(String(row.id), row);
+        } catch { /* chỉ dùng dữ liệu tươi */ }
+
+        const pdf = await PDFDocument.create();
+        pdf.registerFontkit(fontkit);
+        const boldFont = await pdf.embedFont(await loadOverlayFontBytes(supabaseAdmin));
+        const regularBytes = await loadRegularFontBytes();
+        const regularFont = regularBytes ? await pdf.embedFont(regularBytes) : boldFont;
+        const measure = (text: string, bold: boolean, size: number) =>
+          (bold ? boldFont : regularFont).widthOfTextAtSize(text, size);
+        const entries: Array<{ orderId: number; pageCount: number }> = [];
+        const pageSizes: Array<Record<string, number | boolean>> = [];
+        const contentBottomByOrder = new Map<string, number>();
+        for (const orderId of requestedIds) {
+          const fresh = freshById.get(orderId);
+          if (freshOk && !fresh) {
+            failed.push({ orderId, error: 'Đơn không tồn tại trên Nhanh hoặc token không được cấp kho của đơn.' });
+            continue;
+          }
+          const fallback = fallbackById.get(String(orderId)) || {};
+          const model = buildK80BillModel(fresh || fallback.raw_data || null, fallback);
+          if (!model || !model.products.length) {
+            failed.push({ orderId, error: 'Không đủ dữ liệu đơn để dựng Bill K80.' });
+            continue;
+          }
+          // Chừa chỗ dưới nội dung cho khung ghi chú chèn (nếu đơn
+          // khớp rule) để khung neo dưới bill không tràn khỏi trang.
+          const alertNotes = alertCtx.notes.get(String(orderId)) || [];
+          let reserveBottom = 0;
+          if (alertNotes.length) {
+            const item = alertNotes[0];
+            const pos = item.position?.k80;
+            const frameWidth = Math.min(219, Math.max(90, Number(pos?.width) || 211));
+            const iconWidth = Math.min(52, Math.max(30, item.style.iconSize + 12));
+            const usable = Math.max(40, frameWidth - 16 - iconWidth);
+            let lineCount = 1;
+            let cur = '';
+            for (const word of item.text.split(/\s+/).filter(Boolean)) {
+              const next = cur ? `${cur} ${word}` : word;
+              if (measure(next, true, item.style.fontSize) <= usable || !cur) cur = next;
+              else { lineCount += 1; cur = word; }
+            }
+            const boxHeight = Math.ceil(Math.max(
+              item.style.iconSize + 16,
+              lineCount * item.style.fontSize * 1.3 + 16,
+            ));
+            const offset = pos?.anchor === 'page' ? 8 : Math.max(0, Number(pos?.yTop ?? 8) || 0);
+            reserveBottom = offset + boxHeight + 4;
+          }
+          const layout = layoutK80Bill(model, measure, { reserveBottom });
+          contentBottomByOrder.set(String(orderId), layout.contentBottom);
+          const page = pdf.addPage([layout.width, layout.height]);
+          // Mã vạch Code128 mã đơn, căn giữa như bill Nhanh.
+          const widths = code128BarWidths(model.orderId);
+          const totalModules = widths.reduce((a, b) => a + b, 0);
+          const moduleWidth = layout.barcode.width / totalModules;
+          let barX = layout.barcode.x;
+          widths.forEach((w, i) => {
+            if (i % 2 === 0) {
+              page.drawRectangle({
+                x: barX,
+                y: layout.height - layout.barcode.yTop - layout.barcode.height,
+                width: w * moduleWidth,
+                height: layout.barcode.height,
+                color: rgb(0, 0, 0),
+              });
+            }
+            barX += w * moduleWidth;
+          });
+          for (const line of layout.lines) {
+            for (const run of line.runs) {
+              page.drawText(run.text, {
+                x: run.x,
+                y: layout.height - line.yTop - run.size,
+                size: run.size,
+                font: run.bold ? boldFont : regularFont,
+                color: rgb(0, 0, 0),
+              });
+            }
+          }
+          entries.push({ orderId, pageCount: 1 });
+          pageSizes.push({
+            width: Math.round(layout.width * 10) / 10,
+            height: Math.round(layout.height * 10) / 10,
+            rebuilt: true,
+            normalized: true,
+          });
+        }
+        return { pdf, entries, pageSizes, contentBottomByOrder };
+      };
+
       for (const initialChunk of chunkPrintOrderIds(ids)) {
         if (!hasAlertNotes && !locationPreview && !normalizeK80) {
           const { ids: chunk, printLink } = await requestPrintLink(initialChunk);
@@ -2000,15 +2202,16 @@ serve(async (req) => {
           statusUpdates.push(...await markPrintedOrdersPacking(chunk, { ...options, format }, actorOverride));
           continue;
         }
-        const { pdf, entries } = await fetchPrintPdf(initialChunk);
+        const built = normalizeK80 ? await buildK80Pdf(initialChunk) : null;
+        const { pdf, entries } = built || await fetchPrintPdf(initialChunk);
         if (!entries.length) continue;
         const manifest = buildPrintPageManifest(entries);
         if (manifest.totalPages !== pdf.getPageCount()) {
           throw new Error(`Không map được trang PDF bill Nhanh (${pdf.getPageCount()} trang/${entries.length} đơn) nên dừng để tránh chèn nhầm đơn.`);
         }
-        const pageSizes = normalizeK80 ? normalizeK80Pdf(pdf) : undefined;
+        const pageSizes = built ? built.pageSizes : undefined;
         if (pageSizes) allPageSizes.push(...pageSizes);
-        await drawAlertOverlay(pdf, manifest, alertCtx, supabaseAdmin, options.type === 'k80' ? 'k80' : 'bill');
+        await drawAlertOverlay(pdf, manifest, alertCtx, supabaseAdmin, options.type === 'k80' ? 'k80' : 'bill', built?.contentBottomByOrder || null);
         const path = `printlabel/${crypto.randomUUID()}.pdf`;
         const { error: uploadErr } = await supabaseAdmin.storage.from('print-jobs')
           .upload(path, await pdf.save(), { contentType: 'application/pdf', upsert: false });
