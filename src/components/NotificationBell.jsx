@@ -267,7 +267,13 @@ export default function NotificationBell({ variant = 'sidebar', panelClassName =
     return date.toLocaleString('vi-VN', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
   };
 
-  const panelPositionClass = isSidebar ? panelClassName : 'absolute right-0 top-[calc(100%+8px)]';
+  // Mobile: neo panel theo màn hình (cách 2 mép 8px, dưới header),
+  // không neo vào nút chuông vì chuông nằm trước nút làm mới nên
+  // panel 92vw bị đẩy tràn trái, bị cắt mất.
+  const panelPositionClass = isSidebar
+    ? panelClassName
+    : 'fixed left-2 right-2 top-[calc(64px+env(safe-area-inset-top))] mx-auto';
+  const panelWidthClass = isSidebar ? 'w-[min(92vw,360px)]' : 'w-auto max-w-[360px]';
   const queueCard = queue.length > 0 ? (
           <div className="px-4 py-3 border-b border-slate-100 bg-amber-50/60">
             <div className="flex items-center gap-2">
@@ -323,14 +329,14 @@ export default function NotificationBell({ variant = 'sidebar', panelClassName =
           onMouseLeave={() => { queuePreviewPausedRef.current = false; if (queuePreviewOpen) scheduleQueuePreviewHide(); }}
           onFocus={() => { queuePreviewPausedRef.current = true; clearQueuePreviewTimer(); }}
           onBlur={() => { queuePreviewPausedRef.current = false; if (queuePreviewOpen) scheduleQueuePreviewHide(); }}
-          className={`${panelPositionClass} z-[1200] w-[min(92vw,360px)] overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl transition-all duration-300 ${queuePreviewOpen ? 'opacity-100 translate-y-0 scale-100 pointer-events-auto' : `opacity-0 ${isMobileHeader ? '-translate-y-2' : 'translate-y-3'} scale-95 pointer-events-none`}`}
+          className={`${panelPositionClass} z-[1200] ${panelWidthClass} overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl transition-all duration-300 ${queuePreviewOpen ? 'opacity-100 translate-y-0 scale-100 pointer-events-auto' : `opacity-0 ${isMobileHeader ? '-translate-y-2' : 'translate-y-3'} scale-95 pointer-events-none`}`}
         >
           {queueCard}
         </div>
       )}
 
       {open && (
-        <div className={`${panelPositionClass} z-[1200] w-[min(92vw,360px)] max-h-[min(78dvh,640px)] overflow-y-auto rounded-2xl border border-slate-200 bg-white shadow-2xl`}>
+        <div className={`${panelPositionClass} z-[1200] ${panelWidthClass} max-h-[min(78dvh,640px)] overflow-y-auto rounded-2xl border border-slate-200 bg-white shadow-2xl`}>
           <div className="sticky top-0 bg-white border-b border-slate-100 px-4 py-3 flex items-center gap-2 z-10">
             <Bell size={18} className="text-slate-900" />
             <span className="font-extrabold text-slate-900">Thông báo</span>
